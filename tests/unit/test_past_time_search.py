@@ -1077,7 +1077,7 @@ async def test_a_refill_serves_no_more_than_the_places_the_guards_emptied(
 
 def _copies_held(
     monkeypatch: pytest.MonkeyPatch,
-    count: int,
+    count: int = 0,
     *,
     gone: Sequence[str] = (),
     erasure: bool = False,
@@ -1086,12 +1086,11 @@ def _copies_held(
     names: Sequence[str] = (),
 ) -> list[list[tuple[str, int]]]:
     """A namespace that holds one private key and shares `count` copies, `s00` upward, or
-    the copies `names`.
-    The words leg returns the copies in that order from the score `best` down: below
-    the private key, whose score is 2, unless `best` is above it. The history
-    serves no row of the copies in `gone`: it no longer holds them, or a redaction
-    scrubbed them. With `erasure` an unfinished erasure may reach the namespace. The
-    pairs each read of the copies' text asks for are appended to the list returned."""
+    the copies `names`. The words leg returns the copies in that order from the score
+    `best` down: below the private key, whose score is 2, unless `best` is above it. The
+    history serves no row of the copies in `gone`: it no longer holds them, or a redaction
+    scrubbed them. With `erasure` an unfinished erasure may reach the namespace. The pairs
+    each read of the copies' text asks for are appended to the list returned."""
     from server.erasure.app import ledger_reads
 
     _one_key_held(monkeypatch, embedder or _Embedder(fails=False))
@@ -1208,7 +1207,7 @@ async def test_a_private_hit_and_a_shared_copy_of_one_key_take_each_its_own_stor
     identity's versions, the copy from the read of the served copies. Fails when the two
     hits are split or matched by their key alone, which gives both one distance or reads
     the copy as a private version."""
-    _copies_held(monkeypatch, 0, names=["k"])
+    _copies_held(monkeypatch, names=["k"])
     shared_key = (*store.SHARED_IDENTITY, "k")
     read: list[tuple[str, Any]] = []
 
@@ -1218,7 +1217,7 @@ async def test_a_private_hit_and_a_shared_copy_of_one_key_take_each_its_own_stor
         if "{held:Array" in sql:
             read.append(("held", params["held"]))
             return [Candidate(KEY, "abc", 0.2)]
-        if "pairs" in params:
+        if "{keys:Array(String)}" in sql:
             read.append(("copies", params["pairs"]))
             return [Candidate(shared_key, "", 0.4)]
         return [] if measure == "value_distance" else [Candidate(KEY, "abc", 2.0)]
