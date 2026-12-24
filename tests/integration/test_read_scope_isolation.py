@@ -230,10 +230,11 @@ _MODEL_FIELDS: dict[type, dict[str, Any]] = {
     # A bot's memory.pin that declares nothing after reading nothing is refused: the walk's
     # canary value is content from outside Loom (memory.set takes the same model).
     MemorySetInput: {"labels": []},
-    # memory.suggest_change names its memory one way: V's fact by its id.
+    # memory.suggest_change names its memory one way: V's fact by its id, which W's token
+    # is answered as an id no row holds (`_reads_as_missing`).
     SuggestChangeInput: {"memory_key": None},
     # memory.change_request_decide names the version the card showed, so its model accepts
-    # the body; a token pinned to a user is refused it (`_person_only_refusal`).
+    # the body; W's token is refused it (`_person_only_refusal`).
     ChangeRequestDecideInput: {"if_version": "1"},
     # compliance.export: a window; the gate refuses it before the window is read.
     ComplianceExportInput: {
@@ -922,12 +923,23 @@ def _append_authority_refusal(base: str, response: httpx.Response) -> bool:
 
 
 def _person_only_refusal(response: httpx.Response) -> bool:
-    """Whether `response` is the exact 403 a change request's decision gives a token made
-    for another (`reviewers.own_token`): a token pinned to a user decides none."""
+    """Whether `response` is the exact 403 a change request's decision gives a call that is
+    no person's own (`reviewers.own_call`): neither a service account nor a token pinned
+    to a user decides one."""
     if response.status_code != 403:
         return False
     detail = response.json()["detail"]
     return (detail.get("code"), detail.get("reason")) == ("AUTH_INSUFFICIENT", "person_only")
+
+
+def _reads_as_missing(
+    base: str, token: str, op: str, body: dict[str, Any], answer: httpx.Response
+) -> bool:
+    """Whether `answer`, to `op` naming V's fact by its id, is the 404 the same call gets
+    for an id no row holds, the ids swapped."""
+    ghost, sent = str(uuid.uuid4()), str(body["memory_id"])
+    unknown = _post(base, token, op, {**body, "memory_id": ghost})
+    return answer.status_code == 404 and answer.text.replace(sent, ghost) == unknown.text
 
 
 def test_writes_aimed_at_vs_rows_never_answer_or_change_them(
@@ -938,8 +950,8 @@ def test_writes_aimed_at_vs_rows_never_answer_or_change_them(
     versioned delete at its exact agent, session and version, and an if_match probe at each
     of V's facts. No answer carries V's nonce or hash, a refusal is a 409 or a 423 (W's own
     lock), an append's exact unsupported authority refusal, or a change request decision's
-    exact person-only refusal. Each of V's rows and its usage counters read back unchanged
-    afterwards."""
+    exact person-only refusal; a suggested change to V's fact is answered as one to an id no
+    row holds. Each of V's rows and its usage counters read back unchanged afterwards."""
     ns_tok, w_tok = tokens["namespace"], tokens["pinned_w"]
     ids = list(seed.memory_ids_v)
 
@@ -1021,6 +1033,10 @@ def test_writes_aimed_at_vs_rows_never_answer_or_change_them(
             op.name == "memory.change_request_decide" and _person_only_refusal(r)
         )
         if not refused and r.status_code not in {200, 404, 409, 423}:
+            bad[op.name] = r.status_code
+        if op.name == "memory.suggest_change" and not _reads_as_missing(
+            control_plane_url, w_tok, op.name, body, r
+        ):
             bad[op.name] = r.status_code
         if seed.nonce_v in r.text:
             leaks[op.name] = r.text[:300]
