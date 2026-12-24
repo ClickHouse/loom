@@ -1159,7 +1159,8 @@
             "saves_to",
             "ttl_days",
             "toolset",
-            "personal"
+            "personal",
+            "no_live_accounts"
            ]
           }
          ],
@@ -1314,6 +1315,21 @@
            "type": null,
            "required": false,
            "help": "a My coding agent token that acts as you; needs the session `loom login` stores",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--no-live-accounts"
+           ],
+           "dest": "no_live_accounts",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "with --personal: the token never searches your connected accounts live as you (default: it does)",
            "metavar": null
           }
          ]

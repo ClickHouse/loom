@@ -12,7 +12,8 @@ in the gate, and the audience's set is read first only to skip the grant read.
 `mode`, `person`, `acting_bot` and `delegation_id` are the bound request's
 (`reach.current()`): whom a `connected` or `obo` leg may run as (`view`,
 `leg_identity.identity_for`), with `signed_in_subject`, which tells a person's own
-sign-in session from their other tokens.
+sign-in session from their other tokens, and `live_creator`, which names the person whose
+personal agent token carries `live_accounts`.
 """
 
 from __future__ import annotations
@@ -63,6 +64,9 @@ class LiveReach:
     # The subject of the caller's own sign-in session (`signed_in_subject`); '' for any
     # other token, one reading as its creator included.
     signed_in_subject: str = ""
+    # The creator of a personal agent token that carries `live_accounts`
+    # (`live_accounts_subject`); '' for any other token.
+    live_creator: str = ""
     # One read per (namespace, role), shared by the legs that ask while it runs.
     _reads: dict[tuple[str, Role], asyncio.Task[bool | None]] = field(
         default_factory=dict, repr=False
@@ -99,12 +103,13 @@ class LiveReach:
             return None
 
     async def view(self) -> ReachView | None:
-        """Whom the request reads as, for `identity_for`: the person, and whether this is
-        their own sign-in session (`signed_in_subject` is the person), compared by login
-        handle, the spelling a connected account's owner is stored under. The bound request
-        reads each handle once (`reach.login_handle`), for its connected-account check too.
-        Built once for the request, also when legs ask at once; None when the directory
-        could not be read."""
+        """Whom the request reads as, for `identity_for`: the person, whether this is
+        their own sign-in session (`signed_in_subject` is the person), and the creator of a
+        personal agent token that carries `live_accounts`, compared by login handle, the
+        spelling a connected account's owner is stored under. The bound request reads each
+        handle once (`reach.login_handle`), for its connected-account check too. Built once
+        for the request, also when legs ask at once; None when the directory could not be
+        read."""
         if self._view is None:
             self._view = asyncio.create_task(self._read_view())
         return await asyncio.shield(self._view)
@@ -113,6 +118,7 @@ class LiveReach:
         try:
             person = await self._login_handle(self.person)
             session = await self._login_handle(self.signed_in_subject) if person else ""
+            creator = await self._login_handle(self.live_creator)
         except Exception as e:  # noqa: BLE001 — a person who cannot be named runs no leg as them
             log.warning("live reach: the person could not be read: %s", type(e).__name__)
             return None
@@ -123,6 +129,7 @@ class LiveReach:
             delegation_id=self.delegation_id,
             audience=self.audience,
             signed_in=bool(session) and session == person,
+            creator=creator,
         )
 
     async def _login_handle(self, subject: str) -> str:

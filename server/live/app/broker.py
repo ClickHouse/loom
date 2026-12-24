@@ -73,7 +73,12 @@ import httpx
 
 from server.auth import reach as auth_reach
 from server.auth.context import principal_of
-from server.auth.reader_identity import bot_name, reader_subject, signed_in_subject
+from server.auth.reader_identity import (
+    bot_name,
+    live_accounts_subject,
+    reader_subject,
+    signed_in_subject,
+)
 from server.clients import _vendor, github, linear, upstream_draw
 from server.core import (
     admission,
@@ -493,6 +498,7 @@ def request_reach(auth: AuthInfo | None) -> LiveReach:
         reader=reader,
         bot=bot,
         signed_in_subject=signed_in_subject(auth),
+        live_creator=live_accounts_subject(auth),
         audience=bound.audience.wire(),
         narrowed=bound.narrowed,
         mode=bound.mode,

@@ -22,7 +22,7 @@ from server.auth import aliases, authz, claims, reach, revocation, scim
 from server.auth.context import current_auth
 from server.auth.jwt import AuthInfo
 from server.auth.oauth_store import PENDING_TTL, ClickHouseStore, token_id
-from server.auth.reader_identity import resolve_reader, signed_in_subject
+from server.auth.reader_identity import live_accounts_subject, resolve_reader, signed_in_subject
 from server.auth.sessions import is_primary_session
 from server.clients._checked_access import CheckedAccess
 from server.clients.connected_oauth import GRANT_REFUSED, Kind, OAuthClient, OAuthError, Tokens
@@ -198,7 +198,35 @@ def _primary(auth: AuthInfo | None) -> AuthInfo:
 
 
 async def own_subject(auth: AuthInfo | None) -> tuple[str, str]:
-    subject = signed_in_subject(auth)
+    """(org, login handle) of the person whose own sign-in session `auth` is, in
+    standing: the one token their connected accounts are driven from (connected, added as
+    a source, probed, retired)."""
+    return await _subject_in_standing(auth, signed_in_subject(auth))
+
+
+async def reading_subject(auth: AuthInfo | None) -> tuple[str, str]:
+    """(org, login handle) of the person whose connected accounts a live read by `auth`
+    reads: the creator of their personal agent token that carries `live_accounts`
+    (`live_accounts_subject`), in standing as `own_subject` checks it, else `own_subject`
+    (their own sign-in session; the two never meet, since that token reads as its
+    creator). Only a read takes the personal token: driving an account stays with
+    `own_subject`."""
+    creator = live_accounts_subject(auth)
+    if creator:
+        return await _subject_in_standing(auth, creator)
+    return await own_subject(auth)
+
+
+async def _requester(auth: AuthInfo | None, role: Role) -> tuple[str, str]:
+    """Whom a source's credential is checked out for at `role`: a live read (`viewer`) as
+    `reading_subject`, an owner's or admin's probe as `own_subject`."""
+    return await (reading_subject(auth) if role is Role.VIEWER else own_subject(auth))
+
+
+async def _subject_in_standing(auth: AuthInfo | None, subject: str) -> tuple[str, str]:
+    """(org, login handle) of `subject`, the person `auth` reads or drives connected
+    accounts as, once the token has not expired and the person and the token's lineage
+    are in standing (`_standing`); refused with no person."""
     # `subject` is '' with no token or issue time: both are tested again to narrow types.
     if auth is None or auth.issued_at is None or not subject:
         raise no_own_session()
@@ -209,7 +237,8 @@ async def own_subject(auth: AuthInfo | None) -> tuple[str, str]:
         auth.org,
         canonical,
         min((auth.issued_at, *auth.parent_iats)),
-        (auth.subject, auth.token_id, auth.session_id, *auth.parents),
+        # A token made from another (a personal agent token) has no sign-in session.
+        tuple(k for k in (auth.subject, auth.token_id, auth.session_id, *auth.parents) if k),
     )
     return auth.org, canonical
 
@@ -1059,7 +1088,7 @@ class SourceAuthority:
         auth = current_auth()
         if auth is not self._auth:
             raise unavailable()
-        org, subject = await own_subject(auth)
+        org, subject = await _requester(auth, self._role)
         if org != self.source.org or subject != self.requester:
             raise unavailable()
         if not await authz.row_in_scope(org, self.source.namespace, self._role):
@@ -1092,7 +1121,7 @@ async def resolve(
     if not math.isfinite(deadline) or deadline <= time.monotonic():
         raise unavailable()
     auth = current_auth()
-    actual_org, subject = await own_subject(auth)
+    actual_org, subject = await reading_subject(auth)
     if actual_org != org or not await authz.row_in_scope(org, namespace, Role.VIEWER):
         raise unavailable()
     source = await source_store.get_source(org, namespace, name)
@@ -1120,7 +1149,7 @@ async def _requester_standing(
 ) -> None:
     if current_auth() is not auth:
         raise unavailable()
-    org, subject = await own_subject(auth)
+    org, subject = await _requester(auth, role)
     if (
         org != source.org
         or subject != requester

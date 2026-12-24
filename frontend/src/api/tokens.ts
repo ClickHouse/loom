@@ -21,6 +21,9 @@ export async function createToken(opts: {
   /** A "My coding agent" token, which acts as the signed-in person who makes it. Never sent
    *  with `capture_origin`: the personal route refuses a capture credential. */
   personal?: boolean;
+  /** A "My coding agent" token's live reads of your connected accounts, as you; the server's
+   *  default is on, and the general route ignores it. */
+  live_accounts?: boolean;
 }): Promise<TokenCreated> {
   const { personal, ...body } = opts;
   const r = await post<Partial<TokenCreated> & Pick<TokenCreated, "token" | "name" | "namespaces">>(

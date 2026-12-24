@@ -5917,7 +5917,8 @@ answer, so past the age their copies are withheld until the next listing:
    as a delegated or acting-for read: the live re-read answers for no audience. A group
    audience reads no mirrored copy at all.
 2. A read of a connected account's copies by anyone but the account's owner: only the
-   owner's own session reads the account live.
+   owner's own session, and the owner's personal agent token unless they turned its live
+   accounts off, read the account live.
 
 A copy Loom cannot read live, such as a Slack source's channel-day, or a shared source's
 copy whose live reader reads no access list, is the same: for such copies the age works as
@@ -7416,7 +7417,8 @@ answers one of two fields beside its copy:
   upstream held the call, `deadline`, `unavailable`, `not_permitted` (a connected source
   whose owner no longer has standing, such as an account removed, disabled or
   deprovisioned through SCIM, or a revoked sign-in; a connected source read other than in
-  its owner's own sign-in session; or a mirrored copy or a connected source's copy read
+  its owner's own sign-in session or under their personal agent token with live accounts
+  on; or a mirrored copy or a connected source's copy read
   for an audience other than the caller or the person it reads as) or `excluded` (an
   exclusion rule of the source removes the copy).
 

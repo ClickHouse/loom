@@ -1288,9 +1288,33 @@ describe("the token form", () => {
     expect(screen.getByText(docsText("ui.review.tokens_hint"))).toBeInTheDocument();
     await userEvent.click(screen.getByRole("radio", { name: "My coding agent (acts as you)" }));
     expect(screen.queryByText("Pick what this token is for.")).toBeNull();
-    // A "My coding agent" token keeps both reach choices and sends no capture origin.
+    // A "My coding agent" token keeps both reach choices and sends no capture origin; it
+    // searches your connected accounts live unless you turn that off.
     expect(screen.getByRole("radio", { name: "Everything you belong to" })).toBeChecked();
-    expect(await create()).toEqual({ name: undefined, namespaces: ["ns-a", "*"], ttl_days: 90, personal: true });
+    expect(screen.getByRole("checkbox", { name: "Search my connected accounts live" })).toBeChecked();
+    expect(await create()).toEqual({
+      name: undefined,
+      namespaces: ["ns-a", "*"],
+      ttl_days: 90,
+      personal: true,
+      live_accounts: true,
+    });
+  });
+
+  it("a My coding agent token's live search of your accounts can be turned off", async () => {
+    render(<Setup />);
+    await waitFor(() => expect(savesTo()).toHaveTextContent(/^ns-a/), WAIT);
+    // Only a token that acts as you offers it.
+    await userEvent.click(screen.getByRole("radio", { name: "Standard token" }));
+    expect(screen.queryByRole("checkbox", { name: "Search my connected accounts live" })).toBeNull();
+    await userEvent.click(screen.getByRole("radio", { name: "My coding agent (acts as you)" }));
+    const live = screen.getByRole("checkbox", { name: "Search my connected accounts live" });
+    expect(live).toHaveAccessibleDescription(
+      "It searches the accounts you connected and the live sources that read as a person, as you. Off, it reads neither.",
+    );
+    await userEvent.click(live);
+    expect(live).not.toBeChecked();
+    expect(await create()).toMatchObject({ personal: true, live_accounts: false });
   });
 
   it("connect form preselects my coding agent for a signed-in person", async () => {

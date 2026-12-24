@@ -251,6 +251,60 @@ async def test_the_personal_route_takes_and_echoes_a_toolset(
     assert err.value.status_code == 422 and len(saved) == 1
 
 
+async def _personal(monkeypatch: pytest.MonkeyPatch, caller: AuthInfo, body: dict) -> dict:
+    monkeypatch.setattr("server.auth.bearer.verify_bearer", AsyncMock(return_value=caller))
+    request: Any = SimpleNamespace(headers={"Authorization": "Bearer t"}, state=SimpleNamespace())
+    return await me.me_personal_tokens_create(request, body)
+
+
+@pytest.mark.asyncio
+async def test_a_personal_token_reads_everything_its_creator_reads_by_default(
+    monkeypatch: pytest.MonkeyPatch, grants: dict
+) -> None:
+    """Fails when a "My coding agent" token that names nothing reads less than its
+    creator: every namespace they read now and later (`*`), at their own role in each,
+    which the gate re-reads on every request (the one role it carries is admin, the most a
+    grant gives), and their live accounts. A Standard token from the same sign-in keeps
+    the sign-in's role."""
+    session = _caller(roles=(Role.WRITER,), session_id="sid", first_party=True)
+    out = await _personal(monkeypatch, session, {})
+    token = verify_token(out["token"])
+    assert token.namespaces == ("*",) and token.roles == (Role.ADMIN,) and not token.ns_roles
+    assert token.creator == "alice" and token.reads_as_creator and token.live_accounts
+    assert out["reads_everything"] and out["roles"] == ["admin"] and out["live_accounts"]
+    # The dashboard's Everything you belong to: where it saves, then `*`.
+    beside = verify_token(
+        (await _personal(monkeypatch, session, {"namespaces": ["a", "*"]}))["token"]
+    )
+    assert beside.namespaces == ("a", "*") and beside.roles == (Role.ADMIN,)
+    standard = verify_token((await _setup(monkeypatch, session, {}))["token"])
+    assert standard.namespaces == ("*",) and standard.roles == (Role.WRITER,)
+
+
+@pytest.mark.asyncio
+async def test_a_personal_token_still_narrows_to_what_its_creator_asks_for(
+    monkeypatch: pytest.MonkeyPatch, grants: dict
+) -> None:
+    session = _caller(roles=(Role.WRITER,), session_id="sid", first_party=True)
+    out = await _personal(
+        monkeypatch,
+        session,
+        {
+            "namespaces": [{"namespace": "a", "role": "viewer"}],
+            "ttl_days": 7,
+            "live_accounts": False,
+        },
+    )
+    token = verify_token(out["token"])
+    assert token.namespaces == ("a",) and token.ns_roles == (("a", "viewer"),)
+    assert not token.live_accounts and out["live_accounts"] is False
+    assert token.expires_at is not None and token.expires_at - time.time() <= 7 * 86400
+    # A list the person names reaches nothing else, whatever they read.
+    grants[("o", "b", "alice")] = Role.ADMIN
+    listed = verify_token((await _personal(monkeypatch, session, {"namespaces": ["a"]}))["token"])
+    assert listed.namespaces == ("a",) and listed.ns_roles == (("a", "writer"),)
+
+
 @pytest.mark.asyncio
 async def test_a_scoped_caller_gets_its_own_list_not_the_org(
     monkeypatch: pytest.MonkeyPatch, grants: dict

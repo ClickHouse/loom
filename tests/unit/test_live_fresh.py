@@ -988,6 +988,57 @@ async def test_a_connected_source_reads_for_its_owner_only(
     assert "locators" not in rows[-1]["subject"]
 
 
+async def test_a_connected_source_reads_for_its_owners_personal_agent_token(
+    monkeypatch: pytest.MonkeyPatch,
+    upstream: _Upstream,
+    connected: KnowledgeSource,
+) -> None:
+    """Fails when the owner's personal agent token signed with `live_accounts` cannot
+    re-read a copy of their connected source, or when one without the claim can."""
+
+    async def standing(*args: Any, **kw: Any) -> None:
+        return None
+
+    async def canonical_subject(org: str, subject: str, **kw: Any) -> str:
+        return subject
+
+    monkeypatch.setattr(connected_accounts, "_standing", standing)
+    monkeypatch.setattr("server.auth.aliases.canonical_subject", canonical_subject)
+    owner = "alice@example.com"
+
+    async def read_as(live: bool) -> Fresh | FreshUnavailable:
+        auth = AuthInfo(
+            subject="sa:laptop-ab12cd",
+            org="acme",
+            namespaces=("*",),
+            roles=(Role.ADMIN,),
+            is_service_account=True,
+            creator=owner,
+            reads_as_creator=True,
+            live_accounts=live,
+            issued_at=int(time.time()),
+        )
+        token = context.current_auth_var.set(auth)
+        try:
+            with request_work.bind(request_work.begin()):
+                return await _verify(
+                    _mirrored_item(),
+                    subject=auth.subject,
+                    person="",
+                    acting_bot="laptop-ab12cd",
+                    reader=owner,
+                    signed_in_subject="",
+                    live_creator=owner if live else "",
+                )
+        finally:
+            context.current_auth_var.reset(token)
+
+    assert await read_as(False) == FreshUnavailable(reason="not_permitted")
+    assert upstream.calls == 0
+    got = await read_as(True)
+    assert isinstance(got, Fresh) and got.state == "present"
+
+
 async def test_a_paused_connected_source_reads_not_permitted_to_anyone_but_its_owner(
     upstream: _Upstream, registry: dict[str, KnowledgeSource], connected: KnowledgeSource
 ) -> None:

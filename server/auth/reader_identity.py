@@ -51,8 +51,9 @@ def reader_subject(auth: AuthInfo | None) -> str:
 def signed_in_subject(auth: AuthInfo | None) -> str:
     """The subject of a person's own sign-in session, issued at a known time in one org;
     '' for any other token, one reading as its creator included. The one token a
-    person's connected account is read or driven from (`connected_accounts.own_subject`,
-    the live broker's `connected` and `obo` legs). Wider than
+    person's connected account is driven from (`connected_accounts.own_subject`), and with
+    a personal agent token that carries `live_accounts` (`live_accounts_subject`) the ones
+    it is read from and the live broker's `connected` and `obo` legs run for. Wider than
     `sessions.is_primary_session`, which an act only the person may take requires: it
     admits a third-party client's sign-in session (`first_party` false) and a token made
     from a session (`parents`)."""
@@ -66,6 +67,29 @@ def signed_in_subject(auth: AuthInfo | None) -> str:
     ):
         return ""
     return subject
+
+
+def live_accounts_subject(auth: AuthInfo | None) -> str:
+    """The creator of a personal agent token that carries the signed `live_accounts`
+    claim, issued at a known time in one org: the person whose connected accounts it reads
+    live and as whom its `obo` legs run (`connected_accounts.reading_subject`,
+    `leg_identity.identity_for`); '' for any other token. The token reads as its creator
+    (`reader_subject`, so no acting-for, end user or agent principal), is a service
+    account's made from another token, and is no delegation token, whose bot reads under
+    the person's consent instead. A person's own sign-in session is `signed_in_subject`'s,
+    never this one's."""
+    if (
+        auth is None
+        or not auth.live_accounts
+        or not auth.reads_as_creator
+        or not auth.is_service_account
+        or not auth.creator
+        or auth.act
+        or auth.org in ("", "*")
+        or auth.issued_at is None
+    ):
+        return ""
+    return reader_subject(auth)
 
 
 @dataclass(frozen=True)

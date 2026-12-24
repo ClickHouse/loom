@@ -161,7 +161,8 @@
           "ttl_days",
           "saves_to",
           "toolset",
-          "personal"
+          "personal",
+          "live_accounts"
         ],
         "default_namespace": [],
         "revoke_token": [

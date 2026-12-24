@@ -45,6 +45,7 @@ class AccountClient:
         saves_to: str | None = None,
         toolset: str | None = None,
         personal: bool = False,
+        live_accounts: bool | None = None,
     ) -> dict[str, Any]:
         """A token for your tools, agents, scripts or CI, never wider than your
         own grants. `namespaces`: "*" reads every namespace you belong to, now
@@ -64,7 +65,10 @@ class AccountClient:
         agent, the server's default for any other client); a setup, never a grant.
         An answer that does not echo it raises `NotAppliedError` whose `answer` holds
         the token. `personal`: a "My coding agent" token that acts as you, made from
-        the sign-in `loom.login()` stores (a token from elsewhere is refused)."""
+        the sign-in `loom.login()` stores (a token from elsewhere is refused); with
+        "*" it reads every namespace you read at your role in each. `live_accounts`:
+        whether that token searches your connected accounts live as you (None: the
+        server's default, on); a Standard token never does, and ignores it."""
         body: dict[str, Any] = {"namespaces": namespaces, "ttl_days": ttl_days}
         if name is not None:
             body["name"] = name
@@ -74,6 +78,8 @@ class AccountClient:
             body["saves_to"] = saves_to
         if toolset is not None:
             body["toolset"] = toolset
+        if live_accounts is not None:
+            body["live_accounts"] = live_accounts
         route = "/v1/me/personal_tokens.create" if personal else "/v1/me/service_accounts.create"
         answer = await self._post(route, body)
         # A server a release behind mints the token and leaves `toolset` out: the token

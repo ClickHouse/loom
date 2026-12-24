@@ -124,6 +124,35 @@ its caller names the same person as the delegated creator; an answer's child los
 Mirrored source registration remains unavailable while the document-access and session
 protections are incomplete ([document sources](document-sources.md#who-may-read)).
 
+A personal token reads by default what its creator reads, and the person narrows it. With
+no namespaces named, or with `*` among them, its claim covers `*` and its one role is `admin`
+(`delegation.delegate(..., creator_roles=True)`): the gate's creator cap
+(`_check_delegated`) holds it to the creator's live grant in each namespace on every
+request, so it acts at the role the creator holds there and covers a namespace the creator
+gains later. An op with no namespace takes the same cap: it admits a write role only where
+the creator holds that role somewhere in the org. A named list keeps the roles asked for,
+each capped by the creator's grant at mint and on every request. A restricted namespace
+still needs the token's own grant there, which the mint caps at `writer` (`viewer` on a
+repository) and the restricted gate's two factors check, and a collection still needs its
+name in the claim (a child token reaches a collection as far as its creator does, below),
+so what an admin restricted stays restricted. A Standard token keeps the role of the
+session that minted it.
+
+The same token reads the person's connected accounts live, and the live sources that read
+upstream as a person, as that person, through the signed Boolean `live_accounts` claim
+([live broker](live-broker.md#whom-a-leg-runs-as)). The mint sets it unless the body sends
+`live_accounts: false`, and refuses a value that is not a Boolean. Missing means false; a
+non-Boolean claim refuses the token, and a token carries it only with `reads_as_creator`
+(`jwt.mint_token` refuses the pair otherwise). `reader_identity.live_accounts_subject`
+names the creator only for a token with both claims, made from another token, of one org,
+with an issue time and acting for no one. `service_accounts.create` ignores it from a body,
+ordinary delegation never copies it, and the assistant's answer token keeps it only where
+it keeps `reads_as_creator`, from a caller that carries it. The connected account's checks
+run as they run for the person's session (`connected_accounts.reading_subject`): the
+creator's standing, a disconnected or replaced account, and the token's revocation each
+refuse. Connecting, adding, probing and retiring an account stay with the person's own
+session.
+
 The same rule names the person behind a credential for raw sessions
 (`server/auth/own_namespace.py`, `person_behind`): a sign-in, a personal token, or a root
 token that is not a service account and acts for nobody else (`loom mint-token --subject

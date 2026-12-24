@@ -645,6 +645,9 @@ function TokenForm({
   const [reach, setReach] = useState<Reach>("everything");
   const [type, setType] = useState<CredentialType | "">(defaultType ?? "");
   const capture = isCapture(type);
+  // A "My coding agent" token searches your connected accounts live as you unless turned off.
+  const [liveAccounts, setLiveAccounts] = useState(true);
+  const liveAccountsHelp = useId();
   const [name, setName] = useState("");
   const [ttlDays, setTtlDays] = useState("90");
   const [busy, setBusy] = useState(false);
@@ -878,7 +881,7 @@ function TokenForm({
           ttl_days: ttl,
           ...savesTo,
           ...(isCapture(type) ? { capture_origin: type } : {}),
-          ...(type === "personal" ? { personal: true } : {}),
+          ...(type === "personal" ? { personal: true, live_accounts: liveAccounts } : {}),
         }),
       );
       setName("");
@@ -944,6 +947,20 @@ function TokenForm({
         <p className="m-0 text-xs text-text-muted">
           A capture token needs sign-in enabled, one namespace and writer access. A namespace admin issues it.
         </p>
+      )}
+      {type === "personal" && (
+        <div>
+          <Checkbox
+            label="Search my connected accounts live"
+            checked={liveAccounts}
+            onCheckedChange={(on) => setLiveAccounts(on === true)}
+            aria-describedby={liveAccountsHelp}
+          />
+          <p id={liveAccountsHelp} className="mt-1 mb-0 text-xs text-text-muted">
+            It searches the accounts you connected and the live sources that read as a person, as you. Off, it reads
+            neither.
+          </p>
+        </div>
       )}
 
       {reach === "everything" ? (

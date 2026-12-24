@@ -132,6 +132,17 @@ def _invalid(message: str) -> HTTPException:
     return HTTPException(status_code=422, detail={"code": "VALIDATION_FAILED", "message": message})
 
 
+def _asked_live_accounts(raw: object) -> bool:
+    """The personal mint's `live_accounts`: true when the body leaves it out or sends
+    null, else the Boolean sent; 422 for any other value, so a string `"false"` never
+    reads as true."""
+    if raw is None:
+        return True
+    if not isinstance(raw, bool):
+        raise _invalid("live_accounts must be true or false")
+    return raw
+
+
 def _asked_toolset(raw: object) -> str:
     """The body's `toolset` as the MCP listing names it, "" when none is asked; 422 for a
     value that names no listing. It shapes only the setups' URL and is never stored, so
@@ -351,7 +362,9 @@ async def me_service_accounts_create(
 async def me_personal_tokens_create(
     request: Request, payload: dict[str, object]
 ) -> dict[str, object]:
-    """Mint a token that reads mirrored documents as its signed-in creator."""
+    """Mint a token that reads as its signed-in creator: mirrored documents, every
+    namespace they read at their role there by default, and with `live_accounts` (on
+    unless the body turns it off) their connected accounts' live legs."""
     from server.auth.reader_identity import reader_subject
 
     if not settings.auth_actually_required():
@@ -460,6 +473,11 @@ async def _create_token(
       toolset?: str       # the MCP listing the answer's setups mount (`context`,
                           #   `coding+context`, ...); echoed as named by the listing,
                           #   null when none is asked. Never stored, never a grant.
+      live_accounts?: bool
+                          # personal route only (the general one ignores it): the
+                          #   token runs live legs of the creator's connected accounts
+                          #   and on-behalf-of upstreams as the creator; default and
+                          #   null: true. Signed into the token, echoed in the answer.
 
     Each namespace's role is delegated from the caller's token
     (`server.auth.delegation.delegate`): at most the caller's live grant on
@@ -467,7 +485,9 @@ async def _create_token(
     itself delegated or per-namespace, or the namespace is restricted. A
     list token carries an `ns_roles` claim (the authoritative per-namespace
     role); a `*` token one role, rechecked against the caller's live grant on
-    every call. A restricted namespace it names gets a direct grant of the
+    every call: the caller's token role, or for a personal token from a sign-in
+    admin, so the caller's grant alone sets its role on each namespace
+    (`creator_roles`). A restricted namespace it names gets a direct grant of the
     token's own, capped at the caller's own grant there and revoked with it;
     a restricted repository brings its bound restricted tracker record.
     Returns the JWT exactly once, with where calls that name no namespace
@@ -489,6 +509,8 @@ async def _create_token(
     await _check_capture_credential(capture_origin, parent, requested_role, personal=personal)
     ttl_seconds = parse_ttl_days(payload.get("ttl_days"))
     toolset = _asked_toolset(payload.get("toolset"))
+    # Signed only into a personal token; the general route ignores the field.
+    live_accounts = personal and _asked_live_accounts(payload.get("live_accounts"))
     everything = "*" in requested_role
     asked = asked_saves_to(payload.get("saves_to"), everything=everything)
     # A restricted repository's bound tracker record is named beside it, read-only.
@@ -511,6 +533,7 @@ async def _create_token(
             scoped=not everything,
             ttl_seconds=ttl_seconds,
             is_service_account=True,
+            creator_roles=personal,
         )
         # Read before anything is saved, so a refusal or a failed read strands no token.
         delegated = await saves_to_target(
@@ -524,6 +547,7 @@ async def _create_token(
         minted = delegated.mint(
             sa_subject,
             reads_as_creator=personal,
+            live_accounts=live_accounts,
             capture_origin=capture_origin or None,
         )
         now = naive_utc_now_seconds()  # after the mint: the row is never older than the token's iat
@@ -581,6 +605,8 @@ async def _create_token(
         "restricted_namespaces": restricted_granted,
         "capture_origin": capture_origin or None,
         "toolset": toolset or None,
+        # Whether the token runs live legs of the creator's accounts as the creator.
+        "live_accounts": live_accounts,
         "mcp_url": mcp_url,
         "clients": client_configs(mcp_url, minted),
     }

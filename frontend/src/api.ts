@@ -1545,6 +1545,9 @@ export interface TokenCreated {
   capture_origin?: "claude-code" | "codex" | null;
   /** Set by `createToken` for a "My coding agent" token; the server does not send it. */
   personal?: boolean;
+  /** Whether the token searches your connected accounts live as you; absent from the
+   *  previous build's answer, whose token never does. */
+  live_accounts?: boolean;
 }
 
 export interface BrowseEntry {

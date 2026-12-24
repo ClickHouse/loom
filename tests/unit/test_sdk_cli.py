@@ -850,6 +850,14 @@ def test_token_create_personal_posts_to_the_personal_route(wire) -> None:
     )
 
 
+def test_token_create_personal_can_turn_its_live_accounts_off(wire) -> None:
+    assert cli.main(["token", "create", "--personal", "--no-live-accounts"]) == 0
+    assert wire.seen[0][1:] == (
+        "/v1/me/personal_tokens.create",
+        {"namespaces": "*", "ttl_days": None, "live_accounts": False},
+    )
+
+
 def test_a_mint_that_drops_the_toolset_prints_the_token_then_says_so(wire, capsys) -> None:
     """Fails when the token a server a release behind minted without `toolset` is not
     printed, when the line that says so comes first or tells the person to try again, or

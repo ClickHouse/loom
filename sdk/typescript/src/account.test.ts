@@ -120,6 +120,15 @@ describe("AccountClient", () => {
     expect(sent[1].body).toEqual({ namespaces: ["app"], ttl_days: 90 });
   });
 
+  it("sends a personal token's live accounts choice only when given", async () => {
+    const { loom, sent } = client(() => json({ token: "jwt", live_accounts: false }));
+    const out = await loom.account.createToken("*", { personal: true, liveAccounts: false });
+    expect(out.live_accounts).toBe(false);
+    expect(sent[0].body).toEqual({ namespaces: "*", ttl_days: 90, live_accounts: false });
+    await loom.account.createToken("*", { personal: true });
+    expect(sent[1].body).toEqual({ namespaces: "*", ttl_days: 90 });
+  });
+
   it.each([
     ["absent", { token: "jwt", name: "reader", mcp_url: "http://x/mcp" }],
     ["null", { token: "jwt", toolset: null }],

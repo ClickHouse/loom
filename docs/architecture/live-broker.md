@@ -419,16 +419,36 @@ as connecting an account: it admits a third-party client's sign-in session and a
 made from a session (`parents`), as connected search does, so such a client runs
 `connected` legs as the owner and `obo` legs with no bot.
 
-| Mode              | Runs for                                                                             | Skipped otherwise                                                                                                                                                                                        |
-| ----------------- | ------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `service`, `none` | every caller the reach admits                                                        |                                                                                                                                                                                                          |
-| `connected`       | the account owner's own sign-in session, with no bot                                 | `owner` for any other request that carries a person: another person, or the owner through another token, a delegation token or a trusted caller acting for them; `identity` for a request with no person |
-| `obo`             | a person's own sign-in session, with no bot, and a bot holding a person's delegation | `identity`: a bot alone, another token of the person, or a trusted caller acting for a person, who gave no consent                                                                                       |
+A person's own agent reads their accounts too. The personal agent token they mint for it
+("My coding agent", `POST /v1/me/personal_tokens.create`) carries the signed
+`live_accounts` claim unless they turned it off at mint, and
+`reader_identity.live_accounts_subject` names its creator: a token that reads as its
+creator (`reads_as_creator`), made from another token, of one org, with an issue time, and
+no delegation token. `ReachView.creator` holds that creator's login handle, and the rule
+runs the token's `connected` legs as the owner and its `obo` legs as the person with the
+token as the bot (the bot `agents.bot_of` names it by, the hop grant's `bot`). Missing
+means false: a personal token minted with the option off or before the claim existed, a
+Standard token, a token a personal token delegated and a token that carries the claim
+without `reads_as_creator` name nobody, so the rule skips them as before. The claim reads
+the same accounts the session does, through `connected_accounts.reading_subject`, which
+checks the creator's standing and the token's own lineage as `own_subject` checks a
+session's; connecting an account, adding a connected source, probing or retiring one stay
+with `own_subject`.
+
+| Mode              | Runs for                                                                                                                                                                       | Skipped otherwise                                                                                                                                                                                                                               |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `service`, `none` | every caller the reach admits                                                                                                                                                  |                                                                                                                                                                                                                                                 |
+| `connected`       | the account owner's own sign-in session, and the owner's personal agent token that carries `live_accounts`, with no bot either way                                             | `owner` for any other request that carries a person: another person, another person's personal agent token, or the owner through another token, a delegation token or a trusted caller acting for them; `identity` for a request with no person |
+| `obo`             | a person's own sign-in session, with no bot; a person's personal agent token that carries `live_accounts`, with that token as the bot; and a bot holding a person's delegation | `identity`: a bot alone, another token of the person, or a trusted caller acting for a person, who gave no consent                                                                                                                              |
 
 A delegation lets a bot read what a person reads in Loom; it never drives the person's
 connected account, which only an `obo` leg reads for a bot, under a grant the upstream can
 check. A request under a narrowed audience skips both modes with `audience` before the
-rule runs, and a request with no reach bound skips both with `identity`. `owner` and
+rule runs, and a request with no reach bound skips both with `identity`. A personal agent
+token reads as no person of its own (`reach.person_of`), so every audience narrows it,
+one naming its creator included. A revoked token is refused at the gate; a creator who is
+disabled, deprovisioned or revoked, and a connected account that was disconnected or
+replaced, refuse the leg as they refuse the session's. `owner` and
 `identity` narrow: the leg is listed, not selected, and the answer stays complete. The
 bound request reads each login handle once (`reach.login_handle`), so its
 connected-account check and the broker share one directory read. A person whose login
@@ -1238,8 +1258,10 @@ range that leaves out its start, and answers a too-wide range's `rewrite` with `
 `schema` and `value` where this build sends `text` and `params`. A leg's `estimate` is one
 more audit subject field. Whom a leg runs as adds no stored shape: a build before it runs a
 connected leg for any caller with a person behind it, signs no grant and serves no engine
-that takes `obo`. Ad hoc SQL adds no column: an earlier build refuses a call with
-`source` and `sql` with 422, names `live.source.add`'s `ad_hoc_sql` in `ignored_args` and
+that takes `obo`. A personal agent token's `live_accounts` claim adds none either: a build
+that does not read it runs neither mode for the token, and a token minted there carries
+none ([rolling upgrades](rolling-upgrades.md), rule 759). Ad hoc SQL adds no column: an
+earlier build refuses a call with `source` and `sql` with 422, names `live.source.add`'s `ad_hoc_sql` in `ignored_args` and
 keeps the stored switch on its re-add, so turn a source's switch on once every replica
 runs this build. A `live.source.list` whose `fields` names a column an earlier build does
 not serve, such as a namespace admin's `breaker`, `rate` or `pending`, is refused there

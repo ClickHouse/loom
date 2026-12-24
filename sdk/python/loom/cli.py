@@ -576,6 +576,7 @@ async def _token(args: argparse.Namespace) -> Any:
             saves_to=saves_to,
             toolset=args.toolset,
             personal=args.personal,
+            live_accounts=False if args.no_live_accounts else None,
         )
     finally:
         await agent.close()
@@ -868,6 +869,12 @@ def _token_parser(sub: Any) -> None:
         "--personal",
         action="store_true",
         help="a My coding agent token that acts as you; needs the session `loom login` stores",
+    )
+    create.add_argument(
+        "--no-live-accounts",
+        action="store_true",
+        help="with --personal: the token never searches your connected accounts live as you "
+        "(default: it does)",
     )
     actions.add_parser("list", parents=[common], help="the tokens you made")
     revoke = actions.add_parser("revoke", parents=[common], help="end a token now")

@@ -502,7 +502,7 @@ async def search(
     with private_work():
         try:
             async with asyncio.timeout_at(deadline):
-                actual_org, subject = await connected_accounts.own_subject(auth)
+                actual_org, subject = await connected_accounts.reading_subject(auth)
                 if actual_org != org:
                     return None
                 sources = await source_store.connected_sources(org, subject)
@@ -534,7 +534,7 @@ async def search(
 async def _own_sources(auth: AuthInfo, org: str) -> tuple[str, list[KnowledgeSource]] | None:
     """The caller's canonical subject and connected registrations, once the session is
     admitted; None for a subject of another org."""
-    actual_org, subject = await connected_accounts.own_subject(auth)
+    actual_org, subject = await connected_accounts.reading_subject(auth)
     if actual_org != org:
         return None
     sources = await source_store.connected_sources(org, subject)

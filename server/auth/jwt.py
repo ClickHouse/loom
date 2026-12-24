@@ -250,6 +250,11 @@ class AuthorizationClaims:
     creator: str = ""
     # Explicit personal-agent or answer token; delegation never inherits this claim.
     reads_as_creator: bool = False
+    # `live_accounts` claim: a personal agent token (with `reads_as_creator`) runs live legs
+    # of its creator's connected accounts and on-behalf-of upstreams as its creator
+    # (`reader_identity.live_accounts_subject`). Signed at mint, missing means false; set
+    # without `reads_as_creator` it names nobody. Delegation never inherits this claim.
+    live_accounts: bool = False
     # The answer token of a bot's own token: its tool calls read mirrored lists through the
     # labels the bot's row declares, as that token does (`reader_identity.bot_name`).
     # Delegation never inherits this claim.
@@ -435,6 +440,7 @@ def mint_token(
     parent_iats: list[int] | None = None,
     creator: str | None = None,
     reads_as_creator: bool = False,
+    live_accounts: bool = False,
     reads_as_bot: bool = False,
     session_protection: bool = False,
     answer_mirrors: bool = False,
@@ -482,7 +488,9 @@ def mint_token(
     which `/v1/whoami` answers with no read. `cnf_jkt`: the thumbprint of the proof key the
     token is bound to (`server.auth.dpop`), as RFC 9449's `cnf` object. `aud_principal`:
     the audience every content read of the token is answered for
-    (`reach.parse_audience`), written only when set.
+    (`reach.parse_audience`), written only when set. `live_accounts`: the token runs live
+    legs of its creator's accounts as its creator (`AuthorizationClaims.live_accounts`),
+    only beside `reads_as_creator`.
     """
     refused = subject_refusal(subject)
     if refused:
@@ -490,6 +498,9 @@ def mint_token(
     if ns_roles is not None and not ns_roles:
         # A map is the token's per-namespace authority; a flat token carries none.
         raise ValueError("ns_roles must hold at least one entry; pass None for a flat token")
+    if live_accounts and not reads_as_creator:
+        # Only a token that reads as its creator reads its creator's live accounts.
+        raise ValueError("live_accounts needs reads_as_creator")
     now = int(time.time()) if issued_at is None else issued_at
     payload: dict[str, Any] = {
         "sub": subject,
@@ -527,9 +538,9 @@ def mint_token(
         payload["parent_iats"] = list(parent_iats)
     if creator:
         payload["creator"] = creator
-    if reads_as_creator:
-        payload["reads_as_creator"] = True
     for name, value in (
+        ("reads_as_creator", reads_as_creator),
+        ("live_accounts", live_accounts),
         ("reads_as_bot", reads_as_bot),
         ("session_protection", session_protection),
         ("answer_mirrors", answer_mirrors),
@@ -679,6 +690,7 @@ def verify_token(token: str, *, secret: str | None = None) -> AuthInfo:
         parent_iats=tuple(_parent_iats(decoded)),
         creator=_creator_claim(decoded),
         reads_as_creator=_bool_claim(decoded, "reads_as_creator"),
+        live_accounts=_bool_claim(decoded, "live_accounts"),
         reads_as_bot=_bool_claim(decoded, "reads_as_bot"),
         session_protection=_bool_claim(decoded, "session_protection"),
         answer_mirrors=_bool_claim(decoded, "answer_mirrors"),

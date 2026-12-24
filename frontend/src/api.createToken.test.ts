@@ -57,6 +57,14 @@ describe("createToken", () => {
     expect(out.personal).toBe(true);
   });
 
+  it("sends a personal token's live accounts choice and keeps the answer's", async () => {
+    const fetch = answer({ token: "tok", name: "laptop", namespaces: ["*"], live_accounts: false });
+    const out = await createToken({ namespaces: ["*"], ttl_days: 90, personal: true, live_accounts: false });
+    const [, init] = fetch.mock.calls[0];
+    expect(JSON.parse(String(init?.body))).toEqual({ namespaces: ["*"], ttl_days: 90, live_accounts: false });
+    expect(out.live_accounts).toBe(false);
+  });
+
   it("capture token posts to service_accounts.create with capture_origin", async () => {
     const fetch = answer({ token: "tok", name: "cc", namespaces: ["team"] });
     const out = await createToken({

@@ -2173,7 +2173,10 @@ the redirect URI registered with the store is built from it, never from a reques
   [tracker authorization](https://linear.app/developers/oauth-2-0-authentication).
 
 - A connection belongs to the subject that made it, and only that subject's sources use
-  it. `connection.list` and `connection.disconnect` act on the caller's own; an erasure
+  it. Its live reads (a live search, a fresh read, a permission recheck) run for the
+  subject's own sign-in session and for a personal agent token the subject minted with
+  `live_accounts` ([whom a leg runs as](live-broker.md#whom-a-leg-runs-as)); connecting,
+  adding a source, probing and retiring one take the session. `connection.list` and `connection.disconnect` act on the caller's own; an erasure
   of the person deletes its connections and retires their sources
   ([erasure](#erasure-and-audit)). An org admin sees in admin Users which kinds each
   person has connected, never a token or the store account's email.

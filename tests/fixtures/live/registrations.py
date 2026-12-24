@@ -125,6 +125,7 @@ class ScriptedReach(LiveReach):
             delegation_id=self.delegation_id,
             audience=self.audience,
             signed_in=bool(self.signed_in_subject) and self.signed_in_subject == self.person,
+            creator=self.live_creator,
         )
 
 
@@ -140,12 +141,13 @@ def reach(
     default: bool | None = True,
     reader: str = "",
     signed_in_subject: str | None = None,
+    live_creator: str = "",
     **verdicts: bool | None,
 ) -> ScriptedReach:
     """`subject`'s reach, by default their own token as the person `subject` names, whose
     handle the directory gives as it is spelled; `reader` is whom it reads mirrored
-    documents as, and `signed_in_subject` whose own sign-in session it is, `reader` unless
-    set."""
+    documents as, `signed_in_subject` whose own sign-in session it is, `reader` unless
+    set, and `live_creator` whose personal agent token with `live_accounts` it is."""
     return ScriptedReach(
         org=org,
         subject=subject,
@@ -157,6 +159,7 @@ def reach(
         person=subject if person is None else person,
         acting_bot=acting_bot,
         delegation_id=delegation_id,
+        live_creator=live_creator,
         verdicts=dict(verdicts),
         default=default,
     )

@@ -36,8 +36,12 @@ export interface CreateTokenOptions {
    *  `NotAppliedError` whose `answer` holds the token. */
   toolset?: string;
   /** A "My coding agent" token that acts as you, made from a sign-in session (a token from
-   *  elsewhere is refused). */
+   *  elsewhere is refused). With `"*"` it reads every namespace you read, at your role in
+   *  each. */
   personal?: boolean;
+  /** Whether a `personal` token searches your connected accounts live as you; default: the
+   *  server's, on. A Standard token never does, and ignores it. */
+  liveAccounts?: boolean;
 }
 
 /** One MCP client's setup for a new token. */
@@ -76,6 +80,9 @@ export interface TokenCreated {
   /** The listing the setups mount, as the server names the `toolset` asked for; `null` when
    *  none was asked. */
   toolset?: string | null;
+  /** Whether the token searches your connected accounts live as you: only a `personal`
+   *  token does; absent from a server a release behind, whose token never does. */
+  live_accounts?: boolean;
   mcp_url: string;
   /** Each supported MCP client's setup, by client id. */
   clients: Record<string, TokenClientSetup>;
@@ -141,6 +148,7 @@ export class AccountClient {
     if (options.role !== undefined) body.role = options.role;
     if (options.savesTo !== undefined) body.saves_to = options.savesTo;
     if (options.toolset !== undefined) body.toolset = options.toolset;
+    if (options.liveAccounts !== undefined) body.live_accounts = options.liveAccounts;
     const route = options.personal ? "me/personal_tokens.create" : "me/service_accounts.create";
     const answer = await this.transport.post<TokenCreated>(route, body, opts);
     // A server a release behind mints the token and leaves `toolset` out: the token stands,

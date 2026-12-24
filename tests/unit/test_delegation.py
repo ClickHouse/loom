@@ -438,6 +438,49 @@ async def test_a_flat_child_keeps_the_sign_in_tokens_role(world) -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_personal_star_child_takes_the_creators_role_in_each_namespace(world) -> None:
+    """A personal agent token's `*` (`creator_roles`) counts a sign-in's ceiling as the
+    person's grant on each standard namespace, as a per-namespace child already does: its
+    one role is admin, and the person's live grant alone sets what it may do in each, now
+    and after a change. A restricted namespace still needs naming, and a narrower parent
+    is still its own ceiling."""
+
+    async def personal(parent: AuthInfo, requested: dict[str, str | None]) -> AuthInfo:
+        d = await delegate(
+            parent,
+            org=ORG,
+            requested=requested,
+            scoped=False,
+            ttl_seconds=None,
+            is_service_account=True,
+            creator_roles=True,
+        )
+        return verify_token(d.mint("sa:agent", reads_as_creator=True))
+
+    world["grants"][(ORG, "a", "alice")] = Role.ADMIN
+    child = await personal(_login(), {"*": None})
+    assert child.namespaces == ("*",) and child.roles == (Role.ADMIN,)
+    assert await _reaches(child, "a", Role.ADMIN)
+    assert await _reaches(child, "b", Role.WRITER) and not await _reaches(child, "b", Role.ADMIN)
+    assert not await _reaches(child, "c") and not await _reaches(child, RESTRICTED)
+    # Re-read on every request: a grant the person gains or loses moves the token with it.
+    world["grants"][(ORG, "c", "alice")] = Role.VIEWER
+    world["grants"][(ORG, "a", "alice")] = Role.WRITER
+    assert await _reaches(child, "c") and not await _reaches(child, "c", Role.WRITER)
+    assert not await _reaches(child, "a", Role.ADMIN)
+    # An op that names no namespace needs the person to hold the role somewhere.
+    with pytest.raises(PermissionError):
+        await authz.check_authorized(child, Role.ADMIN, ORG, None)
+    world["grants"][(ORG, "b", "alice")] = Role.ADMIN
+    await authz.check_authorized(child, Role.ADMIN, ORG, None)
+    # A Standard `*` token from the same sign-in keeps the sign-in's role.
+    assert (await _child(_login(), {"*": None})).roles == (Role.WRITER,)
+    # A narrower parent keeps capping, `*` or not.
+    assert (await personal(_delegated_list(), {"*": None})).roles == (Role.WRITER,)
+    assert (await personal(_scoped(), {"*": None})).namespaces == ("a",)
+
+
+@pytest.mark.asyncio
 async def test_a_namespace_named_beside_star_does_not_lower_the_tokens_role(world) -> None:
     """A `*` token reads through the creator's live grants, which cap every call: a
     namespace named beside it (where it saves, a restricted repository the creator only
