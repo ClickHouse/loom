@@ -1,9 +1,10 @@
 """Multi-repo configuration contract (code/domain/index/repos.py).
 
-GATE: an invalid LOOM_CODE_REPOS_JSON must degrade loudly to the scalar
-single-repo config — a typo in one env var must never silently stop all
+GATE: a LOOM_CODE_REPOS_JSON whose every entry is skipped must degrade loudly to
+the scalar single-repo config — a typo in one entry must never silently stop all
 indexing — and per-entry fields fall back to the scalars so repo #2 only
-declares what differs.
+declares what differs. A value that is no JSON array never reaches the loader: the
+settings load refuses it (`test_settings_json_fields.py`).
 """
 
 from __future__ import annotations
@@ -25,6 +26,10 @@ def _scalars(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(settings, "code_path_prefixes", "src/,base/")
     monkeypatch.setattr(settings, "code_github_token", "tok-scalar")
     monkeypatch.setattr(settings, "code_repos_json", "")
+
+
+# An array of one entry the loader skips, which names no namespace: one config error.
+_NAMELESS = '[{"repo": "x/y"}]'
 
 
 def test_empty_json_yields_scalar_repo() -> None:
@@ -193,17 +198,10 @@ def test_an_entry_whose_namespace_could_name_a_tier_tree_is_skipped(
     assert [r.namespace for r in configured_repos()] == ["code-a", "code_b"]
 
 
-def test_invalid_json_degrades_to_scalar(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(settings, "code_repos_json", "{not json")
-    repos = configured_repos()
-    assert len(repos) == 1 and repos[0].namespace == "code-clickhouse"
-
-
-@pytest.mark.parametrize("raw", ['{"namespace": "code-loom"}', '"code-loom"'])
-def test_json_that_is_not_an_array_degrades_to_scalar(
-    monkeypatch: pytest.MonkeyPatch, raw: str
+def test_an_array_whose_every_entry_is_skipped_degrades_to_scalar(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(settings, "code_repos_json", raw)
+    monkeypatch.setattr(settings, "code_repos_json", _NAMELESS)
     repos = configured_repos()
     assert len(repos) == 1 and repos[0].namespace == "code-clickhouse"
 
@@ -229,33 +227,12 @@ def test_an_empty_array_configures_no_entries_and_is_no_error(
     assert not [r for r in caplog.records if r.levelno == logging.ERROR]
 
 
-def test_malformed_json_and_a_non_array_keep_their_error(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
-    """The other side: unparseable JSON and a value that is not an array stay an
-    ERROR with the scalar fallback, so a typo still degrades loudly."""
-    import logging
-
-    from server.code.domain.index import repos
-
-    for raw in ("{not json", '{"namespace": "code-loom"}', "null"):
-        monkeypatch.setattr(repos, "_config_errors", {})
-        monkeypatch.setattr(repos, "_config_errors_logged", set())
-        monkeypatch.setattr(repos, "_config_evaluated", False)
-        monkeypatch.setattr(settings, "code_repos_json", raw)
-        caplog.clear()
-        with caplog.at_level(logging.ERROR, logger="loom.code_index.repos"):
-            assert [r.namespace for r in configured_repos()] == ["code-clickhouse"]
-        assert repos.config_error_count() == 1, raw
-        assert len([r for r in caplog.records if r.levelno == logging.ERROR]) == 1, raw
-
-
 @pytest.mark.parametrize("kind", NOT_PUBLIC)
 def test_a_config_error_met_where_diagnostics_are_not_public_is_logged_later(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, kind: NotPublic
 ) -> None:
     """A code search under private work, or later in a marked request, that first reads a
-    malformed configuration writes no line and keeps no key, while the gauge counts the
+    configuration with an error writes no line and keeps no key, while the gauge counts the
     error: the next ordinary read logs it, once."""
     import logging
 
@@ -264,7 +241,7 @@ def test_a_config_error_met_where_diagnostics_are_not_public_is_logged_later(
     monkeypatch.setattr(repos, "_config_errors", {})
     monkeypatch.setattr(repos, "_config_errors_logged", set())
     monkeypatch.setattr(repos, "_config_evaluated", False)
-    monkeypatch.setattr(settings, "code_repos_json", "{not json")
+    monkeypatch.setattr(settings, "code_repos_json", _NAMELESS)
     caplog.handler.addFilter(public_log)  # as the server's logging config installs it
     lines = unfiltered_lines(monkeypatch, repos.logger)  # what caplog's filter would hide
     with caplog.at_level(logging.ERROR, logger=repos.logger.name):
@@ -329,7 +306,7 @@ def test_config_error_is_logged_once_then_read_as_a_gauge(
     monkeypatch.setattr(repos, "_config_evaluated", False)
     assert repos.config_error_count() is None, "no observation before the first call"
 
-    monkeypatch.setattr(settings, "code_repos_json", "{not json")
+    monkeypatch.setattr(settings, "code_repos_json", _NAMELESS)
     with caplog.at_level(logging.ERROR, logger="loom.code_index.repos"):
         for _ in range(5):
             assert [r.namespace for r in configured_repos()] == ["code-clickhouse"]

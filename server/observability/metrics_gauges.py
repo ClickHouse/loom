@@ -1388,8 +1388,7 @@ def _register_code_plane_gauges(meter: Any, series: Callable[[str], Callable[[An
         name="loom.code.repos_config_errors",
         callbacks=[_repos_config_errors_cb],
         description="Conditions in LOOM_CODE_REPOS_JSON this process could not "
-        "use at its last configured_repos() call: invalid JSON (the scalar "
-        "single-repo fallback is in force), a nameless entry, a duplicate "
+        "use at its last configured_repos() call: a nameless entry, a duplicate "
         "namespace. 0 = the configuration parsed clean; no observation = "
         "not evaluated yet in this process. Each condition is logged once.",
         unit="1",

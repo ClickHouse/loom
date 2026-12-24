@@ -136,11 +136,16 @@ async def _bearer_auth(request: Request) -> Any:
     return auth
 
 
+# The digits of the longest sequence number: every 19-digit number fits a UInt64.
+_SEQ_DIGITS = 19
+
+
 def _cursor_from(request: Request, since_seq: int) -> int:
     """``Last-Event-ID`` (what the browser or a reconnecting client sends)
-    wins over the query parameter; a non-numeric header is ignored."""
+    wins over the query parameter; a header that is not a sequence number in ASCII
+    digits is ignored."""
     header = request.headers.get("Last-Event-ID", "").strip()
-    if header.isdigit():
+    if header.isascii() and header.isdigit() and len(header) <= _SEQ_DIGITS:
         return int(header)
     return max(0, int(since_seq))
 

@@ -317,10 +317,11 @@ async def _send(
         raise Unreachable(f"{what}: {type(e).__name__}") from None
     limited = rate_limit_answer(status, headers, data or b"") or _graphql_limited(status, data)
     if limited:
-        # The budget learns a pause only from a 429 that names its wait.
+        # The budget learns a pause only from a 429 that names its wait: the one the
+        # caller is told, in place of a Retry-After this client could not read.
         wait = _retry_after(headers)
         seen = httpx.Headers(headers)
-        seen.setdefault("retry-after", str(math.ceil(wait)))
+        seen["retry-after"] = str(math.ceil(wait))
         await upstream_draw.observed(429, seen, method_class, documented=documented)
         raise RateLimited(f"{what}: rate_limited", retry_after_s=wait)
     await upstream_draw.observed(status, headers, method_class, documented=documented)

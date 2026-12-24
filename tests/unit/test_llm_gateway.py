@@ -241,6 +241,23 @@ def test_a_gateway_that_refuses_is_asked_again_only_after_a_pause(
     assert asyncio.run(gateway.bearer("", _GW)) == "gw-2"
 
 
+@pytest.mark.parametrize(
+    ("header", "seconds"),
+    [
+        (b"7", 7.0),
+        (b"\xb2", gateway._WAIT_S),  # a digit `float` refuses
+        (b"9" * 5000, gateway._WAIT_MAX_S),
+        (b"soon", gateway._WAIT_S),
+    ],
+    ids=["seconds", "superscript", "long", "words"],
+)
+def test_a_refusals_wait_is_read_from_ascii_digits(header: bytes, seconds: float) -> None:
+    """Fails when a Retry-After in digits outside ASCII raises out of the exchange: it is
+    no usable wait, so the common default stands; one of any length is the longest wait."""
+    response = httpx.Response(429, headers=[(b"retry-after", header)])
+    assert gateway._retry_after(response) == seconds
+
+
 def test_a_token_that_is_already_spent_counts_as_no_token(gw: _Gateway) -> None:
     gw.life = 0
     with pytest.raises(gateway.GatewayUnavailable):

@@ -154,11 +154,18 @@ def test_cursor_prefers_last_event_id_and_clamps_the_bounds() -> None:
     from starlette.requests import Request
 
     def req(headers: dict[str, str]) -> Request:
-        raw = [(k.lower().encode(), v.encode()) for k, v in headers.items()]
+        # latin-1, as the server reads a header's bytes
+        raw = [(k.lower().encode(), v.encode("latin-1")) for k, v in headers.items()]
         return Request({"type": "http", "headers": raw, "method": "GET", "path": "/"})
 
     assert w._cursor_from(req({"Last-Event-ID": "77"}), 5) == 77
     assert w._cursor_from(req({"Last-Event-ID": "nope"}), 5) == 5
+    # Digits `int` refuses, and more digits than a sequence number holds: ignored, where
+    # either raised out of the route.
+    assert w._cursor_from(req({"Last-Event-ID": "\u00b2"}), 5) == 5
+    assert w._cursor_from(req({"Last-Event-ID": "9" * 19}), 5) == int("9" * 19)
+    assert w._cursor_from(req({"Last-Event-ID": "9" * 20}), 5) == 5
+    assert w._cursor_from(req({"Last-Event-ID": "9" * 5000}), 5) == 5
     assert w._cursor_from(req({}), -3) == 0
     assert w._clamp(0, low=1, high=60) == 1
     assert w._clamp(9_999, low=1, high=w.MAX_MAX_SECONDS) == 600

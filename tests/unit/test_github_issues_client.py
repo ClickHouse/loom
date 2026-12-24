@@ -846,6 +846,18 @@ async def test_a_rate_limit_naming_only_its_reset_is_observed_as_a_429_with_its_
     assert upstream_budgets.paused(KEY) is not None
 
 
+async def test_a_retry_after_the_client_cannot_read_still_pauses_the_budget(
+    fake: FakeGitHub, upstream_budgets: FakeBudgets
+) -> None:
+    """Fails when a rate limit whose Retry-After is no number of seconds is observed with
+    that header: the budget then learns no pause while the caller is told to wait."""
+    fake.queue(f"/repos/{REPO}/issues", _answer(429, {"retry-after": "\u00b2"}))
+    with pytest.raises(github_issues.RateLimited) as limited:
+        await github_issues.issue_page(_inst(), REPO, since="")
+    assert limited.value.retry_after_s == github_issues.DEFAULT_RETRY_AFTER_S
+    assert upstream_budgets.paused(KEY) is not None
+
+
 async def test_a_retry_after_names_the_wait(fake: FakeGitHub) -> None:
     fake.queue("/graphql", httpx.Response(403, headers={"retry-after": "30"}))
     with pytest.raises(github_issues.RateLimited) as limited:

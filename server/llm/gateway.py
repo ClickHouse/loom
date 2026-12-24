@@ -473,10 +473,11 @@ def _held_error(
 
 def _retry_after(response: httpx.Response) -> float:
     """The answer's Retry-After in seconds (delta-seconds or an HTTP date), at most
-    `_WAIT_MAX_S`; `_WAIT_S` without a usable one."""
+    `_WAIT_MAX_S`; `_WAIT_S` without a usable one. Delta-seconds are ASCII digits, which
+    `float` reads at any length: `str.isdigit` alone passes digits that `float` refuses."""
     value = (response.headers.get("retry-after") or "").strip()
     seconds = _WAIT_S
-    if value.isdigit():
+    if value.isascii() and value.isdigit():
         seconds = float(value)
     elif value:
         try:
