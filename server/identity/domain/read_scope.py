@@ -630,6 +630,9 @@ NARROW_REFUSED_OPS = frozenset(
         "code.agent_use",
         "code.hook_events",
         "code.session_timeline",
+        # As those: a session's receipt and list go by principal, never by user.
+        "session.list",
+        "session.receipt",
         # The answers carry the runs linked to the lines or the area, with their goals,
         # checks and decisions, read with no user filter: a token of one user would read
         # the runs of every user of the namespaces its principal reads.

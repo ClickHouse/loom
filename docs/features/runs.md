@@ -437,7 +437,9 @@ id under the run's identity:
   of the namespace matches is stored empty. `run.progress` names such a text in
   `skipped` by its place in `checks`, as `checks[2].summary: blacklisted`;
   `run.complete`, whose answer has no `skipped`, stores it empty as it does its
-  summary's texts. `name` and `subagent` are cleaned the same way and never emptied.
+  summary's texts. `name` and `subagent` are cleaned the same way and never emptied: a
+  `name` that restates a [private note](#recalled-is-not-relied-on), or that arrives while the
+  notes cannot be read, is stored as `check <check_id>`.
 - **Provenance.** A check reported by a plugin's hook is stored as observed, by the
   agent as asserted, and by CI as external.
 
@@ -1180,6 +1182,16 @@ cannot, `degraded` says which of two things happened:
 When `degraded` names both, the server cannot tell whether your notes' events were recorded.
 Do not send the report again: a note may be left without its credit, but none is counted
 twice.
+
+The run's texts leave your notes out too. A sentence of a goal, a request, a requirement, a
+report, a check, a commit subject, an intent, a metadata string or a lesson that restates one of
+your notes is cut before the text is stored
+([what counts as repeating](../architecture/security.md#private-notes)). `run.complete` cuts the
+texts the run already holds again, in case you saved the note during the run, and so does the
+server when it [closes the run itself](#a-run-its-client-never-completes). While
+your notes cannot be read, `run.begin`, `run.progress` and `run.intent` store these texts empty,
+except that a begin sent again keeps the ones its run holds, and `run.complete` answers 503
+`OVERLOADED` with `reason: "private_notes_unread"`: send it again.
 
 A run counts a key once in each list, however many calls name it, and a key that one call
 puts in several lists goes to the first of misled, used and likely used. A key used in one

@@ -5,7 +5,8 @@ item, written by its materialized view only (docs/architecture/links.md#tables-a
 Every write goes to `document_facets`: a direct write to the item-keyed table would
 count its rows twice. The reads by item (a derive's owned-set diff, a fetch's facets)
 go to `document_facet_items`, one keyed read for many items; a fetch that explains its
-facets also reads the item's derivation record.
+facets, or whose answer leaves part of the text out, also reads the item's derivation
+record.
 """
 
 from __future__ import annotations

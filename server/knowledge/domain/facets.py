@@ -93,6 +93,9 @@ INPUT_TITLE: Final = "title"
 INPUT_TEXT: Final = "text"
 INPUT_DERIVED: Final = "derived"
 METADATA_INPUT: Final = "metadata."
+# A derived value's explain key holding the explains of the values it was computed from,
+# each one read from the item: a derived input's own sources stand in its place.
+EXPLAIN_SOURCES: Final = "sources"
 
 _NUMBER: Final = re.compile(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?")
 _GROUPED: Final = re.compile(r"[+-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?")
@@ -337,7 +340,8 @@ class FacetInput:
 class FacetValue:
     """One typed value: its canonical text, its typed column and, once a rule produced
     it, the rule and where it came from (`explain`: input, span, entry, generation,
-    inputs; offsets and indices, never the item's text)."""
+    inputs, and a derived value's `sources`; offsets and indices, never the item's
+    text)."""
 
     field: str
     value: str
@@ -691,16 +695,30 @@ def _capture(
 
 
 def _derived(rule: DerivedRule, by_field: Mapping[str, list[FacetValue]]) -> list[_Raw]:
-    ex: dict[str, Any] = {"input": INPUT_DERIVED, "inputs": list(rule.inputs)}
+    """The rule's raw values, each explained with the values it was computed from
+    (`EXPLAIN_SOURCES`): the one value `first_of` copies, or the two a duration spans."""
+
+    def ex(*used: FacetValue) -> dict[str, Any]:
+        sources = [s for v in used for s in _sources(v)]
+        return {"input": INPUT_DERIVED, "inputs": list(rule.inputs), EXPLAIN_SOURCES: sources}
+
     if rule.op == "first_of":
         for f in rule.inputs:
             if f in by_field:
-                return [(v.value, ex) for v in by_field[f]]
+                return [(v.value, ex(v)) for v in by_field[f]]
         return []
-    times = [by_field[f][0].time if f in by_field else None for f in rule.inputs[:2]]
-    if len(times) < 2 or times[0] is None or times[1] is None:
+    firsts = [by_field[f][0] for f in rule.inputs[:2] if f in by_field]
+    if len(firsts) < 2 or firsts[0].time is None or firsts[1].time is None:
         return []
-    return [(_shortest((times[1] - times[0]).total_seconds()), ex)]
+    took = (firsts[1].time - firsts[0].time).total_seconds()
+    return [(_shortest(took), ex(*firsts))]
+
+
+def _sources(v: FacetValue) -> list[dict[str, Any]]:
+    """The explains of what `v` was read from: its own, or a derived value's sources."""
+    if v.explain.get("input") == INPUT_DERIVED:
+        return [dict(s) for s in v.explain.get(EXPLAIN_SOURCES) or ()]
+    return [dict(v.explain)]
 
 
 # ---- extraction ----

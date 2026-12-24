@@ -21,6 +21,7 @@ from server.code.api.models_agent_use import (
     TimelineStep,
 )
 from server.code.app import session_timeline as app
+from server.code.app.call_identity import OwnPrincipals
 from server.code.app.reach import CodeReach
 from server.code.domain import session_timeline as tl
 from server.code.domain.agent_use import Window
@@ -332,13 +333,13 @@ def wired(monkeypatch: pytest.MonkeyPatch) -> Any:
         async def code_reach(org: str) -> CodeReach:
             return CodeReach(readable=readable, admin=frozenset(admin))
 
-        async def spellings(org: str) -> list[str]:
+        async def principals(org: str) -> OwnPrincipals:
             if isinstance(own, Exception):
                 raise own
-            return own
+            return OwnPrincipals(subjects=[], actors=own)
 
         monkeypatch.setattr(app, "code_reach", code_reach)
-        monkeypatch.setattr(app, "own_actor_spellings", spellings)
+        monkeypatch.setattr(app, "own_principals", principals)
         return repo
 
     return wire

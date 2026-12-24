@@ -2250,7 +2250,7 @@ def require_embedder() -> None:
         sealed_configuration_unread,
     )
 
-    if refusal := refused_configuration():
+    if refusal := refused_configuration(hosts=True):  # the operator's log names the host
         logging.getLogger(__name__).warning(
             "Embedder not checked: model work is held, as the saved model configuration "
             "is not applied: %s",

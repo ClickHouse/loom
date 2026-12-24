@@ -1008,6 +1008,7 @@ async def _serve_memory(
         **memory_shaping(asked),
     )
     shaped._larger_budget_next = SEARCH_QUERY_LARGER_BUDGET_NEXT
+    shaped._names_replaced = True
     served, missed = await serve_parked_rows(shaped, rows, read_scope=blob.get(READ_SCOPE_KEY))
     return [(refs[at][0], hit) for at, hit in served], missed
 

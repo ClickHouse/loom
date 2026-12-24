@@ -30,6 +30,7 @@ from server.memory.api.models_common import (
 from server.memory.api.models_crud import CodeLink
 from server.memory.api.models_identity import IdentityEntry
 from server.memory.api.models_kinds import KindStateOptional
+from server.memory.api.models_replaced import NamesReplacedOptional
 from server.memory.api.models_trust import DecisionTrustOptional, without_unset_trust
 from server.memory.api.models_upstream import UpstreamFlag
 from server.memory.domain.code_change import CodeState, compared
@@ -579,6 +580,10 @@ class MemorySearchFields(BaseModel):
     # `private_results` (`search.private`). An op that serves them sets it; any other
     # in-process search never sees one it did not ask for.
     _private_notes: bool = False
+    # Internal: True marks each hit that names what a replaced decision was about
+    # (`guidance.flag_replaced`). An op that serves the mark sets it; memory.ask and any
+    # other in-process search read none.
+    _names_replaced: bool = False
     # Internal: the private notes a read of another namespace takes or leaves out
     # (`SearchQuery.private_tag`).
     _private_tag: str | None = None
@@ -654,7 +659,9 @@ def _omit_schema_default(schema: dict[str, Any]) -> None:
     schema.pop("default", None)
 
 
-class _MemorySearchHit(DecisionTrustOptional, KindStateOptional, PrivateNoteOptional):
+class _MemorySearchHit(
+    DecisionTrustOptional, KindStateOptional, PrivateNoteOptional, NamesReplacedOptional
+):
     @model_serializer(mode="wrap")
     def _omit_unrequested(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         # `tags` is on the wire only when the request asked for it: None = not

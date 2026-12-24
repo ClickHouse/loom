@@ -44,6 +44,7 @@ from server.identity.api.models_worklist import (
     WorklistKind,
     WorklistNotListed,
 )
+from server.memory.api.models_replaced import NamesReplaced
 from server.memory.api.models_upstream import (
     KeepCall,
     KeepCallArguments,
@@ -113,6 +114,10 @@ READS = {
         "ontology show REF --namespace team",
         "; it prints what changed and the `loom ontology confirm` command with the commit to"
         " pass as --seen; `loom ontology stale` with the same --namespace lists them all",
+    ),
+    "names_replaced": (
+        "call memory.get_by_id memory_id=REF",
+        "; its names_replaced says what was replaced",
     ),
 }
 # The kinds whose header names the server CLI's command that settles one row, in place of
@@ -256,9 +261,7 @@ class _Server:
                     settle_role=k.settle_role,
                     listing_role=k.listing_role,
                     capped=k.kind == self.capped,
-                    groups_total=len({e.upstream.key for e in self.entries if e.upstream})
-                    if k.kind == "upstream_changed"
-                    else None,
+                    groups_total=self._groups(k.kind),
                     open_conflicts=CONFLICTS if k.kind == "conflict" else None,
                     paused_reason=self.paused if k.kind == "link_suggestion" else None,
                 )
@@ -277,6 +280,14 @@ class _Server:
             for name in self.dropped:
                 row.pop(name, None)
         return httpx.Response(200, json=served)
+
+    def _groups(self, kind: str) -> int | None:
+        """What the entries of a kind that is listed in groups are listed under."""
+        if kind == "upstream_changed":
+            return len({e.upstream.key for e in self.entries if e.upstream})
+        if kind == "names_replaced":
+            return len({e.replaced.memory_id for e in self.entries if e.replaced})
+        return None
 
     def _requests(self, request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content)
@@ -744,8 +755,8 @@ def test_each_kind_names_the_command_that_reads_or_settles_it(
         "  read one with `python -m loom suites show REF --namespace team --org acme`"
         " (REF: a row's first cell, listed with `--kind suite_draft`)"
     )
-    # Thirteen kinds have a command that reads one row, each a kind the server declares.
-    assert len(READS) == 13
+    # Fifteen kinds have a command that reads one row, each a kind the server declares.
+    assert len(READS) == 15
     assert set(cli_worklist.READ_COMMANDS) == set(READS) <= set(BY_NAME)
     # A settle command is the server CLI's, for a kind no command reads.
     assert set(cli_worklist.SETTLE_COMMANDS) == set(SETTLES) <= set(BY_NAME) - set(READS)
@@ -1370,6 +1381,51 @@ def test_upstream_changes_print_under_their_upstream_with_the_commands_that_sett
         kept[3],
         {"from_key": "@inbox/triage", **removed, "relation": "depends_on"},
     ]
+
+
+def test_a_memory_that_names_a_replaced_decision_prints_its_key_and_the_mark(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a row leaves out the note's reference, its writer or what it names, or the
+    header counts the memories a decision is behind as decisions."""
+    said = "names `REDIS_URL`; a decision about Redis was replaced on 12 January (team/store)"
+    entries = [
+        WorklistEntry(
+            kind="names_replaced",
+            target_kind="memory",
+            target_key=key,
+            agent="sre-agent",
+            ref=MEMORY_ID,
+            revision=None,
+            state="replaced",
+            label=key,
+            waiting_since=AT,
+            user_id="ada",
+            session_id="-",
+            replaced=NamesReplaced(
+                name="REDIS_URL",
+                about="Redis",
+                change="replaced",
+                changed_at=AT,
+                namespace="team",
+                memory_key="store",
+                memory_id="up-1",
+                agent="docs",
+                user_id="-",
+                session_id="-",
+                text=said,
+            ),
+        )
+        for key in ("setup/tests", "setup/ci")
+    ]
+    _wired(monkeypatch, tmp_path, _Server(entries=entries, kinds=KINDS))
+    code, out, err = _run(capsys, "--kind", "names_replaced")
+    assert (code, err) == (0, "")
+    rows = [line for line in out.split("\n") if MEMORY_ID in line]
+    assert rows == [
+        f"  {MEMORY_ID}  {key} [sre-agent, user ada]  {said}" for key in ("setup/tests", "setup/ci")
+    ]
+    assert "names_replaced: 2 waiting on 1 decision" in out
 
 
 def test_a_keep_call_prints_each_value_as_the_token_that_sends_it() -> None:
