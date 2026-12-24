@@ -18381,7 +18381,7 @@ in ClickHouse as before.
      a link's definition calls, and `tests/unit/test_scip_go_names.py` the compiler tier's
      names; the mixed-version gate does not check this rule.
 
-772. **A validation refusal names a caller's key whole or not at all on N only** (no
+775. **A validation refusal names a caller's key whole or not at all on N only** (no
      migration, no statement; the text of `error` in the `args` map of a refused call's
      row of `loom.agent_events` and of `error_text` in `loom.code_search_trace` changes
      form): N lists each key of an error's `loc` whole, in the `detail.errors` of a 422
