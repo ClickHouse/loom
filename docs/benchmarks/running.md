@@ -2242,13 +2242,14 @@ refused with its line, whatever its token may call. Every check runs after phase
 its principal's viewer token, whatever `--classes` or `--sample` select. A check whose op
 lists `known_as_of` in `ops.capabilities` sends its `recorded_at` (or `--as-of`), and its
 row's `as_of` names that time, unless it asks for what the op answers only for the
-present: on `knowledge.get`, `links`, `explain`, `lines`, `chars`, `include_turns`,
-`turns_cursor`, `include_superseded` or a figure under `/facets` or `/facet_explain`; on
-`knowledge.search`, `expand` with `links`, `order: "recent"`, a `cursor`, `namespaces`,
-`namespace_scope: "all_mine"`, `live_sources` or `glossary`. Such a check, and a check of
-any other op, such as `live.query`, reads the present, and its row says `as_of: "live"`,
-since its figure may differ by time. A `knowledge.search` check sends `rerank: "none"`, so
-no check calls a model. `search.query` is not among the ops: it takes no `rerank`, and its
+present: on `knowledge.get`, `links`, `explain`, `fresh`, `include_turns`, `turns_cursor`,
+`machine_authored: "exclude"`, `include_superseded` or a figure under `/facets` or
+`/facet_explain`; on `knowledge.search`, `expand` with `links`, `linked_to`, `not_linked`,
+`order: "recent"`, a `cursor`, `namespaces`, `namespace_scope: "all_mine"`,
+`live_sources`, `glossary`, `sources`, `kinds`, `date: "created"` or
+`recheck_permissions`. Such a check, and a check of any other op, such as `live.query`,
+reads the present, and its row says `as_of: "live"`, since its figure may differ by time.
+A `knowledge.search` check sends `rerank: "none"`, so no check calls a model. `search.query` is not among the ops: it takes no `rerank`, and its
 legs rerank and expand the query as the deployment's defaults say. When a block on the
 pointer's path is cut and its `cut.next` calls the same op, such as a graph cut at the node
 cap, that call is followed, up to 10 pages, each sent the check's `audience`; the

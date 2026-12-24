@@ -77,32 +77,34 @@ def _asked(value: object) -> bool:
 
 
 # The request fields an op answers only for the present, each with the test of a value
-# that asks for it. Sent with `known_as_of`, `knowledge.get` names `links` in
-# `ignored_args`, leaves out the facets `explain` explains and refuses text ranges, turns
-# and deleted rows; `knowledge.search` refuses linked items, an order by date, a cursor,
-# more than one namespace, live sources and the glossary. A check that asks for one reads
-# the present.
+# that asks for it. Sent with `known_as_of`, `knowledge.get` names `links` and `explain`
+# in `ignored_args` (links and facets are read as they stand now) and refuses `fresh`,
+# turns, `machine_authored: "exclude"` and deleted rows; `knowledge.search` refuses
+# linked items and the link filters, an order by date, a cursor, more than one
+# namespace, live sources, the glossary, a filter by source or creation date and a
+# recheck of access. A check that asks for one reads the present.
 _PRESENT_FIELDS: Final[dict[str, dict[str, Callable[[Any], bool]]]] = {
-    "knowledge.get": dict.fromkeys(
-        (
-            "links",
-            "explain",
-            "lines",
-            "chars",
-            "include_turns",
-            "turns_cursor",
-            "include_superseded",
+    "knowledge.get": {
+        **dict.fromkeys(
+            ("links", "explain", "fresh", "include_turns", "turns_cursor", "include_superseded"),
+            _asked,
         ),
-        _asked,
-    ),
+        "machine_authored": lambda v: v == "exclude",
+    },
     "knowledge.search": {
         "expand": lambda v: isinstance(v, dict) and v.get("links") is not None,
+        "linked_to": _asked,
+        "not_linked": _asked,
         "order": lambda v: v == "recent",
         "cursor": _asked,
         "namespaces": bool,
         "namespace_scope": lambda v: v == "all_mine",
         "live_sources": bool,
         "glossary": bool,
+        "sources": bool,
+        "kinds": bool,
+        "date": lambda v: v == "created",
+        "recheck_permissions": bool,
     },
 }
 # The answer fields an op serves only for the present: `knowledge.get` reads facets now.

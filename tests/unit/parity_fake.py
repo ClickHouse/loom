@@ -9,7 +9,7 @@ answer without its coverage block, which the server adds; `capabilities`, the
 whose first entry with every `match` field in the request answers it, its coverage block
 added when the request sent `known_as_of`. With `known_as_of`, a check's read answers as
 the server's does for what it answers only for the present: `knowledge.get` without its
-links and facets, naming `links` in `ignored_args`, and `knowledge.search` 422
+links and facets, naming `links` and `explain` in `ignored_args`, and `knowledge.search` 422
 `PAST_TIME_UNSUPPORTED` for linked items, an order by date or a cursor. `search.query`
 serves a `search` answer as its knowledge section, with `ignored_args` and the coverage
 block around it. Any other request answers 500, so a test that sends one fails loudly.
@@ -141,8 +141,8 @@ def past_time(op: str, body: dict[str, Any], scripted: dict[str, Any]) -> httpx.
     answer = {COVERAGE_FIELD.get(op, "coverage"): COVERAGE, **scripted}
     if op == "knowledge.get":
         answer = {k: v for k, v in answer.items() if k not in NOW_ONLY_FIELDS}
-        if body.get("links") is not None:
-            answer["ignored_args"] = ["links"]
+        if ignored := [k for k in ("links", "explain") if body.get(k) is not None]:
+            answer["ignored_args"] = ignored
     return httpx.Response(200, json=answer)
 
 

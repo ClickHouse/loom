@@ -35,16 +35,22 @@ SEARCH_ASKS: dict[str, Any] = {
     "namespace_scope": "all_mine",
     "live_sources": [{"namespace": "docs", "name": "tickets"}],
     "glossary": True,
+    "linked_to": {"address": "doc:a"},
+    "not_linked": {"relations": ["blocks"], "direction": "out"},
+    "sources": ["wiki"],
+    "kinds": ["gdrive"],
+    "date": "created",
+    "recheck_permissions": 5,
 }
 # The same for `knowledge.get`, which refuses them before it reads.
 GET_ASKS: dict[str, Any] = {
-    "lines": {"start": 1, "end": 9},
-    "chars": {"start": 0},
+    "fresh": True,
     "include_turns": True,
     "turns_cursor": "t1",
+    "machine_authored": "exclude",
 }
-# Its fields a past answer does not apply: it names `links` in `ignored_args` and holds no
-# facets for `explain` to explain.
+# Its fields a past answer does not apply, named in its `ignored_args`: links and facets
+# are read as they stand now.
 GET_UNAPPLIED: dict[str, Any] = {"links": {"depth": 1}, "explain": "facets"}
 
 
@@ -77,7 +83,7 @@ def test_a_search_field_read_for_the_present_is_refused_at_a_past_time(
     assert signals._PRESENT_FIELDS["knowledge.search"][field](value)
     sent = {"org": "acme", "namespace": "docs", "query": "q", "known_as_of": PAST, field: value}
     with pytest.raises(PastTimeUnsupportedError):
-        past_time._check_search(KnowledgeSearchInput.model_validate(sent))
+        past_time.check_search(KnowledgeSearchInput.model_validate(sent))
 
 
 @pytest.mark.parametrize(("field", "value"), GET_ASKS.items())
@@ -88,9 +94,8 @@ def test_a_get_field_read_for_the_present_is_refused_at_a_past_time(field: str, 
     sent = get_input(**{field: value})
     # In the order `knowledge.get` checks a request before it reads.
     with pytest.raises(PastTimeUnsupportedError):
-        document_reads._check_turns(sent, past=True)
-        document_reads._check_lines(sent, past=True)
-        document_reads._check_chars(sent, past=True)
+        document_reads._check_call(sent)
+        document_reads._check_document(sent, past=True)
 
 
 async def test_a_past_get_refuses_deleted_rows() -> None:
@@ -102,8 +107,9 @@ async def test_a_past_get_refuses_deleted_rows() -> None:
 async def test_a_past_get_ignores_links_and_holds_no_facets(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A past read's answer names `links` in `ignored_args` and holds no facets, so a check
-    that asks for links, explained facets or a figure under `/facets` reads the present."""
+    """A past read's answer names `links` and `explain` in `ignored_args` and holds no
+    facets, so a check that asks for links, explained facets or a figure under `/facets`
+    reads the present."""
     assert all(signals._PRESENT_FIELDS["knowledge.get"][f](v) for f, v in GET_UNAPPLIED.items())
 
     async def past(input: KnowledgeGetInput) -> KnowledgeGetOutput:
@@ -115,5 +121,5 @@ async def test_a_past_get_ignores_links_and_holds_no_facets(
     monkeypatch.setattr(past_time, "get_past", past)
     monkeypatch.setattr(document_reads, "_facets", facets)
     answer = await document_reads.handle_knowledge_get(get_input(**GET_UNAPPLIED))
-    assert answer.ignored_args == ["links"]
+    assert answer.ignored_args == list(GET_UNAPPLIED)
     assert all(getattr(answer, f) is None for f in signals._PRESENT_FIGURES["knowledge.get"])

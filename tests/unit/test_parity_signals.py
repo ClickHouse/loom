@@ -324,12 +324,14 @@ SEARCH = {"namespace": "docs", "query": EXPOSURE_QUERY}
         ("knowledge.get", {**ITEM, "links": {}}, "/graph/edges", False),
         ("knowledge.get", {**ITEM, "explain": "facets"}, "/facet_explain", False),
         ("knowledge.get", ITEM, "/facets/owner", False),
-        ("knowledge.get", {**ITEM, "lines": {"start": 1, "end": 9}}, "/sections", False),
+        ("knowledge.get", {**ITEM, "fresh": True}, "/sections", False),
+        ("knowledge.get", {**ITEM, "lines": {"start": 1, "end": 9}}, "/sections", True),
         ("knowledge.get", {**ITEM, "include_turns": False}, "/sections", True),
         ("knowledge.get", ITEM, "/sections", True),
         ("knowledge.search", {**SEARCH, "expand": {"links": {}}}, "/results", False),
         ("knowledge.search", {**SEARCH, "order": "recent"}, "/results", False),
         ("knowledge.search", {**SEARCH, "namespace_scope": "all_mine"}, "/results", False),
+        ("knowledge.search", {**SEARCH, "sources": ["wiki"]}, "/results", False),
         (
             "knowledge.search",
             {**SEARCH, "live_sources": [{"namespace": "docs", "name": "tickets"}]},
@@ -349,9 +351,10 @@ def test_a_check_of_what_its_op_answers_only_now_reads_the_present(
     op: str, arguments: dict[str, Any], pointer: str, timed: bool
 ) -> None:
     """With `known_as_of`, the server leaves links and facets out of `knowledge.get` (it
-    names `links` in `ignored_args`) and refuses text ranges, and refuses linked items, an
-    order by date, every namespace and live sources on `knowledge.search`: such a check is
-    sent without it, and its row says `live`."""
+    names `links` and `explain` in `ignored_args`) and refuses `fresh`, and refuses linked
+    items, an order by date, every namespace, live sources and a filter by source on
+    `knowledge.search`: such a check is sent without it, and its row says `live`. A text
+    range is read at the recorded time."""
     OPERATIONS_BY_NAME[op].input_model.model_validate({**arguments, "org": "acme"})
     capabilities = json.loads((FIXTURES / "answers.json").read_text())["capabilities"]
     served = Capabilities.from_response(capabilities, None).ops
