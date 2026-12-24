@@ -1074,11 +1074,10 @@ The coverage sweep gives the turns an extraction's first pass cited nowhere a se
 | --- | --- | --- | --- | --- |
 | `LOOM_OBSERVE_EXTRACT_BUFFER_CHARS` | `int` | `0` | live | Buffer threshold: a session whose un-distilled observations reach this many characters is distilled even without an explicit observe.crystallize, like a short-term buffer that flushes when full. 0 disables; the READY tag still works either way. |
 | `LOOM_OBSERVE_EXTRACT_BUFFER_MIN_OBSERVATIONS` | `int` | `8` | live | Observations a session needs before the buffer threshold can fire (at least 1); a per-namespace value wins. |
-| `LOOM_OBSERVE_EXTRACT_NOTES_MIN_OBSERVATIONS` | `int` | `15` | live | A session's procedure and hint (observe notes) are mined only once the session holds this many non-trivial observations. 0 = any. |
-| `LOOM_OBSERVE_EXTRACT_ENABLED` | `bool` | `False` |  | Deferred-extraction worker for the observe plane: distills READY rows (observe.record/crystallize) into durable memories through the memory.set_from_messages pipeline. Off by default (makes LLM calls). |
+| `LOOM_OBSERVE_EXTRACT_NOTES_MIN_OBSERVATIONS` | `int` | `15` | live | A session's hint (observe notes) is mined only once the session holds this many non-trivial observations. 0 = any. |
+| `LOOM_OBSERVE_EXTRACT_ENABLED` | `bool` | `False` |  | Deferred-extraction worker for the observe plane: distills READY rows (observe.record/crystallize) into durable memories through the memory.set_from_messages pipeline, and retires the stored transition event rows. Off by default (makes LLM calls). |
 | `LOOM_OBSERVE_EXTRACT_INTERVAL_SECONDS` | `int` | `300` |  | Seconds between observe-extraction worker passes. |
 | `LOOM_OBSERVE_EXTRACT_MAX_PASS_SECONDS` | `float` | `900.0` |  | Seconds an observe-extract pass may run before the supervisor abandons it. |
-| `LOOM_OBSERVE_EXTRACT_MAX_EVENTS_PER_SESSION` | `int` | `12` | live | Most transition events written per distilled session. |
 | `LOOM_OBSERVE_EXTRACT_BACKOFF_BASE_SECONDS` | `int` | `1800` | live | Seconds a failed or empty ready session waits before a pass retakes it, doubled per further failure up to the cap; the default outlasts a pass and its interval. Above 0. |
 | `LOOM_OBSERVE_EXTRACT_BACKOFF_CAP_SECONDS` | `int` | `21600` | live | Longest wait, in seconds, of a ready session whose distillation keeps failing. Above 0. |
 | `LOOM_OBSERVE_SKIP_TOOLS` | `str` | `'mcp__loom__*,mcp__plugin_clickhouse-loom*,mcp__plugin_lo…` | live | Tool names (case-insensitive globs, comma-separated) whose observations are stored content-less and already distilled: loom's own MCP tools (observing one copies a memory outside the key the user can delete) and the harness's meta tools, which say nothing about the task. "" disables the skip. |

@@ -124,23 +124,21 @@ async def test_capture_leaves_no_fact_or_evidence_turn(team: _Team) -> None:
 async def test_an_observation_older_than_the_note_teaches_nothing_of_it(
     team: _Team, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The replay's facts, and the events and session notes a model writes beside them, which
-    here repeats all it was given."""
+    """The replay's facts, and the hint note a model writes beside them, which here repeats
+    all it was given."""
     asked: list[str] = []
 
     class Parrot:
         async def complete(self, _system: str, prompt: str, **_: Any) -> Any:
             asked.append(prompt)
-            said = {"title": "Printed", "transition": prompt, "content": prompt}
-            steps = {"name": "print", "situation": prompt, "steps": [prompt, prompt]}
-            return SimpleNamespace(text=json.dumps({**said, "hint": said, "procedure": steps}))
+            said = {"title": "Printed", "content": prompt}
+            return SimpleNamespace(text=json.dumps({"hint": said}))
 
     async def with_parrot(real: Any, *args: Any, llm: Any, **kwargs: Any) -> Any:
         return await real(*args, llm=Parrot(), **kwargs)
 
-    for name in ("distill_events", "distill_notes"):
-        real = getattr(trajectory_notes, name)
-        monkeypatch.setattr(trajectory_notes, name, partial(with_parrot, real))
+    real = trajectory_notes.distill_notes
+    monkeypatch.setattr(trajectory_notes, "distill_notes", partial(with_parrot, real))
     monkeypatch.setattr(settings, "observe_extract_notes_min_observations", 1)
     first = await team.ok("ann", "observe.record", **_bash())
     second = await team.ok("ann", "observe.record", **{**_bash(), "tool_name": "Shell"})
@@ -158,7 +156,7 @@ async def test_an_observation_older_than_the_note_teaches_nothing_of_it(
         unread = await asyncio.create_task(observe_extract.run_pass(config))
     assert not unread.distilled_sessions and "PrivateNotesUnread" in unread.failures[0]
     (done,) = (await asyncio.create_task(observe_extract.run_pass(config))).distilled_sessions
-    assert done.written and done.events and done.notes == 2 and not done.extra_failures
+    assert done.written and done.notes == 1 and not done.extra_failures
     assert asked and SECRET not in json.dumps(asked) and KEPT in asked[0]
     # The two observations are all that holds it.
     assert await _left(team) <= {"memory", "memory_versions"}

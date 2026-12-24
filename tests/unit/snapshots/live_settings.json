@@ -562,7 +562,6 @@
  "observe_extract_backoff_cap_seconds",
  "observe_extract_buffer_chars",
  "observe_extract_buffer_min_observations",
- "observe_extract_max_events_per_session",
  "observe_extract_notes_min_observations",
  "observe_skip_tools",
  "org_default_max_documents",

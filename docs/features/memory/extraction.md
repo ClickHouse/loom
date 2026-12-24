@@ -1117,7 +1117,7 @@ curl -sX POST http://localhost:7777/v1/extraction_policy.set \
   replays the request) with its retries, its coverage sweep and its
   [user-corrections call](user-corrections.md), the typed-record value
   stage, the session digest, observation replays from the `observe_extract` worker and
-  that worker's event and hint notes, the `conversation.compact` summary, the
+  that worker's hint note, the `conversation.compact` summary, the
   `session.brief_save` rewrite, the context lines `memory.bulk_set` writes with
   `contextualize=true`, and the conversation titler. The block stays last, after any
   retry addendum. The code plane's model-written file cards and chunk descriptions
