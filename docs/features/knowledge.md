@@ -7565,9 +7565,9 @@ answers one of two fields beside its copy:
   whose owner no longer has standing, such as an account removed, disabled or
   deprovisioned through SCIM, or a revoked sign-in; a connected source read other than in
   its owner's own sign-in session or under their personal agent token with live accounts
-  on; or a mirrored copy or a connected source's copy read
-  for an audience other than the caller or the person it reads as) or `excluded` (an
-  exclusion rule of the source removes the copy).
+  on; or a mirrored copy or a connected source's copy read for an audience other than the
+  caller or the person it reads as) or `excluded` (an exclusion rule of the source removes
+  the copy).
 
 ```bash
 loom call knowledge.get --namespace team-docs source_uri=https://docs.example.com/d/plan \

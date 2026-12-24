@@ -604,9 +604,8 @@ only where its creator holds an admin grant in the org, `authz.lists_as_flat_adm
 a closed repository's refusals carry no join hint, and a token whose claim does not cover
 it is refused in a missing name's words; only the note, for a token holding
 `platform_admin` without wielding it, still tells the two apart, as the restricted gate's
-does. A scoped
-token's grant hint stays where its claim names the repository, since a grant admits
-there. The gate reads the rule from the org's classification snapshot, read before the
+does. A scoped token's grant hint stays where its claim names the repository, since a
+grant admits there. The gate reads the rule from the org's classification snapshot, read before the
 refusal, which notes each closed row (`directory().may_be_closed`); with no snapshot
 held, no repository's refusal has the join hint. The MCP namespace screen keeps a closed
 namespace from such a caller as it keeps a restricted one, unless the token's claim names

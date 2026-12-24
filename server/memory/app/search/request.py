@@ -71,8 +71,8 @@ async def _apply_top_k_ceiling(input: Any) -> tuple[Any, int]:
     their roles. A delegated token (it carries `creator`) acts at no more than its
     creator's live grant there, as the gate admits it (`delegation.creator_role`): the
     lower of the two, and viewer where the creator holds none (an org-readable
-    repository). That grant is read only when a ceiling below the token's own role could
-    lower `top_k`. Viewer and writer each have a configurable ceiling (0 = none);
+    repository), which takes that role's ceiling. That grant is read only when a ceiling
+    could lower `top_k`. Viewer and writer each have a configurable ceiling (0 = none);
     admin and above are uncapped, and so is a request with no token (dev
     mode). Returns the input (copied when lowered) and the ceiling applied,
     0 when none."""
@@ -96,8 +96,9 @@ async def _apply_top_k_ceiling(input: Any) -> tuple[Any, int]:
     def lowers(ceiling: int) -> bool:
         return 0 < ceiling < top_k
 
-    # The creator's grant only lowers the role, so it is read where a lower role's
-    # ceiling would cut what this one leaves.
+    # Held to its creator's grant, the token takes that role's ceiling, as a token of
+    # that role would (0: none). The grant is read only where some ceiling cuts `top_k`:
+    # otherwise no role's does.
     if auth.creator and role > Role.VIEWER and (lowers(viewer) or lowers(writer)):
         held = await creator_role(input.org, input.namespace, auth.creator)
         role = min(role, held or Role.VIEWER)

@@ -429,9 +429,9 @@ creator (`reads_as_creator`), made from another token, of one org, with an issue
 no delegation token. `ReachView.live_creator` holds that creator's login handle, and the
 rule runs the token's `connected` legs as the owner and its `obo` legs as the person with
 the token as the bot (the bot `agents.bot_of` names it by, the hop grant's `bot`).
-Missing means false: a personal token minted with the option off or by a server that does not
-sign the claim, a Standard token, a token a personal token delegated and a token that
-carries the claim without `reads_as_creator` name nobody, so the rule skips them. The
+Missing means false: a personal token minted with the option off or by a server that
+does not sign the claim, a Standard token, a token a personal token delegated and a token
+that carries the claim without `reads_as_creator` name nobody, so the rule skips them. The
 claim reads the same accounts the session does, through
 `connected_accounts.reading_subject`, which checks the creator's standing and the token's
 own lineage as `own_subject` checks a session's; connecting an account, adding a
@@ -450,10 +450,10 @@ rule runs, and a request with no reach bound skips both with `identity`. A perso
 token reads as no person of its own (`reach.person_of`), so every audience narrows it,
 one naming its creator included. A revoked token is refused at the gate; a creator who is
 disabled, deprovisioned or revoked, and a connected account that was disconnected or
-replaced, refuse the leg as they refuse the session's. `owner` and
-`identity` narrow: the leg is listed, not selected, and the answer stays complete. The
-bound request reads each login handle once (`reach.login_handle`), so its
-connected-account check and the broker share one directory read. A person whose login
+replaced, refuse the leg as they refuse the session's. `owner` and `identity` narrow: the
+leg is listed, not selected, and the answer stays complete. The bound request reads each
+login handle once (`reach.login_handle`), so its connected-account check and the broker
+share one directory read. A person whose login
 handle cannot be read makes the leg `unavailable: reach_unverified`. The runner reads whom
 it runs as from `LegContext.identity`, never the caller's token, reach or request headers.
 
@@ -663,9 +663,10 @@ answers `credential` or `deadline`, which the fresh read answers as `unavailable
   its org. A `shared` source reads under its own credential, as a `service` leg. A
   `connected` source reads only for its owner, under the owner's own account. Before the
   leg starts, `fresh._refusal` answers `not_permitted` to a read other than in the owner's
-  own sign-in session (`connected_accounts.own_subject`): anyone else's, one with no
-  person, and the owner's through a token with no live session of its own (a minted,
-  service, password sign-in or acting-for token, or an expired one). An owner whose
+  own sign-in session or under their personal agent token with `live_accounts`
+  (`connected_accounts.reading_subject`): anyone else's, one with no person, and the
+  owner's through any other token with no live session of its own (a minted, service,
+  password sign-in or acting-for token, or an expired one). An owner whose
   standing the directory, account, SCIM or revocation evidence no longer holds reads
   `not_permitted` there too. Around the call, `connected_accounts.resolve` and the
   checkout it hands the reader check the session, the owner's standing and the caller's
@@ -1263,13 +1264,13 @@ connected leg for any caller with a person behind it, signs no grant and serves 
 that takes `obo`. A personal agent token's `live_accounts` claim adds none either: a build
 that does not read it runs neither mode for the token, and a token minted there carries
 none ([rolling upgrades](rolling-upgrades.md), rule 774).
-Ad hoc SQL adds no column: an earlier build refuses a call with
-`source` and `sql` with 422, names `live.source.add`'s `ad_hoc_sql` in `ignored_args` and
-keeps the stored switch on its re-add, so turn a source's switch on once every replica
-runs this build. A `live.source.list` whose `fields` names a column an earlier build does
-not serve, such as a namespace admin's `breaker`, `rate` or `pending`, is refused there
-with 422 naming it in `unknown_fields`; the dashboard's Health → Sources then reads the
-list again with every column, which that build answers without the column.
+Ad hoc SQL adds no column: an earlier build refuses a call with `source` and `sql` with
+422, names `live.source.add`'s `ad_hoc_sql` in `ignored_args` and keeps the stored switch
+on its re-add, so turn a source's switch on once every replica runs this build. A
+`live.source.list` whose `fields` names a column an earlier build does not serve, such as
+a namespace admin's `breaker`, `rate` or `pending`, is refused there with 422 naming it
+in `unknown_fields`; the dashboard's Health → Sources then reads the list again with
+every column, which that build answers without the column.
 A Postgres registration adds no column: an earlier build refuses `engine: postgres` at
 add with 422, its check pass leaves the row alone, and a call to the source reads
 `unavailable: registration_refused`, as for any engine a build does not serve, so add a

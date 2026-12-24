@@ -528,7 +528,7 @@ async def test_a_connected_leg_skipped_with_owner_reads_the_same_whoever_asked(
     assert cov.complete
     assert cov.summary == (
         "Searched nothing. Skipped by the request: live source docs (a connected account "
-        f"read only in its owner's own session). {ABSENCE_SENTENCE}"
+        f"read only as its owner). {ABSENCE_SENTENCE}"
     )
 
 
