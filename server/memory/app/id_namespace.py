@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
 from server.core.datetimes import naive_utc_now, to_naive_utc
-from server.core.errors import ValidationError
+from server.core.errors import BackendUnavailableError, ValidationError
 from server.core.naming import WILDCARD_REFUSED
 from server.operations.base import Role
 
@@ -17,16 +18,18 @@ async def namespace_for_id(
     org: str, memory_id: str, role: Role = Role.VIEWER, *, strong: bool
 ) -> str | None:
     """The one namespace holding a live head of `memory_id` (restored namespaces keep the
-    ids) that the caller reaches with `role`; None when it reaches none or several, or a
-    holder's grant could not be read. `strong`: the holders are read current. The one
-    it answers is noted for the call's ledger row (`request_work.note_row_namespace`)."""
+    ids, soft-deleted ones hold none: `without_soft_deleted`) that the caller reaches
+    with `role`; None when it reaches none or several, or a holder's grant or the
+    directory could not be read. `strong`: the holders are read current. The one it
+    answers is noted for the call's ledger row (`request_work.note_row_namespace`)."""
     import server.memory.store as memory_repo
     from server.auth.authz import row_reach
     from server.auth.fail_closed import note_answered_unverified
     from server.core import request_work
 
+    holders = await memory_repo.namespaces_of_id(org, memory_id, strong=strong)
     reachable: list[str] = []
-    for ns in await memory_repo.namespaces_of_id(org, memory_id, strong=strong):
+    for ns in await without_soft_deleted(org, holders):
         verdict = await row_reach(org, ns, role)
         if verdict is None:
             note_answered_unverified()
@@ -37,6 +40,34 @@ async def namespace_for_id(
         return None
     request_work.note_row_namespace(org, reachable[0])
     return reachable[0]
+
+
+async def without_soft_deleted(org: str, holders: Sequence[str]) -> list[str]:
+    """`holders` without the namespaces `namespace.delete` soft-deleted, which hold no
+    memory id: an op by id names no namespace, and only a call that names a soft-deleted
+    one reaches it, so deleting a restored copy leaves its ids to the namespace it was
+    taken from. None of them, noted as the server's failure, when the directory cannot
+    be read: a holder kept on a guess could be the deleted copy. An id nobody holds
+    reads no directory."""
+    from server.auth.fail_closed import note_answered_unverified
+
+    if not holders:
+        return []
+    try:
+        gone = await soft_deleted(org)
+    except BackendUnavailableError:
+        note_answered_unverified()
+        return []
+    return [ns for ns in holders if ns not in gone]
+
+
+async def soft_deleted(org: str) -> frozenset[str]:
+    """The namespaces soft-deleted in `org`, from the directory's cached read, which a
+    delete reaches as it reaches a fan-out (`namespace_kinds`); BackendUnavailableError
+    when it cannot be read."""
+    from server.identity.app import namespace_kinds
+
+    return await namespace_kinds.deleted(org, fail_closed=True)
 
 
 def refuse_wildcard_row(namespace: str) -> None:

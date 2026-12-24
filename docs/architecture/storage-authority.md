@@ -300,7 +300,11 @@ namespace (`reads.get_by_id`), and an op addressed by the id alone (`memory.get_
 head of it that the caller can reach (`id_namespace.namespace_for_id`). It answers not
 found when the caller reaches more than one, counted by namespace access, so also when
 its own-user read scope hides one of the copies, and when the grant of any holder could
-not be read (the request is then the server's failure). A namespace restored into itself
+not be read (the request is then the server's failure). A soft-deleted namespace is no
+holder (`id_namespace.without_soft_deleted`): deleting a restored copy leaves the id to
+the namespace it was taken from, and an id only a deleted namespace holds answers not
+found, as every held id does while the soft-deleted namespaces could not be read (the
+server's failure too). A namespace restored into itself
 under another agent holds the id under a second key; an op by id then acts on the newest
 head holding it, so such a copy is addressed by its key. `memory.redact` names a
 version, which only one row holds, and acts on that row's key.

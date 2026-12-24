@@ -16,7 +16,9 @@ cache mirrors `namespace_classification.restricted_set`: `_TTL_S` seconds per or
 The same read says which namespaces `namespace.delete` soft-deleted. A call that
 addresses one still reaches it (its admin reviews it before bringing it back), but no
 fan-out sweeps it and no call that names no namespace lands in it, so a deleted
-namespace's memories stop reaching an agent's recall. Unreadable, nothing is deleted.
+namespace's memories stop reaching an agent's recall. Unreadable, nothing is deleted,
+but for an op addressed by a memory id, which a deleted namespace holds none of: it asks
+`deleted` with `fail_closed` and answers as for a missing id.
 
 Under the Postgres authority an org's snapshot is read from the registry's Postgres head,
 patched by name from its notices and lives, under a verified listener, up to
@@ -97,10 +99,11 @@ async def kind_map(org: str, *, fail_closed: bool = False) -> dict[str, str]:
     return (await _read(org, fail_closed=fail_closed)).kinds
 
 
-async def deleted(org: str) -> frozenset[str]:
+async def deleted(org: str, *, fail_closed: bool = False) -> frozenset[str]:
     """The namespaces soft-deleted in `org`, from `kind_map`'s cached read; none when the
-    directory is unreadable."""
-    return (await _read(org)).deleted
+    directory is unreadable, or, with `fail_closed` (a lookup that must not choose a
+    namespace on a guess), BackendUnavailableError."""
+    return (await _read(org, fail_closed=fail_closed)).deleted
 
 
 async def _head_kinds(org: str, names: list[str] | None = None) -> dict[str, tuple[str, bool]]:

@@ -1585,10 +1585,10 @@ class MemoryGetByIdOutput(
         without_unset_code_state(data)
         return without_unset_trust(data, self)
 
-    # False when no live row carries this id in the org, the caller cannot read its
-    # namespace, or it can read more than one holding it (a restored namespace keeps the
-    # ids; use memory.get by key). With a time field: true when a version of the id's
-    # key answers (`verdict` is `value` or `redacted`).
+    # False when no live row carries this id in the org, its namespace is soft-deleted or
+    # the caller cannot read it, or the caller can read more than one holding it (a
+    # restored namespace keeps the ids; use memory.get by key). With a time field: true
+    # when a version of the id's key answers (`verdict` is `value` or `redacted`).
     found: bool
     # What an answer for another time covers; only with a time field.
     coverage: Coverage | None = None
@@ -1731,9 +1731,9 @@ class MemoryUpdateByIdInput(BaseModel):
 
 
 class MemoryUpdateByIdOutput(BaseModel):
-    # False when memory_id has no live row in a namespace the caller can write, or when
-    # the caller can write more than one namespace holding a live row of it (a restored
-    # namespace keeps the ids; use memory.update by key there).
+    # False when memory_id has no live row in a namespace the caller can write, that
+    # namespace is soft-deleted, or the caller can write more than one holding a live row
+    # of it (a restored namespace keeps the ids; use memory.update by key there).
     updated: bool
     # Nanosecond version of the written row; 0 when nothing was written.
     new_version: int = 0
@@ -2148,7 +2148,7 @@ class MemoryVerifyOutput(BaseModel):
     # False when the row does not exist, has expired or the caller cannot write its
     # namespace; by memory_id, also when the caller can write more than one live
     # namespace holding it (a restored namespace keeps the ids; pass namespace +
-    # memory_key).
+    # memory_key). A soft-deleted namespace holds no id: its row is found by key alone.
     found: bool
     # False only when revoking a row with no attestation: every attestation writes a
     # version, a repeat by the same actor too.

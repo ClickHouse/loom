@@ -4342,17 +4342,26 @@ in ClickHouse as before.
      still asks for the grant on every call. N's `all_mine` fan-out, its
      `tracker.duplicate_check` sweep, the namespace a call that names none lands in,
      `memory.instructions_sync` without namespaces and `namespace.list_mine` skip every soft-deleted namespace, standard or restricted, where
-     N-1 reads or lists the ones a claim names. So during the rollout an N-1 replica still
+     N-1 reads or lists the ones a claim names. N's ops addressed by a memory id alone
+     (`memory.get_by_id`, `memory.update_by_id`, `decision.review`, and `memory.verify` and
+     `memory.apply_everywhere` by `memory_id`) leave a soft-deleted namespace out of the
+     holders of the id, where N-1 counts it; while the directory cannot be read N answers
+     such an op as for a missing row and marks the request the server's failure. So during
+     the rollout an N-1 replica still
      reads a soft-deleted namespace the caller's claim or grants reach in those places, a
-     restricted one an N sign-in names included, and its `namespace.list_mine` offers that
-     one to the dashboard; once every replica runs N, none of this happens. An N dashboard
+     restricted one an N sign-in names included, its `namespace.list_mine` offers that
+     one to the dashboard, it answers an op by id as for a missing row while the caller
+     reaches a live holder of the id and a soft-deleted one, and it reads or writes by id
+     the row of an id only a soft-deleted namespace holds; once every replica runs N, none
+     of this happens. An N dashboard
      lands only on a claim `namespace.list_mine` lists, so served by N-1 it may open on
      such a namespace. After a rollback N-1 serves those reads again, and a token N minted
      keeps the name until it expires, as a token minted before the delete does. A delete
      or a claim release reaches N's reads at once in the server process that served it
      and within 30 seconds in every other process (`namespace_kinds._TTL_S`), as a
-     namespace brought back does. `tests/integration/test_soft_deleted_reach.py` checks N's side, and the
-     mixed-version gate does not check this rule.
+     namespace brought back does. `tests/integration/test_soft_deleted_reach.py`,
+     `tests/unit/test_id_namespace.py` and `tests/integration/test_restored_memory_ids.py`
+     check N's side, and the mixed-version gate does not check this rule.
 
 210. **An undecided write disputes nothing, and a decision disputes no idea** (no
      migration): N leaves an undecided row out of every dispute. Its own `conflict` or

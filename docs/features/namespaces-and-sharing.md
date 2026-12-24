@@ -239,7 +239,11 @@ the data, run an erasure first
 (`erasure.request(scope_type="namespace")`, see
 [retention and erasure](memory/retention-and-erasure.md)). An `all_mine` search skips a
 soft-deleted namespace, and a call that names no namespace never lands in one, so its
-memories stop reaching an agent's recall; a call that addresses it still reads it.
+memories stop reaching an agent's recall; a call that addresses it still reads it. An
+operation addressed by a memory id alone, such as `memory.get_by_id`, names no namespace:
+it answers as for a missing memory for a row of a soft-deleted namespace, which
+`memory.get` by key still reads
+([snapshots](memory/history-and-provenance.md#snapshots-namespacesnapshot-and-namespacerestore)).
 `namespace.register` with `active=true` reactivates it. A namespace with an active
 [legal hold](memory/retention-and-erasure.md#legal-holds) is not deleted:
 `namespace.delete` and `collection.delete` answer 423 `LEGAL_HOLD` naming the holds until

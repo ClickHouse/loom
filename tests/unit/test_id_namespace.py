@@ -1,14 +1,18 @@
 """An op addressed by a memory id alone acts in the one namespace holding it that the
-caller reaches; a namespace restored from another's snapshot keeps the ids."""
+caller reaches; a namespace restored from another's snapshot keeps the ids, and a
+soft-deleted namespace holds none."""
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from typing import Any
 
 import pytest
 
 import server.memory.store as memory_repo
 from server.core import request_work
+from server.core.errors import BackendUnavailableError
+from server.memory.app import id_namespace
 from server.memory.app.id_namespace import namespace_for_id
 from server.memory.store import reads
 from server.operations.base import Role
@@ -16,23 +20,39 @@ from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 
 pytestmark = pytest.mark.asyncio
 
+# The directory read itself: every unit test runs with none soft-deleted and no read
+# (`conftest._no_namespace_soft_deleted`).
+_SOFT_DELETED = id_namespace.soft_deleted
+
 
 def _wire(
-    monkeypatch: pytest.MonkeyPatch, holders: list[str], reach: dict[str, bool | None]
+    monkeypatch: pytest.MonkeyPatch,
+    holders: list[str],
+    reach: dict[str, bool | None],
+    deleted: Collection[str] | None = (),
+    role: Role = Role.WRITER,
 ) -> list[bool]:
-    """`reach`: each holder's verdict, None for a grant that could not be read; returns
-    whether the request was marked the server's failure, once it ran."""
+    """`reach`: each holder's verdict, None for a grant that could not be read; `deleted`:
+    the org's soft-deleted namespaces, None for a directory that could not be read;
+    returns whether the request was marked the server's failure, once it ran."""
     noted: list[bool] = []
 
     async def _holders(org: str, memory_id: str, **_: Any) -> list[str]:
         return holders
 
-    async def _reach(org: str, ns: str, role: Role) -> bool | None:
-        assert role is Role.WRITER
+    async def _reach(org: str, ns: str, asked: Role = Role.VIEWER) -> bool | None:
+        assert asked is role
+        assert ns not in (deleted or ()), "the grant of a soft-deleted holder was asked"
         return reach.get(ns, False)
+
+    async def _deleted(org: str) -> frozenset[str]:
+        if deleted is None:
+            raise BackendUnavailableError("unreadable", operation="kind_map")
+        return frozenset(deleted)
 
     monkeypatch.setattr(memory_repo, "namespaces_of_id", _holders)
     monkeypatch.setattr("server.auth.authz.row_reach", _reach)
+    monkeypatch.setattr(id_namespace, "soft_deleted", _deleted)
     monkeypatch.setattr(
         "server.auth.fail_closed.note_answered_unverified", lambda: noted.append(True)
     )
@@ -57,6 +77,138 @@ async def test_an_unverified_holder_is_the_servers_failure_whatever_the_others(
     noted = _wire(monkeypatch, ["a", "b"], {"a": None, "b": True})
     assert await namespace_for_id("o", "m", Role.WRITER, strong=True) is None
     assert noted == [True]
+
+
+async def test_a_soft_deleted_copy_leaves_the_id_to_its_other_holder(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a namespace `namespace.delete` soft-deleted still counts as a holder:
+    the caller reaches a source and the deleted copy restored from it, so the id would
+    answer as a missing one until the copy is erased."""
+    noted = _wire(monkeypatch, ["copy", "source"], {"source": True}, deleted={"copy"})
+    request_work.begin()
+    assert await namespace_for_id("o", "m", Role.WRITER, strong=True) == "source"
+    assert request_work.row_namespace() == ("o", "source")
+    assert noted == []
+
+
+async def test_a_soft_deleted_namespace_holds_no_id(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when an op by id lands in a soft-deleted namespace, which only a call that
+    names it reaches: the id's one holder is deleted, so the id answers as a missing
+    one, the holder's grant is not asked and no namespace is noted for the call's row."""
+    noted = _wire(monkeypatch, ["gone"], {}, deleted={"gone"})
+    request_work.begin()
+    assert await namespace_for_id("o", "m", Role.WRITER, strong=True) is None
+    assert request_work.row_namespace() is None
+    assert noted == []
+
+
+async def test_an_unread_directory_is_the_servers_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a holder is chosen while the soft-deleted namespaces could not be
+    read: `b` may be a deleted copy, and its source another holder left unread."""
+    noted = _wire(monkeypatch, ["b"], {"b": True}, deleted=None)
+    request_work.begin()
+    assert await namespace_for_id("o", "m", Role.WRITER, strong=True) is None
+    assert request_work.row_namespace() is None
+    assert noted == [True]
+
+
+async def test_an_id_no_namespace_holds_reads_no_directory(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An id held nowhere is a missing one whatever the directory says: it is not read,
+    so an unreadable one marks no request."""
+    noted = _wire(monkeypatch, [], {}, deleted=None)
+    assert await namespace_for_id("o", "m", Role.WRITER, strong=True) is None
+    assert noted == []
+
+
+async def test_a_read_of_the_past_by_id_leaves_a_soft_deleted_namespace_out(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the lookup of an id with no live head names a soft-deleted namespace
+    whose history holds it: a read by id at another time would serve that namespace's
+    versions, or count it as a second holder beside the source's history."""
+    from server.memory.app import handlers
+    from server.memory.store import past_time as past_time_store
+
+    async def _history(org: str, memory_id: str) -> list[str]:
+        return ["copy", "source"]
+
+    noted = _wire(monkeypatch, [], {"source": True}, deleted={"copy"}, role=Role.VIEWER)
+    monkeypatch.setattr(past_time_store, "namespaces_of_id", _history)
+    request_work.begin()
+    assert await handlers._history_namespace_of_id("o", _MID) == "source"
+    assert request_work.row_namespace() == ("o", "source")
+    assert noted == []
+    _wire(monkeypatch, [], {}, deleted={"copy", "source"}, role=Role.VIEWER)
+    monkeypatch.setattr(past_time_store, "namespaces_of_id", _history)
+    assert await handlers._history_namespace_of_id("o", _MID) is None
+
+
+async def test_a_read_by_id_serves_no_row_of_a_soft_deleted_namespace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `memory.get_by_id` reads the row of an id whose one holder is
+    soft-deleted: the caller reaches the namespace, and only a call that names it reads
+    it."""
+    from server.memory.api.models_crud import MemoryGetByIdInput
+    from server.memory.app import handlers
+
+    async def _row(*_a: Any, **_k: Any) -> Any:
+        raise AssertionError("a row of a soft-deleted namespace was read by its id")
+
+    _wire(monkeypatch, ["gone"], {}, deleted={"gone"}, role=Role.VIEWER)
+    monkeypatch.setattr(memory_repo, "get_by_id", _row)
+    out = await handlers.handle_memory_get_by_id(MemoryGetByIdInput(org="o", memory_id=_MID))
+    assert (out.found, out.namespace, out.memory_key) == (False, "", "")
+
+
+async def test_the_directory_read_refuses_when_it_cannot_be_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the soft-deleted namespaces an op by id reads answer none for a
+    directory that could not be read, as a fan-out's read of them does."""
+    import server.core.ch as chmod
+    from server.identity.app import namespace_kinds
+
+    class _Unconnected:
+        _client = None
+
+    namespace_kinds.reset_cache()
+    monkeypatch.setattr(chmod, "get_client", lambda: _Unconnected())
+    with pytest.raises(BackendUnavailableError):
+        await _SOFT_DELETED("o")
+    assert await namespace_kinds.deleted("o") == frozenset()
+    namespace_kinds.reset_cache()
+
+
+async def test_the_directory_read_asks_the_registry_head_under_postgres(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under the Postgres authority the soft-deleted namespaces come from the registry's
+    head snapshot, and a snapshot that cannot be read refuses as the ClickHouse read
+    does."""
+    import time
+
+    from server.core import pg
+    from server.core.registry_snapshots import Snapshot
+    from server.identity.app import namespace_kinds
+
+    rows = {"gone": ("memory", False), "live": ("memory", True)}
+
+    async def _head(org: str) -> Snapshot[tuple[str, bool]]:
+        return Snapshot(rows, time.monotonic(), 0, float("inf"))
+
+    async def _down(org: str) -> Snapshot[tuple[str, bool]]:
+        raise ConnectionError("down")
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(namespace_kinds._listened, "snapshot", _head)
+    assert await _SOFT_DELETED("o") == frozenset({"gone"})
+    monkeypatch.setattr(namespace_kinds._listened, "snapshot", _down)
+    with pytest.raises(BackendUnavailableError):
+        await _SOFT_DELETED("o")
 
 
 @pytest.mark.parametrize(

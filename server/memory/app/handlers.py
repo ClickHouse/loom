@@ -2376,16 +2376,19 @@ def _by_id_output(row: Any, *, sha: str, omit_value: bool, **extra: Any) -> Memo
 
 
 async def _history_namespace_of_id(org: str, memory_id: str) -> str | None:
-    """The one namespace whose history holds `memory_id` and that the caller reaches;
-    None when it reaches none or several, or a grant could not be read. An id deleted
-    since has no live head, so a read of the past finds its namespace here and notes
-    it for the call's ledger row (`request_work.note_row_namespace`)."""
+    """The one namespace whose history holds `memory_id` and that the caller reaches, a
+    soft-deleted one left out as for a live head (`id_namespace.without_soft_deleted`);
+    None when it reaches none or several, or a grant or the directory could not be read.
+    An id deleted since has no live head, so a read of the past finds its namespace here
+    and notes it for the call's ledger row (`request_work.note_row_namespace`)."""
     from server.auth.authz import row_reach
     from server.auth.fail_closed import note_answered_unverified
+    from server.memory.app.id_namespace import without_soft_deleted
     from server.memory.store import past_time as past_time_store
 
+    holders = await past_time_store.namespaces_of_id(org, memory_id)
     reachable: list[str] = []
-    for ns in await past_time_store.namespaces_of_id(org, memory_id):
+    for ns in await without_soft_deleted(org, holders):
         verdict = await row_reach(org, ns)
         if verdict is None:
             note_answered_unverified()
