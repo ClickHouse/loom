@@ -72,7 +72,7 @@ EXIT_BASE_NOT_FOUND=3
 # of the repository at <dir> (default: the current directory).
 require_base() {
   if ! git -C "${2:-.}" cat-file -e "$1^{commit}" 2>/dev/null; then
-    echo "scip harness: base commit $1 not found in $(cd "${2:-.}" && pwd); rerun as a full index" >&2
+    echo "scip harness: base commit $1 not found in ${2:-$PWD}; rerun as a full index" >&2
     exit "$EXIT_BASE_NOT_FOUND"
   fi
 }

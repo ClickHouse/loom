@@ -5,8 +5,10 @@ too, does its work, and must have worked in the first and left the second as it 
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import os
+import re
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -280,3 +282,62 @@ def test_physical_keeps_a_last_link_and_a_path_without_dots(tmp_path: Path, monk
         "link/..": f"{os.path.realpath(tmp_path)}/real",
     }.items():
         assert entry_paths.physical(given) == want
+
+
+ROOT = Path(__file__).resolve().parents[2]
+CODE = (
+    *("server/code/app/index/*.py", "server/code/workers/*.py", "server/code/domain/index/*.py"),
+    *("server/cli/code*.py", "server/cli/evaluate.py"),
+)
+# (file, function) of each call that reads a path as text, and why no configured directory
+# is judged, removed or mounted by its answer alone.
+AS_TEXT: dict[tuple[str, str], str] = {
+    ("entry_paths.py", "physical"): "the one reading; the text it folds holds no `..`",
+    ("entry_paths.py", "links_of"): "one name at a time, its parent resolved",
+    ("sandbox.py", "_binds"): "what a job is handed went through `physical`",
+    ("sandbox.py", "_forms"): "as `_binds`, beside the resolved spelling",
+    ("sandbox.py", "_spellings"): "one of three spellings, the resolved one among them",
+    ("sandbox.py", "_inside"): "as `_spellings`",
+    ("sandbox.py", "_readonly_paths"): "a toolchain, read-only",
+    ("sandbox.py", "mount_refusal"): "a toolchain, read-only",
+    ("sandbox.py", "_var_and_home"): "Loom's own directories, not configured",
+    ("sandbox.py", "hidden_places"): "an entry added by path, compared as written",
+    ("gitrepo.py", "listed_root"): "an entry added by path, compared as written",
+    ("gitrepo.py", "mount_fault"): "an entry added by path, compared as written",
+    ("local_paths.py", "admit"): "an entry added by path: one with `..` is refused first",
+    ("local_paths.py", "_git_file_refusal"): "the text of a refusal",
+    ("compiler_tier.py", "resolve_binary"): "an executable",
+    ("scip_jvm_delta.py", "_bin_dirs"): "a directory of executables, read-only",
+    ("scip_jvm_delta.py", "_scip_java"): "an executable",
+    ("evaluate.py", "_not_beside_the_server"): "asks whether the root is writable",
+}
+
+
+def _reads_text(node: ast.AST) -> bool:
+    return isinstance(node, ast.Attribute) and (
+        node.attr == "absolute" or ast.unparse(node) in ("os.path.abspath", "os.path.normpath")
+    )
+
+
+def test_every_text_reading_of_a_path_is_listed() -> None:
+    """A new `abspath`, `normpath` or `absolute()` in the code index: use
+    `entry_paths.physical` for a configured path, or list the call with its reason."""
+    found = set()
+    for path in (p for pattern in CODE for p in ROOT.glob(pattern)):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) and any(
+                _reads_text(n) for n in ast.walk(node)
+            ):
+                found.add((path.name, node.name))
+    assert found == set(AS_TEXT)
+
+
+def test_no_harness_captures_a_checkout_s_path_from_a_command() -> None:
+    """`$(dirname ...)`, `$(basename ...)`, `$(pwd)` and `$(realpath ...)` drop a newline at
+    the end of a name: `absolute_dir` and `git_path` set a variable instead."""
+    captured = re.compile(r"\$\([^\n]*\b(dirname|basename|pwd|realpath)\b")
+    named = re.compile(r"\$\{?[12]\b|CHECKOUT|BARE|\.git\b|\babspath\b|git rev-parse")
+    for script in sorted((ROOT / "scripts" / "scip_harness").glob("*.sh")):
+        lines = script.read_text(encoding="utf-8").splitlines()
+        assert [n for n in lines if captured.search(n) and named.search(n)] == [], script.name
+        assert not any("os.path.abspath" in n for n in lines), script.name
