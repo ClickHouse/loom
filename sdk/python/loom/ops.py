@@ -25611,6 +25611,7 @@ class KnowledgeListInput(TypedDict, total=False):
     since: NotRequired[Optional[str]]
     until: NotRequired[Optional[str]]
     uri_prefix: NotRequired[list[str]]
+    uri_contains: NotRequired[str]
     include_superseded: NotRequired[bool]
     property_equals: NotRequired[dict[str, str]]
     exclude_replaced: NotRequired[bool]
@@ -25647,6 +25648,7 @@ class KnowledgeListBody(TypedDict, total=False):
     since: NotRequired[Optional[str]]
     until: NotRequired[Optional[str]]
     uri_prefix: NotRequired[list[str]]
+    uri_contains: NotRequired[str]
     include_superseded: NotRequired[bool]
     property_equals: NotRequired[dict[str, str]]
     exclude_replaced: NotRequired[bool]
@@ -27110,6 +27112,7 @@ class KnowledgeLiveHit(TypedDict, total=False):
     content: NotRequired[str]
     source: Required["LiveSourceRef"]
     source_class: NotRequired[Literal["external"]]
+    audience_label: NotRequired[Literal["personal"]]
 
 
 class LiveSourceOutcome(TypedDict, total=False):
@@ -32750,6 +32753,7 @@ class MemorySearchHit(TypedDict, total=False):
     next: NotRequired[str]
     source_resource_id: NotRequired[str]
     source_class: NotRequired[str]
+    audience_label: NotRequired[str]
     verified: NotRequired[bool]
     use_guidance: NotRequired[Optional["UseGuidance"]]
     event: NotRequired[Optional["EventFlag"]]
@@ -45055,6 +45059,7 @@ class LiveSearchHit(TypedDict, total=False):
     live: NotRequired[Literal[True]]
     source_class: NotRequired[Literal["external"]]
     source: NotRequired[Optional["LiveSourceRef"]]
+    audience_label: NotRequired[Literal["personal"]]
 
 
 class LiveRowHit(TypedDict, total=False):
@@ -45102,6 +45107,7 @@ class CatalogSearchHit(TypedDict, total=False):
     probe_state: NotRequired[Optional[Literal["ok", "failing", "unknown"]]]
     evidence: NotRequired[Literal["discovery"]]
     next: NotRequired[Optional["NextCall"]]
+    audience_label: NotRequired[str]
 
 
 class SessionBriefCloseInput(TypedDict, total=False):

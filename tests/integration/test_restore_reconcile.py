@@ -2598,6 +2598,70 @@ async def test_a_delete_before_the_reconcile_is_refused_over_the_older_row_a_res
     assert await d.unchanged()
 
 
+@pytest.mark.parametrize("row", ["", "deleted", "live"])
+async def test_a_privacy_removal_before_the_reconcile_is_refused_and_records_nothing_over_a_head_a_restored_clickhouse_lacks(
+    control_plane_url: str, mint_test_token: Any, stores: Any, ch_client: Any, row: str
+) -> None:
+    """A document written after the point ClickHouse is restored to, at an address
+    ClickHouse holds no row of, a deleted row of or a live row of: the head is live at a
+    version ClickHouse lacks. Before the reconcile a privacy removal of a list that names
+    the address raises `HeadMoved` (409), writes no removal record at any address of the
+    list, tombstones none of them and leaves the head and the org's document count. The
+    reconcile then publishes the head, and the same removal removes both documents under
+    a record that names the document the head holds. Fails when the removal writes a
+    record, or answers, before it asks whether an address it was given has such a
+    head."""
+    from server.knowledge.app import document_removals
+    from server.knowledge.domain.removals import Decided, NoHolds
+    from server.knowledge.store import pg_documents
+    from tests.integration.test_erasure_legal_holds import _rows
+
+    d = await _restored_before_a_write(
+        control_plane_url, mint_test_token, ch_client, "restorechpriv", row_before=row
+    )
+    api, late = d.api, d.late
+    records = _rows(ch_client, "loom.document_removals", d.org, d.ns, late)
+
+    async def remove() -> document_removals.RemoveResult:
+        return await document_removals.privacy_remove(
+            d.org,
+            d.ns,
+            [late, d.early],
+            cause="retention",
+            source=None,
+            pass_id=f"p_{d.ns}",
+            actor="worker:knowledge-retention",
+            held=NoHolds(),
+            decided=Decided("retention"),
+        )
+
+    with pytest.raises(pg_documents.HeadMoved) as refused:
+        await remove()
+    assert (refused.value.status_code, refused.value.source_uri) == (409, late)
+    assert _rows(ch_client, "loom.document_removals", d.org, d.ns, late) == records
+    assert _rows(ch_client, "loom.document_removals", d.org, d.ns, d.early) == 0
+    assert api.live(late) == (row == "live")
+    assert api.live(d.early)  # a list refused whole removes none of its documents
+    assert await d.unchanged()
+
+    rc = await _reconcile_clickhouse(d.point, stores, d.org)
+    assert rc == 0, f"orgs that hold source worker rows: {worker_history_orgs(ch_client)}"
+    result = await remove()
+    assert (sorted(result.removed), result.deferred, result.moved) == (
+        sorted([late, d.early]),
+        [],
+        [],
+    )
+    assert not api.live(late) and not api.live(d.early)
+    found = await document_removals.removed_records_of(d.org, d.ns, [late])
+    (record,) = [r for r in found[late] if r.kind == "privacy"]
+    assert (record.cause, record.state, record.doc_id) == (
+        "retention",
+        "removed",
+        d.written["doc_id"],
+    )
+
+
 def _chunks_without_a_document(ch_sync: Any, org: str, ns: str, of: str, uri: str) -> int:
     """Chunks stored at `uri`, which holds no document: those of the source `of`, under a
     version old enough for a delete to retire them. How many."""

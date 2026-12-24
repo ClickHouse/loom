@@ -123,6 +123,7 @@ from server.knowledge.domain.slack_archive import (
     ArchiveItem,
     ArchivePaused,
     ArchiveUser,
+    Full,
     Judged,
     SkipReason,
     WriteOutcome,
@@ -3982,16 +3983,16 @@ class _ArchiveSide:
             return "", ""
         return ("imported", job) if job else ("live", "")
 
-    async def room(self, planned: int) -> bool:
+    async def full(self, planned: int) -> Full | None:
         room = self.t.result.room
         assert isinstance(room, int), "_read_channels reads the source's room before the leg"
         if room - planned <= 0:
-            return False
+            return "source_full"
         if self.org_room is sync._Unread.UNREAD:
             # Read whether or not this process saw the org at its limit: a preview writes
             # nothing, so no refused write would tell it. Once a leg, after the live legs.
             self.org_room = await org_quota.room(self.src.org, org_quota.DOCUMENTS, read=True)
-        return self.org_room is None or self.org_room - planned > 0
+        return None if self.org_room is None or self.org_room - planned > 0 else "org_full"
 
     def start_leg(self) -> bool:
         """The leg's clock, from the pass's leg time left and its own end: False, with
@@ -4266,7 +4267,7 @@ class _ArchiveSide:
             return "secret_refused"
         except QuotaExceededError:
             self.org_room = 0  # the org reached its limit since the leg read it
-            return "source_full"
+            return "org_full"
         except (ChecksRequiredError, ValidationError):
             return "write_refused"
         if not written:
