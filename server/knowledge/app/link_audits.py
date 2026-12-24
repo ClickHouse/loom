@@ -52,6 +52,7 @@ from server.knowledge.api.models_sources import KnowledgeSourceEntry
 from server.knowledge.app import (
     anchoring,
     copy_freshness,
+    document_rules,
     item_links_read,
     item_links_write,
     mirrors,
@@ -454,10 +455,15 @@ async def handle_knowledge_links_audit(
     input: KnowledgeLinksAuditInput,
 ) -> KnowledgeLinksAuditOutput:
     """`knowledge.links.audit`: the extractor version's labels and interval, with sample
-    the samples the caller may read, with label after labelling one. Only the version the
-    profile runs now is sampled or labelled; sample and label wait for every live replica
-    to run the link writers."""
+    the samples the caller may read, with label after labelling one. Sample and label
+    show stored item text around each span, hidden passages too, so only a person takes
+    them over HTTP (`document_rules.require_person`), refused before any read; status
+    answers counts alone, as `knowledge.source.list` does, to any namespace admin. Only
+    the version the profile runs now is sampled or labelled; sample and label wait for
+    every live replica to run the link writers."""
     _check_args(input)
+    if input.action != "status":
+        document_rules.require_person("link_audit")
     org = input.org
     src = await sources_store.get_source(org, input.namespace, input.source)
     if src is None:
@@ -514,17 +520,18 @@ async def _label(
     audit: tuple[str, str, str, str, int],
 ) -> None:
     """Label one sample the caller may read, while its owner is at the revision its span
-    was cut at, the text the caller was shown; a sample it may not read, or whose owner
-    namespace the caller's link scope does not read (`_reads_owners`), is answered as a
-    missing one. A removal of the source, or an apply that stops running the version,
-    retires its labels; one that does so while the label is written is found by the
-    check after it (`_holds_labels`), which retires the label again and refuses it, so
-    no later source of the name, nor rule of the id and version, counts it."""
+    was cut at, the text the caller was shown; a sample it may not read, or one of a
+    source whose items the caller's link scope does not read (`_reads_owners`), is
+    answered as a missing one. A removal of the source, or an apply that stops running
+    the version, retires its labels; one that does so while the label is written is
+    found by the check after it (`_holds_labels`), which retires the label again and
+    refuses it, so no later source of the name, nor rule of the id and version, counts
+    it."""
     row = await store.sample(*audit, str(input.sample_id))
     read = None
     if row is not None:
         scope = await item_links_read.scope_for(src.org, src.namespace)
-        if _reads_owners(scope, str(row["owner_namespace"])):
+        if _reads_owners(scope, src, str(row["owner_namespace"])):
             read = await _readable(scope, str(row["owner_namespace"]), [row])
     if row is None or read is None or not read.shows(row):
         raise NotFoundError("no such audit sample")
@@ -637,14 +644,17 @@ class _Read:
 _Shown = tuple[Mapping[str, Any], _Read]
 
 
-def _reads_owners(scope: LinkScope, owner_namespace: str) -> bool:
-    """Whether the caller's link scope reads the items of `owner_namespace`, where a
-    source's items and links are stored, as a links read reads a link row only from one
-    of its owner namespaces. A mirror is one only where the read plan binds it
-    (`source_access.prepare`), as `knowledge.get` reads a copy only through the plan: a
-    request whose per-item scope serves no item binds none, so a mirrored source's
-    samples are neither read nor shown, and its draws do not move past their links."""
-    return owner_namespace in scope.owner_namespaces()
+def _reads_owners(scope: LinkScope, src: KnowledgeSource, owner_namespace: str) -> bool:
+    """Whether the caller's link scope reads the items of `src` stored in
+    `owner_namespace`: a namespace it reads, or a mirror whose copies of `src` the read
+    plan binds (`LinkScope.mirror_sources`), as `knowledge.get` reads a copy only through
+    the plan. The plan binds (mirror, source) pairs, so a mirror it binds for another
+    source of the namespace admits none of `src`'s, and a request whose per-item scope
+    serves no item binds none (`source_access.prepare`). Otherwise the source's samples
+    are neither read nor shown, and its draws do not move past its links."""
+    return owner_namespace in scope.namespaces or src.source_id in scope.mirror_sources(
+        owner_namespace
+    )
 
 
 async def _sample(
@@ -657,7 +667,7 @@ async def _sample(
     then new ones drawn from the version's live links, then those whose match is no
     longer in their owner's text, which show no text and which the call retires. A
     mirrored source's are drawn from its namespace's live mirror, and none while it has
-    none or while the caller's link scope does not read the mirror (`_reads_owners`).
+    none or while the caller's link scope does not read its copies (`_reads_owners`).
     Only the samples answered are built (`_shown`), so neither a read receipt nor a
     retained proof names an owner the answer leaves out."""
     src = await mirrors.homed(src)
@@ -669,7 +679,7 @@ async def _sample(
         return []
     owner_namespace, tag = domain.home(src)
     scope = await item_links_read.scope_for(src.org, src.namespace)
-    if not _reads_owners(scope, owner_namespace):
+    if not _reads_owners(scope, src, owner_namespace):
         return []
     relations = await load_relations(src.org, src.namespace)
     cut = _Cut(src, stored, ce, owner_namespace, relations, scope)
@@ -970,7 +980,7 @@ async def _readable(
 async def _read(cut: _Cut, rows: Sequence[Mapping[str, Any]]) -> _Read:
     """What the caller may read of `rows`' owners and ends, the live text of each owner
     of a row it may read, and the owners deleted since."""
-    # person-only: an admin labels a sample from its span in context; the op is off MCP
+    # person-only: an admin labels a sample from its span in context (`require_person`)
     if not rows:
         return _Read({}, {}, {})
     shown = await _readable(cut.scope, cut.owner_namespace, rows)

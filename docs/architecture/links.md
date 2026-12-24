@@ -1172,12 +1172,13 @@ per replica, by owner namespace and asserter, for the hour from the draw that fi
 them, however often later draws move them, so a link one admin's draw left out waits at
 most that hour for another admin. They move once
 the draw's samples are stored, so a failed insert leaves them where they were. A mirrored
-source's links are drawn from its namespace's live mirror, and none while it has none or
-while the caller's link scope does not hold the mirror ([the reader's
-scope](#the-readers-scope)), as under an `include_per_item` of `false` or `"own"`: such a
-call reads no sample and draws none, so it moves no arm, and a label of one of the
-source's samples answers as a missing sample, as `knowledge.get` answers a copy its read
-plan does not serve.
+source's links are drawn from its namespace's live mirror, and none while it has none.
+They are read only where the caller's read plan binds the source's copies in the mirror
+([the reader's scope](#the-readers-scope)); a plan that binds another source of the same
+mirror admits none of them. A call whose plan does not bind them, as under an
+`include_per_item` of `false` or `"own"`, reads no sample and draws none, so it moves no
+arm. A label of one of the source's samples then answers as a missing sample, as
+`knowledge.get` answers a copy its read plan does not serve.
 
 The sample records the match's characters and the owner's revision. Drawn rows carry
 version 1 and every label a later one, so a draw repeated by a concurrent call never
@@ -1215,14 +1216,19 @@ did, so a pass cut short goes on at the next and every org is counted in turn; a
 count publishes nothing, and the last one ages out
 ([LoomExtractorBelowPrecisionFloor](../operations/alerts.md#loomextractorbelowprecisionfloor)).
 
-**Gate.** `sample` and `label` wait for the link writers' gate (`links_open`, 503
-`rollout_incomplete` before it) and take only the version the profile runs now (409
-`extractor_version_not_current` for an earlier one). `label` takes only a sample whose
-owner is still at the revision its span was cut at, the text the labeller was shown (409
-`audit_sample_stale` otherwise: a later `sample` cuts it again when the match is still
-there); `status` reads any version up to the current one, and an earlier inline version
-reads no label, since the apply that stopped it retired them. A version above it, or an id
-the profile does not run, answers 404.
+**Gate.** `sample` and `label` show stored item text around each span, hidden passages
+too, so only a person takes them over HTTP (`document_rules.require_person`): an agent's
+token, and any call over MCP, is refused with 403 `person_only` and
+`refused_action: "link_audit"` before any read. `status` answers counts and the serving
+state alone, which `knowledge.source.list` answers a namespace admin too, so any namespace
+admin's token reads it over HTTP. `sample` and `label` wait for the link writers' gate
+(`links_open`, 503 `rollout_incomplete` before it) and take only the version the profile
+runs now (409 `extractor_version_not_current` for an earlier one). `label` takes only a
+sample whose owner is still at the revision its span was cut at, the text the labeller was
+shown (409 `audit_sample_stale` otherwise: a later `sample` cuts it again when the match
+is still there); `status` reads any version up to the current one, and an earlier inline
+version reads no label, since the apply that stopped it retired them. A version above it,
+or an id the profile does not run, answers 404.
 
 ## Reading links
 
@@ -1245,7 +1251,10 @@ alone), the fan-out cut at `knowledge_search_max_namespaces`, whose remainder th
 counts in `namespaces_unread_count`, and the namespaces of the items a read of several
 names, each authorized already. To these it adds the mirrors of the sources the caller
 is admitted to (`source_access.prepare`) and its label scope (`label_scope.scope`). A
-link row is read only when its owner namespace is one of them.
+link row is read only when its owner namespace is one of them. `prepare` binds no mirror
+when the request's per-item scope serves no item (`include_per_item` `false` or `"own"`,
+[which reads serve per-item content](access-lists.md#which-reads-serve-per-item-content)),
+so such a read reads no mirrored copy's links.
 
 ### One authority rule
 

@@ -494,7 +494,9 @@ operation.
   queue → Link audits, opened from an extractor's **Audit links** in a source's details →
   **Content** or from an `extractor_audit_due` worklist entry;
   `loom call knowledge.links.audit`. Not served over MCP: a person grades the links an
-  agent reads ([link profiles](#link-profiles)).
+  agent reads, so over HTTP `sample` and `label` refuse anyone but a person (403
+  `person_only`), and `status`, which answers counts alone, takes any namespace admin's
+  token ([link profiles](#link-profiles)).
 - `knowledge.source.inspect` ([reference](../reference/operations/knowledge.md#knowledgesourceinspect)):
   in the dashboard, a source's row opens its details, and **Edit assignment** reads an
   assigned source; `loom call knowledge.source.inspect`; over MCP through `loom_op`.

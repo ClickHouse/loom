@@ -78,7 +78,14 @@ ROLLOUT_RETRY_S = 30  # not a setting: the wait while a replica runs an older bu
 # The acts only a person may take, and the reason and text (a `mark_notes.REFUSALS` key)
 # each act's refusal answers; a `person_only` refusal names its act in `refused_action`.
 PersonAct = Literal[
-    "protection", "prefixes", "include_hidden", "hidden_visible", "policy", "draft", "rules"
+    "protection",
+    "prefixes",
+    "include_hidden",
+    "hidden_visible",
+    "policy",
+    "draft",
+    "rules",
+    "link_audit",
 ]
 PersonRefusal = Literal["person_only", "include_hidden_person_only"]
 _PERSON_REFUSALS: Mapping[PersonAct, tuple[PersonRefusal, str]] = {
@@ -89,6 +96,7 @@ _PERSON_REFUSALS: Mapping[PersonAct, tuple[PersonRefusal, str]] = {
     "policy": ("person_only", "policy_person_only"),
     "draft": ("person_only", "draft_person_only"),
     "rules": ("person_only", "rules_person_only"),
+    "link_audit": ("person_only", "link_audit_person_only"),
 }
 
 

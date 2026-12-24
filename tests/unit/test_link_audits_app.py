@@ -25,6 +25,7 @@ list or worklist that names a version's audit wrongly."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import dataclasses
 import time
 import uuid
@@ -40,6 +41,7 @@ from server.auth.jwt import AuthInfo
 from server.core import ch_params, per_item_scope
 from server.core.ch import sequential_reads_active
 from server.core.errors import (
+    AuthInsufficientError,
     LoomServerError,
     NotFoundError,
     PreconditionFailedError,
@@ -79,9 +81,10 @@ from server.knowledge.store import source_rules
 from server.knowledge.store import sources as sources_store
 from server.knowledge.store.documents import DocumentRow
 from server.knowledge.store.link_audits import Position
-from server.observability import degradations
+from server.observability import degradations, invocation
 from server.operations.base import Role
 from server.settings import settings
+from tests.unit.principals import acting_as
 
 ORG, NS = "acme", "eng"
 SRC = KnowledgeSource(ORG, NS, "tickets", "linear", "11111111-2222-4333-8444-000000000001")
@@ -109,6 +112,13 @@ B = "https://tracker.example.com/OPS/2"
 C = "https://tracker.example.com/OPS/3"
 TARGET = "https://tracker.example.com/OPS/7"
 AT = datetime(2026, 12, 1, 9, 0)
+# A namespace admin who is a person, and an agent's service token with the same role.
+PERSON = AuthInfo(
+    subject="ops@acme.com", org=ORG, namespaces=(NS,), roles=(Role.ADMIN,), is_service_account=False
+)
+AGENT = dataclasses.replace(PERSON, subject="sa:triage", is_service_account=True)
+# Another mirrored source of the namespace, whose copies share the mirror.
+OTHER_MIRRORED_ID = "11111111-2222-4333-8444-000000000004"
 
 
 def _doc(
@@ -162,6 +172,8 @@ class World:
         # where the source's items and links live, and its namespace's live mirror
         self.owner_ns = NS
         self.mirror = ""
+        # the mirrored sources whose copies the caller's read plan binds in the mirror
+        self.bound = {MIRRORED.source_id}
         self.profile = PROFILE
         self.gate = True
         self.fail_insert = False
@@ -285,14 +297,15 @@ class World:
                 if c["source_uri"] not in w.hidden
             ]
 
-        plan = SimpleNamespace(check=check)
+        plan = SimpleNamespace(check=check, sources={})
 
         async def scope_for(org: str, namespace: str, **_: Any) -> LinkScope:
             w.scopes += 1
-            # The mirror as `source_access.prepare` binds it: under a per-item scope that
-            # serves items alone.
+            # The (mirror, source) pairs as `source_access.prepare` binds them: only under a
+            # per-item scope that serves items.
             serves = per_item_scope.current().items is per_item_scope.Items.ADMITTED
-            mirrored = (w.mirror,) if w.mirror and serves else ()
+            plan.sources = {(w.mirror, sid): NS for sid in w.bound} if w.mirror and serves else {}
+            mirrored = tuple(sorted({m for m, _ in plan.sources}))
             return LinkScope(org, (NS,), 0, plan, mirrored, w.labels, EVERY_EXTRACTOR)  # type: ignore[arg-type]
 
         async def head_columns(
@@ -388,17 +401,11 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
     link_audits._arms.clear()
     w = World()
     w.install(monkeypatch)
-    token = current_auth_var.set(
-        AuthInfo(
-            subject="ops@acme.com",
-            org=ORG,
-            namespaces=(NS,),
-            roles=(Role.ADMIN,),
-            is_service_account=False,
-        )
-    )
+    token = current_auth_var.set(PERSON)
     try:
-        yield w
+        # A person's own call over HTTP, as the dashboard makes it.
+        with invocation.bind({"transport": "http"}):
+            yield w
     finally:
         current_auth_var.reset(token)
 
@@ -872,14 +879,29 @@ async def test_a_mirrored_source_is_drawn_from_its_mirror(world: World) -> None:
     assert empty.samples == [] and world.starts_reads == []
 
 
-async def test_a_mirrored_sample_is_withheld_unless_the_per_item_scope_admits_it(
-    world: World,
+_NO_ITEMS = per_item_scope.PerItemScope(per_item_scope.Items.NONE, per_item_scope.Rows.OWN)
+
+
+def _left_out(world: World, how: str) -> contextlib.AbstractContextManager[None]:
+    """A call whose read plan binds none of the mirrored source's copies: under a per-item
+    scope that serves no item (`include_per_item` false or "own"), or with the plan
+    binding another source of the same mirror alone."""
+    if how == "no_items":
+        return per_item_scope.bound(_NO_ITEMS)
+    world.bound = {OTHER_MIRRORED_ID}
+    return contextlib.nullcontext()
+
+
+@pytest.mark.parametrize("how", ["no_items", "other_source"])
+async def test_a_mirrored_sample_is_withheld_unless_the_plan_binds_its_source(
+    world: World, how: str
 ) -> None:
-    """`include_per_item` false or "own" serves no mirrored copy, so a mirrored source's
-    samples are left out, as `knowledge.get` answers a copy outside its read plan as no
-    document: none is drawn or shown, the mirror is not read, the draw's arms stay where
+    """A mirrored source's samples are read only where the caller's read plan binds its
+    copies, as `knowledge.get` answers a copy outside the plan as no document: under a
+    per-item scope that serves no item, or a plan that binds only another source of the
+    mirror, none is drawn or shown, the mirror is not read, the draw's arms stay where
     they were, and a label of a sample drawn before answers as a missing one. The same
-    caller, admitted, is shown the sample."""
+    caller, its source bound, is shown the sample."""
     world.source, world.owner_ns, world.mirror = MIRRORED, MIRROR, MIRROR
     copy = mirror_uri(A, MIRRORED.source_id)
     tags = (source_id_tag(MIRRORED.source_id),)
@@ -889,22 +911,70 @@ async def test_a_mirrored_sample_is_withheld_unless_the_per_item_scope_admits_it
     }
     world.starts = [copy]
     world.candidates = [{**_link(A, sample_id="00000000000000a1"), "owner_uri": copy}]
-    no_items = per_item_scope.PerItemScope(per_item_scope.Items.NONE, per_item_scope.Rows.OWN)
 
-    with per_item_scope.bound(no_items):
+    with _left_out(world, how):
         left_out = await link_audits.handle_knowledge_links_audit(_input(action="sample"))
     assert left_out.samples == [] and "Login fails" not in left_out.model_dump_json()
     assert (world.starts_reads, world.candidate_calls, world.head_owners) == ([], [], [])
     assert world.inserted == [] and world.noted == [] and world.retained == []
 
+    world.bound = {MIRRORED.source_id}
     admitted = await link_audits.handle_knowledge_links_audit(_input(action="sample"))
     [shown] = admitted.samples
     assert shown.span is not None and shown.span.text == "OPS-7"
 
     label = _input(action="label", sample_id=shown.sample_id, label="correct")
-    with per_item_scope.bound(no_items), pytest.raises(NotFoundError, match="no such audit"):
+    with _left_out(world, how), pytest.raises(NotFoundError, match="no such audit"):
         await link_audits.handle_knowledge_links_audit(label)
     assert [r["label"] for r in world.rows.values()] == ["unlabelled"]
+
+
+async def test_an_ordinary_sources_samples_are_served_under_a_scope_that_serves_no_item(
+    world: World,
+) -> None:
+    """A per-item scope that serves no item leaves out mirrored copies alone: a source
+    whose items are the namespace's own is sampled and labelled as under any other."""
+    world.docs = {A: _doc(A, "Login fails", "Blocked by OPS-7."), TARGET: _doc(TARGET, "Root", "x")}
+    world.starts = [A]
+    world.candidates = [_link(A, sample_id="00000000000000a1")]
+    with per_item_scope.bound(_NO_ITEMS):
+        answer = await link_audits.handle_knowledge_links_audit(_input(action="sample"))
+        [shown] = answer.samples
+        assert shown.span is not None and shown.span.text == "OPS-7"
+        label = _input(action="label", sample_id=shown.sample_id, label="correct")
+        labelled = await link_audits.handle_knowledge_links_audit(label)
+    assert (labelled.correct, labelled.unlabelled) == (1, 0)
+
+
+async def test_only_a_person_over_http_samples_or_labels(world: World) -> None:
+    """Sample and label show stored item text, hidden passages too: an agent's admin token
+    over HTTP, or a person's over MCP, is refused before any read, even of the source
+    (the agent is refused for a source that does not exist, which a person is told is
+    missing), and named as the act refused. Status answers counts alone, to the agent
+    too. A person's own HTTP call passes."""
+    world.docs = {A: _doc(A, "Login fails", "Blocked by OPS-7."), TARGET: _doc(TARGET, "Root", "x")}
+    world.starts = [A]
+    world.candidates = [_link(A, sample_id="00000000000000a1")]
+    sample = _input(action="sample")
+    label = _input(action="label", sample_id="00000000000000a1", label="correct")
+    missing = _input(action="sample", source="board")
+    with acting_as(AGENT):
+        for call in (sample, label, missing):
+            with pytest.raises(AuthInsufficientError) as refused:
+                await link_audits.handle_knowledge_links_audit(call)
+            assert refused.value.extra == {"reason": "person_only", "refused_action": "link_audit"}
+        status = await link_audits.handle_knowledge_links_audit(_input())
+    with invocation.bind({"transport": "mcp"}), pytest.raises(AuthInsufficientError):
+        await link_audits.handle_knowledge_links_audit(sample)
+    assert (world.starts_reads, world.candidate_calls, world.head_owners) == ([], [], [])
+    assert world.inserted == [] and world.read_owners == []
+    assert (status.version, status.labels) == (2, 0)
+
+    with pytest.raises(NotFoundError, match="no source of that name"):
+        await link_audits.handle_knowledge_links_audit(missing)
+    [shown] = (await link_audits.handle_knowledge_links_audit(sample)).samples
+    labelled = await link_audits.handle_knowledge_links_audit(label)
+    assert shown.sample_id == "00000000000000a1" and labelled.correct == 1
 
 
 async def test_the_arms_keep_the_hour_of_the_first_draw(
