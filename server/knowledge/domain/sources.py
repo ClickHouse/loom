@@ -212,7 +212,7 @@ NOTION_WORKSPACE_MIGRATION = 378
 # The migration whose build first runs a page store source's id pass and reads its
 # `unshare_bound_s` option. The option is set only once every live process runs it: an
 # older build runs no pass, so it would never hold the bound the option sets.
-NOTION_UNSHARE_MIGRATION = 383
+NOTION_UNSHARE_MIGRATION = 384
 # A follow item's patterns: a channel name's characters, `*` and `?`, and no class.
 MAX_FOLLOW_GLOBS = 20  # not a setting: the add and update ops' wire contract
 MAX_GLOB_CHARS = 100  # not a setting: the add and update ops' wire contract
