@@ -8449,6 +8449,13 @@ type DerivedStepIn struct {
 	Optional  *bool   `json:"optional,omitempty"`
 }
 
+// DerivedTable is a model used by Loom operations.
+type DerivedTable struct {
+	Family  string             `json:"family"`
+	Explode Optional[string]   `json:"explode,omitempty"`
+	Columns *map[string]string `json:"columns,omitempty"`
+}
+
 // DerivedWarning is a model used by Loom operations.
 type DerivedWarning struct {
 	Rule     string  `json:"rule"`
@@ -9782,6 +9789,12 @@ type FailedCountsOut struct {
 	Item       *int64 `json:"item,omitempty"`
 	Dependency *int64 `json:"dependency,omitempty"`
 	Queued     *int64 `json:"queued,omitempty"`
+}
+
+// FamilySpec is a model used by Loom operations.
+type FamilySpec struct {
+	Kind    string `json:"kind"`
+	Address string `json:"address"`
 }
 
 // FeedReference is a model used by Loom operations.
@@ -13382,14 +13395,17 @@ type KnowledgeSourceArchiveImport struct {
 	ErrorReason      *string                    `json:"error_reason,omitempty"`
 	PausedReason     *string                    `json:"paused_reason,omitempty"`
 	RequestedBy      *string                    `json:"requested_by,omitempty"`
+	ConfirmedBy      *string                    `json:"confirmed_by,omitempty"`
 	CancelledBy      *string                    `json:"cancelled_by,omitempty"`
 	CreatedAt        *string                    `json:"created_at,omitempty"`
+	ConfirmedAt      *string                    `json:"confirmed_at,omitempty"`
 	StartedAt        *string                    `json:"started_at,omitempty"`
 	EndedAt          *string                    `json:"ended_at,omitempty"`
 	Preview          Optional[ArchiveCountsOut] `json:"preview,omitempty"`
 	PreviewSHA256    *string                    `json:"preview_sha256,omitempty"`
 	PreviewExpiresAt *string                    `json:"preview_expires_at,omitempty"`
 	Counts           *ArchiveCountsOut          `json:"counts,omitempty"`
+	ChangedChannels  *[]string                  `json:"changed_channels,omitempty"`
 }
 
 // KnowledgeSourceAssignedItem is a model used by Loom operations.
@@ -13690,15 +13706,17 @@ type KnowledgeSourceIdentities struct {
 
 // KnowledgeSourceImportArchiveInput is the request to knowledge.source.import_archive.
 type KnowledgeSourceImportArchiveInput struct {
-	Org       string           `json:"org"`
-	Namespace string           `json:"namespace"`
-	Name      string           `json:"name"`
-	UploadIds *[]string        `json:"upload_ids,omitempty"`
-	Channels  *[]string        `json:"channels,omitempty"`
-	Since     Optional[string] `json:"since,omitempty"`
-	Until     Optional[string] `json:"until,omitempty"`
-	DryRun    *bool            `json:"dry_run,omitempty"`
-	CancelJob *string          `json:"cancel_job,omitempty"`
+	Org           string           `json:"org"`
+	Namespace     string           `json:"namespace"`
+	Name          string           `json:"name"`
+	UploadIds     *[]string        `json:"upload_ids,omitempty"`
+	Channels      *[]string        `json:"channels,omitempty"`
+	Since         Optional[string] `json:"since,omitempty"`
+	Until         Optional[string] `json:"until,omitempty"`
+	DryRun        *bool            `json:"dry_run,omitempty"`
+	Confirm       *string          `json:"confirm,omitempty"`
+	PreviewSHA256 *string          `json:"preview_sha256,omitempty"`
+	CancelJob     *string          `json:"cancel_job,omitempty"`
 }
 
 // KnowledgeSourceImportArchiveOutput is the response from knowledge.source.import_archive.
@@ -28044,6 +28062,15 @@ type StoreCheck struct {
 	Error          *string          `json:"error,omitempty"`
 }
 
+// StoreSpec is a model used by Loom operations.
+type StoreSpec struct {
+	ReadNamespaces []string                        `json:"read_namespaces"`
+	Kinds          Optional[map[string]FamilySpec] `json:"kinds,omitempty"`
+	Columns        Optional[map[string]string]     `json:"columns,omitempty"`
+	Relations      Optional[map[string]string]     `json:"relations,omitempty"`
+	Tables         *map[string]DerivedTable        `json:"tables,omitempty"`
+}
+
 // StoredFindingCode is a model used by Loom operations.
 type StoredFindingCode struct {
 	Key         string `json:"key"`
@@ -29285,12 +29312,14 @@ type TrackerSimilarOutput struct {
 type TrackerSourceAddInput struct {
 	Org        string                               `json:"org"`
 	Name       string                               `json:"name"`
-	Host       string                               `json:"host"`
+	Host       *string                              `json:"host,omitempty"`
 	Port       *int64                               `json:"port,omitempty"`
 	Secure     *bool                                `json:"secure,omitempty"`
-	Database   string                               `json:"database"`
-	User       string                               `json:"user"`
-	Password   string                               `json:"password"`
+	Database   *string                              `json:"database,omitempty"`
+	User       *string                              `json:"user,omitempty"`
+	Password   *string                              `json:"password,omitempty"`
+	Store      *string                              `json:"store,omitempty"`
+	StoreSpec  Optional[StoreSpec]                  `json:"store_spec,omitempty"`
 	Namespaces []TrackerSourceNamespaceSpec         `json:"namespaces"`
 	Mapping    Optional[map[string]json.RawMessage] `json:"mapping,omitempty"`
 	DryRun     *bool                                `json:"dry_run,omitempty"`
@@ -29313,6 +29342,8 @@ type TrackerSourceAddOutput struct {
 	Written       *bool                         `json:"written,omitempty"`
 	ViewTemplates *map[string]string            `json:"view_templates,omitempty"`
 	Audiences     *[]AudienceCheck              `json:"audiences,omitempty"`
+	Store         *string                       `json:"store,omitempty"`
+	StoreSpec     Optional[StoreSpec]           `json:"store_spec,omitempty"`
 }
 
 // TrackerSourceCheckInput is the request to tracker.source.check.
@@ -29341,6 +29372,7 @@ type TrackerSourceCheckOutput struct {
 	IDBasis       *string                     `json:"id_basis,omitempty"`
 	IDNote        *string                     `json:"id_note,omitempty"`
 	DanglingEdges Optional[DanglingEdges]     `json:"dangling_edges,omitempty"`
+	Store         *string                     `json:"store,omitempty"`
 }
 
 // TrackerSourceInspectInput is the request to tracker.source.inspect.
@@ -29462,10 +29494,12 @@ type TrackerSourceSetAudienceOutput struct {
 
 // TrackerSourceSetMappingInput is the request to tracker.source.set_mapping.
 type TrackerSourceSetMappingInput struct {
-	Org     string                               `json:"org"`
-	Name    string                               `json:"name"`
-	Mapping Optional[map[string]json.RawMessage] `json:"mapping,omitempty"`
-	DryRun  *bool                                `json:"dry_run,omitempty"`
+	Org       string                               `json:"org"`
+	Name      string                               `json:"name"`
+	Mapping   Optional[map[string]json.RawMessage] `json:"mapping,omitempty"`
+	DryRun    *bool                                `json:"dry_run,omitempty"`
+	Store     Optional[string]                     `json:"store,omitempty"`
+	StoreSpec Optional[StoreSpec]                  `json:"store_spec,omitempty"`
 }
 
 // TrackerSourceSetMappingOutput is the response from tracker.source.set_mapping.

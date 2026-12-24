@@ -1859,6 +1859,9 @@ type DerivedRule = wire.DerivedRule
 // DerivedStepIn is a model used by Loom operations.
 type DerivedStepIn = wire.DerivedStepIn
 
+// DerivedTable is a model used by Loom operations.
+type DerivedTable = wire.DerivedTable
+
 // DerivedWarning is a model used by Loom operations.
 type DerivedWarning = wire.DerivedWarning
 
@@ -2173,6 +2176,9 @@ type FactsTraverseOutput = wire.FactsTraverseOutput
 
 // FailedCountsOut is a model used by Loom operations.
 type FailedCountsOut = wire.FailedCountsOut
+
+// FamilySpec is a model used by Loom operations.
+type FamilySpec = wire.FamilySpec
 
 // FeedReference is a model used by Loom operations.
 type FeedReference = wire.FeedReference
@@ -6457,6 +6463,9 @@ type StillHeld = wire.StillHeld
 
 // StoreCheck is a model used by Loom operations.
 type StoreCheck = wire.StoreCheck
+
+// StoreSpec is a model used by Loom operations.
+type StoreSpec = wire.StoreSpec
 
 // StoredFindingCode is a model used by Loom operations.
 type StoredFindingCode = wire.StoredFindingCode
@@ -15918,7 +15927,7 @@ var operationPolicies = map[string]operationPolicy{
 	"knowledge.suites.publish":               {idempotent: true, readOnly: false, replays: true},
 	"knowledge.suites.results":               {idempotent: true, readOnly: false, replays: true},
 	"knowledge.suites.submit_results":        {idempotent: true, readOnly: false, replays: true},
-	"knowledge.synthesize":                   {idempotent: true, readOnly: false, replays: true},
+	"knowledge.synthesize":                   {idempotent: true, readOnly: false, replays: false},
 	"knowledge.update_metadata":              {idempotent: true, readOnly: false, replays: true},
 	"knowledge.upsert":                       {idempotent: true, readOnly: false, replays: true},
 	"knowledge.vector_search_set":            {idempotent: true, readOnly: false, replays: true},

@@ -103,9 +103,11 @@ class ValidationError(LoomServerError):
     that are in `declared` and `declared_more`; and nothing was written.
     `entity.decide` on entity addresses answers it with `reason` `address_and_name`,
     `decision_not_allowed`, `address_invalid`, `kind_mismatch`, `kind_unknown`,
-    `pair_invalid` or `keep_invalid`, and its `field`. `facts.traverse` with `closure`
-    answers it with `reason` `closure_needs_one_relation`, or `relation_not_transitive`
-    with `relation`.
+    `pair_invalid` or `keep_invalid`, and its `field`. `tracker.source.set_mapping`
+    answers it with `reason` `store_switch_unsupported` and `field` for `store` or
+    `store_spec` on a build without tracker store switching. `facts.traverse` with
+    `closure` answers it with `reason` `closure_needs_one_relation`, or
+    `relation_not_transitive` with `relation`.
     `namespace.confirm_ontology` answers it with `reason` `ontology_not_accepted` for an
     entry that is not accepted. The assistant answers it with `reason` `question_too_long`
     for a question over 20,000 characters. `delegation.grant` answers it with `reason`

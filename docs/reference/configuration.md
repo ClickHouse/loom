@@ -2597,6 +2597,7 @@ The tracker plane: records, duplicate checks, bisect.
 | `LOOM_TRACKER_LIVE_TIMEOUT_S` | `float` | `1.5` |  | `max_execution_time` on the remote of a read that sends no budget, seconds; the receive timeout is the larger of this and the largest tracker read budget, plus 5 s. |
 | `LOOM_TRACKER_LIVE_BUDGET_MS` | `int` | `300` |  | Caller-side budget of a tracker read that names none of its own, ms: past it the read is `tracker_unavailable`; a cut does not count against the breaker. |
 | `LOOM_TRACKER_LIVE_CACHE_TTL_S` | `float` | `300.0` |  | Process cache TTL for live rows, seconds (upstream refreshes every 5–10 min); an empty result is kept at most 60 s. |
+| `LOOM_TRACKER_LOOM_STORE_CACHE_TTL_S` | `float` | `30.0` | live | Seconds a tracker read over Loom's store serves its rows from the process cache; a deleted or erased document leaves tracker answers within this bound. 0 = no cache. |
 | `LOOM_TRACKER_LIVE_SERVE` | `bool` | `True` |  | Kill switch: off = every tracker read answers `tracker_unavailable`. |
 | `LOOM_TRACKER_LIVE_BISECT_BUDGET_MS` | `int` | `6000` |  | Budget of the tracker scans that ask for it, the bisect candidate, link and duplicate reads among them, and of the bisect's read of an issue's `caused_by` links, ms: triage steps, not interactive ones. |
 | `LOOM_TRACKER_LIVE_TEXT_BUDGET_MS` | `int` | `900` |  | Budget of the tracker reads that ask for it, the text-index and graph reads among them, ms; above the 300 ms default. |
