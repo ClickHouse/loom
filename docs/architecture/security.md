@@ -5045,8 +5045,9 @@ Task inbox webhooks and memory webhooks share one sender (`server/core/webhooks.
   `person.alias_confirm`. The op's audit row holds an address or a text of such a field
   only as a hash keyed by the root secret (a principal requester, `user:<id>`, it names in
   clear, as it names its actor). An alias's id is an unkeyed hash of the org, the person
-  and the address (`alias_rows.alias_id`), an address the alias's add and removal rows
-  hold only as such a keyed hash, and the proof's row holds nothing of it. The ledger row
+  and the address (`alias_rows.alias_id`). The alias's add and removal rows hold that
+  address only keyed, so the ledger leaves the id out as it does the address, and the
+  proof's audit row holds nothing of either. The ledger row
   has other readers and a longer life than the records that hold the value: a namespace
   admin reads the row through `erasure.export` but cannot read a crawl source's selectors,
   and an erasure keeps the row's `_sha256` after a suite's cases are gone. A reader of the
