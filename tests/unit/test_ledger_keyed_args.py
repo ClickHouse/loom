@@ -330,16 +330,23 @@ def test_the_row_of_a_call_is_the_same_whatever_its_hidden_field_holds(
     assert "_sha256" in first and other["_sha256"] != first["_sha256"]
 
 
-@pytest.mark.parametrize("op_name", ["grants.resolve", "knowledge.suites.publish"])
+@pytest.mark.parametrize(
+    ("op_name", "own"),
+    [
+        ("grants.resolve", _SCOPE),
+        ("knowledge.suites.publish", {**_SCOPE, "suite": "core"}),
+        ("knowledge.source.remove", {**_SCOPE, "name": "people"}),
+        ("knowledge.source.set_rules", {**_SCOPE, "name": "people"}),
+    ],
+)
 def test_an_argument_the_input_does_not_declare_is_left_out(
-    stored: Callable[[str, dict[str, Any]], dict[str, str]], op_name: str
+    stored: Callable[[str, dict[str, Any]], dict[str, str]], op_name: str, own: dict[str, Any]
 ) -> None:
     """Fails when the row of a call of an op with a `LEDGER_HIDDEN` field changes with an
     argument the op does not declare, where a value of that field sent under another name
     lands, or loses a key the transports read."""
-    own = {**_SCOPE, "suite": "core"} if op_name != "grants.resolve" else _SCOPE
     plain = stored(op_name, own)
-    for key in ("emails", "subject", "case_text"):
+    for key in ("emails", "subject", "case_text", "requested_by"):
         assert stored(op_name, {**own, key: _GUESS}) == plain
     with_consumer = stored(op_name, {**own, "consumer": "sdk"})
     assert with_consumer["consumer"] == "sdk"
