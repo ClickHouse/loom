@@ -50,7 +50,7 @@ from collections.abc import AsyncIterator, Collection, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, Final, NamedTuple, cast
+from typing import TYPE_CHECKING, Any, ClassVar, Final, NamedTuple, cast
 
 from clickhouse_connect.datatypes.registry import get_from_name
 
@@ -92,7 +92,7 @@ if TYPE_CHECKING:
     from server.knowledge.api.models_catalog import CatalogCard, LiveOperationView
     from server.knowledge.app.address_copies import StoredFields
     from server.knowledge.app.catalog import IndexLine
-    from server.knowledge.domain.catalog_card import CardState
+    from server.knowledge.domain.catalog_card import CardState, CardType
 
 log = logging.getLogger(__name__)
 
@@ -919,6 +919,8 @@ async def _fleet_has_lines() -> bool:
 
 class LiveCards:
     """The catalogue's live sources: a card per registration, and index lines."""
+
+    card_type: ClassVar[CardType] = "registration"
 
     async def cards(
         self, org: str, namespaces: Sequence[str], *, names: Collection[str] = ()

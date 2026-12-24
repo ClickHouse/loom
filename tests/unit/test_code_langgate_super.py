@@ -130,3 +130,34 @@ def test_super_binds_the_base_classs_method():
     assert not any(line == 14 for line, _q, _ in calls), (
         "a class with no base: super() binds nothing"
     )
+
+
+# A Python caller, a Ruby file at the top level and a Python file in `root/` that defines
+# no `run`: the Ruby definition is no Python caller's
+TOP_LEVEL_FILES = {
+    "app.rb": b"def run\n  1\nend\n",
+    "root/app.py": b"def other():\n    return 1\n",
+    "lib/job.py": b"def main():\n    run()\n",
+}
+
+
+def test_a_top_level_lane_file_s_definition_is_no_other_language_s():
+    """Fails when a top-level Ruby file's scope reads as a file of a `root/` directory:
+    `root.app::run` of `app.rb` was then Python's while `root/app.py` existed, and a Python
+    call to `run` bound the Ruby definition. `/.app` is no path of any language."""
+    name_table: dict[str, list[tuple[str, str, str]]] = {}
+    for rel, src in TOP_LEVEL_FILES.items():
+        for s in parse_file(rel, src).symbols:
+            name_table.setdefault(s.name, []).append((s.id, s.qualified_name, s.kind))
+    pf = parse_file("lib/job.py", TOP_LEVEL_FILES["lib/job.py"])
+    ctx = {"present": set(TOP_LEVEL_FILES), "py_present": set(TOP_LEVEL_FILES)}
+    edges, misses = extract_edges_and_misses(
+        pf, gate_name_table(name_table, "python"), None, None, ctx
+    )
+    assert _calls(edges) == set()
+    assert [(m.callee_name, m.disposition) for m in misses] == [("run", "unresolved")]
+    assert [qn for _id, qn, _kind in name_table["run"]] == ["/.app::run"]
+    present = {*TOP_LEVEL_FILES, "root/app.ts", "root/app", "root/x.go"}
+    for lang in ("python", "typescript", "shell"):
+        assert not defined_in_language("/.app::run", lang, present), lang
+    assert not defined_in_language("/.app::run", "go", present, go_package_dirs(present))

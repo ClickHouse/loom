@@ -16,6 +16,8 @@ import { NameBadge } from "../../components/AgentBadge";
 import { TableSkeleton } from "../../components/Skeleton";
 import { Chip, SectionHeading } from "../../components/ui";
 import { ListState } from "../../components/ui/ListState";
+import { queueReadSignal } from "./queueReadSignal";
+import { ReviewItemLinks } from "./ReviewItemLinks";
 import { ListTime } from "../../components/ui/ListTime";
 import { ListToolbar } from "../../components/ui/ListToolbar";
 import { callReason, needsLine } from "../../lib/callReason";
@@ -122,6 +124,10 @@ export function ReportsPanel() {
   const navSeq = useStore((s) => s.navSeq);
   const roleRead = useNamespaceRoleRead(identity.namespace);
   const listReason = useOpReason("knowledge.reports.list", identity.namespace);
+  const canSubmit = callReason("knowledge.reports.submit", roleRead, whoami, identity.namespace) === null;
+  const filing = canSubmit
+    ? "To flag an issue, open a memory or document and choose Report a problem."
+    : "Filing a report requires writer access to this namespace.";
   // Acting on a report takes an administrator, who also reads every report. Three cases:
   // an administrator; a caller known to be below one, who reads the reports they filed; and
   // a caller whose role the server decides, who is told nothing about whose reports these are.
@@ -201,7 +207,7 @@ export function ReportsPanel() {
         assignedToMe: assigned,
         filedByMe: filedMine,
         limit: LISTED,
-        signal,
+        signal: queueReadSignal(signal),
       })
         .then((r) => {
           if (!live()) return;
@@ -269,14 +275,10 @@ export function ReportsPanel() {
     <T,>(value: T) =>
     (on: T[]) =>
       on.includes(value) ? on.filter((v) => v !== value) : [...on, value];
+  const allTargets = kinds.length === 0 && !assigned && !filedMine && address.key === null && opened === null;
   const starting =
-    states.length === STARTING_STATES.length &&
-    STARTING_STATES.every((s) => states.includes(s)) &&
-    kinds.length === 0 &&
-    !assigned &&
-    !filedMine &&
-    address.key === null &&
-    opened === null;
+    allTargets && states.length === STARTING_STATES.length && STARTING_STATES.every((s) => states.includes(s));
+  const allStates = allTargets && (states.length === 0 || states.length === STATES.length);
   const clear = () =>
     filter(() => {
       setStates(STARTING_STATES);
@@ -432,7 +434,23 @@ export function ReportsPanel() {
           kind="empty"
           icon="flag"
           title="No open reports"
-          description="A person files a report when a review on the Stewardship tab asks for a correction; an agent or a client files one through the API."
+          description={`Resolved and dismissed reports are hidden. ${filing}`}
+          action={{
+            label: "Show all reports",
+            onClick: () => {
+              filter(() => setStates(STATES));
+              focusViewHeading();
+            },
+          }}
+          actions={canSubmit && <ReviewItemLinks />}
+        />
+      ) : reports.length === 0 && allStates ? (
+        <ListState
+          kind="empty"
+          icon="flag"
+          title={reporterOnly ? "You haven’t filed any reports" : "No reports"}
+          description={`No reports are visible across all states. ${filing}`}
+          actions={canSubmit && <ReviewItemLinks />}
         />
       ) : reports.length === 0 ? (
         <ListState kind="filtered" things="reports" onClear={clear} />

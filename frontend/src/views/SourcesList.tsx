@@ -220,6 +220,8 @@ type State =
       selfService: boolean;
       /** A slack source may read private channels of a restricted place here. */
       slackPrivateChannels: boolean;
+      /** A tracker source may keep its private teams for each team's members here. */
+      linearPrivateTeamMembers: boolean;
       /** How many sources are silent or lost their copies this week, in words; "" for none. */
       copyCounts: string;
       /** How many sources have withheld copies, in words; "" for none. */
@@ -775,6 +777,7 @@ function ScopedSourcesList({
           accepts: r.accepts_sources !== false,
           selfService: r.self_service !== false,
           slackPrivateChannels: r.slack_private_channels === true,
+          linearPrivateTeamMembers: r.linear_private_team_members === true,
           copyCounts: copyCountsLine(r.copy_counts),
           withheld: withheldSourcesWords(r.copy_counts),
           held: absentHeldSourcesWords(r.sources),
@@ -1239,6 +1242,7 @@ function ScopedSourcesList({
             noun={place.noun}
             allowShared={manageable}
             slackPrivateChannels={state.kind === "ready" && state.slackPrivateChannels}
+            linearPrivateTeamMembers={state.kind === "ready" && state.linearPrivateTeamMembers}
             onOpenChange={(v) => {
               if (!v) setAdding(false);
             }}

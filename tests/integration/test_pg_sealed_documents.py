@@ -581,66 +581,6 @@ async def test_a_namespaces_take_backs_hold_one_short_place_while_an_erasure_hol
     assert not {k for k in await _keys(conn) if k[0] == "n"}
 
 
-async def _unbacked(conn: Any) -> None:
-    """kb://a's head at version 3, sealed and owing nothing: only the namespace's lock holds
-    back its drop."""
-    await _seal(conn)
-    await conn.execute(
-        "DELETE FROM loom.knowledge_deliveries WHERE namespace = 'n' AND source_uri = 'kb://a'"
-    )
-
-
-async def test_a_read_drops_an_unbacked_head_once_a_commit_lets_its_namespace_go(
-    conn: Any, dsn: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A read waits for the namespace's document lock, which a commit holds shared for its
-    transaction, as a commit waits for a lock, and drops the head and its key once the
-    commit ends."""
-    import asyncpg
-
-    monkeypatch.setattr(settings, "pg_commit_lock_timeout_ms", 10_000)
-    await _unbacked(conn)
-    commit = await asyncpg.connect(dsn)
-    try:
-        async with commit.transaction():
-            await commit.execute(
-                f"SELECT pg_advisory_xact_lock_shared({pg.KNOWLEDGE_LOCK_KEY})", "o", "n"
-            )
-            dropped = asyncio.create_task(pg_documents.drop_unbacked("o", "n", "kb://a", 3))
-            await _until_a_lock_wait(commit)
-            assert not dropped.done()
-    finally:
-        await commit.close()
-    await asyncio.wait_for(dropped, 5)
-    assert await pg_documents.heads("o", "n", ["kb://a"]) == {}
-    assert ("n", name_key_id("kb://a")) not in await _keys(conn)
-
-
-async def test_a_read_leaves_an_unbacked_head_while_a_commit_holds_its_namespace_long(
-    conn: Any, dsn: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Past `pg_commit_lock_timeout_ms`, a read leaves the head and its key for a later read
-    to drop."""
-    import asyncpg
-
-    monkeypatch.setattr(settings, "pg_commit_lock_timeout_ms", 200)
-    await _unbacked(conn)
-    commit = await asyncpg.connect(dsn)
-    try:
-        async with commit.transaction():
-            await commit.execute(
-                f"SELECT pg_advisory_xact_lock_shared({pg.KNOWLEDGE_LOCK_KEY})", "o", "n"
-            )
-            await asyncio.wait_for(pg_documents.drop_unbacked("o", "n", "kb://a", 3), 5)
-            assert "kb://a" in await pg_documents.heads("o", "n", ["kb://a"])
-            assert ("n", name_key_id("kb://a")) in await _keys(conn)
-    finally:
-        await commit.close()
-    await pg_documents.drop_unbacked("o", "n", "kb://a", 3)
-    assert await pg_documents.heads("o", "n", ["kb://a"]) == {}
-    assert ("n", name_key_id("kb://a")) not in await _keys(conn)
-
-
 @pytest.mark.parametrize("user_id", [None, "u1"])
 async def test_an_erasure_deletes_the_key_a_source_clickhouse_alone_holds_kept(
     conn: Any, monkeypatch: pytest.MonkeyPatch, user_id: str | None

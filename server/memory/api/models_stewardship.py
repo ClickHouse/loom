@@ -46,7 +46,8 @@ class _Target(BaseModel):
 
 class StewardshipAssignInput(_Target, PerItemInput, AudienceInput):
     """Name who answers for a shared memory or a document and how often it is reviewed,
-    or the namespace's fallback steward. A field left out keeps its stored value."""
+    or the namespace's fallback steward. A field left out keeps its stored value.
+    `dry_run` answers the same, or the same refusal, and writes nothing."""
 
     # A Loom account that holds a writer or admin grant on the namespace, or
     # `group:<id>` of a live group. '' names nobody. Omitted keeps the stored steward.
@@ -54,6 +55,9 @@ class StewardshipAssignInput(_Target, PerItemInput, AudienceInput):
     # Days between reviews: 30 to 730, or 0 to end stewardship of the item. Omitted
     # keeps the stored interval. Not accepted for the namespace.
     review_every_days: int | None = Field(default=None, ge=0, le=MAX_INTERVAL_DAYS)
+    # True to judge the assignment and write nothing: the answer is what the call would
+    # leave, and a refusal is the one it would get. Default false.
+    dry_run: bool = False
 
 
 class StewardshipReview(BaseModel):
@@ -115,10 +119,14 @@ class StewardshipItem(ProjectedRow):
 
 
 class StewardshipAssignOutput(AudienceEcho):
-    # False when the stored assignment already says what was sent: nothing was written.
+    # True when the call wrote the assignment, or a dry run of it would; false when the
+    # stored assignment already says what was sent.
     changed: bool
-    # The target as it reads now; null for a target that was never assigned.
+    # The target as it reads after the call, or as a dry run would leave it; null for a
+    # target that was never assigned.
     item: StewardshipItem | None = None
+    # True when the call was a dry run: nothing was written.
+    dry_run: bool = False
 
 
 class StewardshipListInput(ReplyResume, PerItemInput, AudienceInput):

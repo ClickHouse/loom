@@ -114,7 +114,7 @@ def test_every_postgres_head_write_applies_its_usage_change() -> None:
         ("memory/store/pg_memory.py", "_write"),
         ("memory/store/pg_memory.py", "delete_pg_memory_keys"),
         ("knowledge/store/pg_documents.py", "commit"),
-        ("knowledge/store/pg_documents.py", "drop_unbacked"),
+        ("knowledge/store/pg_documents.py", "drop_purged"),
         ("knowledge/store/pg_documents.py", "drop_version"),
         ("erasure/store/steps_pg.py", "_erase_page"),
         ("erasure/store/steps_pg.py", "_erase_knowledge_once"),

@@ -297,6 +297,9 @@ type AddSourceProps = DialogProps & {
   /** `knowledge.source.list`'s `slack_private_channels`: a slack source may read private
    *  channels of a restricted place. */
   slackPrivateChannels?: boolean;
+  /** `knowledge.source.list`'s `linear_private_team_members`: a tracker source of teams may
+   *  keep its private teams for each team's members. */
+  linearPrivateTeamMembers?: boolean;
 };
 
 export function AddSourceDialog(props: AddSourceProps) {
@@ -318,6 +321,7 @@ function SourceRegistration({
   allowShared: fixedShared = true,
   destination,
   slackPrivateChannels = false,
+  linearPrivateTeamMembers = false,
 }: AddSourceProps) {
   const allowShared = destination ? destination.admin : fixedShared;
   const noun = destination?.noun ?? openedNoun;
@@ -472,7 +476,9 @@ function SourceRegistration({
   const accountReady = !connected || account.ready;
   const currentFingerprint = useRef(fingerprint);
   currentFingerprint.current = fingerprint;
-  const usesLinks = form.inputMode === "links" && !sharedOnlyKind(form.kind) && !notionWorkspace(form);
+  // A tracker source of teams sends its items, as the form shows no links field for it.
+  const usesLinks =
+    form.inputMode === "links" && !sharedOnlyKind(form.kind) && !notionWorkspace(form) && !linearTeams(form);
   const previewReady = !usesLinks || (preview?.fingerprint === fingerprint && preview.valid);
   // The check answered for the form, account and destination as they are now.
   const answered =
@@ -504,6 +510,10 @@ function SourceRegistration({
     if (!privateOffered && (form.privateChannels !== "" || form.audienceAttested))
       setForm((f) => slackFormChange(f, { ...f, privateChannels: "", audienceAttested: false }));
   }, [privateOffered, form.privateChannels, form.audienceAttested]);
+  // Member access to a tracker's private teams goes with the list that offered it.
+  useEffect(() => {
+    if (!linearPrivateTeamMembers && form.privateTeams === "members") setForm((f) => ({ ...f, privateTeams: "" }));
+  }, [linearPrivateTeamMembers, form.privateTeams]);
   const audience = form.privateChannels !== "namespace" || form.audienceAttested;
   const attested = !slack || ((followOnly || (form.membersNotified && !!checked?.notice)) && audience);
   // A github source: the checklist this check answered, and the person's statement for the
@@ -731,6 +741,7 @@ function SourceRegistration({
         destination={destination}
         repos={repos}
         restricted={restricted}
+        teamMembers={linearPrivateTeamMembers}
         slackPrivate={
           <SlackPrivateChannels
             form={form}
