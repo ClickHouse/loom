@@ -1258,9 +1258,7 @@ def request_work_columns(work: Any) -> dict[str, str]:
         replay = getattr(work, "idempotent_replay", "")
         if isinstance(replay, str) and replay:
             out[RESULT_PREFIX + "idempotent_replay"] = replay
-        out.update(_writer_columns(work))
-        out.update(_reply_columns(work))
-        out.update(_answer_fact_columns(work))
+        out.update(_writer_columns(work) | _reply_columns(work) | _answer_fact_columns(work))
     except Exception:  # noqa: BLE001 — telemetry never drops the event
         return {}
     return out

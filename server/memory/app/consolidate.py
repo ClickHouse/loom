@@ -5,11 +5,13 @@ run answers each cluster with a hash `memory.consolidate_apply` writes it by
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
 import math
 import re
+import time
 import uuid
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
@@ -1325,8 +1327,6 @@ async def handle_memory_consolidate(
     tombstone the merged-from keys. `dry_run=True` skips the write step. 409 LLM_DISABLED
     under LOOM_LLM_PROVIDER=none, before any read.
     """
-    import time as _time
-
     from server.core.ch import get_client
     from server.embedding import get_embedder
     from server.llm.client import get_llm_client
@@ -1376,16 +1376,14 @@ async def handle_memory_consolidate(
     # concurrently under a bound; results are collected by cluster index so the output order
     # is the cluster order, not the completion order. Token totals and failure counts are
     # updated from coroutines on one event loop, so plain += is safe.
-    import asyncio as _asyncio
-
     slots: list[MemoryConsolidateResult | None] = [None] * len(merge_clusters)
     claimed: set[str] = set()  # the summaries' keys, one cluster each
-    _sem = _asyncio.Semaphore(max(1, int(settings.consolidation_merge_concurrency)))
+    _sem = asyncio.Semaphore(max(1, int(settings.consolidation_merge_concurrency)))
 
     async def _merge_one(slot: int, cluster: list[dict[str, Any]]) -> None:
         nonlocal tokens_in, tokens_out
         async with _sem:
-            cluster_started = _time.monotonic()
+            cluster_started = time.monotonic()
             # Oldest -> newest: the merge prompt resolves contradictions toward the
             # LAST entry, and the canonical row inherits cluster[-1]'s memory_type.
             # Candidates arrive DESC, so this re-sort is required.
@@ -1429,7 +1427,7 @@ async def handle_memory_consolidate(
                         memory_type=cluster[-1].get("memory_type", "semantic"),
                         llm=llm,
                         llm_result=llm_result,
-                        duration_ms=int((_time.monotonic() - cluster_started) * 1000),
+                        duration_ms=int((time.monotonic() - cluster_started) * 1000),
                         status="failed",
                         failure_reason=reason,
                         source_memory_ids=[],
@@ -1501,7 +1499,7 @@ async def handle_memory_consolidate(
                 memory_type=canonical_row["memory_type"],
                 llm=llm,
                 llm_result=llm_result,
-                duration_ms=int((_time.monotonic() - cluster_started) * 1000),
+                duration_ms=int((time.monotonic() - cluster_started) * 1000),
                 status="written",
                 failure_reason=f"{_LEFT_LIVE}changed since the read" if retired.left_live else "",
                 source_memory_ids=retired.ids,
@@ -1509,7 +1507,7 @@ async def handle_memory_consolidate(
                 ran_at=now_naive,
             )
 
-    await _asyncio.gather(*[_merge_one(i, c) for i, c in enumerate(merge_clusters)])
+    await asyncio.gather(*[_merge_one(i, c) for i, c in enumerate(merge_clusters)])
     consolidated = [r for r in slots if r is not None]
     out.consolidated = consolidated
     out.tokens_in = tokens_in

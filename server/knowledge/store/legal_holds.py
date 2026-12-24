@@ -424,7 +424,7 @@ async def committed_names_of(
     ClickHouse authority, or for no address."""
     if not pg.enabled():
         return {}
-    columns = ("source_uri", "version", "tags")
+    columns: tuple[str, ...] = ("source_uri", "version", "tags")
     if admits is not None:
         columns += ("label_set_id", "reach_removed")
     names: dict[str, frozenset[str]] = {}

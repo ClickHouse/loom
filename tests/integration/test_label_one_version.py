@@ -93,7 +93,7 @@ def _reader(monkeypatch: pytest.MonkeyPatch, *, holds: bool) -> None:
     async def loader(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
         held = (LABELLED.label_set_id, SECOND.label_set_id)
         shadows = {naming.shadow_of(t): held for t in targets or ()} if holds else {}
-        request_work.note_admitted(shadows)
+        request_work.note_admitted(shadows, {})
         return label_scope.LabelScope(targets=targets, shadows=shadows)
 
     monkeypatch.setattr(label_scope, "_loader", loader)

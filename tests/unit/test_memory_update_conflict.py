@@ -1090,12 +1090,13 @@ async def test_a_revision_of_a_shadow_row_is_judged_on_its_target(
     monkeypatch.setattr(cf, "check_on_commit", check)
     row = _row(namespace="personal~derived", status="active", conflict_with=[])
     cfg_task = update_mod._cf_start_write_config("test", row, True)
-    await update_mod._update_conflict_check(
-        _input(),
+    await update_mod.row_verdict(
         row,
         serialized_value='"v"',
+        tags=[],
         embedding=[0.1],
         cfg_task=cfg_task,
         op="memory.update_by_id",
+        undecided=False,
     )
     assert (configs, checks) == (["personal"], ["personal"])

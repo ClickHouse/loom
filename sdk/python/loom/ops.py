@@ -9015,6 +9015,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "stage": "",
         "audience": "audience",
     },
+    "memory.record.write": {"if_record_version": "", "audience": "audience"},
     "memory.set": {
         "derived_from": "label_checked",
         "derived_from_complete": "label_checked",
@@ -9266,7 +9267,6 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "memory.record.conflicts": {"reply_offset": "", "audience": "audience"},
     "memory.record.history": {"reply_offset": "", "audience": "audience"},
     "memory.record.query": {"reply_offset": "", "audience": "audience"},
-    "memory.record.write": {"audience": "audience"},
     "memory.related": {"reply_offset": "", "audience": "audience"},
     "memory.search_trace_log": {"reply_offset": "", "audience": "audience"},
     "memory.set_aside": {"audience": "audience"},
@@ -37337,6 +37337,7 @@ class MemoryRecordWriteInput(TypedDict, total=False):
     fields: Required[dict[str, "RecordFieldInput"]]
     valid_at: NotRequired[Optional[str]]
     valid_to: NotRequired[Optional[str]]
+    if_record_version: NotRequired[Optional[str]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -37359,6 +37360,7 @@ class MemoryRecordWriteBody(TypedDict, total=False):
     fields: Required[dict[str, "RecordFieldInput"]]
     valid_at: NotRequired[Optional[str]]
     valid_to: NotRequired[Optional[str]]
+    if_record_version: NotRequired[Optional[str]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 

@@ -149,9 +149,9 @@ def table(monkeypatch: pytest.MonkeyPatch) -> _Records:
 
     table = _Records()
 
-    async def active_schema(*_a: Any) -> tuple[str, list[Any], dict[str, Any]]:
+    async def active_schema(*_a: Any) -> tuple[str, list[Any], dict[str, Any], str]:
         field = {"field_name": "name", "field_type": "string", "enum_values": []}
-        return "11111111-1111-1111-1111-111111111111", [field], {"name": field}
+        return "11111111-1111-1111-1111-111111111111", [field], {"name": field}, ""
 
     async def loader(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
         return label_scope.LabelScope(targets=targets)
@@ -221,9 +221,9 @@ async def test_under_postgres_the_version_is_checked_in_the_commit(
     async def sent_held(*_a: Any, **_kw: Any) -> None:
         return None
 
-    async def active_schema(*_a: Any) -> tuple[str, list[Any], dict[str, Any]]:
+    async def active_schema(*_a: Any) -> tuple[str, list[Any], dict[str, Any], str]:
         field = {"field_name": "name", "field_type": "string", "enum_values": []}
-        return "11111111-1111-1111-1111-111111111111", [field], {"name": field}
+        return "11111111-1111-1111-1111-111111111111", [field], {"name": field}, ""
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(records, "_active_schema", active_schema)

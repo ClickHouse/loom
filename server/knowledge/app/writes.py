@@ -2367,10 +2367,9 @@ async def handle_knowledge_upsert(
     where a refuse policy masks (`screening.owner_policy`). `author_kind`: a sync item's kind
     ('' for a worker's), else the writer's; a rewrite keeps the head's. None is a field of the op.
     `before_store`: run right before anything of a judged and prepared write is stored (a
-    labelled write's label state), so a refused write leaves none. Never a field of the op.
-
-    `scope`: the request's label scope of the target: a document at the address it does
-    not admit is written over as none (`commit_text`). Never a field of the op.
+    labelled write's label state), so a refused write leaves none. `scope`: the request's
+    label scope of the target; a document at the address it does not admit is written
+    over as none (`commit_text`). Neither is a field of the op.
     """
     _refuse_upsert_args(input, stamp, author, moved_from)
     input = input.model_copy(update={"metadata": folded_metadata(input)})
@@ -2437,11 +2436,6 @@ async def handle_knowledge_upsert(
         )
     assert isinstance(p, PreparedText)  # a commit came from a prepared write
     await _retire_overtaken(org, ns, {uri: r.version}, p.now, p.embedder.model_name)
-    duplicate_chunk_count = 0
-    if duplicate_hints:
-        duplicate_chunk_count = await knowledge_repo.count_matching_chunk_hashes(
-            org, ns, r.chunk_hashes, excluding_source_uri=uri
-        )
     return KnowledgeUpsertOutput(
         doc_id=r.doc_id,
         chunks_created=len(r.chunk_hashes),
@@ -2449,7 +2443,7 @@ async def handle_knowledge_upsert(
         embedding_model=p.embedder.model_name,
         embedding_dim=p.embedder.dim,
         duplicate_of_uri=duplicate_of_uri,
-        duplicate_chunk_count=duplicate_chunk_count,
+        duplicate_chunk_count=await _duplicate_chunks(input, r) if duplicate_hints else 0,
         namespace=ns,
         source_uri=uri,
         outcome="published",
@@ -2462,6 +2456,14 @@ async def handle_knowledge_upsert(
         marks_cleared=r.anchors.marks_cleared,
         marks_open=r.anchors.marks_open,
         note=mark_notes.warnings_note(r.anchors.warnings),
+    )
+
+
+async def _duplicate_chunks(input: KnowledgeUpsertInput, r: CommitResult) -> int:
+    """How many of the chunks a write stored a live chunk under another address also holds:
+    the duplicate hint of its answer."""
+    return await knowledge_repo.count_matching_chunk_hashes(
+        input.org, input.namespace, r.chunk_hashes, excluding_source_uri=input.source_uri
     )
 
 

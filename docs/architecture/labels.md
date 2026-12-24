@@ -275,17 +275,18 @@ conflicting peer the caller may not read, not even by its id, under any read sco
 (`conflict_with_hidden`); `memory.dedup_list` names no canonical the caller may not read.
 
 A write that goes above a key's head, or whose refusals guard live data, reads the head
-with `get_by_key_for_write`, which leaves no row out. `memory.set` and its pin land above
-a head their caller cannot read under either authority, as `memory.bulk_set` does: the new
-version keeps the head's memory_id and label columns. Such a head restates no value, in a
-set or in a batch entry, so its lock refuses every value, the head's own included, and its
-pin every write that does not pin. A refusal over it (`label_scope.hides`) names none of
-its lock's reason, locker or expiry, nor its author or kind. Its pin's refusal, and the
-423 of a lock that lets a value through, name the head's id, which the write that lands
-above the head answers too; a lock that refuses every value lets no write land, so its 423
-names no id. A set's `if_match_sha256` holds over such a head for no hash, `absent`
-included: the 409 says that no precondition holds over a row the caller cannot read, and
-its empty `current_sha256` is no hash to retry with. The read of the pinned row that holds
+with `get_by_key_for_write`, which leaves no row out. `memory.bulk_set` lands above a head
+its caller cannot read under either authority: the new version keeps the head's memory_id
+and label columns. Such a head restates no value in a batch entry, so its lock refuses
+every value, the head's own included, and its pin every entry that does not pin. A refusal
+over it names none of its lock's reason, locker or expiry, nor its author or kind. Its
+pin's refusal, and the 423 of a lock that lets a value through, name the head's id, which
+the write that lands above the head answers too; a lock that refuses every value lets no
+write land, so its 423 names no id. `memory.set` reads the key's versions under both names
+and is guarded by the version its caller is served alone
+([one current version per key](#one-current-version-per-key)): a version it is not served
+meets no lock, pin or `if_match_sha256`, and the write lands above it as a new row. The
+read of the pinned row that holds
 a write's key under any agent or session (`conflict_candidates.pinned_key_holders`) leaves
 no row out either: one the caller may not read refuses the write, its own text included,
 and its refusal names no id, since no write lands above that row.

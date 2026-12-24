@@ -12,7 +12,7 @@ from typing import Any, NamedTuple
 from fastapi import HTTPException
 
 from server.code.app.member_writes import assert_own_row
-from server.core import label_scope, org_quota, pg
+from server.core import org_quota, pg
 from server.core.background import gather_or_cancel
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
@@ -235,25 +235,18 @@ async def _guard_existing_row(
     keeps its row's scope answers to the pin there. Where only people change protected
     memories, an agent's new pin, and a new text or scope under a pin it has, stands beside
     none either (423, `pin_guard.pin_refusal`). A dry run answers the refusal as a verdict
-    instead of raising.
-
-    A row the caller's label scope leaves out restates nothing, so a value that passes its
-    lock or pin confirms none of its content: its lock refuses every value and its pin every
-    write that does not pin. No refusal over it names its author, kind or lock details. Its
-    pin's refusal names its id, which the set with pinned=true that lands above it answers
-    too; a lock that refuses every value lets no set land, so its 423 names no id
-    (`lock.refusal`).
+    instead of raising. `existing` is the version the request is served
+    (`_set_fetch_existing`): a version it is not served meets no guard.
     """
-    hidden = await label_scope.hides(input.org, input.namespace, existing)
-    assert_own_row(existing, op="memory.set", hidden=hidden)  # a code-namespace member's rows
+    assert_own_row(existing, op="memory.set")  # a code-namespace member's rows
     sha, restated = _content_sha256(input.value), False
     if existing is not None:
         existing_sha = getattr(existing, "content_sha256", "") or served_sha256(existing)
-        restated = not hidden and sha == existing_sha
+        restated = sha == existing_sha
         if not restated:
-            _lock.assert_unlocked(existing, "value", op="memory.set", hidden=hidden)
+            _lock.assert_unlocked(existing, "value", op="memory.set")
         if input.clear_expiry or input.ttl_seconds is not None:
-            _lock.assert_unlocked(existing, "expire", op="memory.set", hidden=hidden)
+            _lock.assert_unlocked(existing, "expire", op="memory.set")
     own_pin = bool(getattr(existing, "pinned", False))
     if restated and (
         (kept := _kept_tags(input, existing)) != input.tags or (holder is not None and holder.own)
@@ -283,9 +276,7 @@ async def _guard_existing_row(
     change: protection.RefusedChange | None
     if own_pin:
         blocker = str(getattr(existing, "memory_id", "") or "")
-        change = (
-            None if hidden else protection.change_of(existing, "text", input.value, written=input)
-        )
+        change = protection.change_of(existing, "text", input.value, written=input)
     elif (
         holder is None
         # A create over the writer's own row is told that the row exists.
@@ -574,7 +565,7 @@ async def _set_fetch_existing(input: MemorySetInput, ch: Any) -> _KeyReads:
     with traced("ch.query.existing_memory"):
         # The guard sees the latest version under either name; under Postgres a deleted
         # head comes in the same read, and the write goes above it.
-        heads, holder = await gather_or_cancel(
+        found: list[Any] = await gather_or_cancel(
             _mr.live_heads_of_key(
                 identity,
                 input.memory_key,
@@ -584,6 +575,7 @@ async def _set_fetch_existing(input: MemorySetInput, ch: Any) -> _KeyReads:
             ),
             _key_holder(input, input.tags, ch),
         )
+    heads, holder = found
     pair = await labels.split_key(identity, [h for h in heads if h.tombstoned_at is None])
     replaced = (
         label_rules.row_label(pair.served) if pair.served is not None else label_rules.UNLABELLED
@@ -1169,16 +1161,8 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
     try:
         out = await _set_decided(w, ch, _cfg_task, embedder, review=review)
     finally:
-        if w.inserted:
-            # The key's versions under the other name go once the row is in: a crash
-            # between the two leaves two live versions, which reads resolve by the
-            # served one, never a key with neither. It never raises: the row stands.
-            await _supersede_other_name(w)
-            # The status of the hypotheses this row's evidence or retype changes, once the
-            # row is in, whether a follow-up failed or not: a retry finds it as the head.
-            # Judged over the version the caller is served, which the row's fields come
-            # from: over a hidden one it is a new row.
-            await kind_status.after_set([w.memory_row], [w.existing])
+        if w.inserted:  # whether a follow-up failed or not
+            await _after_stored(w)
     out._label = w.label
     if not out.noop:
         out._row = w.memory_row
@@ -1191,6 +1175,17 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
     if out.status == "proposed" and not out.next:
         out.next = proposal_next_hint(input.namespace)
     return out
+
+
+async def _after_stored(w: _SetWrite) -> None:
+    """What follows once the row is in. The key's versions under the other name go
+    (`_supersede_other_name`, which never raises: the row stands): a crash between the two
+    leaves two live versions, which reads resolve by the served one, never a key with
+    neither. Then the status of the hypotheses this row's evidence or retype changes, judged
+    over the version the caller is served, which the row's fields come from (over a hidden
+    one it is a new row): a retry finds the row as the head."""
+    await _supersede_other_name(w)
+    await kind_status.after_set([w.memory_row], [w.existing])
 
 
 async def _review_outcome(w: _SetWrite, ch: Any) -> bool:

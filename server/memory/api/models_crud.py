@@ -933,8 +933,8 @@ class MemorySetOutput(LabelReply, AudienceEcho):
     # graph facts (`graph_holders.states_graph_facts`), the row it stored or, on a merge,
     # the writer's own row; its `ontology_notes` are answered only then.
     _states_facts: bool = PrivateAttr(default=False)
-    # Not on the wire: the label the write stored, or would store: its own with the replaced version's
-    # added (`labels.stored_label`), which the answer names.
+    # Not on the wire: the label the write stored, or would store: its own with the
+    # replaced version's added (`labels.stored_label`), which the answer names.
     _label: LabelSet | None = PrivateAttr(default=None)
 
 

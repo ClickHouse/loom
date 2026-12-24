@@ -54,7 +54,7 @@ def _scope(monkeypatch: pytest.MonkeyPatch, *, served: bool) -> None:
     shadows = {SHADOW: (LABELLED.label_set_id,)} if served else {}
 
     async def loader(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
-        request_work.note_admitted(shadows)
+        request_work.note_admitted(shadows, {})
         return label_scope.LabelScope(targets=targets, shadows=shadows)
 
     monkeypatch.setattr(label_scope, "_loader", loader)
@@ -347,15 +347,23 @@ async def test_a_proposal_over_a_fact_its_caller_is_served_is_refused(
     """Fails when a proposal lands over an accepted fact the caller is served in the
     shadow, where the namespace-wide fact read does not look: as the served version, or
     as an older version under the other name than a served proposal, which the write
-    would tombstone. Either way the fact would be retired for an untested value."""
+    would tombstone. Either way the fact would be retired for an untested value. Over the
+    served shadow version the proposal would store that version's label, apart from every
+    reviewer of the target, and is refused `review_required` before the fact guard."""
+    from server.core.errors import AuthInsufficientError
+
     _scope(monkeypatch, served=True)
     await mem.handle_memory_set(_body("accepted", label=LABELLED))
     if under_the_other_name:
         _beside(store, status="proposed", requires_review=1, value='"on trial"')
-    with pytest.raises(HTTPException) as refused:
-        await mem.handle_memory_set(_body("untested", proposed=True))
-    assert refused.value.status_code == 409
-    assert refused.value.detail["code"] == "KEY_HOLDS_FACT"
+        with pytest.raises(HTTPException) as refused:
+            await mem.handle_memory_set(_body("untested", proposed=True))
+        assert refused.value.status_code == 409
+        assert refused.value.detail["code"] == "KEY_HOLDS_FACT"
+    else:
+        with pytest.raises(AuthInsufficientError) as held:
+            await mem.handle_memory_set(_body("untested", proposed=True))
+        assert held.value.extra["reason"] == "review_required"
     assert _live(store)[SHADOW]["value"] == '"accepted"'
 
 
@@ -612,12 +620,16 @@ async def test_under_postgres_a_set_is_held_to_the_head_it_is_not_served(
     async def scoped(*_a: Any, **_kw: Any) -> Any:
         raise AssertionError("the head is read once, with the pair, unscoped by label")
 
+    async def no_holder(*_a: Any, **_kw: Any) -> None:
+        return None  # no pinned row holds the key
+
     monkeypatch.setattr(label_scope, "_loader", loader)
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(mr, "live_heads_of_key", heads)
     monkeypatch.setattr(mr, "get_by_key", scoped)
     monkeypatch.setattr(conflicts, "start_write_config", lambda *_a: None)
-    _cfg, head, pair, label = await write._set_fetch_existing(_body("mine"))
+    monkeypatch.setattr(write, "_key_holder", no_holder)
+    _cfg, head, _holder, pair, label = await write._set_fetch_existing(_body("mine"), None)
     assert (pair.served, pair.hidden, label) == (None, (hidden,), None)
     assert head is hidden
     row = {"pinned": False, "version": hidden.version + 1, "content_sha256": "b" * 64}

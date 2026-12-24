@@ -828,7 +828,7 @@ async def get_by_id(
         *scope_where(scope, params),
     ]
     where = [
-        label_scope.namespaces_sql(label, params, **own),
+        label_scope.namespaces_sql(label, params, own_actor=own_actor, table="loom.memory"),
         "created_at = {ca:DateTime}",
         "memory_id = {mid:UUID}",
     ]
