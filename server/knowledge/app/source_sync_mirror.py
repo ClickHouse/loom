@@ -27,8 +27,9 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import functools
+import itertools
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from datetime import UTC, datetime
 from operator import itemgetter
 from typing import Any, Literal
@@ -72,6 +73,11 @@ _HELD_BACK = {
 }
 # List rewrites read and written in one round trip each.
 REWRITE_BATCH = 100  # not a setting: a bound on one statement's size
+# A cycle's member reads stop with three quarters of the budget they began in left: a chat
+# turn's share, or what was left of the pass for a tracker turn.
+MEMBERS_SHARE_LEFT = 0.75  # not a setting: the rest is the other legs of the turn
+# Stored lists `refresh_lists` reads in one round trip, before it compares and writes them.
+LISTS_READ_BATCH = 5_000  # not a setting: a bound on one read's addresses
 _ROUTE = "knowledge.source.sync"
 # Why a changed list was left as it was for the next turn to write.
 _Unwritten = Literal["not_ours", "busy"]
@@ -221,15 +227,18 @@ class ListsCycle:
     """Where the lists' reads stand across turns: a source with more lists to read than
     one turn can read goes on from `cursor` (a copy's address, or a chat channel's id)
     in the next, and the cycle's listing row carries `since`, the start of the turn that
-    began it."""
+    began it. `pending` is a start the reads vouched for that no listing row carried yet,
+    because the rest of that turn did not let it (`advance`'s `vouches`)."""
 
     cursor: str
     since: str
+    pending: str = ""
 
     @classmethod
     def of(cls, detail: dict[str, Any]) -> ListsCycle:
         cursor, since = str(detail.get("lists_cursor") or ""), str(detail.get("lists_since") or "")
-        return cls(cursor, since) if cursor and since else cls("", "")
+        pending = str(detail.get("lists_pending") or "")
+        return cls(cursor, since, pending) if cursor and since else cls("", "", pending)
 
     def rotated[T](self, items: Sequence[T], key: Callable[[T], str]) -> list[T]:
         """The items from the cursor on, then those before it (they are in `key`
@@ -239,11 +248,18 @@ class ListsCycle:
         ]
 
     def advance(
-        self, started: datetime, stopped_at: str | None, result: sync.TurnResult
+        self,
+        started: datetime,
+        stopped_at: str | None,
+        result: sync.TurnResult,
+        *,
+        vouches: bool = True,
     ) -> datetime | None:
         """Record where the next turn goes on, and return the start a listing row
         may carry: this turn's when it read every list, the cycle's when it read the
-        rest of the cycle's, else None."""
+        rest of the cycle's, else the older one `pending` holds, if any. A turn whose
+        other reads do not let it vouch (`vouches` False) returns None and keeps that
+        start pending, so the next turn that may vouch carries it."""
         start = started.isoformat()
         if stopped_at is None:
             nxt, vouched = ListsCycle("", ""), started
@@ -251,11 +267,17 @@ class ListsCycle:
             nxt, vouched = ListsCycle(stopped_at, start), datetime.fromisoformat(self.since)
         else:
             nxt, vouched = ListsCycle(stopped_at, self.since or start), None
+        if vouched is None and self.pending:
+            vouched = datetime.fromisoformat(self.pending)
+        if not vouches and vouched is not None:
+            nxt, vouched = dataclasses.replace(nxt, pending=vouched.isoformat()), None
         nxt.keep(result)
         return vouched
 
     def keep(self, result: sync.TurnResult) -> None:
-        result.kind_state.update(lists_cursor=self.cursor, lists_since=self.since)
+        result.kind_state.update(
+            lists_cursor=self.cursor, lists_since=self.since, lists_pending=self.pending
+        )
 
 
 def _address(src: KnowledgeSource, f: dict[str, Any]) -> str:
@@ -367,6 +389,38 @@ async def _file_access(
     return access_list.from_drive_permissions(f.get("permissions"))
 
 
+async def refresh_lists(
+    src: KnowledgeSource,
+    copies: Iterable[dict[str, str]],
+    list_of: Callable[[dict[str, str]], access_list.AccessList | None],
+    behind: Callable[[dict[str, str]], bool] | None = None,
+) -> set[_Unwritten]:
+    """Bring each of `copies`, as `store.every_copy` reads them, to the list `list_of`
+    gives it (None leaves it as it is), compared with the one the storage authority holds,
+    read `LISTS_READ_BATCH` at a time. A copy `behind` finds behind its item takes only
+    the entries both lists hold: its text was shared under the old list, and the content
+    write widens it. Each changed list is written with no embedding (`write_lists`);
+    answers why some stay as they were for the next turn, none when every one was
+    written."""
+    wanted = [(c, target) for c in copies if (target := list_of(c)) is not None]
+    unwritten: set[_Unwritten] = set()
+    for batch in itertools.batched(wanted, LISTS_READ_BATCH):
+        held = await documents.committed_lists(
+            src.org, src.mirror, [c["source_uri"] for c, _ in batch]
+        )
+        changed: dict[str, access_list.AccessList] = {}
+        for c, current in batch:
+            uri = c["source_uri"]
+            previous = access_list.from_json(held.get(uri, c["access_json"]))
+            if behind is not None and behind(c):
+                current = access_list.common(previous, current)
+            if current != previous:
+                changed[uri] = current
+        if changed:
+            unwritten |= await write_lists(src, changed)
+    return unwritten
+
+
 async def write_lists(
     src: KnowledgeSource, lists: dict[str, access_list.AccessList]
 ) -> set[_Unwritten]:
@@ -433,11 +487,14 @@ async def _rewrite_lists(
 
 
 __all__ = [
+    "LISTS_READ_BATCH",
+    "MEMBERS_SHARE_LEFT",
     "PERMISSIONS_PACE_S",
     "REWRITE_BATCH",
     "ListsCycle",
     "note",
     "own_state",
+    "refresh_lists",
     "turn",
     "unwritten_note",
     "write_listing",

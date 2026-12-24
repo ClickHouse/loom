@@ -780,7 +780,7 @@ class _Page:
         name, as a lap's page reads them: an item behind there that the last lap did not
         give up on starts a catch-up lap. A full page with none, of versions a later
         one replaced or of items given up on, leaves the next pass to read past it
-        (`DeriveState.text_read`). A failed check waits its hour as one that ended, so
+        (`DeriveState.text_checked`). A failed check waits its hour as one that ended, so
         the repair still runs; it logs the source, never an address."""
         st, src = self.st, self.work.src
         try:
@@ -800,7 +800,7 @@ class _Page:
                 )
             return False
         full = len(found) >= TEXT_CHECK_ITEMS and not behind_any
-        st.text_read(now, (found[-1][1], found[-1][0]) if full else None)
+        st.text_checked(now, (found[-1][1], found[-1][0]) if full else None)
         return behind_any
 
     async def _behind_among(self, uris: Sequence[str]) -> bool:

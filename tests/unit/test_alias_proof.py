@@ -140,9 +140,6 @@ def test_the_proof_asks_for_credentials_and_verifies_without_signing_in(
     assert isinstance(emit, AsyncMock)
     event = emit.await_args
     assert event is not None and event.args == ("auth.alias_verified",)
-    # Nothing of the address: not the alias's id, an unkeyed hash of it, nor the keyed
-    # value of the alias's add and removal rows, which would tie this row's actor to the
-    # keyed person of those rows.
     assert event.kwargs["subject"] == {"origin": "admin"}
 
 

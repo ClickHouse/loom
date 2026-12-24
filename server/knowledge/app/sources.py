@@ -205,6 +205,7 @@ from server.knowledge.domain.contract_choice import CardContract
 from server.knowledge.domain.discussion import TurnMap
 from server.knowledge.domain.item_links import ExtractorCount
 from server.knowledge.domain.kinds import github
+from server.knowledge.domain.kinds import linear as linear_kind
 from server.knowledge.domain.kinds import notion as notion_kind
 from server.knowledge.domain.kinds.slack import AUDIENCE_ATTESTATION
 from server.knowledge.domain.legal_holds import hold_label
@@ -891,9 +892,10 @@ async def fresh_under_lease(src: KnowledgeSource, op: str) -> KnowledgeSource:
 
 def _require_served(src: KnowledgeSource) -> None:
     """This build's ops serve sources shown to every reader of the namespace, and a slack
-    source of private channels kept for their members; its sync worker writes a mirrored
-    `gdrive` one into the mirror (`mirror_synced`), and a later build serves it."""
-    if not (domain.served(src) or domain.slack_mirrored(src)):
+    or tracker source of private channels or teams kept for their members; its sync worker
+    writes a mirrored `gdrive` one into the mirror (`mirror_synced`), and a later build
+    serves it."""
+    if not (domain.served(src) or domain.slack_mirrored(src) or domain.linear_mirrored(src)):
         raise ValidationError(
             f"source {src.name!r} is not served by this server yet (access "
             f"{src.access!r}); retry once the deployment's upgrade completes",
@@ -908,6 +910,71 @@ async def require_source_admin(
 ) -> None:
     if not await authz.row_in_scope(org, namespace, Role.ADMIN):
         raise await authz.scope_refusal(refused, Role.ADMIN, org, namespace)
+
+
+_PRIVATE_TEAMS_FIXED = "private_teams: set when the source is added; add a new source to change it"
+_PRIVATE_TEAMS_UNATTESTED = (
+    "private_teams access namespace: needs private_teams_attested, which a person gives "
+    "with loom knowledge source add --namespace <ns> --name <source> --private-teams-attested"
+)
+
+
+def _require_team_options(items: Sequence[Mapping[str, Any]], options: Mapping[str, Any]) -> None:
+    """A tracker source's lifecycle options (`options`, as sent) on a source of team or
+    workspace `items` alone, whose turn reads teams (`kinds.items_take`); BAD_CONFIG
+    naming the first one sent to a source of project items."""
+    specs = (kinds.option_spec("linear", k) for k in options)
+    if sent := next((o.key for o in specs if o and not kinds.items_take(o, items)), None):
+        raise BadConfigError(
+            f"kind_options.{sent}: a linear source of team or workspace items takes it",
+            reason="kind_options",
+        )
+
+
+def _require_private_teams(items: Sequence[Mapping[str, Any]], options: Mapping[str, Any]) -> None:
+    """A tracker add's private-team options (`options`, parsed), before any tracker
+    request: member access runs with sign-in and mirrored sources on, since its copies
+    live in the namespace's mirror; namespace access carries a person's attestation, and
+    an attestation goes with namespace access alone."""
+    _require_team_options(items, options)
+    access = domain.private_access("linear", options)
+    if access == "members" and not settings.auth_actually_required():
+        raise BadConfigError(
+            "member access needs sign-in; this deployment runs without auth",
+            reason="members_need_auth",
+        )
+    if access == "members" and not settings.knowledge_mirrored_sources_enabled:
+        raise BadConfigError(
+            "member access keeps each private team's copies in the namespace's mirror, and "
+            "mirrored sources are off on this deployment (knowledge_mirrored_sources_enabled)",
+            reason=domain.REASON_MIRRORED_SOURCES_OFF,
+        )
+    attested = "private_teams_attested" in options
+    if access == "namespace" and not attested:
+        raise BadConfigError(_PRIVATE_TEAMS_UNATTESTED, reason="private_teams_not_attested")
+    if attested and access != "namespace":
+        raise BadConfigError(
+            "private_teams_attested goes with private_teams access namespace",
+            reason="private_teams_attested",
+        )
+
+
+def _update_options(src: KnowledgeSource, sent: Mapping[str, Any]) -> dict[str, Any]:
+    """The kind options an update leaves `src` with: `sent` parsed over the stored ones,
+    a tracker source's private-team options refused first. Its lifecycle options are
+    checked on the items the update leaves (`_commit_update`)."""
+    if src.kind == "linear":
+        _require_private_teams_unchanged(sent)
+    return kinds.parse_kind_options(src.kind, sent, prior=src.kind_options)
+
+
+def _require_private_teams_unchanged(sent: Mapping[str, Any]) -> None:
+    """A tracker update never sets a private-team option: both are fixed at add, and the
+    attestation is withdrawn by removing the source."""
+    if "private_teams" in sent:
+        raise BadConfigError(_PRIVATE_TEAMS_FIXED, reason="access_fixed")
+    if "private_teams_attested" in sent:
+        raise BadConfigError(linear_kind.WITHDRAW_HINT, reason="access_fixed")
 
 
 def _require_native(src: KnowledgeSource) -> None:
@@ -1604,12 +1671,12 @@ async def _reads_as_shown(src: KnowledgeSource, viewer: _WorkerViewer) -> _Reads
 
 
 async def _channel_admin(src: KnowledgeSource, viewer: _WorkerViewer) -> bool:
-    """Whether the caller reads `src`'s channels as an administrator of its namespace, who
-    is shown a channel no copy admits it to by name and state (`source_items_view`): a
-    mirrored source's, whose state its mirror keeps, as the listing state is shown
-    (`_admin_reads`); one every reader of the namespace reads, whose state the namespace
-    keeps, on the admin grant alone, sign-in off included, as the update that confirms a
-    waiting channel and the work list that names it ask."""
+    """Whether the caller reads `src`'s chat channels or tracker teams as an administrator
+    of its namespace, who is shown one no copy admits it to by name and state
+    (`source_items_view`): a mirrored source's, whose state its mirror keeps, as the
+    listing state is shown (`_admin_reads`); one every reader of the namespace reads,
+    whose state the namespace keeps, on the admin grant alone, sign-in off included, as
+    the update that confirms a waiting channel and the work list that names it ask."""
     if src.access == domain.NAMESPACE_ACCESS:
         return await viewer.admin(src)
     return await _admin_reads(src, viewer)
@@ -1692,9 +1759,10 @@ async def handle_knowledge_source_list(
         admin=lambda: viewer.admin(found[0]),
         op="knowledge.source.list",
     )
-    # What the caller is shown of the chat sources' channels, read once for the page: the
-    # catalogue's count rows of the namespace and of its mirror (a clocks and a rows
-    # statement each), and for a mirrored source a mirror plan and its evidence read again.
+    # What the caller is shown of the chat sources' channels and the tracker sources'
+    # teams, read once for the page: the catalogue's count rows of the namespace and of its
+    # mirror (a clocks and a rows statement each), and for a mirrored source a mirror plan
+    # and its evidence read again.
     seen = await source_items_view.read(
         input.org,
         input.namespace,
@@ -1720,7 +1788,7 @@ async def handle_knowledge_source_list(
         # A slack or tracker source answers the items its viewer is shown.
         shown = (
             await slack_sources.listed(s, states.get(s.name), titles, views.get(s.name), seen)
-            | await tracker_sources.listed(s, states.get(s.name))
+            | await tracker_sources.listed(s, states.get(s.name), seen)
             if details
             else {}
         )
@@ -2125,7 +2193,7 @@ async def handle_knowledge_source_inspect(
             await slack_sources.listed(
                 src, states.get(src.name), {}, views.get(src.name), seen, whole=True
             )
-            | await tracker_sources.listed(src, states.get(src.name))
+            | await tracker_sources.listed(src, states.get(src.name), seen)
             if details
             else {}
         )
@@ -2594,6 +2662,8 @@ async def _add_shared(
     mine = _mined_on_add(input, kind, options)
     if kind == "slack":
         await slack_sources.require_private_allowed(input, options)
+    if kind == "linear":
+        _require_private_teams(items, options)
     # Before any store request: the notice is what the person must give first.
     await slack_sources.require_attested(
         input, kind, backfill, items, retention_days=_retention_days(controls)
@@ -2652,8 +2722,8 @@ async def _add_shared(
         rate_budget=budget,
         discover_org_wide=bool(input.discover_org_wide),
         created_by=acting_subject(),
-        # Member access keeps each copy in the namespace's mirror, for the channel's
-        # current members.
+        # Member access keeps each copy in the namespace's mirror, for the channel's or
+        # the team's current members.
         access=domain.MIRRORED_ACCESS if private == "members" else domain.NAMESPACE_ACCESS,
     )
     src = _with_credential(src, input.credential)
@@ -3545,7 +3615,7 @@ async def _update(
         return await slack_sources.update(src, input)
     config = await _config_change(src, input.config) if input.config is not None else None
     sent = sent_options(input.kind_options)
-    options = kinds.parse_kind_options(src.kind, sent, prior=src.kind_options)
+    options = _update_options(src, sent)
     if sent:
         await _require_kind_options_settable(src, sent, options)
     repo = await _source_repo(input.org, input.repo) if input.repo is not None else None
@@ -4114,8 +4184,9 @@ async def _commit_update(
     """Write an update under the namespace's sources lease, to the source as it is now:
     its items as `plan` changes them, a recording source's `config` when given, and its
     switches, the `sent` kind options among them, each one the handler `completed` after
-    its probe as completed (an attestation with the hash of what it covers). Returns the
-    source as written and the items added and removed."""
+    its probe as completed (an attestation with the hash of what it covers), a tracker
+    source's lifecycle options refused on items that read no team. Returns the source as
+    written and the items added and removed."""
     async with sources_lease(input.org, input.namespace):
         # The probe ran outside the lease: what it checked holds only for the source as
         # it was read, so a source another change moved meanwhile is retried.
@@ -4140,15 +4211,19 @@ async def _commit_update(
 
             # Following turned on during the probe, under this lease (`require_unfollowed`).
             await source_controls.require_unfollowed(fresh, config)
-        # After every refusal, so a refused update leaves the links switch as it was.
-        if links.write:
-            await _write_recording_links(fresh, links.value)
         change = (
             _updated(fresh, plan.added, plan.removed, plan.include)
             if plan is not None
             else _Change(fresh, [], [])
         )
         updated = change.source
+        if fresh.kind == "linear":
+            # On the items the update leaves, as the source is now: this update's own item
+            # change, or another one since, may leave no team to read.
+            _require_team_options(updated.items, sent)
+        # After every refusal, so a refused update leaves the links switch as it was.
+        if links.write:
+            await _write_recording_links(fresh, links.value)
         if input.mine_decisions is not None:
             updated = dataclasses.replace(updated, mine_decisions=input.mine_decisions)
         if repo is not None:
@@ -5875,6 +5950,14 @@ def source_add_audit_subject(input: KnowledgeSourceAddInput, response: Any) -> d
         if input.kind_options is not None and input.kind_options.audience_attested:
             # Which statement the person attested, by its hash; the row's time is when.
             subject["audience_attestation"] = {"sha256": sha256_text(AUDIENCE_ATTESTATION)}
+    if (
+        response["kind"] == "linear"
+        and input.kind_options is not None
+        and input.kind_options.private_teams_attested
+    ):
+        # Which statement the person attested, by its hash; the row's time is when.
+        sha = sha256_text(linear_kind.PRIVATE_TEAMS_ATTESTATION)
+        subject["private_teams_attestation"] = {"sha256": sha}
     subject |= _attestation_audit(input.kind_options, response)
     return subject
 

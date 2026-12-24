@@ -95,16 +95,12 @@ PROTECTED_ADVISORY: Final = (
     "repositories it was stored for and this save's `repo:` tag was not added; a person can add "
     "it with memory.update and `tags`."
 )
-# What a save for a branch advises when it was kept for its session (`branch_advisory`).
-BRANCH_UNKNOWN_ADVISORY: Final = (
-    "branch_unknown: this call names no branch, so the memory is kept for this session only. "
-    "To keep it for a branch, save it again with the tag branch:<name>."
-)
-# The same for a save that the tag would not help: the call names no repository, or the save
-# has a `branch:` tag already.
+_UNUSABLE_BRANCH_TAG: Final = "`branch:` tag names main, master or no valid branch"
+# What a save for a branch advises when it was kept for its session and has a `branch:` tag
+# that names none: to add a tag would not help (`branch_advisory`).
 BRANCH_UNUSABLE_ADVISORY: Final = (
-    "branch_unknown: the call names no repository, or this save's `branch:` tag names main, "
-    "master or no valid branch, so the memory is kept for this session only."
+    f"branch_unknown: this save's {_UNUSABLE_BRANCH_TAG}, so the memory is kept for this "
+    "session only."
 )
 # The `loom.memory.drops` stage of a memory left off a request's line: a drop stage, not
 # an LLM stage.
@@ -388,6 +384,30 @@ def scope_tags(label: str, extra_tags: Iterable[str]) -> list[str]:
     return ["scope:branch"] if named else ["scope:session"]
 
 
+def _missing_of_branch(tags: Sequence[str], branch: str, repo: str) -> tuple[str, str]:
+    """What a save with `tags` for a branch lacks of its `branch` and `repo`, and how its tags
+    name it: a tag it has that names none is to correct, not to add."""
+    branch_tag, repo_tags = tag_value(tags, BRANCH_PREFIX), _repo_tags(tags)
+    if not (branch or repo or branch_tag or repo_tags):
+        return "branch and repository", "add the tags `branch:<name>` and `repo:<id>`"
+    lacks, steps = [], []
+    if not branch:
+        lacks.append("branch")
+        steps.append(
+            f"its {_UNUSABLE_BRANCH_TAG}. Name another"
+            if branch_tag
+            else "add the tag `branch:<name>`"
+        )
+    if not repo:
+        lacks.append("repository")
+        steps.append(
+            "send one `repo:<id>` tag, whose id is 10 hex digits"
+            if repo_tags
+            else "add the tag `repo:<id>`"
+        )
+    return " and ".join(lacks), " and ".join(steps)
+
+
 def said_tags(
     tags: Iterable[str],
     *,
@@ -400,13 +420,14 @@ def said_tags(
     memory_key: str,
 ) -> list[str]:
     """`tags` with what a direct save's `stage` and `only_for` say. `session` is the
-    session the save names; `lineage`, `branch` and `repo` are the request's line as
-    `request_repo` parses it, "" for what is not named. A save for a branch the request does
-    not name takes the one its own `branch:` tag names (`tagged_branch`), and with no branch
-    or repository it is kept for the session, as a captured branch fact is (`scope_tags`). A
-    branch save keeps no other `repo:` tag: `in_line` serves a branch row in every repository
-    its tags name. Refuses an `only_for` the call names no line for, and one that a scope tag
-    in `tags` contradicts; the refusal names `memory_key`, the entry of a batch it is about."""
+    session the save names, `lineage` and `branch` are the request's as `request_repo` parses
+    them, and `repo` is the save's (`request_repo.repo_of_save`), "" for what is not named. A
+    save for a branch the request does not name takes the one its own `branch:` tag names
+    (`tagged_branch`), and with no branch or repository it is kept for the session, as a
+    captured branch fact is (`scope_tags`). A branch save keeps no other `repo:` tag:
+    `in_line` serves a branch row in every repository its tags name. Refuses an `only_for` the
+    call names no line for, and one that a scope tag in `tags` contradicts; the refusal names
+    `memory_key`, the entry of a batch it is about."""
     said = [t for t in tags if stage != "decided" or t != PROPOSED_TAG]
     if stage == "undecided":
         said.append(PROPOSED_TAG)
@@ -426,13 +447,19 @@ def said_tags(
         # a `branch:` tag may spell this branch in capitals.
         said = [t for t in said if not t.startswith(REPO_PREFIX) and tagged_branch((t,)) != branch]
     elif only_for == "branch" and "scope:branch" in said:
-        raise unnamed("branch and repository.")
+        what, step = _missing_of_branch(said, branch, repo)
+        raise unnamed(f"{what}: {step}.")
     elif lineage or session:
         line = ["scope:session", LINEAGE_PREFIX + (lineage or ascii_lower(session))]
         read = ("scope:", LINEAGE_PREFIX)
+    elif only_for == "session":
+        raise unnamed("session: pass session_id, and do not save it without only_for.")
     else:
-        what = "session" if only_for == "session" else "branch and repository, and no session"
-        raise unnamed(f"{what}: pass session_id, and do not save it without only_for.")
+        what, step = _missing_of_branch(said, branch, repo)
+        lacks = f"{what}: {step}"
+        if not (branch or repo):
+            lacks = f"{what}, and no session. {step[0].upper()}{step[1:]}"
+        raise unnamed(f"{lacks}, or pass session_id. Do not save it without only_for.")
     if other := next((t for t in said if t.startswith(read) and t not in line), ""):
         raise ValidationError(
             f"only_for={only_for!r} and the tag {other!r} name different scopes: send one.",
@@ -464,11 +491,17 @@ def without_fallback(tags: Sequence[str], stored: Iterable[str]) -> list[str]:
     return kept_tags(tags) if fact_scope_of(stored) == "branch" else list(tags)
 
 
-def branch_advisory(tags: Iterable[str], repo: str) -> str:
-    """What a save for a branch advises when it was stored with `tags` for its session, in a
-    call from `repo` ("" = the call named none)."""
-    taggable = repo and not tag_value(tags, BRANCH_PREFIX)
-    return BRANCH_UNKNOWN_ADVISORY if taggable else BRANCH_UNUSABLE_ADVISORY
+def branch_advisory(tags: Sequence[str], branch: str, repo: str) -> str:
+    """What a save with `tags` for a branch advises when it is kept for its session; `branch`
+    and `repo` as `said_tags` takes them."""
+    branch = branch or tagged_branch(tags)
+    if not branch and tag_value(tags, BRANCH_PREFIX):
+        return BRANCH_UNUSABLE_ADVISORY
+    what, step = _missing_of_branch(tags, branch, repo)
+    return (
+        f"branch_unknown: this call names no {what}, so the memory is kept for this session "
+        f"only. To keep it for a branch, save it again and {step}."
+    )
 
 
 def kept_advisory(tags: Iterable[str], kept: Iterable[str]) -> str:

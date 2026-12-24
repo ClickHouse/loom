@@ -196,6 +196,17 @@ query CommentStream($filter: CommentFilter!, $first: Int!, $after: String) {
 }
 """
 
+# The comments `filter` names by id, each with its issue's, archived ones left out: how
+# many comments each issue holds, for the reconcile that finds a comment deleted upstream.
+_COMMENT_IDS = """
+query CommentIds($filter: CommentFilter!, $first: Int!, $after: String) {
+  comments(first: $first, after: $after, includeArchived: false, filter: $filter) {
+    nodes { id issue { id } }
+    pageInfo { hasNextPage endCursor }
+  }
+}
+"""
+
 _ISSUE_COMMENTS = """
 query IssueComments($id: String!, $first: Int!, $after: String) {
   issue(id: $id) {
@@ -685,6 +696,12 @@ async def _acl_nodes(
         await pause(PAGE_PACE_S)
 
 
+def _active_emails(members: list[dict[str, Any]]) -> set[str]:
+    """The emails of the explicitly active `members` with one, stripped and lower-cased."""
+    emails = (m.get("email") for m in members if m.get("active") is True)
+    return {e.strip().lower() for e in emails if isinstance(e, str) and e.strip()}
+
+
 async def project_member_emails(api_key: Credential, project_id: str) -> tuple[str, ...]:
     """Only explicitly active members of the project's visible teams may match an ACL."""
     maximum = settings.knowledge_source_acl_max_entries
@@ -696,11 +713,23 @@ async def project_member_emails(api_key: Credential, project_id: str) -> tuple[s
             api_key, _TEAM_MEMBERS, "team", "members", team["id"], limit=remaining
         )
         remaining -= len(members)
-        for member in members:
-            email = member.get("email")
-            if member.get("active") is True and isinstance(email, str) and email.strip():
-                emails.add(email.strip().lower())
+        emails |= _active_emails(members)
     return tuple(sorted(emails))
+
+
+async def team_member_emails(api_key: Credential, team_id: str) -> tuple[str, ...]:
+    """The emails of a team's explicitly active members, sorted, every page read: a read
+    cut short raises, and so does one past `knowledge_source_acl_max_entries` members
+    (TooLarge), so no partial list grants a reader."""
+    members = await _acl_nodes(
+        api_key,
+        _TEAM_MEMBERS,
+        "team",
+        "members",
+        _checked(team_id),
+        limit=settings.knowledge_source_acl_max_entries,
+    )
+    return tuple(sorted(_active_emails(members)))
 
 
 async def organization_id(api_key: Credential) -> str:
@@ -903,6 +932,22 @@ async def comment_page(
     return await _page(api_key, _COMMENT_STREAM, "comments", {"filter": filter}, "comments", after)
 
 
+async def comment_id_page(
+    api_key: Credential, filter: dict[str, Any], after: str = ""
+) -> tuple[list[dict[str, Any]], str]:
+    """One page of the ids of the comments `filter` names, archived ones left out, each
+    with its issue's id, and the next cursor."""
+    return await _page(
+        api_key,
+        _COMMENT_IDS,
+        "comments",
+        {"filter": filter},
+        "comment ids",
+        after,
+        first=ID_PAGE_SIZE,
+    )
+
+
 async def issue_comments(
     api_key: Credential, issue_id: str, *, limit: int = MAX_ISSUE_COMMENTS
 ) -> list[dict[str, Any]]:
@@ -1055,6 +1100,7 @@ __all__ = [
     "TooLarge",
     "app_token",
     "client_credentials",
+    "comment_id_page",
     "comment_page",
     "document",
     "document_state",
@@ -1075,6 +1121,7 @@ __all__ = [
     "set_id_page",
     "set_lookup",
     "set_page",
+    "team_member_emails",
     "teams",
     "teams_by_key",
     "valid_id",

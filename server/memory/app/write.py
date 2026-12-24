@@ -74,7 +74,6 @@ from server.memory.domain.graph_quality import canonical_entities
 from server.memory.domain.labels import LabelSet
 from server.memory.domain.procedural_contract import retype_for as _procedural_retype
 from server.memory.domain.record_kinds import PRIVATE_TO, carry_state, state_writer
-from server.memory.domain.request_repo import current_request_repo
 from server.memory.domain.resolved_head import hidden_head_refusal, stale_hash_refusal
 from server.memory.domain.value_shape import value_shape_advisories
 from server.memory.store import (
@@ -1041,7 +1040,7 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
         if kept_advice:
             advice.append(kept_advice)
     if input._branch_unknown and fact_scope.fact_scope_of(input.tags) == "session":
-        advice.append(fact_scope.branch_advisory(input.tags, current_request_repo()))
+        advice.append(input._branch_unknown)
 
     if held and existing is not None:
         input = _as_held(input, existing)

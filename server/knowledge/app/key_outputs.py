@@ -133,7 +133,8 @@ async def keyed(
     spans: Sequence[hidden_text.HiddenSpan],
 ) -> Keyed:
     """`chunks` with the key outputs of the item's source profile (`key_profile`;
-    `item_keys.assign`) over `content` without its passages `spans`, verified
+    `item_keys.assign`) over `content` without the passages of `spans` a read leaves
+    out, verified, a hidden slide or sheet among them kept in the text and giving no key
     (`key_text`), each key at its span's offsets in `content` (`_at_stored`), and the
     profile's `keys` digest, which the write's derive stamps on the item's record; with
     no profile, `chunks` as they are, digest ''. The digest is '' too when this build

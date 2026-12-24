@@ -839,6 +839,7 @@
  "knowledge_source_deletion_lag_max_seconds": 259200,
  "knowledge_source_follow_max_channels": 500,
  "knowledge_source_governance_behind_interval_seconds": 30,
+ "knowledge_source_linear_comment_reconcile_days": 7,
  "knowledge_source_max_documents": 50000,
  "knowledge_source_mirror_documents_per_pass": 40,
  "knowledge_source_pending_notice_incident_days": 3,
