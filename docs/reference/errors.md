@@ -1061,6 +1061,10 @@ HTTP 409, raised as `server.core.errors.KeyTakenError`. 409 — `memory.move_to_
 
 HTTP 422, raised as `server.core.errors.KnownAsOfInFutureError`. 422 — a read of the past names a record time later than now by more than the clock tolerance; the message names the field. Category `input`, retryable: no.
 
+#### `LABELLED_COPY_REFUSED`
+
+HTTP 422, raised as `server.core.errors.LabelledCopyRefusedError`. 422 — no row that carries a label is copied out of its namespace (`memory.copy_to`, `memory.cross_promote`, a copy rule's run, `memory.move_to_team`): one written from reads of other namespaces… Category `input`, retryable: no.
+
 #### `LEGAL_HOLD`
 
 HTTP 423, raised as `server.core.errors.LegalHoldError`. 423 — a legal hold preserves a document the call would delete, move or strip of its source:* tags (knowledge.delete, knowledge.bulk_delete, knowledge.move, knowledge.source.exclude… Category `input`, retryable: no. What to do: [common errors](#common-errors-and-what-to-do).

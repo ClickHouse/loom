@@ -1191,6 +1191,10 @@ session, branch or person applies everywhere there. When another memory of the t
 note's key, nothing moves and the dialog shows both texts: give the note a new key with
 **Rename**, or choose **Open the team's memory**. A memory with the same text holds the key
 too when it applies to another repository, session, branch or person, or no search returns it.
+A note written from reads of other namespaces, or one that carries a removal, a removal of
+the team itself included, does not move, and the dialog says why (422
+`LABELLED_COPY_REFUSED`, [labels](../architecture/labels.md#columns)): the team would serve
+it to everyone who reads there.
 
 ### A repository's trunk
 

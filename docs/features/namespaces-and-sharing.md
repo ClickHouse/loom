@@ -433,13 +433,13 @@ the [tokens and grants guide](../guides/tokens-and-grants.md).
 A memory stays in the namespace it was written in. These are the ways to put it, or a
 document, in front of more agents:
 
-| To                                       | In the dashboard                                                | Operation                                        | Reviewed                                                                                                                                                                                        |
-| ---------------------------------------- | --------------------------------------------------------------- | ------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Share a memory in this namespace         | the memory drawer's **Share with every agent here**             | `memory.promote` (admin)                         | No. A copy goes into the namespace's shared layer, which every agent there can read, and never leaves the namespace.                                                                            |
-| Propose a memory to another namespace    | the memory drawer's **Propose to namespace…**                   | `memory.set` with `proposed` (writer there)      | Yes. An administrator of that namespace accepts or rejects it in the Review queue's **Proposals** ([who decides](memory/writing.md#proposals)); search and recall serve it once it is accepted. |
-| Copy a memory to another namespace       | the memory drawer's **Copy live to namespace…**                 | `memory.copy_to` (writer there)                  | No. The copy is live there at once. From a terminal: `loom memory copy <key> --namespace <source> --to <target>`.                                                                               |
-| Keep copying the memories a rule selects | the **Copy rules** tab of the destination's Memories page       | `memory.copy_rule.*` ([copy rules](#copy-rules)) | Yes. Each copy a run writes is a proposal, decided as above.                                                                                                                                    |
-| Share documents                          | a collection's **Share** in [Documents](dashboard.md#documents) | `grants.*` on the collection                     | No. A grant lets the reader read the collection's documents: each is stored once, in its collection, and shared by reference, not copied.                                                       |
+| To                                       | In the dashboard                                                | Operation                                        | Reviewed                                                                                                                                                                                                                                                                                    |
+| ---------------------------------------- | --------------------------------------------------------------- | ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Share a memory in this namespace         | the memory drawer's **Share with every agent here**             | `memory.promote` (admin)                         | No. A copy goes into the namespace's shared layer, which every agent there can read, and never leaves the namespace.                                                                                                                                                                        |
+| Propose a memory to another namespace    | the memory drawer's **Propose to namespace…**                   | `memory.set` with `proposed` (writer there)      | Yes. An administrator of that namespace accepts or rejects it in the Review queue's **Proposals** ([who decides](memory/writing.md#proposals)); search and recall serve it once it is accepted.                                                                                             |
+| Copy a memory to another namespace       | the memory drawer's **Copy live to namespace…**                 | `memory.copy_to` (writer there)                  | No. The copy is live there at once. A memory written from reads of other namespaces, or one that carries a removal, is not copied (422 `LABELLED_COPY_REFUSED`, [labels](../architecture/labels.md#columns)). From a terminal: `loom memory copy <key> --namespace <source> --to <target>`. |
+| Keep copying the memories a rule selects | the **Copy rules** tab of the destination's Memories page       | `memory.copy_rule.*` ([copy rules](#copy-rules)) | Yes. Each copy a run writes is a proposal, decided as above. A labelled memory is reported `refused` (`labelled`).                                                                                                                                                                          |
+| Share documents                          | a collection's **Share** in [Documents](dashboard.md#documents) | `grants.*` on the collection                     | No. A grant lets the reader read the collection's documents: each is stored once, in its collection, and shared by reference, not copied.                                                                                                                                                   |
 
 **Propose to namespace…** lists the memory namespaces you can write, other than the
 memory's own: a repository and a collection take no proposals. The proposal keeps the key
@@ -466,12 +466,12 @@ Inside a namespace every writer's rows are visible to every reader by default
 (`agent="*"`). Crossing a boundary is always a new row in the other namespace, never a
 shared row ([share across namespaces](#share-across-namespaces) lists the ways):
 
-| Operation              | Role                 | Does                                                                                                                                                                                                                                                                                                                                                    |
-| ---------------------- | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `memory.promote`       | admin                | Copy one of the namespace's own rows into its shared layer (`loom.shared`), readable with `memory.search(scope="shared")`. Reversible for `reversible_for_days` (default 7). Refused with 409 `CHECKS_REQUIRED` under a required regression suite, as below.                                                                                            |
-| `memory.demote`        | admin                | Tombstone the shared copy and its embedding; `was_reversible` says whether it was inside the window. The memory drawer's **Stop sharing** sends it, and is offered only while the namespace holds a live shared copy under the key (`memory.get`'s `shared`).                                                                                           |
-| `memory.copy_to`       | writer on the target | Self-service copy of a memory you can read into a namespace you can write, by key. Non-destructive; the copy is embedded in the call, so a search finds it at once, unless it is a `high` or `episodic` copy, which no search returns; a `profile` copy is not embedded, and the profile leg of `loom_search` finds it as it finds any profile section. |
-| `memory.cross_promote` | admin on both ends   | The operator form, addressed by memory id, with `cross_promoted_from_*` lineage on the target.                                                                                                                                                                                                                                                          |
+| Operation              | Role                 | Does                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| ---------------------- | -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `memory.promote`       | admin                | Copy one of the namespace's own rows into its shared layer (`loom.shared`), readable with `memory.search(scope="shared")`. Reversible for `reversible_for_days` (default 7). Refused with 409 `CHECKS_REQUIRED` under a required regression suite, as below.                                                                                                                                                                                                     |
+| `memory.demote`        | admin                | Tombstone the shared copy and its embedding; `was_reversible` says whether it was inside the window. The memory drawer's **Stop sharing** sends it, and is offered only while the namespace holds a live shared copy under the key (`memory.get`'s `shared`).                                                                                                                                                                                                    |
+| `memory.copy_to`       | writer on the target | Self-service copy of a memory you can read into a namespace you can write, by key, unless it was written from reads of other namespaces or carries a removal (422 `LABELLED_COPY_REFUSED`). Non-destructive; the copy is embedded in the call, so a search finds it at once, unless it is a `high` or `episodic` copy, which no search returns; a `profile` copy is not embedded, and the profile leg of `loom_search` finds it as it finds any profile section. |
+| `memory.cross_promote` | admin on both ends   | The operator form, addressed by memory id, with `cross_promoted_from_*` lineage on the target. It refuses a labelled memory as `memory.copy_to` does.                                                                                                                                                                                                                                                                                                            |
 
 Where a [regression suite is required](regression-suites.md#require-passing-results), `memory.promote` answers 409
 `CHECKS_REQUIRED` while the suite has no passing results for the source's text under the key the shared row would be
@@ -652,6 +652,7 @@ match) and lists each one that is not already copied with a `status` and a `reas
 | `noop`        | `deferred`         | The rule already holds 25 undecided proposals. A run after some are decided proposes it.     |
 | `noop`        | `stopped_matching` | The destination holds a copy the rule proposed, and the rule no longer selects its source.   |
 | `noop`        | `diverged`         | The destination holds a copy, and the source or the copy changed since. The copy is kept.    |
+| `refused`     | `labelled`         | The source memory was written from reads of other namespaces, or carries a removal.          |
 | `refused`     | `collision`        | Another memory in the destination, or an earlier memory of this preview, holds the same key. |
 | `refused`     | `removed`          | Someone deleted the copy from the destination, and the source has not changed since.         |
 | `refused`     | `rejected`         | A reviewer rejected this text in the destination.                                            |
@@ -668,7 +669,10 @@ holds keys, ids and content hashes of source memories, and no memory text. `pend
 the number of the rule's proposals nobody has decided yet.
 
 A rule never reads a deleted memory, a memory filed under a user (`user_id` other than
-`-`), or a memory outside the caller's read scope. None of them is counted.
+`-`), a memory outside the caller's read scope, or a labelled memory the caller is not
+served. None of them is counted. A labelled memory the caller is served is listed
+`refused` with `labelled`: its copy would be served to every reader of the destination
+([labels](../architecture/labels.md#columns)).
 
 ```console
 $ loom copy-rule run runbooks --namespace team-support
@@ -721,9 +725,10 @@ decided some. One run of a rule writes at a time: a run sent while another is wr
 answers 503 `OVERLOADED` and writes nothing, so send it again once the first has answered.
 
 One memory's refusal does not fail the run. A memory whose source changed between the
-evaluation and the write is `refused` with `changed`, a text on the destination's
-blacklist is `refused` with `blacklisted`, a locked key is `refused` with `held`, and a
-write that failed for another reason is `failed` with the error code. A later run tries a
+evaluation and the write is `refused` with `changed`, one found labelled then is `refused`
+with `labelled_copy_refused`, a text on the destination's blacklist is `refused` with
+`blacklisted`, a locked key is `refused` with `held`, and a write that failed for another
+reason is `failed` with the error code. A later run tries a
 `failed` memory again.
 
 #### Schedule a rule
@@ -977,7 +982,11 @@ switch of **Add memory** on, is about the team's namespace and is kept out of it
   `reason: "rollout_incomplete"`.
 
 To give a note to the team, open it in the dashboard and choose **Move to** the team's
-namespace ([private notes on the Memories page](dashboard.md#private-notes)).
+namespace ([private notes on the Memories page](dashboard.md#private-notes)). A note
+written from reads of other namespaces, or one that carries a removal, does not move (422
+`LABELLED_COPY_REFUSED`, [labels](../architecture/labels.md#columns)). That includes a
+removal of the team itself, such as a note the team's `everyone` removal marked: the team's
+row would carry it, and the team could then not be snapshotted or exported.
 
 ### What a session is given from other namespaces
 
