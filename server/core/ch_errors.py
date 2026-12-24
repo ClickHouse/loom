@@ -235,10 +235,9 @@ _CHDB_THROW_IF_START = re.compile(r"Code: 395\. DB::Exception: ")
 _THROW_IF_END = re.compile(r"[.:](?:\s|$)")
 
 
-# A string literal a message quotes, escaped quotes and all. The closing quote is
-# optional: a syntax error quotes the statement from where parsing failed, cut to 160
-# characters, which can end inside the literal.
-_LITERAL = r"'(?:[^'\\]|\\.)*'?"
+# A quote can be doubled or escaped with a backslash. A syntax error can
+# truncate the statement inside a literal, so the closing quote is optional.
+_LITERAL = r"'(?:[^'\\]|\\.|'')*'?"
 # The passwords such a quote can carry. In a CREATE or ALTER USER: each `BY '<password>'`
 # after its IDENTIFIED, and after each authentication type that takes a password or its
 # hash, for a quote that starts past the IDENTIFIED. In a named collection: its `password`
@@ -262,11 +261,10 @@ _AUTH_TYPE_BY_LITERAL = re.compile(
 _PASSWORD_KEY = re.compile(rf"\b(password\s*=\s*){_LITERAL}", re.IGNORECASE)
 
 
-def cut_passwords(line: str) -> str:
-    """`line` with each password literal a quoted statement holds replaced by `'…'`:
-    each `BY` literal past the first IDENTIFIED or after a password authentication type,
-    and each `password = ` literal. Any other literal stays, but one that follows a
-    password literal the quote cut short goes with the rest of the line."""
+def redact_sql_error(line: str) -> str:
+    """Replace password and hash literals in a quoted statement with `'…'`.
+    Redact each `BY` literal after IDENTIFIED or a password authentication type
+    and each `password =` literal. Keep other literals intact."""
     if found := _IDENTIFIED.search(line):
         line = line[: found.end()] + _BY_LITERAL.sub(r"\1'…'", line[found.end() :])
     line = _AUTH_TYPE_BY_LITERAL.sub(r"\1'…'", line)
@@ -276,13 +274,13 @@ def cut_passwords(line: str) -> str:
 def error_line(e: BaseException, limit: int | None = 200) -> str:
     """The first line of an error a person can read, at most `limit` characters
     (None: all of it): without the driver's prefix and the URL it appends, and
-    with each password a quoted statement holds cut out (`cut_passwords`) before
-    the line is shortened, or the exception's type when it has no text."""
+    with SQL passwords and hashes redacted before the line is shortened.
+    An exception with no text gives its type."""
     lines = str(e).splitlines()
     if not lines:
         return type(e).__name__
     line = _DRIVER_PREFIX.sub("", lines[0]).split(" (for url")[0]
-    return cut_passwords(line)[:limit]
+    return redact_sql_error(line)[:limit]
 
 
 def error_code(e: BaseException | str) -> int | None:

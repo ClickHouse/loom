@@ -1954,6 +1954,14 @@ async def slack_follow_details(*, limit: int) -> list[str]:
     return await pg_sources.slack_follow_details(SYNC_STATE_CONSUMER, limit=limit)
 
 
+async def unshare_due_bys(*, limit: int) -> list[str]:
+    """When each active `notion` source passes its unshare bound, `limit` at most, under the
+    Postgres authority (`loom.knowledge.unshare_pass_overdue_seconds`). On ClickHouse the
+    probe's own statement reads them."""
+    await pg_cursors.require_done(SYNC_STATE_COPY)
+    return await pg_sources.unshare_due_bys(SYNC_STATE_CONSUMER, limit=limit)
+
+
 def _team(config: Any) -> str:
     """The team id of a Slack config, a source row's or its sync state's copy; '' when it
     holds none."""
@@ -3017,6 +3025,20 @@ async def count_documents(
     return int((row or {}).get("n") or 0)
 
 
+async def count_items(org: str, namespace: str, tag: str, *, ch: _CHClient | None = None) -> int:
+    """How many store items the live documents the sync wrote under `tag` (`domain.home`)
+    came from: an item at two addresses, a moved one's held old copy beside its new one,
+    counts once. A decision statement: the count decides the unshare bound a page store
+    source holds."""
+    with decision_reads():
+        row = await (ch or _default_client()).query_one(
+            "SELECT uniqExact(JSONExtractString(metadata, 'ingested_from')) AS n "
+            f"FROM loom.documents FINAL {_TAGGED_COPIES}",
+            params=_revision_params(org, namespace, tag, False),
+        )
+    return int((row or {}).get("n") or 0)
+
+
 async def container_counts(
     org: str, namespace: str, tag: str, *, ch: _CHClient | None = None
 ) -> dict[str, int]:
@@ -3437,6 +3459,7 @@ __all__ = [
     "count_stale_lists",
     "count_copies_by_source",
     "count_documents",
+    "count_items",
     "directory_row",
     "document_at",
     "every_copy",
