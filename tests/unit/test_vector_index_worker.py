@@ -30,9 +30,10 @@ merge asked for on the index table, a pass that costs more than the state read
 when no namespace has an index, and, with the index turned off for the deployment, an
 index that is still built or vouched for, a partition dropped while a search may still
 read it, and index rows a late writer left that stay in the table. Of the staged build:
-a killed graph mutation sent again, an old graph served past an audit period from the
-build's start or by figures its parts left behind, and a ready index left without its
-stamp behind the fleet gate. The statements run on a real ClickHouse in
+a killed graph mutation sent again, a finished one ClickHouse no longer lists read as
+killed, a mutation that ended between the build's reads sent again, an old graph served
+past an audit period from the build's start or by figures its parts left behind, and a
+ready index left without its stamp behind the fleet gate. The statements run on a real ClickHouse in
 tests/integration/test_vector_index_build.py.
 """
 
@@ -132,6 +133,7 @@ class _CH:
         self.twice = False  # the next fill inserts every row twice
         self.after_fill: Any = None  # called after each fill statement
         self.after_search: Any = None  # called after each read of a vector's nearest keys
+        self.after_parts: Any = None  # called after each read of the staging parts
         # The client's deadline scope when each statement last arrived; 0.0 with none.
         self.scoped: dict[str, float] = {}
 
@@ -306,6 +308,8 @@ class _CH:
                 graphs = parts if pid in self.staged_graphs else 0
                 out.append({"partition_id": pid, "parts": parts, "n": rows})
                 out[-1] |= {"graphs": graphs, "part_rows": [figure]}
+            if self.after_parts:
+                self.after_parts()
             return out
         if "_partition_id" in sql:  # the erasure step's read, and the parts read's
             table = self.staging if "chunk_vectors_staging" in sql else self.index
@@ -407,7 +411,7 @@ class _CH:
             # or more after its mutation was created.
             assert p["table"] == "chunk_vectors_staging" and p["since"]
             assert p["persist"] == vi.MATERIALIZE_FAIL_SECONDS
-            held = self.mutations.get(p["pid"], {"n": 0, "done": 0, "failure": ""})
+            held = self.mutations.get(p["pid"], {"ids": [], "done": 0, "failure": ""})
             failure = held["failure"] if held.get("failing_s", 0) >= p["persist"] else ""
             return {**held, "killed": held.get("killed", 0), "failure": failure}
         if sql == repo.PARTS:
@@ -461,8 +465,8 @@ class _CH:
             self.mutation_failure, self.mutation_runs = "", False
             done = not failure and not runs
             # The partition's mutations since the build began: the earlier ones are done.
-            sent = self.mutations.get(p["pid"], {}).get("n", 0) + 1
-            self.mutations[p["pid"]] = {"n": sent, "done": int(done), "failure": failure}
+            ids = [*self.mutations.get(p["pid"], {}).get("ids", ()), f"m{len(self.calls)}"]
+            self.mutations[p["pid"]] = {"ids": ids, "done": int(done), "failure": failure}
             if failure:
                 self.mutations[p["pid"]]["failing_s"] = self.failing_s
             if done:
@@ -694,8 +698,8 @@ async def test_a_namespace_with_no_build_is_built_and_called_ready(ch: _CH) -> N
     phases = [d.get("phase") for _, d, _ in ch.builds[1:]]
     assert phases == [vi.PHASE_FILL, vi.PHASE_MATERIALIZE, vi.PHASE_MATERIALIZE]
     assert ch.builds[1][2] == [vi.DROPPED_AT, vi.FILL_STARTED_AT]
-    # Admitted before the graphs are asked for, and the mutation counted once sent.
-    assert "asked" not in ch.builds[2][1] and ch.builds[3][1]["asked"] == {ch.pid(SCOPE): 1}
+    # Admitted before the graphs are asked for, and the partition recorded as asked once sent.
+    assert "asked" not in ch.builds[2][1] and ch.builds[3][1]["asked"] == {ch.pid(SCOPE): []}
     assert ch.index.get(SCOPE, []) == [] and len(ch.staging[SCOPE]) == 6
     ch.elapse(60)
     await build.run_once()  # the graphs are built: the checks, then the swap
@@ -1003,7 +1007,7 @@ async def test_a_graph_mutation_under_way_is_waited_for_and_one_that_ended_short
     ch.mutation_runs = True
     await build.run_once()  # fills and asks for the graphs
     pid = ch.pid(SCOPE)
-    assert ch.mutations[pid] == {"n": 1, "done": 0, "failure": ""}
+    assert (len(ch.mutations[pid]["ids"]), ch.mutations[pid]["done"]) == (1, 0)
     for _ in range(2):
         ch.elapse(60)
         await build.run_once()
@@ -1042,13 +1046,102 @@ async def test_a_partition_whose_graphs_are_built_is_not_asked_again_beside_anot
         await build.run_once()
         assert ch.state().detail["phase"] == vi.PHASE_MATERIALIZE
     assert len(ch.statements(MATERIALIZE)) == 2
-    assert {p["pid"] for p in ch.statements(staging.MATERIALIZE_STATE)} == {first}
+    assert ch.state().detail["asked"] == {first: []}  # the built one is watched no more
     ch.mutations[first]["done"] = 1
     ch.staged_graphs.add(first)
     ch.elapse(60)
     await build.run_once()
     assert _swapped(ch) and len(ch.statements(MATERIALIZE)) == 2
     assert [p["pid"] for p in ch.statements(REPLACE)] == [first, second]
+
+
+async def test_a_finished_mutation_that_left_the_list_is_no_kill(ch: _CH) -> None:
+    """ClickHouse keeps only a table's latest finished mutations, and every build shares
+    the staging table. A partition whose graphs the build saw built, then lost to a
+    merge after its finished mutation left the list, lists none of the build's
+    mutations, as a kill would leave it: the build asks for its graphs again and does
+    not fail."""
+    ch.add(1, 2)
+    ch.method(vi.HNSW)
+    ch.split.add(SCOPE)
+    ch.begun()
+    ch.mutation_runs = True  # the first partition's mutation runs on
+    await build.run_once()  # fills and asks for both partitions' graphs
+    first, second = ch.pids(SCOPE)
+    ch.elapse(60)
+    await build.run_once()  # the second's graphs are built
+    ch.staged_graphs.discard(second)  # a merge left a part without its graph
+    del ch.mutations[second]  # and its finished mutation left the list
+    ch.elapse(60)
+    await build.run_once()
+
+    state = ch.state()
+    assert (state.build, state.detail["phase"]) == (vi.BUILDING, vi.PHASE_MATERIALIZE)
+    assert [p["pid"] for p in ch.statements(MATERIALIZE)] == [first, second, second]
+    ch.mutations[first]["done"] = 1
+    ch.staged_graphs.add(first)
+    ch.elapse(60)
+    await build.run_once()
+    assert _swapped(ch)
+
+
+@pytest.mark.parametrize("left", ["the new one", "the finished one"])
+async def test_a_partition_asked_again_reads_a_kill_from_its_new_mutation(
+    ch: _CH, left: str
+) -> None:
+    """A partition asked again lists its earlier mutation, finished, beside the new one.
+    The new one's absence is a kill, whatever the finished one does; the finished one's
+    absence is no kill while the new one runs."""
+    ch.add(1, 2)
+    ch.method(vi.HNSW)
+    ch.begun()
+    await build.run_once()  # fills and asks for the graphs, which the mutation builds
+    pid = ch.pid(SCOPE)
+    ch.staged_graphs.discard(pid)  # a merge left a part without its graph
+    ch.mutation_runs = True
+    ch.elapse(60)
+    await build.run_once()  # asks again, and the new mutation runs
+    finished, new = ch.mutations[pid]["ids"]
+    if left == "the new one":
+        ch.mutations[pid].update(ids=[finished], done=1)
+    else:
+        ch.mutations[pid]["ids"] = [new]
+    ch.elapse(60)
+    await build.run_once()
+
+    state = ch.state()
+    if left == "the new one":
+        assert (state.build, state.detail["reason"]) == (vi.FAILED, vi.MATERIALIZE_FAILED)
+    else:
+        assert (state.build, state.detail["phase"]) == (vi.BUILDING, vi.PHASE_MATERIALIZE)
+        assert state.detail["asked"] == {pid: [finished]}
+    assert len(ch.statements(MATERIALIZE)) == 2
+
+
+async def test_a_graph_mutation_that_ends_between_the_reads_is_not_sent_again(ch: _CH) -> None:
+    """The build reads a partition's mutations before its parts. A mutation that ends
+    between the two reads is seen under way beside a part that still lacks its graph,
+    and the build waits: read in the other order, it would be done beside that part,
+    and the build would ask for the whole partition's graphs again."""
+    ch.add(1, 2)
+    ch.method(vi.HNSW)
+    ch.begun()
+    ch.mutation_runs = True
+    await build.run_once()  # fills and asks for the graphs
+    pid = ch.pid(SCOPE)
+
+    def ends() -> None:
+        ch.mutations[pid]["done"] = 1
+        ch.staged_graphs.add(pid)
+        ch.after_parts = None
+
+    ch.after_parts = ends
+    ch.elapse(60)
+    await build.run_once()
+    assert ch.state().detail["phase"] == vi.PHASE_MATERIALIZE
+    ch.elapse(60)
+    await build.run_once()
+    assert _swapped(ch) and len(ch.statements(MATERIALIZE)) == 1
 
 
 async def test_a_failed_attempt_of_the_graphs_mutation_fails_no_build(ch: _CH) -> None:
@@ -1069,7 +1162,7 @@ async def test_a_failed_attempt_of_the_graphs_mutation_fails_no_build(ch: _CH) -
         assert (state.build, state.detail["phase"]) == (vi.BUILDING, vi.PHASE_MATERIALIZE)
     assert len(ch.statements(MATERIALIZE)) == 1 and ch.audits == []
     pid = ch.pid(SCOPE)
-    ch.mutations[pid] = {"n": 1, "done": 1, "failure": ""}  # a later attempt succeeded
+    ch.mutations[pid].update(done=1, failure="")  # a later attempt succeeded
     ch.staged_graphs.add(pid)
     ch.elapse(60)
     await build.run_once()

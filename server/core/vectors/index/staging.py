@@ -34,13 +34,13 @@ STAGING_PARTS = (
     "AND partition_id IN {ids:Array(String)} GROUP BY partition_id ORDER BY partition_id"
 )
 # The mutations that build the graphs of one partition of a staging table since the build
-# began: how many, whether every one is done, whether one was killed, and the reason of
+# began: their ids, whether every one is done, whether one was killed, and the reason of
 # a failed attempt made `persist` seconds or more after its mutation was created. The
 # partition is named in the command, so two builds in flight never read each other's
 # mutation. A MergeTree table drops a killed mutation from `system.mutations` rather
-# than flag it (`is_killed`): the build reads that kill from the count.
+# than flag it (`is_killed`): the build reads that kill from the ids.
 MATERIALIZE_STATE = (
-    "SELECT count() AS n, min(is_done) AS done, max(is_killed) AS killed, "
+    "SELECT groupArray(mutation_id) AS ids, min(is_done) AS done, max(is_killed) AS killed, "
     "anyIf(latest_fail_reason, latest_fail_reason != '' "
     "AND latest_fail_time >= create_time + toIntervalSecond({persist:UInt32})) AS failure "
     "FROM system.mutations WHERE database = currentDatabase() AND table = {table:String} "
@@ -131,11 +131,12 @@ async def materialize_state(
     spec: IndexSpec, pid: str, *, since: str, ch: _CHClient | None = None
 ) -> dict[str, Any]:
     """The mutations that build the graphs of the staging table's partition `pid`
-    created at or after `since` (a build row's stamp): how many (`n`), whether every one
-    is done (`done`), and why one failed for good (`failure`, '' with none): it was
-    killed and flagged so, or an attempt still failed `MATERIALIZE_FAIL_SECONDS` after
-    its mutation was created. An earlier failed attempt is ClickHouse's to try again. A
-    killed mutation that ClickHouse dropped leaves `n` short of the mutations sent."""
+    created at or after `since` (a build row's stamp): their ids, sorted (`ids`),
+    whether every one is done (`done`), and why one failed for good (`failure`, '' with
+    none): it was killed and flagged so, or an attempt still failed
+    `MATERIALIZE_FAIL_SECONDS` after its mutation was created. An earlier failed attempt
+    is ClickHouse's to try again. A killed mutation that ClickHouse dropped is missing
+    from `ids`, and so is a finished one it no longer keeps."""
     row = await (ch or _default_client()).query_one(
         MATERIALIZE_STATE,
         {
@@ -146,9 +147,9 @@ async def materialize_state(
         },
     )
     row = row or {}
-    n = int(row.get("n") or 0)
+    ids = sorted(str(i) for i in row.get("ids") or ())
     failure = str(row.get("failure") or "") or (KILLED if row.get("killed") else "")
-    return {"n": n, "done": n > 0 and bool(row.get("done")), "failure": failure}
+    return {"ids": ids, "done": bool(ids) and bool(row.get("done")), "failure": failure}
 
 
 async def replace(spec: IndexSpec, pid: str, *, ch: _CHClient | None = None) -> None:

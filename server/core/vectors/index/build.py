@@ -158,9 +158,12 @@ _OBSERVED_PARTS = "observed_parts"
 _HELD_KEYS = (vi.LIMIT, vi.GRAPH_BYTES, vi.LOADED_BY)
 # The part count of the staging table the merge phase last read.
 _STAGED_PARTS = "staged_parts"
-# The graphs' mutations the build sent, by staging partition. ClickHouse drops a killed
-# mutation from its list on a MergeTree table, so a partition listing fewer mutations
-# since the build began than the build sent lost one to a kill.
+# The staging partitions whose graphs the build asked for and has not seen built, each
+# with the ids of its mutations listed, all done, when it asked: the ask's own mutation
+# is listed beside them. ClickHouse drops a killed mutation from its list on a MergeTree
+# table, so an asked partition that lists none but those lost its mutation to a kill. A
+# partition seen with every graph built leaves the map: ClickHouse also drops a
+# finished mutation from the list in time (`finished_mutations_to_keep`).
 _ASKED = "asked"
 # The `build` rows whose partitions may hold index rows: a build begun from one drops
 # them, and one begun from any other value has none to drop.
@@ -1036,49 +1039,56 @@ async def _merge(turn: _Turn) -> str | None:
     d["phase"] = vi.PHASE_MATERIALIZE
     await turn.write(vi.BUILDING)
     for pid in parts["ids"]:
-        await _ask(turn, pid)
+        await _ask(turn, pid, [])
     return await turn.write(vi.BUILDING)
 
 
-async def _ask(turn: _Turn, pid: str) -> None:
-    """Ask ClickHouse to build the graphs of the staging partition `pid`, and count the
-    mutation among those the build sent (`_ASKED`)."""
+async def _ask(turn: _Turn, pid: str, listed: list[str]) -> None:
+    """Ask ClickHouse to build the graphs of the staging partition `pid`, and record the
+    partition as asked beside the ids of its mutations `listed` before (`_ASKED`)."""
     turn.plane.hooks.check_stop()
     await staging.materialize(turn.plane.spec, pid)
-    asked = turn.detail.setdefault(_ASKED, {})
-    asked[pid] = int(asked.get(pid) or 0) + 1
+    turn.detail.setdefault(_ASKED, {})[pid] = listed
+
+
+async def _staged_ids(turn: _Turn) -> list[str]:
+    """The namespace's partitions in the staging table."""
+    org, namespace = turn.scope
+    store = turn.plane.store
+    return await store.partition_ids(org, namespace, model=turn.env.model, staged=True)
 
 
 async def _staged_parts(turn: _Turn) -> dict[str, Any]:
     """The staging table's active parts of the namespace's partitions (`staging.parts`)."""
-    plane = turn.plane
-    org, namespace = turn.scope
-    ids = await plane.store.partition_ids(org, namespace, model=turn.env.model, staged=True)
-    return await staging.parts(plane.spec, ids)
+    return await staging.parts(turn.plane.spec, await _staged_ids(turn))
 
 
 async def _materialize(turn: _Turn) -> str | None:
     """Wait until every part of the staging table holds its graph; None once each does
     and the build is at `verify`. A mutation that failed for good (`staging.
-    materialize_state`) fails the build, and so does a partition that lists fewer of the
-    build's mutations than the build sent (`_ASKED`): ClickHouse dropped a killed one. A
-    partition whose own parts lack their graph with no mutation of this build under
-    way, because it was never sent or a merge since left a part without one, is asked
-    again; a partition whose parts all hold theirs is not, whatever the others'
-    mutations do. The row is written when the build sent a mutation."""
+    materialize_state`) fails the build, and so does a partition asked for its graphs
+    (`_ASKED`) that lists no mutation but those listed when it was asked: ClickHouse
+    dropped a killed one. A partition whose own parts lack their graph with no mutation
+    of this build under way, because it was never sent or a merge since left a part
+    without one, is asked again; a partition whose parts all hold theirs is not,
+    whatever the others' mutations do. The mutations are read before the parts, so one
+    that ends between the two reads is seen under way, never done beside a part it had
+    not built yet. The row is written when the asked partitions change."""
     d, spec = turn.detail, turn.plane.spec
     org, namespace = turn.scope
-    parts = await _staged_parts(turn)
-    if not parts["lacking"]:
+    since = str(turn.state.detail.get(vi.STARTED_AT) or "")
+    ids = await _staged_ids(turn)
+    states = {pid: await staging.materialize_state(spec, pid, since=since) for pid in ids}
+    lacking = (await staging.parts(spec, ids))["lacking"]
+    sent = d.get(_ASKED) or {}
+    asked = d[_ASKED] = {pid: sent[pid] for pid in lacking if pid in sent}
+    if not lacking:
         d["phase"] = vi.PHASE_VERIFY
         return None
-    since = str(turn.state.detail.get(vi.STARTED_AT) or "")
-    sent = dict(d.get(_ASKED) or {})
-    asked = d[_ASKED] = dict(sent)
-    for pid in parts["lacking"]:
-        state = await staging.materialize_state(spec, pid, since=since)
+    for pid in lacking:
+        state, listed = states[pid], asked.get(pid)
         failure = state["failure"]
-        if not failure and state["n"] < int(asked.get(pid) or 0):
+        if not failure and listed is not None and set(state["ids"]) <= set(listed):
             failure = staging.KILLED
         if failure:
             log.warning(
@@ -1088,10 +1098,8 @@ async def _materialize(turn: _Turn) -> str | None:
                 log_value(failure[:200]),
             )
             return await _fail(turn, vi.MATERIALIZE_FAILED)
-        # More than the row counts: a pass stopped between a mutation and its write.
-        asked[pid] = state["n"]
-        if not state["n"] or state["done"]:
-            await _ask(turn, pid)
+        if not state["ids"] or state["done"]:
+            await _ask(turn, pid, state["ids"])
     return "waiting" if asked == sent else await turn.write(vi.BUILDING)
 
 

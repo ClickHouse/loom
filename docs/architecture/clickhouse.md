@@ -1289,11 +1289,12 @@ vouched for, when a key is in the partition twice, and when dead rows pass their
 A reset whose drop is still to come belongs to an erasure: the build waits for the
 erasure's second `reset`. No build moves while a process below the staging tables'
 migration (`IndexSpec.staging_migration`) is live: such a process builds in the index
-table itself. A ready index is still vouched for and audited meanwhile, but its audit
-begins no build: a purge request waits for the gate, found again by every pass, and a
-worn index is built again at its first audit after it. The steps, each resumed from the
-`build` row by whichever process runs the next pass, each logged at info when the row
-first names it:
+table itself. A ready index is still vouched for meanwhile, and its audit begins no
+build: a worn index is built again at its first audit after the gate. A purge request
+waits for the gate unaudited: each pass vouches for the index, finds the request again
+and skips the audit, and the first pass after the gate begins the build. The steps,
+each resumed from the `build` row by whichever process runs the next pass, each logged
+at info when the row first names it:
 
 1. Take a build slot ([the memory budget](#the-vector-index-memory-budget)), then write
    `building`, and nothing more in that turn. Without a free slot the build writes
@@ -1329,17 +1330,22 @@ first names it:
    beside the graph a rebuild keeps serving, against the memory budget and the org's
    share; past either the build is `held` with the setting it would pass, keeps its
    staging rows and asks ClickHouse for no graph.
-5. Materialize: send `ALTER TABLE loom.chunk_vectors_staging MATERIALIZE INDEX
-embedding_hnsw IN PARTITION ID` for each partition, a mutation ClickHouse runs in the
-   background, and read on each pass whether every part holds its graph. The row counts
-   the mutations sent for each partition. A mutation since the build began that
-   ClickHouse killed, which it flags or, on a MergeTree table, drops from
-   `system.mutations` so that fewer are listed than were sent, or whose attempt still
-   fails an hour after the mutation was created, fails the build with
+5. Materialize: send
+   `ALTER TABLE loom.chunk_vectors_staging MATERIALIZE INDEX embedding_hnsw IN PARTITION ID`
+   for each partition, a mutation ClickHouse runs in the background, and read on each
+   pass each partition's mutations since the build began, then whether every part
+   holds its graph. In that order a mutation that ends between the two reads is seen
+   under way, not done beside a part it had not built yet. The row records each
+   partition asked, with the ids of its mutations listed, all done, when it was asked.
+   A mutation that ClickHouse killed, which it flags or, on a MergeTree table, drops
+   from `system.mutations` so that an asked partition lists none but those, or whose
+   attempt still fails an hour after the mutation was created, fails the build with
    `materialize_failed`; ClickHouse tries an earlier failed attempt again. A partition
    whose parts lack their graph with none of its mutations under way, never sent or
    left without a graph by a later merge, is sent again; a partition whose parts all
-   hold theirs is not.
+   hold theirs is not, and leaves the record: ClickHouse also drops a finished mutation
+   from the list once the table keeps `finished_mutations_to_keep` newer ones, which is
+   no kill.
 6. Verify: the loaded bytes of every ready graph and these, beside the graph a rebuild
    keeps serving, fit the memory budget, and the org's fit its share; otherwise the build is `held` with the setting it would pass,
    because a graph the cache cannot keep is loaded again by every read. Before the first

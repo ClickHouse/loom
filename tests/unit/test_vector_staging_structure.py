@@ -5,8 +5,8 @@ build's statements for them run on clickhouse-local against schemas/schema.sql.
 A defect these fail on: a column, type, order, sort key, partition key or index of a
 graph table that its staging table lacks; a fleet gate that names another migration
 than the one that creates the staging tables; a staging merge that builds a graph; a
-read of the graphs' mutation that counts another partition's or an older build's, or
-that still counts one that was killed; and a swap that leaves rows out of the graph
+read of the graphs' mutation that lists another partition's or an older build's, or
+that still lists one that was killed; and a swap that leaves rows out of the graph
 table.
 """
 
@@ -125,13 +125,13 @@ def test_a_staging_partition_takes_its_graphs_by_the_mutation_and_then_moves_in(
     began = {"table": table, "since": "2000-01-01 00:00:00.000"}
     began["persist"] = MATERIALIZE_FAIL_SECONDS
     (state,) = ch.run(staging.MATERIALIZE_STATE, **began, pid=pids["docs"])
-    done = (int(state["n"]), int(state["done"]), int(state["killed"]), state["failure"])
+    done = (len(state["ids"]), int(state["done"]), int(state["killed"]), state["failure"])
     assert done == (1, 1, 0, "")
     (other,) = ch.run(staging.MATERIALIZE_STATE, **began, pid=pids["other"])
-    assert int(other["n"]) == 0
+    assert other["ids"] == []
     later = {**began, "since": "2100-01-01 00:00:00.000"}
     (older,) = ch.run(staging.MATERIALIZE_STATE, **later, pid=pids["docs"])
-    assert int(older["n"]) == 0
+    assert older["ids"] == []
 
     ch.run(staging.replace_sql(DOCUMENT_INDEX), pid=pids["docs"])
 
@@ -149,7 +149,7 @@ def test_a_staging_partition_takes_its_graphs_by_the_mutation_and_then_moves_in(
 @needs_clickhouse
 def test_a_killed_graph_mutation_leaves_the_mutations_read(tmp_path: Path) -> None:
     """A MergeTree table drops a killed mutation from `system.mutations` and flags none:
-    the read of a partition's graph mutations counts one fewer than the build sent,
+    the read of a partition's graph mutations no longer lists the one the build sent,
     which is how the build reads the kill. One clickhouse-local run, with the merges
     stopped, keeps the mutation under way until it is killed."""
     ch = _Local(tmp_path, "chunks", "chunk_supersessions", "chunk_vectors_staging")
@@ -172,5 +172,5 @@ def test_a_killed_graph_mutation_leaves_the_mutations_read(tmp_path: Path) -> No
         **read,
     )
 
-    assert (int(running["n"]), int(running["done"]), int(running["killed"])) == (1, 0, 0)
-    assert (int(killed["n"]), int(killed["killed"]), killed["failure"]) == (0, 0, "")
+    assert (len(running["ids"]), int(running["done"]), int(running["killed"])) == (1, 0, 0)
+    assert (killed["ids"], int(killed["killed"]), killed["failure"]) == ([], 0, "")

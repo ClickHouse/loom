@@ -578,7 +578,7 @@ async def stored_key(
     org: str, namespace: str, *, model: str, staged: bool = False, ch: _CHClient | None = None
 ) -> tuple[str, int, int] | None:
     """The key of one stored vector of the index, or of the staging table with
-    `staging`; None when it holds none."""
+    `staged`; None when it holds none."""
     row = await (ch or _default_client()).query_one(
         _BUILD_READS[staged].sample_one, {"org": org, "ns": namespace, "model": model}
     )
