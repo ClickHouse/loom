@@ -1309,7 +1309,9 @@ The SDK's `Session.offload` / `Session.fetch` wrap the pair for one session.
 ## Limits
 
 - **An empty `loom_search` is not "nothing in Loom".** The memory leg may have abstained or rows may have been
-  withheld; the text says which.
+  withheld; the text says which. Its first line, `searched` in the answer, says
+  [where the search looked](./memory/search-and-ask.md#where-an-empty-answer-looked) and never mentions what the
+  caller may not read.
 - **Memory fan-out excludes code and tracker namespaces.** The scoped repository's decisions and documents join
   under a code scope; a separate tracker leg searches authorized tracker records. For code, use the code tools, or
   `memory.search` with that namespace.

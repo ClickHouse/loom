@@ -146,16 +146,20 @@ def test_paged_bodies_of_long_names_fit():
 
 
 async def test_record_ids(monkeypatch, outbox):
+    """A record with no id of its own gets a fresh one, of either effect: the request id,
+    which a caller may send unchanged on every call, names the change but never makes its
+    id, so two changes of one body under one request id keep a record each. A change that
+    names its id keeps it."""
     _stores(monkeypatch, objects="s3", authority="clickhouse")
     token = request_id_var.set("req-1")
     try:
         widening = [_change(effect="widening"), _change(effect="widening")]
         first = await governance_journal.record(widening)
         again = await governance_journal.record(widening)
-        assert first == again and first[0] != first[1]
-        assert first[0] == str(uuid.uuid5(governance_journal.OUTBOX_NS, "req-1:memory.delete:0"))
         fresh = await governance_journal.record([_change(), _change()])
-        assert len(set(fresh)) == 2 and not set(fresh) & set(first)
+        assert len({*first, *again, *fresh}) == 6
+        named = _change(effect="widening", record_id="r-1")
+        assert await governance_journal.record([named, named]) == ["r-1", "r-1"]
     finally:
         request_id_var.reset(token)
     row = outbox.rows()[-1]

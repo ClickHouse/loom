@@ -9,6 +9,7 @@ and the SDKs the op returns the assembled sections as they are.
 
 from __future__ import annotations
 
+import operator
 from collections.abc import Mapping
 from datetime import datetime
 from typing import Annotated, Any, ClassVar, Literal, get_args
@@ -733,6 +734,11 @@ class SearchOutput(AudienceEcho, HoldsPrivateNotes):
     # Ephemeral connected-source hits and live-source rows; absent unless the optional
     # live section answered.
     live: LiveSearchResults | None = None
+    # When no section holds a hit, one sentence that says where the memory and knowledge
+    # sections looked: the namespaces, the caller's private notes if they can have any, and
+    # what they did not search in time; absent when neither ran. Over MCP an answer whose
+    # memory section abstains and whose other sections are empty says it too.
+    searched: str = Field(default="", exclude_if=operator.not_)
     # Request options served differently from how they were asked, such as a
     # `live_deadline_ms` past its ceiling; absent when every option was served as sent.
     applied: list[Applied] = Field(default_factory=list)

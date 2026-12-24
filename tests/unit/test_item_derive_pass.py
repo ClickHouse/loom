@@ -1165,7 +1165,7 @@ async def test_a_later_builds_lap_is_left_to_the_build_that_started_it(world: _W
     world.settled(src)
     _no_alias_work(world)
     lap = world.state(src)
-    lap.start(Phase.CATCH_UP, 1, {**world.wanted(src), "facets": "f1"}, 1.0)
+    lap.start(Phase.CATCH_UP, 1, {**world.wanted(src), "later": "f1"}, 1.0)
     key, _control = item_derive_keys(src)
     world.states[(ORG, NS, key)] = lap.stored()
     world.statements.clear()

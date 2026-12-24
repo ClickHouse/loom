@@ -83,6 +83,10 @@ _BODIES: dict[str, dict[str, Any]] = {
     "memory.user_corrections.decline": {"offer_id": "uc_" + _HEX},
     # A dismiss names an event or a memory key: one of the two.
     "memory.user_corrections.dismiss": {"event_id": "e"},
+    # A change request names its memory by id or by key, and action `text` its new text.
+    "memory.suggest_change": {"memory_key": "k", "value": "v"},
+    # A decision names the suggestion by its fingerprint, 64 lower-case hex characters.
+    "memory.change_request_decide": {"fingerprint": "a" * 64},
     "run.grade": {"run_id": "r", "grade": "pass"},
     "run.reliance": {"run_id": "r"},
     # The item is named by its key, or a report by its id: one of the two.

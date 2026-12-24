@@ -650,6 +650,12 @@ def code_spans(p: Prepared) -> list[tuple[int, int]]:
     return _hidden(p).code.spans
 
 
+def code_end(p: Prepared) -> int | None:
+    """Where the scan `code_spans` reads stopped at its bound: past it no code is known.
+    None when it read the whole text."""
+    return _hidden(p).code.end
+
+
 def comment_spans(p: Prepared) -> list[tuple[int, int]]:
     """HTML comments outside code, sorted."""
     return _hidden(p).comments.spans
@@ -766,7 +772,7 @@ def _sections(p: Prepared) -> list[tuple[str, int, int]]:
             stop = start
             break
         read += 1
-        if _inside(blocks, start):
+        if inside(blocks, start):
             continue
         line = text[start:end].lstrip(" ")
         title = line.lstrip("#")
@@ -780,7 +786,7 @@ def _sections(p: Prepared) -> list[tuple[str, int, int]]:
     return sections
 
 
-def _inside(spans: list[tuple[int, int]], at: int) -> bool:
+def inside(spans: Sequence[tuple[int, int]], at: int) -> bool:
     """`at` lies in one of the sorted, disjoint `spans`."""
     i = bisect_right(spans, (at, sys.maxsize)) - 1
     return i >= 0 and at < spans[i][1]
@@ -1206,7 +1212,7 @@ def _excluded(
     if any(spans.end is not None and s >= spans.end for spans, _ in scans):
         return "excluded_saturated"
     for spans, reason in scans:
-        if _inside(spans.spans, s):
+        if inside(spans.spans, s):
             return reason
     # Each search reads a bounded slice, so a text of one long line costs no more.
     window = c.rule.exclusions.negation_window

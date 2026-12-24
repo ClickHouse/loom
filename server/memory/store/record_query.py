@@ -140,7 +140,7 @@ def _predicate_terms(input: Any, params: dict[str, Any]) -> list[_Term]:
     i = 0
     # Exact-string filters: field == value, value_state='value'.
     for field_name, value in input.filters.items():
-        if not FIELD_RE.match(field_name):
+        if not FIELD_RE.fullmatch(field_name):
             raise HTTPException(
                 status_code=400,
                 detail={
@@ -156,7 +156,7 @@ def _predicate_terms(input: Any, params: dict[str, Any]) -> list[_Term]:
 
     # Typed predicates: numeric/bool/string comparisons + state/negative queries.
     for pred in input.predicates:
-        if not FIELD_RE.match(pred.field):
+        if not FIELD_RE.fullmatch(pred.field):
             raise HTTPException(
                 status_code=400,
                 detail={

@@ -2817,6 +2817,19 @@ it in a source's details → **Content** → **Link profile**, and the server CL
 `loom knowledge source update --profile-file <file>` (a dry run unless `--apply`). The
 rules, the preview and recipes are in [source profiles](../guides/source-profiles.md).
 
+A profile's `facets` are rules that read typed field values of each item (a keyword,
+enum, number, version, datetime, duration, boolean, person or address) from a metadata
+path, a label or path map, a template's heading, title tags, sections, a pattern's
+capture or other facets of the item. A value that does not parse to its type is dropped
+and counted under its rule, never stored as text, and the first rule that gives a field
+a value wins it. The derive stores each item's values, up to
+`LOOM_KNOWLEDGE_FACETS_PER_ITEM_MAX` (64), and writes nothing for an unchanged item.
+`knowledge.get` answers them as `facets`, by field, and with `explain: "facets"` names
+each value's rule and input in `facet_explain`, with its span and an excerpt of the
+served text for a value read from the revision served. A dry run lists each sampled item's facet changes and drops; `knowledge.source.list`
+answers each source's `facets_written`, `facets_dropped` and per-rule counts of its last
+pass ([facets](../guides/source-profiles.md#facets)).
+
 ### Excluding documents from a source
 
 A source brings in whole folders, spaces or tables, so deleting one copy does not keep
@@ -7315,10 +7328,11 @@ as written, `true` and `false` as those words, a number in decimal digits withou
 exponent (`1.5e+3` as `1500`) and a date, or a date and time, in ISO 8601. The
 frontmatter is read as YAML 1.1, so an unquoted `12:30` is the number 750, `01234` the
 octal number 668 and `no` the value `false`: quote a value to keep its text. A document
-holds at most 32 properties, each key at most 64 characters and each value at most 256.
-A list, a mapping, a null and a key or value past a bound is not served: `knowledge.add`,
-`knowledge.upsert` and each written `knowledge.bulk_add` entry name it in
-`properties_skipped`, as `key: why`, and store the document as written.
+holds at most `LOOM_KNOWLEDGE_FRONTMATTER_PROPERTIES_MAX` properties (32 by default),
+each key at most 64 characters and each value at most 256. A list, a mapping, a null
+and a key or value past a bound is not served: `knowledge.add`, `knowledge.upsert` and
+each written `knowledge.bulk_add` entry name it in `properties_skipped`, as `key: why`,
+and store the document as written.
 
 `property_equals` on `knowledge.list` keeps the documents whose properties equal every
 pair it names, at most 4, each value not empty and compared exactly as text. A document

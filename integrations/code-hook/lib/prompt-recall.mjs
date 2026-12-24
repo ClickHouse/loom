@@ -926,15 +926,16 @@ export function renderRecall(
       next.push(c);
     }
   };
-  const closing = pointers ? `\n${READ_ONE}` : "";
-  const room = maxChars - RECALL_HEADER.length - 1 - recalledDataBlock("").length - closing.length;
+  let closing = pointers ? `\n${READ_ONE}` : "";
+  const room = maxChars - RECALL_HEADER.length - 1 - recalledDataBlock("").length;
   // Of a part's lines only a record's or a turn's opens with "- ".
   const pointerChars = (all) =>
     all
       .flatMap((p) => p.lines)
       .filter((line) => line.startsWith("- "))
       .join("\n").length + closing.length;
-  const fits = (all) => partText(all).length <= room && (!pointers || pointerChars(all) <= POINTER_ALL);
+  const fits = (all) =>
+    partText(all).length + closing.length <= room && (!pointers || pointerChars(all) <= POINTER_ALL);
   const changes = res.section_meta?.memories?.session_changes || {};
   const held = new Map();
   const holdsOnce = (commit) => held.get(commit) ?? held.set(commit, Boolean(holds(commit))).get(commit);
@@ -990,8 +991,7 @@ export function renderRecall(
     }
     if (part.lines.length) parts.push(part);
   }
-  const anyRecord = parts.length > 0;
-  if (!anyRecord && first && !pointers) {
+  if (!parts.length && first && !pointers) {
     const { text, cites, key, ...part } = first;
     const line = cutRecord(text, text.length - (partText([{ ...part, lines: [text] }]).length - room), key);
     if (line) {
@@ -999,6 +999,8 @@ export function renderRecall(
       shown(cites);
     }
   }
+  // No record to read in full: the turns get the room of the line that says how.
+  if (!parts.length) closing = "";
   if (notes && fits([notes, ...parts])) parts.unshift(notes);
   const turnsBlock = accepted.has("conversations") && (res.blocks || []).find((b) => b.section === "conversations");
   const lineOf = ({ text, cite }) => (pointers ? pointerLine(text, cite) : text);
@@ -1009,9 +1011,7 @@ export function renderRecall(
   }
   while (next.length > SEEN_CAP) next.shift();
   if (!parts.length) return { text: "", seen: next, whole };
-  // A turn is no memory: its section's header names the call that reads one.
-  const block = recalledDataBlock(partText(parts));
-  return { text: `${RECALL_HEADER}\n${block}${anyRecord ? closing : ""}`, seen: next, whole };
+  return { text: `${RECALL_HEADER}\n${recalledDataBlock(partText(parts))}${closing}`, seen: next, whole };
 }
 
 /** Body for the per-prompt context.pack. Carries the session id and the

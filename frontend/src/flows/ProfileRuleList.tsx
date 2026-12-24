@@ -54,23 +54,26 @@ export interface ProfileRuleListProps {
 /**
  * One rule key of a source's link profile: a row per rule (its name and the kind's summary)
  * with Edit and Remove in its menu, and "Add rule", which opens the kind's template or, with
- * presets, a menu of the template and the presets. Edit and Add open one dialog holding the
- * rule's JSON; Save puts the parsed rule in the list. A single kind's list holds one row.
+ * presets or the kind's templates, a menu of the templates and the presets. Edit and Add
+ * open one dialog holding the rule's JSON; Save puts the parsed rule in the list. A single
+ * kind's list holds one row.
  */
 export function ProfileRuleList({ kind, rules, onChange, refusals, disabled = false, presets }: ProfileRuleListProps) {
   const headingId = useId();
   const fieldId = useId();
   const [draft, setDraft] = useState<Draft | null>(null);
   const addLabel = `Add rule to ${kind.label}`;
-  const openTemplate = () => setDraft({ row: null, text: shown(kind.template), error: "" });
+  const openWith = (rule: ProfileRule) => setDraft({ row: null, text: shown(rule), error: "" });
+  const openTemplate = () => openWith(kind.template);
   const full = kind.single === true && rules.length > 0;
+  const menu = presets !== undefined || kind.templates !== undefined;
   const addButton = (
     <Button
       type="secondary"
       htmlType="button"
       disabled={disabled || full}
       aria-label={addLabel}
-      onClick={presets ? undefined : openTemplate}
+      onClick={menu ? undefined : openTemplate}
     >
       Add rule
     </Button>
@@ -93,13 +96,21 @@ export function ProfileRuleList({ kind, rules, onChange, refusals, disabled = fa
         level={4}
         count={rules.length}
         actions={
-          presets && !disabled && !full ? (
+          menu && !disabled && !full ? (
             <Dropdown modal={false}>
               <MenuTrigger>{addButton}</MenuTrigger>
               {/* Radix names the menu after its trigger; the label names it instead. */}
               <Dropdown.Content align="end" aria-label={addLabel} aria-labelledby={undefined}>
-                <GatedItem onSelect={openTemplate}>Inline rule</GatedItem>
-                {presets.map((p) => (
+                {kind.templates ? (
+                  kind.templates.map((t) => (
+                    <GatedItem key={t.label} onSelect={() => openWith(t.rule)}>
+                      {t.label}
+                    </GatedItem>
+                  ))
+                ) : (
+                  <GatedItem onSelect={openTemplate}>Inline rule</GatedItem>
+                )}
+                {(presets ?? []).map((p) => (
                   <GatedItem key={p.label} onSelect={() => onChange([...rules, p.rule])}>
                     {p.label}
                   </GatedItem>

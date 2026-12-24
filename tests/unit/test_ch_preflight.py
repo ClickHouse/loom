@@ -1155,33 +1155,43 @@ def test_a_reader_the_server_rejects_is_one_line_not_a_traceback(
     assert "DROP SETTINGS PROFILE IF EXISTS `loom_reader`" in ch.ran  # half-made, dropped
 
 
-@pytest.mark.parametrize("shown", [160, 20])
+@pytest.mark.parametrize(
+    ("start", "shown"), [("IDENTIFIED", 160), ("IDENTIFIED", 20), ("CREATE", 160)]
+)
 def test_a_reader_statement_quoted_in_its_refusal_shows_no_password(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], shown: int
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
+    start: str,
+    shown: int,
 ) -> None:
+    import logging
+
     from server.settings import settings
 
+    caplog.set_level(logging.DEBUG)
     monkeypatch.setattr(settings, "ch_password", "S3cret-pw")
 
     class Quotes(FakeCH):
         def command(self, sql: str, **kwargs: Any) -> Any:
             if sql.startswith("CREATE USER"):
-                # A syntax error quotes 160 characters from where parsing failed, then
-                # "..." when it cut, else "."; 20 ends inside the password.
-                at = sql.index("IDENTIFIED")
+                # A syntax error quotes 160 characters from the word where parsing failed,
+                # then "..." when it cut, else "."; 20 ends inside the password, and a
+                # failure at the first word quotes the statement whole.
+                at = sql.index(start)
                 cut = "..." if len(sql) - at > shown else "."
                 raise RuntimeError(
-                    f"Code: 62. DB::Exception: Syntax error: failed at position {at} "
-                    f"(IDENTIFIED): {sql[at : at + shown]}{cut} Expected one of: token, "
+                    f"Code: 62. DB::Exception: Syntax error: failed at position {at + 1} "
+                    f"({start}): {sql[at : at + shown]}{cut} Expected one of: token, "
                     "Comma, HOST. (SYNTAX_ERROR)"
                 )
             return super().command(sql, **kwargs)
 
     monkeypatch.setattr(ch_setup, "reader_objects", lambda ch, r: "")
     assert ch_setup._set_up(Quotes(), "loom", "loom_reader") == 1
-    err = capsys.readouterr().err
+    out, err = capsys.readouterr()
     assert "could not create loom_reader: Code: 62." in err and "IDENTIFIED BY '…'" in err
-    assert "S3cr" not in err
+    assert "S3cr" not in out + err + caplog.text
 
 
 @pytest.mark.parametrize(
@@ -1241,6 +1251,25 @@ def test_a_driver_error_line_keeps_the_server_s_words() -> None:
         ),
         # No IDENTIFIED: a string after BY is no password.
         ("PROFILEX ORDER BY 'x' LIMIT 1", "PROFILEX ORDER BY 'x' LIMIT 1"),
+        # A quote that starts at an authentication type, past its IDENTIFIED.
+        (
+            "PROFILEX sha256_password BY 'S3cret-pw' SETTINGS PROFILE 'r'",
+            "PROFILEX sha256_password BY '…' SETTINGS PROFILE 'r'",
+        ),
+        (
+            "PROFILEX BCRYPT_PASSWORD by 'S3cret-pw', sha256_hash BY 'S3c2' SALT 's'",
+            "PROFILEX BCRYPT_PASSWORD by '…', sha256_hash BY '…' SALT 's'",
+        ),
+        # A named collection's password key, in any case and spacing; the other keys stay.
+        (
+            "PROFILEX AS host = 'pg', user = 'role', password = 'S3cret\\'pw', port = 5432",
+            "PROFILEX AS host = 'pg', user = 'role', password = '…', port = 5432",
+        ),
+        ("PROFILEX SET PASSWORD='S3cret-pw',user='role'", "PROFILEX SET PASSWORD='…',user='role'"),
+        (
+            "PROFILEX AS password = 'S3cret-p... Expected one of: token",
+            "PROFILEX AS password = '…'",
+        ),
         # The scrub starts after the first IDENTIFIED: a string before it stays, and a
         # later IDENTIFIED (here in the expected tokens) does not move the start.
         (
