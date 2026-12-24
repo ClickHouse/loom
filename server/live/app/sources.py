@@ -812,7 +812,14 @@ async def recheck(org: str, ns: str, name: str, *, notify: bool) -> dict[str, An
     # that ends does too: a cards run skips a refused registration, so one refused at its
     # add, rotate or approval has no cards of the description it stored.
     ended = current.check_state == "refused" and row["check_state"] != "refused"
-    if ended or schema_cards.schema_changed(current.objects_json, row["objects_json"]):
+    if (
+        ended
+        or schema_cards.schema_changed(current.objects_json, row["objects_json"])
+        or (
+            row["check_state"] != "refused"
+            and await cards.needs_resume(org, ns, name, source_id=current.source_id)
+        )
+    ):
         cards.schedule_refresh(org, ns, name)
     failing = [r.code for r in results if not r.ok]
     if notify and row["check_state"] == "refused":
@@ -962,6 +969,7 @@ async def handle_remove(input: LiveSourceRemoveInput) -> LiveSourceRemoveOutput:
                 # waits for the cards claim this remove holds, writes them again.
                 cards.schedule_refresh(org, ns, name)
             raise
+    await cards.clear_incomplete(org, ns, name)
     cards.publish(org, ns)
     log.info("live source %s/%s remove: applied", ns, name)
     return answer(head, operations, left)
