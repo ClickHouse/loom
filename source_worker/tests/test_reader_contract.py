@@ -22,7 +22,8 @@ from loom_source_worker.conformance.fake_upstream import (
     during,
 )
 from loom_source_worker.mapping import Mapping, definition_digest, digest, load
-from loom_source_worker.readers.mcp_mapped import MappedReader
+from loom_source_worker.readers.mapped import MappedReader
+from loom_source_worker.readers.mcp_mapped import mcp_reader
 from loom_source_worker.sync_types import (
     Page,
     ReaderError,
@@ -143,17 +144,17 @@ class _MappedCase:
         self.texts = [*self.upstream.documents.values(), "Title of page-1"]
 
     def reader(self) -> SourceReader:
-        return MappedReader(_mapping(), self.upstream, items=[], scope="space")
+        return mcp_reader(_mapping(), self.upstream, items=[], scope="space")
 
     def faulty_reader(self, faults: Faults) -> SourceReader:
         caller = FaultyCaller(self.upstream, faults)
-        return MappedReader(_mapping(), caller, items=[], scope="space")
+        return mcp_reader(_mapping(), caller, items=[], scope="space")
 
     def bounded_reader(self) -> SourceReader:
         """A reader whose call stops after two of the listing's three pages."""
         bounded = _raw()
         bounded["limits"]["max_pages_per_turn"] = 2
-        return MappedReader(_mapping(bounded), self.upstream, items=[], scope="space")
+        return mcp_reader(_mapping(bounded), self.upstream, items=[], scope="space")
 
     def partial_readers(self) -> list[SourceReader]:
         """Each way this reader's listing falls short of naming every document."""
@@ -162,9 +163,9 @@ class _MappedCase:
         del selected["list"]
         return [
             self.bounded_reader(),
-            MappedReader(_mapping(undeclared), self.upstream, items=[], scope="space"),
-            MappedReader(_mapping(selected), self.upstream, items=["page-1", "page-2"], scope=""),
-            MappedReader(_mapping(selected), self.upstream, items=[], scope=""),
+            mcp_reader(_mapping(undeclared), self.upstream, items=[], scope="space"),
+            mcp_reader(_mapping(selected), self.upstream, items=["page-1", "page-2"], scope=""),
+            mcp_reader(_mapping(selected), self.upstream, items=[], scope=""),
         ]
 
     def remove_missing(self) -> None:
@@ -397,7 +398,7 @@ def test_mapping_digest_is_canonical() -> None:
 async def test_a_cursor_too_long_for_the_checkpoint_is_refused() -> None:
     upstream = _Upstream()
     upstream.cursor_prefix = "c" * 5000
-    reader = MappedReader(_mapping(), upstream, items=[], scope="space")
+    reader = mcp_reader(_mapping(), upstream, items=[], scope="space")
     with pytest.raises(ReaderError) as refused:
         await _pages(reader)
     assert refused.value.code == "protocol"
@@ -424,9 +425,9 @@ async def test_a_listing_resumes_from_its_checkpoint_and_then_filters_by_time() 
             return await super().call_tool(name, arguments, deadline=deadline)
 
     upstream = _Recording()
-    first = await _pages(MappedReader(_mapping(raw), upstream, items=[], scope="space"))
+    first = await _pages(mcp_reader(_mapping(raw), upstream, items=[], scope="space"))
     rest = await _pages(
-        MappedReader(_mapping(raw), upstream, items=[], scope="space"), first[-1].checkpoint
+        mcp_reader(_mapping(raw), upstream, items=[], scope="space"), first[-1].checkpoint
     )
     # The second call ends the listing, and has named only its last page.
     assert [len(first), len(rest)] == [2, 1]
@@ -435,7 +436,7 @@ async def test_a_listing_resumes_from_its_checkpoint_and_then_filters_by_time() 
     # and the next listing trails it by 60 s.
     assert json.loads(rest[-1].checkpoint)["since"] == "2026-01-04T23:59:00Z"
     changed = await _pages(
-        MappedReader(_mapping(raw), upstream, items=[], scope="space"),
+        mcp_reader(_mapping(raw), upstream, items=[], scope="space"),
         rest[-1].checkpoint,
         full=False,
     )
@@ -449,7 +450,7 @@ async def test_a_listing_resumes_from_its_checkpoint_and_then_filters_by_time() 
     # A full listing asked for while a filtered one is unfinished starts again, unfiltered.
     del seen[:]
     await _pages(
-        MappedReader(_mapping(raw), upstream, items=[], scope="space"), changed[-1].checkpoint
+        mcp_reader(_mapping(raw), upstream, items=[], scope="space"), changed[-1].checkpoint
     )
     assert seen == [{"space": "space"}, {"space": "space", "after": "2"}]
 
@@ -458,7 +459,7 @@ async def test_an_edit_made_while_a_listing_runs_is_inside_the_next_listing_by_t
     upstream, clock = _Upstream(), [datetime(2026, 1, 6, 12, 0, tzinfo=UTC)]
 
     def reader() -> MappedReader:
-        return MappedReader(
+        return mcp_reader(
             _mapping(_by_time(2)), upstream, items=[], scope="space", now=lambda: clock[0]
         )
 
@@ -477,7 +478,7 @@ async def test_a_time_in_the_future_never_moves_the_next_listing_past_the_clock(
     upstream.edited = {"page-3": "2031-01-01T00:00:00Z"}
 
     def reader() -> MappedReader:
-        return MappedReader(
+        return mcp_reader(
             _mapping(_by_time(8)), upstream, items=[], scope="space", now=lambda: clock[0]
         )
 
@@ -493,7 +494,7 @@ async def test_a_selected_source_reports_gone_only_while_its_last_read_document_
     raw = _raw()
     del raw["list"]
     upstream = _Upstream()
-    reader = MappedReader(_mapping(raw), upstream, items=["page-1", "page-2", "page-9"], scope="")
+    reader = mcp_reader(_mapping(raw), upstream, items=["page-1", "page-2", "page-9"], scope="")
     await reader.fetch("page-1", deadline=_soon())
     assert await reader.removed("page-9", deadline=_soon()) == "gone"
     # The one document this reader read is removed: nothing shows the scope still answers.
@@ -516,7 +517,7 @@ async def test_a_selected_source_reports_gone_only_while_its_last_read_document_
 
 async def test_a_fetched_document_echoes_the_requested_id_and_keeps_only_an_approved_link() -> None:
     upstream = _Upstream()
-    reader = MappedReader(_mapping(), upstream, items=[], scope="space")
+    reader = mcp_reader(_mapping(), upstream, items=[], scope="space")
     document = await reader.fetch("page-1", deadline=_soon())
     assert (document.id, document.title) == ("page-1", "Title of page-1")
     assert document.text == upstream.documents["page-1"]

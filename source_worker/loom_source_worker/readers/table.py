@@ -510,6 +510,8 @@ class TableReader:
     # A database answers no rate limit for the turn to learn from: the turn paces it
     # only to a rate a namespace admin declared for the source.
     budgeted: ClassVar[bool] = False
+    # A complete listing of the table that leaves a row out is evidence of its removal.
+    removal_needs_proof = False
 
     def __init__(
         self,

@@ -1,0 +1,1052 @@
+"""A reader that lists, fetches and checks removals through a read mapping, and runs the
+mapping's live operations, over a `Binder`: the transport that sends each call of the
+mapping to the upstream, a protocol server's tools (`readers/mcp_mapped.py`) or HTTP
+requests to an origin (`readers/http_mapped.py`).
+
+The mapping names the calls, pins them and says how a result is read. The reader holds
+no credential and no organization: its binder is its whole reach. A call that changed,
+a result cut short and a result the mapping cannot read all refuse; none becomes a
+partial document.
+
+Every call ends by its own deadline, `call_timeout_s` after it starts and never past
+the step's. A step of the turn (a page of the listing, a fetch, a removal check) may
+make more than one call: the pages of a listing level, and the follow-ups of a fetch.
+The turn's share of its upstream budget allows a step's first call, and the reader
+awaits `before_call` before each call after it (`sync_types.CallsPerStep`). The
+mapping's `pacing` spaces every call at the upstream's own rate as well, one call at a
+time, so the slower of the two holds.
+
+An answer is read in one order: the mapping's error states first, which end the turn;
+then a listing's expired cursor, the mapped denial and the transport's own class of an
+answer that holds no value.
+
+A mapping with a field profile (`fields`) has each fetched record read through it before
+any path of the fetch is, and a record it cannot be applied to refuses with
+`profile_refused`. The document is then built from the profiled record alone: without a
+text path its text is the record's rendering, and the listing gives it only its walk's
+id, revision and modified time, never a title, link, author or creation time that did
+not pass the profile.
+
+A version 2 mapping proves no removal here: `removed` answers no `gone` for one, and the
+turn retires nothing its full listing leaves unnamed (`removal_needs_proof`).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import re
+from collections import abc
+from collections.abc import AsyncIterator, Awaitable, Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING, Any, ClassVar, Final, Literal, Protocol
+from urllib.parse import quote
+
+from .._syntax import MAX_METADATA_BYTES, canonical, https_origin, link_origin
+from ..field_profile import FieldCounts, NonFinite, TooLarge, Unappliable, render
+from ..mapping import (
+    PARAM,
+    PLACEHOLDER,
+    Call,
+    Fetch,
+    HttpCall,
+    Level,
+    Listing,
+    LiveOp,
+    Mapping,
+    Matcher,
+    Pagination,
+    PathSpec,
+    TextFrame,
+    Tombstone,
+    ToolCall,
+    load,
+    named,
+)
+from ..mapping_read import (
+    at,
+    date_at,
+    effective_revision,
+    error_state,
+    every,
+    found,
+    matches,
+    next_cursor,
+    optional,
+    size,
+    strings,
+    transport,
+    utc,
+    written,
+)
+from ..sync_binding import SyncBinding
+from ..sync_types import Listed, Page, ReaderError, SyncAccess, SyncDocument
+from ..upstream_http import REQUEST_TIMEOUT_S
+from .html_text import to_markdown
+
+if TYPE_CHECKING:
+    from ..conformance.fake_upstream import Recorded
+    from ..service_backend import Profile
+
+MAX_CHECKPOINT_BYTES = 4096
+_TITLE_BYTES = 4096
+# A page position of the offset and page number styles: a whole number.
+_NUMBER: Final = re.compile(r"0|[1-9][0-9]{0,8}")
+# The template member a follow-up reads a value of the fetch or the listing with.
+_FROM: Final = "$from"
+
+
+@dataclass(frozen=True, repr=False)
+class Reply:
+    """One upstream answer as the walk reads it: its structured value, the text of each
+    of its content blocks, its error flag, the transport's own refusal of an answer that
+    holds no value (None for a success), and the next page a `Link` header names, ''
+    for none."""
+
+    structured: Any
+    texts: list[str]
+    is_error: bool
+    refusal: ReaderError | None = None
+    next_link: str = ""
+
+
+class Binder(Protocol):
+    """One transport of the mapped reader. A failure raises `ReaderError`."""
+
+    async def verify(self, deadline: float) -> None:
+        """Refuse `mapping_changed` unless the upstream serves every call the mapping
+        pins as it pins it. The reader awaits it inside its first call."""
+        ...
+
+    async def call(
+        self,
+        call: Call,
+        values: abc.Mapping[str, Any],
+        deadline: float,
+        *,
+        marker: str = PLACEHOLDER,
+        at: str = "",
+    ) -> Reply:
+        """The upstream's answer to `call`, its template filled with `values` at its
+        `marker` placeholders. `at` is a link the upstream named for a listing's next
+        page, which an HTTP request asks in place of the call's path and query. A call
+        the mapping does not hold raises `tool_not_allowed`."""
+        ...
+
+
+async def _go() -> None:
+    """`before_call` of a reader no turn paces."""
+
+
+def _loop_time() -> float:
+    return asyncio.get_running_loop().time()
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _access(value: Any, fetch: Fetch, checked_at: datetime) -> SyncAccess | None:
+    """The access list at the fetch's access paths, read at `checked_at`; None when the
+    mapping names no access path. A value missing at a named path refuses the
+    document: it is never read without its list."""
+    paths = fetch.access_paths()
+    if all(path is None for path in paths):
+        return None
+    emails, groups, domains, anyone = paths
+    everyone = False if anyone is None else at(value, anyone)
+    if not isinstance(everyone, bool):
+        raise ReaderError("protocol")
+    return SyncAccess(
+        emails=strings(value, emails),
+        groups=strings(value, groups),
+        domains=strings(value, domains),
+        anyone=everyone,
+        checked_at=checked_at.astimezone(UTC).isoformat(),
+    )
+
+
+def _lenient[**P](read: Callable[P, str], *args: P.args, **kwargs: P.kwargs) -> str:
+    """What `read` reads, or '' where it refuses."""
+    try:
+        return read(*args, **kwargs)
+    except ReaderError:
+        return ""
+
+
+def _identity(value: Any) -> str:
+    if not isinstance(value, str) or not 0 < size(value) <= MAX_METADATA_BYTES:
+        raise ReaderError("protocol")
+    return value
+
+
+def refuse(mapping: Mapping, reply: Reply, *, expired: Matcher | None = None) -> None:
+    """Raise for an answer that holds no value, in order: an error state of the mapping,
+    which ends the turn; `expired`, a listing's expired cursor; the mapped denial; the
+    transport's own refusal."""
+    is_error, texts = reply.is_error, reply.texts
+    if (state := error_state(mapping, is_error=is_error, texts=texts)) is not None:
+        raise state
+    if matches(expired, is_error=is_error, texts=texts):
+        raise _Expired
+    if matches(mapping.denied, is_error=is_error, texts=texts):
+        raise ReaderError("denied")
+    if reply.refusal is not None:
+        raise reply.refusal
+
+
+def _value(reply: Reply, mode: str) -> Any:
+    """The value an answer holds, read as `mode` says: its structured content, its one
+    text, or that text parsed as JSON."""
+    if mode == "structured":
+        if reply.structured is None:
+            raise ReaderError("protocol")
+        return reply.structured
+    if len(reply.texts) != 1:
+        raise ReaderError("protocol")
+    if mode == "text":
+        return reply.texts[0]
+    try:
+        return json.loads(reply.texts[0])
+    except (ValueError, RecursionError):
+        raise ReaderError("protocol") from None
+
+
+def _tombstoned(value: Any, tombstone: Tombstone | None) -> bool:
+    """Whether `value` is marked removed: the value at the tombstone's path is one of
+    its values, of the same JSON type. A path that reaches nothing marks nothing."""
+    if tombstone is None:
+        return False
+    try:
+        marked = found(value, tombstone.path)
+    except ReaderError:
+        return False
+    return any(type(marked) is type(one) and marked == one for one in tombstone.equals)
+
+
+def _sourced(call: Call, sources: dict[str, Any], values: dict[str, Any]) -> Call:
+    """`call` with each `{"$from": {"call", "path"}}` of its template made a placeholder
+    whose value `values` gets: the value at `path` in the result the `call` names, the
+    fetch's or the listed item's; none when it reaches none."""
+
+    def placed(node: Any) -> Any:
+        if isinstance(node, dict):
+            if set(node) == {_FROM}:
+                source = sources.get(node[_FROM]["call"])
+                name = f"{_FROM}{len(values)}"
+                values[name] = None if source is None else found(source, node[_FROM]["path"])
+                return {PLACEHOLDER: name}
+            return {key: placed(inner) for key, inner in node.items()}
+        if isinstance(node, list):
+            return [placed(inner) for inner in node]
+        return node
+
+    if isinstance(call, ToolCall):
+        return call.model_copy(update={"arguments": placed(call.arguments)})
+    if call.body is None:
+        return call
+    return call.model_copy(update={"body": placed(call.body)})
+
+
+def _reads(node: Any, source: str) -> bool:
+    """Whether a template holds a `$from` member that reads the result `source` names."""
+    if isinstance(node, dict):
+        if set(node) == {_FROM}:
+            return isinstance(node[_FROM], dict) and node[_FROM].get("call") == source
+        return any(_reads(inner, source) for inner in node.values())
+    if isinstance(node, list):
+        return any(_reads(inner, source) for inner in node)
+    return False
+
+
+def _from_listing(mapping: Mapping) -> bool:
+    """Whether a follow-up reads a value of the listed item."""
+    return any(
+        _reads(call.arguments if isinstance(call, ToolCall) else call.body, "listing")
+        for call in (follow_up.call for follow_up in mapping.fetch.follow_ups)
+    )
+
+
+def _framed(raw: str, frame: TextFrame | None) -> str:
+    if frame is None:
+        return raw
+    start, end = raw.find(frame.start), raw.rfind(frame.end)
+    if start < 0 or end < start + len(frame.start):
+        raise ReaderError("protocol")
+    return raw[start + len(frame.start) : end]
+
+
+def _stamp(when: datetime) -> str:
+    """A UTC time as a checkpoint and a `since` argument spell it: to the second."""
+    return when.isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def _decode(checkpoint: str | None) -> tuple[str | None, str | None, str | None, str | None]:
+    """A checkpoint's `since`, `cursor`, `newest` and `started`."""
+    if not checkpoint:
+        return None, None, None, None
+    try:
+        if len(checkpoint.encode()) > MAX_CHECKPOINT_BYTES:
+            raise ValueError
+        data = json.loads(checkpoint)
+        if not isinstance(data, dict) or set(data) != {"since", "cursor", "newest", "started"}:
+            raise ValueError
+        since, cursor = data["since"], data["cursor"]
+        newest, started = data["newest"], data["started"]
+        if any(
+            part is not None and (not isinstance(part, str) or not part) for part in data.values()
+        ):
+            raise ValueError
+        # A pending cursor, and only one, comes with the time its listing began.
+        if (cursor is None) != (started is None):
+            raise ValueError
+    except (ValueError, RecursionError):
+        raise ReaderError("protocol") from None
+    for time in (since, newest, started):
+        if time is not None:
+            utc(time)
+    return since, cursor, newest, started
+
+
+def _encode(since: str | None, cursor: str | None, newest: str | None, started: str | None) -> str:
+    """The checkpoint after a page: times and the listing's position, never document
+    text. While a position is pending, `since` is the filter it was reached under,
+    `newest` the newest modified time seen so far and `started` when the listing
+    began."""
+    checkpoint = json.dumps(
+        {"since": since, "cursor": cursor, "newest": newest, "started": started},
+        separators=(",", ":"),
+    )
+    # A position that does not fit is refused: a shortened one would resume elsewhere.
+    if size(checkpoint) > MAX_CHECKPOINT_BYTES:
+        raise ReaderError("protocol")
+    return checkpoint
+
+
+class _Expired(Exception):
+    """A listing call answered that the position it was sent expired."""
+
+
+class _PagesSpent(Exception):
+    """The listing made the calls one call of `list_since` may make."""
+
+
+@dataclass(frozen=True, slots=True)
+class _Lister:
+    """One level of a listing as the walk calls it: the listing itself, or one of its
+    levels below it."""
+
+    call: Call
+    result: Literal["structured", "json_text"]
+    items_path: PathSpec
+    id_path: PathSpec
+    next_cursor_path: PathSpec | None
+    pagination: Pagination | None
+
+    @classmethod
+    def of(cls, level: Listing | Level) -> _Lister:
+        call = level.call() if isinstance(level, Listing) else level.call
+        return cls(
+            call,
+            level.result,
+            level.items_path,
+            level.id_path,
+            level.next_cursor_path,
+            level.pagination,
+        )
+
+    @property
+    def style(self) -> str | None:
+        """How the level goes on to its next page; None for a level of one page."""
+        if self.pagination is not None:
+            return self.pagination.style
+        return "cursor" if self.next_cursor_path is not None else None
+
+
+@dataclass(slots=True)
+class _Frame:
+    """A page of a level above the documents' one: where it was read, the ids it
+    listed, the index of the one whose items are listed now and where the level's next
+    page is, None for none."""
+
+    position: str | None
+    ids: list[str]
+    index: int
+    following: str | None
+
+    @property
+    def parent(self) -> str:
+        return self.ids[self.index]
+
+
+def _walk_position(stack: list[_Frame], leaf: str | None) -> str:
+    """The position of a listing with levels: each frame's page and the index of its
+    item listed now, then the documents' next page."""
+    return json.dumps(
+        {"at": [[frame.position, frame.index] for frame in stack], "next": leaf},
+        separators=(",", ":"),
+    )
+
+
+def _read_walk(cursor: str | None, depth: int) -> tuple[list[tuple[str | None, int]], str | None]:
+    """The frames and the documents' next page a position of `_walk_position` holds; none
+    for None. A frame may be missing at the bottom: the walk reads its first page."""
+    if cursor is None:
+        return [], None
+    try:
+        data = json.loads(cursor)
+        frames, leaf = data["at"], data["next"]
+        if set(data) != {"at", "next"} or not isinstance(frames, list) or len(frames) > depth:
+            raise ValueError
+        read: list[tuple[str | None, int]] = []
+        for frame in frames:
+            position, index = frame
+            if not (position is None or isinstance(position, str)) or type(index) is not int:
+                raise ValueError
+            if index < 0:
+                raise ValueError
+            read.append((position, index))
+        if not (leaf is None or (isinstance(leaf, str) and len(read) == depth)):
+            raise ValueError
+    except (ValueError, TypeError, KeyError, RecursionError):
+        raise ReaderError("protocol") from None
+    return read, leaf
+
+
+def _number(position: str | None, first: int) -> int:
+    """The offset or page number a position holds; `first` for the first page."""
+    if position is None:
+        return first
+    if not _NUMBER.fullmatch(position):
+        raise ReaderError("protocol")
+    return int(position)
+
+
+class MappedReader:
+    """One source read through one mapping over `binder`. `items` are the registration's
+    selected ids, listed when the mapping has no listing; `scope` is the container a
+    listing names; `now` is the wall clock; `clock` and `sleep` are the turn's clock,
+    which a call's deadline is measured on, and its wait. A reader lives for one turn:
+    what it listed and read is its evidence."""
+
+    budgeted: ClassVar[bool] = True
+
+    def __init__(
+        self,
+        mapping: Mapping,
+        binder: Binder,
+        *,
+        items: list[str],
+        scope: str,
+        now: Callable[[], datetime] = _now,
+        clock: Callable[[], float] = _loop_time,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        call_timeout_s: float = REQUEST_TIMEOUT_S,
+    ) -> None:
+        self._mapping = mapping
+        listing = mapping.listing
+        self._listers = (
+            [_Lister.of(listing), *map(_Lister.of, listing.levels)] if listing is not None else []
+        )
+        if any(
+            isinstance(lister.call, ToolCall) and lister.style in ("link_header", "next_url")
+            for lister in self._listers
+        ):
+            raise ValueError("a listing of tools pages by cursor, offset or page number")
+        # A version 2 mapping reads its dates in their declared format, and when its
+        # listing maps a link a moved link is a new revision of the document.
+        self._v2 = mapping.version == 2
+        self.removal_needs_proof = self._v2
+        self._moves = self._v2 and listing is not None and listing.link_path is not None
+        self._binder = binder
+        self._items = list(items)
+        self._scope = scope
+        self._now, self._clock, self._sleep = now, clock, sleep
+        self._call_timeout_s = call_timeout_s
+        # Set by the turn: awaited before each call of a step after its first.
+        self.before_call: Callable[[], Awaitable[None]] = _go
+        # Whether the turn allowed a step whose first call is still to be sent.
+        self._stepped = False
+        self._verified = False
+        # When the mapping's pacing allows the next call, on `clock`.
+        self._next_call = 0.0
+        # The calls `list_since` may make still.
+        self._pages_left = 0
+        # What this reader's listing said of each id; a fetch falls back on it.
+        self._listed: dict[str, Listed] = {}
+        # Each listed item as the upstream wrote it, kept only for a follow-up that reads it.
+        self._keeps_items = _from_listing(mapping)
+        self._raw: dict[str, Any] = {}
+        # The last document this reader read. A not-found answer is a removal only
+        # while the scope still answers: the listing names an item again, or this
+        # document reads again. Otherwise it may be a lost connection.
+        self._read: str | None = None
+        self._profile = mapping.fields.profile if mapping.fields is not None else None
+        # The profile each document is read through, '' for none, and what it did over
+        # the turn's fetches (`sync_types.Profiled`).
+        self.fields_digest = self._profile.digest if self._profile is not None else ""
+        self.field_counts = FieldCounts()
+
+    async def _pace(self, deadline: float) -> None:
+        """Wait until the mapping's pacing allows the next call; `timeout` when it allows
+        none before `deadline`."""
+        pacing = self._mapping.pacing
+        if pacing is None:
+            return
+        now = self._clock()
+        due = max(now, self._next_call)
+        if due >= deadline:
+            await self._sleep(max(deadline - now, 0.0))
+            raise ReaderError("timeout")
+        if due > now:
+            await self._sleep(due - now)
+        self._next_call = due + 1 / pacing.requests_per_second
+
+    async def _call(
+        self,
+        call: Call,
+        values: abc.Mapping[str, Any],
+        deadline: float,
+        *,
+        at: str = "",
+        marker: str = PLACEHOLDER,
+    ) -> Reply:
+        """One call, once the turn's share and the mapping's pacing allow it, ended by
+        its own deadline. The first call of the turn verifies the mapping's calls first."""
+        if self._stepped:
+            self._stepped = False
+        else:
+            await self.before_call()
+        await self._pace(deadline)
+        ends = min(deadline, self._clock() + self._call_timeout_s)
+        try:
+            async with asyncio.timeout_at(ends):
+                if not self._verified:
+                    await self._binder.verify(ends)
+                    self._verified = True
+                return await self._binder.call(call, values, ends, marker=marker, at=at)
+        except TimeoutError:
+            raise ReaderError("timeout") from None
+
+    def _link(self, link: str) -> str:
+        """The link when it is https on an approved origin, else no link."""
+        return link if link and link_origin(link) in self._mapping.link_origins else ""
+
+    async def _page(
+        self,
+        lister: _Lister,
+        values: abc.Mapping[str, Any],
+        position: str | None,
+        deadline: float,
+        *,
+        counted: bool = True,
+    ) -> tuple[list[Any], str | None]:
+        """The items of the page of `lister` at `position`, None for its first page, and
+        the position of the page after it, None at the level's end. A page past the
+        calls the listing has left raises `_PagesSpent`; one read again to resume is
+        not `counted`. An offset or page number level ends at an empty page, or at a
+        short one when its call names the page size."""
+        if counted:
+            if not self._pages_left:
+                raise _PagesSpent
+            self._pages_left -= 1
+        style, pagination = lister.style, lister.pagination
+        sent: dict[str, Any] = dict(values)
+        if pagination is not None:
+            sent["page_size"] = pagination.page_size
+        link = ""
+        if style == "cursor":
+            sent["cursor"] = position
+        elif style == "offset":
+            sent["offset"] = _number(position, 0)
+        elif style == "page_number":
+            sent["page"] = _number(position, 1)
+        elif style is not None:
+            link = position or ""
+        reply = await self._call(lister.call, sent, deadline, at=link)
+        listing = self._mapping.listing
+        expired = listing.expired_cursor if listing is not None and position else None
+        refuse(self._mapping, reply, expired=expired)
+        value = _value(reply, lister.result)
+        listed = at(value, lister.items_path)
+        if not isinstance(listed, list):
+            raise ReaderError("protocol")
+        following: str | None = None
+        if style == "cursor":
+            following = next_cursor(value, lister.next_cursor_path) or None
+        elif style in ("offset", "page_number") and pagination is not None:
+            short = "page_size" in named(lister.call) and len(listed) < pagination.page_size
+            if listed and not short:
+                key = "offset" if style == "offset" else "page"
+                following = str(sent[key] + (len(listed) if style == "offset" else 1))
+        elif style == "link_header":
+            following = reply.next_link or None
+        elif style == "next_url" and pagination is not None:
+            following = optional(value, pagination.next_url_path) or None
+        if following is not None and following == position:
+            raise ReaderError("protocol")
+        return listed, following
+
+    async def _ids(
+        self,
+        depth: int,
+        stack: list[_Frame],
+        values: abc.Mapping[str, Any],
+        position: str | None,
+        deadline: float,
+        *,
+        counted: bool = True,
+    ) -> _Frame:
+        """The page at `position` of the level `depth` above the documents' one, under
+        the item the frame above it lists now."""
+        lister = self._listers[depth]
+        parent = {"parent": stack[depth - 1].parent} if depth else {}
+        listed, following = await self._page(
+            lister, {**values, **parent}, position, deadline, counted=counted
+        )
+        return _Frame(
+            position, [_identity(at(item, lister.id_path)) for item in listed], 0, following
+        )
+
+    async def _settle(
+        self, stack: list[_Frame], values: abc.Mapping[str, Any], deadline: float
+    ) -> bool:
+        """Point each frame of `stack` at an item, from the top: a frame past its page's
+        items reads its level's next page, or gives way to the next item of the frame
+        above it; a level with no frame reads its first page. False once the top level
+        has no item left."""
+        depth = len(self._listers) - 1
+        while True:
+            if stack and stack[-1].index >= len(stack[-1].ids):
+                # The frame stays until its next page is read: a walk cut there resumes
+                # at that page.
+                following = stack[-1].following
+                if following is not None:
+                    level = len(stack) - 1
+                    stack[-1] = await self._ids(level, stack, values, following, deadline)
+                elif len(stack) == 1:
+                    return False
+                else:
+                    stack.pop()
+                    stack[-1].index += 1
+                continue
+            if len(stack) == depth:
+                return True
+            stack.append(await self._ids(len(stack), stack, values, None, deadline))
+
+    async def _walk(
+        self, values: abc.Mapping[str, Any], start: str | None, deadline: float
+    ) -> AsyncIterator[tuple[list[Any], str | None]]:
+        """The pages of the listing's documents from `start`, each with the position
+        after it: None after the last. Past the calls one `list_since` may make, the walk
+        ends with the position it reached, and with levels that may be a page of no
+        items."""
+        if len(self._listers) == 1:
+            position = start
+            try:
+                while True:
+                    listed, position = await self._page(
+                        self._listers[0], values, position, deadline
+                    )
+                    yield listed, position
+                    if position is None:
+                        return
+            except _PagesSpent:
+                return
+        documents = self._listers[-1]
+        frames, leaf = _read_walk(start, len(self._listers) - 1)
+        stack: list[_Frame] = []
+        # The pages the position stands in are read again, to learn each parent: they
+        # were counted when they were first read.
+        for position, index in frames:
+            frame = await self._ids(len(stack), stack, values, position, deadline, counted=False)
+            frame.index = index
+            stack.append(frame)
+        reached = start
+        try:
+            while True:
+                held = [(frame.position, frame.index) for frame in stack]
+                if not await self._settle(stack, values, deadline):
+                    yield [], None
+                    return
+                if [(frame.position, frame.index) for frame in stack] != held:
+                    leaf = None  # another parent: its documents' listing starts at its first page
+                parent = {"parent": stack[-1].parent}
+                listed, leaf = await self._page(documents, {**values, **parent}, leaf, deadline)
+                if leaf is None:
+                    stack[-1].index += 1
+                reached = _walk_position(stack, leaf)
+                yield listed, reached
+        except _PagesSpent:
+            # The calls spent reading the levels above moved the walk on: the next call
+            # goes on from there.
+            now = _walk_position(stack, leaf)
+            if now != reached:
+                yield [], now
+
+    async def list_since(
+        self, checkpoint: str | None, *, full: bool, deadline: float
+    ) -> AsyncIterator[Page]:
+        listing = self._mapping.listing
+        self._stepped = True
+        if listing is None:
+            # A selected source: the registration's items, which prove no absence.
+            yield Page([Listed(item, "", "", "", "") for item in self._items], [], "", False)
+            return
+        since, cursor, newest, started = _decode(checkpoint)
+        if full or not listing.changed_since:
+            if since is not None:
+                # A pending cursor was issued under that filter: the full listing restarts.
+                cursor = None
+            since = None
+        if cursor is None:
+            newest = None
+        # A call that goes on from a cursor names only the rest of its listing.
+        resumed = cursor is not None
+        # A listing that resumes keeps the time it began at.
+        if cursor is not None and started is not None:
+            began = utc(started)
+        else:
+            began = self._now().astimezone(UTC)
+        # The filter is sent as the listing writes its dates; the checkpoint keeps it in
+        # ISO 8601.
+        sent_since = None if since is None else written(since, listing.date_format)
+        values = {"scope": self._scope, "since": sent_since}
+        self._pages_left = self._mapping.limits.max_pages_per_turn
+        documents = self._listers[-1]
+        restarted = False
+        while True:
+            try:
+                async for listed, position in self._walk(values, cursor, deadline):
+                    items = []
+                    for raw in listed:
+                        if _tombstoned(raw, listing.tombstone):
+                            continue  # removed upstream: no document, and no evidence here
+                        item = self._item(raw, listing, documents.id_path)
+                        items.append(item)
+                        if self._keeps_items:
+                            self._raw[item.id] = raw
+                    for item in items:
+                        if item.modified_at:
+                            when = utc(item.modified_at)
+                            if newest is None or when > utc(newest):
+                                newest = item.modified_at
+                    self._listed.update((item.id, item) for item in items)
+                    if position is not None:
+                        checkpoint = _encode(since, position, newest, _stamp(began))
+                        yield Page(items, [], checkpoint, False, more=True)
+                        self._stepped = True
+                        continue
+                    # A listing filtered by time names only what changed, and one that
+                    # resumed only its last pages: neither is complete.
+                    complete = listing.complete and since is None and not resumed
+                    if listing.changed_since and newest is not None:
+                        try:
+                            margin = timedelta(seconds=listing.lag_s)
+                            since = _stamp(min(utc(newest), began) - margin)
+                        except OverflowError:
+                            # A newest time with no margin before it is no modified time.
+                            raise ReaderError("protocol") from None
+                    yield Page(items, [], _encode(since, None, None, None), complete)
+                return
+            except _Expired:
+                # The listing starts over, once.
+                if restarted:
+                    raise ReaderError("protocol") from None
+                restarted, cursor, resumed = True, None, False
+
+    def _item(self, item: Any, listing: Listing, id_path: PathSpec) -> Listed:
+        """One listed item. Under version 2 its times are read in the listing's
+        `date_format`, and its revision carries its link when the listing maps one. A
+        creation time or an author that does not read is empty: neither drives the
+        walk, so one item's value never fails the listing."""
+        if self._v2:
+            modified = date_at(item, listing.modified_path, listing.date_format)
+        else:
+            modified = optional(item, listing.modified_path)
+        revision = optional(item, listing.revision_path)
+        link = self._link(optional(item, listing.link_path))
+        return Listed(
+            id=_identity(at(item, id_path)),
+            revision=effective_revision(revision, link) if self._moves else revision,
+            modified_at=modified,
+            title=optional(item, listing.title_path),
+            link=link,
+            created_at=_lenient(date_at, item, listing.created_path, listing.date_format),
+            author=_lenient(optional, item, listing.author_path),
+        )
+
+    def _revision(self, revision: str, listed: Listed | None, text: str) -> str:
+        """The fetched document's revision: its own, the listed one, or its text's
+        SHA-256, in that order. When the listing's link moves revisions, the listed
+        link is folded in, so the listing and the fetch name one revision a state."""
+        link = listed.link if self._moves and listed is not None else ""
+        if revision:
+            return effective_revision(revision, link)
+        if listed is not None and listed.revision:
+            return listed.revision
+        return effective_revision(hashlib.sha256(text.encode()).hexdigest(), link)
+
+    async def _followed(self, document_id: str, value: Any, deadline: float) -> Any:
+        """The fetched record with each follow-up's result at `follow_ups.<name>`, the
+        follow-ups called in order."""
+        follow_ups = self._mapping.fetch.follow_ups
+        if not follow_ups:
+            return value
+        if not isinstance(value, dict):
+            raise ReaderError("protocol")
+        sources = {"fetch": value, "listing": self._raw.get(document_id)}
+        results: dict[str, Any] = {}
+        for follow_up in follow_ups:
+            values: dict[str, Any] = {"document_id": document_id, "scope": self._scope}
+            call = _sourced(follow_up.call, sources, values)
+            reply = await self._call(call, values, deadline)
+            refuse(self._mapping, reply)
+            results[follow_up.name] = _value(reply, follow_up.result)
+        return {**value, "follow_ups": results}
+
+    async def _document(
+        self, document_id: str, reply: Reply, counts: FieldCounts, deadline: float
+    ) -> SyncDocument:
+        """The document a fetch's `reply` holds, with its follow-ups; what a field
+        profile did adds to `counts`."""
+        fetch, listed = self._mapping.fetch, self._listed.get(document_id)
+        refuse(self._mapping, reply)
+        if matches(self._mapping.removed.not_found, is_error=reply.is_error, texts=reply.texts):
+            # No document; `removed` is the call that reports the id gone.
+            raise ReaderError("protocol")
+        marker = fetch.truncated_marker
+        if marker is not None:
+            read = reply.texts
+            if fetch.result == "structured":
+                read = [canonical(reply.structured).decode()]
+            if any(marker in text for text in read):
+                raise ReaderError("too_large")
+        value = _value(reply, fetch.result)
+        if _tombstoned(value, fetch.tombstone):
+            raise ReaderError("not_found")
+        value = await self._followed(document_id, value, deadline)
+        title = link = revision = modified = created = author = ""
+        tags: tuple[str, ...] = ()
+        access: SyncAccess | None = None
+        mime_type = fetch.media_type
+        profile = self._profile
+        if profile is not None:
+            try:
+                value = profile.apply(value, counts)
+            except Unappliable:
+                raise ReaderError("profile_refused") from None
+        # The listing's entry fills what the fetch left empty. Under a field profile only
+        # its revision and modified time do, which the walk compares and no field of the
+        # record holds: its title, link, creation time and author did not pass.
+        fills = profile is None
+        if fetch.result == "text":
+            text = _framed(value, fetch.text_frame)
+            if fetch.title_regex is not None:
+                head = value.encode()[:_TITLE_BYTES].decode(errors="ignore")
+                match = re.search(fetch.title_regex, head)
+                title = match.group(1) if match else ""
+        else:
+            assert fetch.id_path is not None  # checked by load
+            if _identity(at(value, fetch.id_path)) != document_id:
+                raise ReaderError("protocol")
+            if fetch.text_path is None:  # a profiled record; load refuses it otherwise
+                try:
+                    text = render(value, self._mapping.limits.max_text_bytes)
+                except TooLarge:
+                    raise ReaderError("too_large") from None
+                except NonFinite:
+                    raise ReaderError("protocol") from None
+                mime_type = "text/plain"
+            else:
+                text = at(value, fetch.text_path)
+            if not isinstance(text, str):
+                raise ReaderError("protocol")
+            title = optional(value, fetch.title_path)
+            link = self._link(optional(value, fetch.link_path))
+            revision = optional(value, fetch.revision_path)
+            tags = every(value, fetch.tags_path)
+            access = _access(value, fetch, self._now())
+            modified = date_at(value, fetch.modified_path, fetch.date_format)
+            created = date_at(value, fetch.created_path, fetch.date_format)
+            author = optional(value, fetch.author_path)
+        if mime_type == "text/html":
+            converted = to_markdown(text)
+            text, mime_type = converted.text, "text/markdown"
+            title = title or converted.title
+        if size(text) > self._mapping.limits.max_text_bytes:
+            raise ReaderError("too_large")
+        if not link and listed and fills:
+            link = listed.link
+        if not link and fetch.link_template is not None:
+            link = self._link(fetch.link_template.replace("{id}", quote(document_id, safe="")))
+        return SyncDocument(
+            id=document_id,
+            title=title or (listed.title if listed and fills else "") or document_id,
+            text=text,
+            link=link,
+            revision=self._revision(revision, listed, text),
+            modified_at=modified or (listed.modified_at if listed else ""),
+            tags=tags,
+            mime_type=mime_type,
+            access=access,
+            created_at=created or (listed.created_at if listed and fills else ""),
+            author=author or (listed.author if listed and fills else ""),
+            fields_digest=self.fields_digest,
+        )
+
+    async def _fetch(self, document_id: str, deadline: float) -> Reply:
+        values = {"document_id": _identity(document_id), "scope": self._scope}
+        return await self._call(self._mapping.fetch.call(), values, deadline)
+
+    async def fetch(self, document_id: str, *, deadline: float) -> SyncDocument:
+        self._stepped = True
+        reply = await self._fetch(document_id, deadline)
+        document = await self._document(document_id, reply, self.field_counts, deadline)
+        self._read = document_id
+        return document
+
+    async def _still_reads(self, document_id: str, deadline: float) -> bool:
+        """Whether the scope answers now as it answered this reader before: its listing
+        names an item again, or the document this reader read last reads again. That
+        document is no evidence when it is the one asked about, and no earlier one is
+        tried. An empty page is no evidence: a lost connection may list nothing."""
+        listing = self._mapping.listing
+        if listing is not None and self._listed:
+            try:
+                reply = await self._call(listing.call(), {"scope": self._scope}, deadline)
+                refuse(self._mapping, reply)
+                listed = at(_value(reply, listing.result), listing.items_path)
+                if isinstance(listed, list) and listed:
+                    _identity(at(listed[0], listing.id_path))
+                    return True
+            except ReaderError:
+                pass
+        if self._read is None or self._read == document_id:
+            return False
+        # A check reads no document for the turn: what its profile did is not counted.
+        await self._document(
+            self._read, await self._fetch(self._read, deadline), FieldCounts(), deadline
+        )
+        return True
+
+    async def removed(
+        self, document_id: str, *, deadline: float
+    ) -> Literal["gone", "present", "unknown"]:
+        """Whether the upstream still has the document. `gone` needs the mapped
+        not-found answer of a version 1 mapping and a scope that answered this reader
+        before it and answers again after it; a denial, a timeout and every other
+        failure are `unknown`, and no failure is raised."""
+        if self.removal_needs_proof or self._mapping.removed.mode != "fetch_not_found":
+            return "unknown"
+        self._stepped = True
+        try:
+            reply = await self._fetch(document_id, deadline)
+            texts, is_error = reply.texts, reply.is_error
+            if matches(self._mapping.removed.not_found, is_error=is_error, texts=texts):
+                return "gone" if await self._still_reads(document_id, deadline) else "unknown"
+            await self._document(document_id, reply, FieldCounts(), deadline)
+        except ReaderError:
+            return "unknown"
+        self._read = document_id
+        return "present"
+
+
+def profiled_mapping(
+    profile: Profile, kind: Literal["tool", "http"], *, own_keys: frozenset[str] = frozenset()
+) -> Mapping:
+    """The mapping a mapped profile holds at `mapping`, each of whose calls goes by
+    `kind`. The profile names an https origin, and of its reader's keys only `mapping`
+    and `own_keys`. Its digest covers the mapping, so an edit of the mapping is a
+    profile to approve again. `ValueError` names the rule a profile breaks, and
+    `MappingRefused` the complexity budget's."""
+    upstream = profile.upstream
+    if upstream is None or not https_origin(upstream.origin):
+        raise ValueError("a mapped profile names an https origin")
+    if "mapping" not in profile.config or not profile.config.keys() <= {"mapping", *own_keys}:
+        raise ValueError(f"a {profile.reader} profile holds its mapping and no other key")
+    mapping = load(canonical(profile.config["mapping"]))
+    if transport(mapping) != kind:
+        every = "calls a tool" if kind == "tool" else "is an HTTP request"
+        raise ValueError(f"each call of a {profile.reader} profile's mapping {every}")
+    return mapping
+
+
+def bound_reader(
+    mapping: Mapping, binder: Binder, binding: SyncBinding, **options: Any
+) -> MappedReader:
+    """The reader of the source `binding` names, through `mapping` over `binder`: a
+    listed source lists its one container item, and a selected one reads its items. A
+    source whose selection the mapping does not serve is `mapping_changed`."""
+    listed = {"listed": True, "selected": False}.get(binding.selection)
+    listing = mapping.listing
+    # A listed source needs the mapping's listing, and a selected one a mapping without
+    # it: that reader would list an empty scope.
+    if (
+        listed is None
+        or listed != (listing is not None)
+        or binding.changed_since != (listing is not None and listing.changed_since)
+    ):
+        raise ReaderError("mapping_changed")
+    if listed and len(binding.items) != 1:
+        raise ReaderError("protocol")
+    return MappedReader(
+        mapping,
+        binder,
+        items=[] if listed else list(binding.items),
+        scope=binding.items[0] if listed else "",
+        **options,
+    )
+
+
+class MappedOperation:
+    """A live operation of a mapping, as the conformance harness runs it
+    (`conformance.harness.LiveOperation`). `binder_of` answers the binder of a recorded
+    epoch, or of the upstream itself for None."""
+
+    def __init__(
+        self, op: LiveOp, mapping: Mapping, binder_of: Callable[[Recorded | None], Binder]
+    ) -> None:
+        self._op, self._mapping, self._binder_of = op, mapping, binder_of
+
+    @property
+    def name(self) -> str:
+        return self._op.name
+
+    @property
+    def deadline_s(self) -> float:
+        return self._op.deadline_s
+
+    @property
+    def golden(self) -> abc.Mapping[str, Any]:
+        return self._op.golden
+
+    @property
+    def result_schema(self) -> abc.Mapping[str, Any] | None:
+        return self._op.result_schema
+
+    def binding_read_only(self) -> bool:
+        """Whether the binding only reads: a tool, which `run` calls only while the
+        upstream advertises it read-only under the definition the mapping pins, or an
+        HTTP request that is no POST, or a POST the mapping marks a read."""
+        call = self._op.call
+        return not isinstance(call, HttpCall) or call.method != "POST" or call.read_post
+
+    async def run(
+        self, params: abc.Mapping[str, Any], *, upstream: Recorded | None, deadline: float
+    ) -> Any:
+        """The operation's answer to `params`: its call's result, read as `result` says
+        and at `result_path` when the operation names one, under the mapping's result
+        bound, its error states and its denial. A call the upstream does not serve as
+        pinned refuses with `mapping_changed` before any call; the deadline raises
+        TimeoutError."""
+        op = self._op
+        binder = self._binder_of(upstream)
+        async with asyncio.timeout_at(deadline):
+            await binder.verify(deadline)
+            reply = await binder.call(op.call, params, deadline, marker=PARAM)
+        refuse(self._mapping, reply)
+        value = _value(reply, op.result)
+        return value if op.result_path is None else at(value, op.result_path)

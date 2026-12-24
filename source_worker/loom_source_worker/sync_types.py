@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any, ClassVar, Literal, Protocol, runtime_checkable
 
@@ -21,20 +21,35 @@ ReaderCode = Literal[
     "protocol",
     "too_large",
     "denied",
+    # The upstream answers that the document is not there. It costs that document and
+    # is no evidence of a removal.
+    "not_found",
+    # The upstream answers that an upstream admin turned its API off: a person there
+    # must turn it on again.
+    "upstream_disabled",
     # The record does not have the shape the reader's field profile needs: none of it
     # left the worker.
     "profile_refused",
 ]
+# The codes that concern one document: the turn counts it and goes on.
+ONE_DOCUMENT: frozenset[ReaderCode] = frozenset(
+    {"protocol", "too_large", "denied", "not_found", "profile_refused"}
+)
 
 
 class ReaderError(Exception):
     """Only a fixed code leaves a reader: no upstream text, id or argument. With
     `rate_limited`, the upstream's answer may come too, as its status and its rate-limit
-    headers alone (`budget.observation`), which the turn reports to the server."""
+    headers alone (`budget.observation`), which the turn reports to the server. `detail`
+    is text the approved mapping itself holds, never the upstream's: with
+    `upstream_disabled`, what an upstream admin does to turn the API on again."""
 
-    def __init__(self, code: ReaderCode, *, observation: Observation | None = None) -> None:
+    def __init__(
+        self, code: ReaderCode, *, observation: Observation | None = None, detail: str = ""
+    ) -> None:
         self.code = code
         self.observation = observation
+        self.detail = detail
         super().__init__(code)
 
 
@@ -138,6 +153,9 @@ class SourceReader(Protocol):
     # answers no rate limit to learn from, such as a database: the reader is paced only
     # when a namespace admin declared the source's rate, and paces itself otherwise.
     budgeted: ClassVar[bool]
+    # True: the reader's answers prove no removal yet, so the turn retires no copy its
+    # full listing leaves unnamed, and `removed` answers no `gone`.
+    removal_needs_proof: bool
 
     def list_since(
         self, checkpoint: str | None, *, full: bool, deadline: float
@@ -158,6 +176,17 @@ class SourceReader(Protocol):
         `unknown`, but for the upstream's rate limit, which raises `rate_limited` and
         ends the turn as at any step."""
         ...
+
+
+@runtime_checkable
+class CallsPerStep(Protocol):
+    """A reader whose one step (a page, a fetch, a removal check) may send the upstream
+    more than one call, such as a listing level or a follow-up. The turn sets
+    `before_call` to wait for its share of the upstream budget, and the reader awaits it
+    before each call of a step after the first, which the turn's own step allowed: every
+    call the upstream gets is then one step of the share."""
+
+    before_call: Callable[[], Awaitable[None]]
 
 
 @runtime_checkable

@@ -32,7 +32,7 @@ from ._syntax import canonical, https_origin, loads_once, visible_ascii
 from .conformance import cli as conformance_cli
 from .field_profile import FieldsSpec
 from .loom_client import HttpLoom, LoomOps
-from .service_backend import Profile, ServiceBackend, load_profiles
+from .service_backend import Profile, ServiceBackend, load_profiles, reader_classes
 from .sync import SyncLimits, run_turn
 from .sync_binding import SyncBackend
 
@@ -67,6 +67,9 @@ class _Settings(Strict):
     poll_seconds: Annotated[int, Field(ge=15, le=3600)] = 60
     # The uploads one turn sends at most.
     documents_per_turn: Annotated[int, Field(ge=1, le=1000)] = 40
+    # How long one upstream call of a mapped reader waits at most, in seconds: the
+    # connection, the answer's headers and every piece of its body.
+    call_timeout_seconds: Annotated[int, Field(ge=1, le=120)] = 30
 
 
 class _Stopped(Exception):
@@ -129,7 +132,8 @@ def _backend(settings: _Settings) -> tuple[dict[str, Profile], ServiceBackend]:
     profile, and a profile its reader does not admit, stop the process."""
     try:
         profiles = load_profiles(Path(settings.profiles_dir))
-        return profiles, ServiceBackend(profiles.values())
+        classes = reader_classes(call_timeout_s=settings.call_timeout_seconds)
+        return profiles, ServiceBackend(profiles.values(), classes)
     except (OSError, ValueError, TypeError, OverflowError, RecursionError):
         raise StartupError("invalid reader profile") from None
 

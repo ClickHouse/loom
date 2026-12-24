@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import functools
 import hashlib
 import ipaddress
 import os
@@ -29,10 +30,13 @@ from ._syntax import canonical, https_origin, loads_once, loopback_http_origin
 from .conformance.fake_upstream import Faults, Recorded
 from .conformance.harness import Subject
 from .conformance.spec import Conformance
-from .readers.sitemap import Resolver, SitemapSite
+from .readers.http_mapped import HttpSite
+from .readers.mcp_mapped import McpSite
+from .readers.sitemap import SitemapSite
 from .readers.table import TableSource
 from .sync_binding import SyncBinding
 from .sync_types import ReaderError, SourceReader
+from .upstream_http import Resolver
 
 # The profiles one claim names at most, and the reader names.
 MAX_PROFILES = 64
@@ -93,6 +97,17 @@ class Upstream:
             )
         return self._client
 
+    async def token(self, deadline: float) -> str:
+        """The bearer token the credential file holds now, read for one request that
+        ends by `deadline`. A file that holds none, and a profile that names none, raise
+        `reconnect_required`."""
+        if self._credential_file is None:
+            raise ReaderError("reconnect_required")
+        try:
+            return read_token(self._credential_file)
+        except OSError:
+            raise ReaderError("reconnect_required") from None
+
     async def get(self, path: str, *, deadline: float) -> httpx.Response:
         """The answer to a GET of `path`, which starts with one `/`. `deadline` is on
         the running loop's clock, and the call ends by it. A failure raises
@@ -101,10 +116,7 @@ class Upstream:
             raise ReaderError("protocol")
         headers = {}
         if self._credential_file is not None:
-            try:
-                headers["Authorization"] = f"Bearer {read_token(self._credential_file)}"
-            except OSError:
-                raise ReaderError("reconnect_required") from None
+            headers["Authorization"] = f"Bearer {await self.token(deadline)}"
         left = deadline - asyncio.get_running_loop().time()
         if left <= 0:
             raise ReaderError("timeout")
@@ -168,8 +180,20 @@ class ReaderClass(Protocol):
     ) -> ProfileReader: ...
 
 
+# The mapped readers, whose every upstream call ends by its own deadline.
+_MAPPED: dict[str, type[McpSite | HttpSite]] = {"mcp_mapped": McpSite, "http_mapped": HttpSite}
 # The readers a service runs, by the name a profile and an assignment give them.
-READERS: dict[str, ReaderClass] = {"sitemap": SitemapSite, "table": TableSource}
+READERS: dict[str, ReaderClass] = {"sitemap": SitemapSite, "table": TableSource, **_MAPPED}
+
+
+def reader_classes(*, call_timeout_s: float) -> dict[str, ReaderClass]:
+    """`READERS`, with each upstream call of a mapped reader ended `call_timeout_s`
+    after it starts."""
+    timed = {
+        name: functools.partial(mapped, call_timeout_s=call_timeout_s)
+        for name, mapped in _MAPPED.items()
+    }
+    return {**READERS, **timed}
 
 
 class ProfileRefused(ValueError):

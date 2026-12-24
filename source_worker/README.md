@@ -1185,15 +1185,16 @@ The process reads one settings file, named by the environment variable
 `LOOM_SOURCE_SYNC_CONFIG`. It is a JSON object; an unknown or repeated key
 stops the process.
 
-| Key                  | Value                                                                                      |
-| -------------------- | ------------------------------------------------------------------------------------------ |
-| `loom_origin`        | Where Loom is served, written exactly as `https://host[:port]`. Another scheme is refused. |
-| `loom_ca_file`       | Optional. PEM roots that verify Loom, for a deployment with its own CA.                    |
-| `loom_token_file`    | The file that holds the service account's token.                                           |
-| `org`                | The org whose sources the worker claims.                                                   |
-| `profiles_dir`       | The directory of the approved profiles, one a `*.json` file.                               |
-| `poll_seconds`       | The longest wait between two claims, 15 to 3600 seconds. Default 60.                       |
-| `documents_per_turn` | The uploads one turn sends at most, 1 to 1000. Default 40.                                 |
+| Key                    | Value                                                                                      |
+| ---------------------- | ------------------------------------------------------------------------------------------ |
+| `loom_origin`          | Where Loom is served, written exactly as `https://host[:port]`. Another scheme is refused. |
+| `loom_ca_file`         | Optional. PEM roots that verify Loom, for a deployment with its own CA.                    |
+| `loom_token_file`      | The file that holds the service account's token.                                           |
+| `org`                  | The org whose sources the worker claims.                                                   |
+| `profiles_dir`         | The directory of the approved profiles, one a `*.json` file.                               |
+| `poll_seconds`         | The longest wait between two claims, 15 to 3600 seconds. Default 60.                       |
+| `documents_per_turn`   | The uploads one turn sends at most, 1 to 1000. Default 40.                                 |
+| `call_timeout_seconds` | How long one upstream call of a mapped reader lasts at most, 1 to 120 seconds. Default 30. |
 
 Every path is absolute. The token file is a regular file owned by root or the
 worker's user with mode `0400` or `0440`. The worker reads it before each

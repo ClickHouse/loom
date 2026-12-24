@@ -373,6 +373,7 @@ class _Upstream:
     over. Only a call that starts the listing reads it whole."""
 
     budgeted = True
+    removal_needs_proof = False
 
     def __init__(self, documents: dict[str, str], *, page_size: int = 2) -> None:
         self.documents = dict(documents)

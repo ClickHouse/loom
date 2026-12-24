@@ -28,7 +28,7 @@ from loom_source_worker.conformance.fixtures import fixtures_digest
 from loom_source_worker.conformance.harness import CapabilityResult, Stage, Subject, qualify
 from loom_source_worker.conformance.spec import Conformance
 from loom_source_worker.mapping import load
-from loom_source_worker.readers.mcp_mapped import MappedReader
+from loom_source_worker.readers.mcp_mapped import mcp_reader
 from loom_source_worker.service_backend import ServiceBackend, parse_profile
 from loom_source_worker.sync_types import SourceReader
 from site_fakes import BINDING
@@ -155,7 +155,7 @@ def subject(pair: Path, backend: list[ServiceBackend] | None = None, **changed: 
         async def make_reader(upstream: Recorded | None, faults: Faults) -> SourceReader:
             assert upstream is not None, "the tests read no upstream live"
             caller = upstream.caller(faults)
-            return MappedReader(mapping, caller, items=[], scope=upstream.scope or spec["scope"])
+            return mcp_reader(mapping, caller, items=[], scope=upstream.scope or spec["scope"])
 
     identities = spec.get("identities")
     return Subject(

@@ -1,0 +1,135 @@
+"""The worker's one HTTP call to an upstream origin: the class an answer keeps, what a
+request carries, and the deadline that bounds the whole call."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from collections.abc import AsyncIterator
+
+import httpx
+import pytest
+from loom_source_worker.budget import observation
+from loom_source_worker.sync_types import ReaderError
+from loom_source_worker.upstream_http import Answer, PinnedOrigin, classify
+from mapped_fakes import ORIGIN, PIN, TOKEN, Origin, json_answer
+
+
+def _origin(site: Origin) -> PinnedOrigin:
+    return PinnedOrigin(ORIGIN, site, site.resolve, site.sleep)
+
+
+def _soon(seconds: float = 30) -> float:
+    return asyncio.get_running_loop().time() + seconds
+
+
+async def _token(deadline: float) -> str:
+    return TOKEN
+
+
+@pytest.mark.parametrize(
+    ("status", "headers", "code"),
+    [
+        (401, {}, "reconnect_required"),
+        (403, {}, "denied"),
+        (404, {}, "not_found"),
+        (410, {}, "not_found"),
+        (429, {}, "rate_limited"),
+        (503, {"retry-after": "5"}, "rate_limited"),
+        (500, {}, "upstream_unavailable"),
+        (503, {}, "upstream_unavailable"),
+        (302, {"location": "https://elsewhere.example.net/"}, "protocol"),
+        (418, {}, "protocol"),
+    ],
+)
+def test_an_answer_keeps_its_class(status: int, headers: dict[str, str], code: str) -> None:
+    """Fails when a status is read as another class: a credential the origin no longer
+    takes, a denial, a missing document, a wait, an outage and anything else."""
+    refused = classify(Answer(status, httpx.Headers(headers), b"text of the origin"))
+    assert refused is not None and refused.code == code
+    assert str(refused) == code
+
+
+def test_a_success_is_no_refusal_unless_cut_short() -> None:
+    assert classify(Answer(200, httpx.Headers(), b"{}")) is None
+    cut = classify(Answer(200, httpx.Headers(), b"{", cut=True))
+    assert cut is not None and cut.code == "too_large"
+
+
+def test_a_rate_limit_carries_its_status_and_rate_limit_headers_alone() -> None:
+    headers = httpx.Headers({"retry-after": "7", "x-request-id": "req-acme-1", "set-cookie": "a"})
+    refused = classify(Answer(429, headers, b"slow down"))
+    assert refused is not None and refused.observation == observation(429, headers)
+    assert refused.observation.headers == (("retry-after", "7"),)
+
+
+async def test_a_request_carries_its_body_and_token_to_the_pinned_address() -> None:
+    """Fails when a request goes anywhere but the address the origin's name resolved to,
+    loses the origin's name, carries no bearer token or JSON body, or follows a
+    redirect."""
+    site = Origin(lambda request: httpx.Response(302, headers={"location": "/elsewhere"}))
+    answer = await _origin(site).request(
+        "POST",
+        "/v1/query",
+        limit=1000,
+        deadline=_soon(),
+        headers={"accept": "application/json"},
+        json_body={"query": "runbook"},
+        token=_token,
+        every_status=True,
+    )
+    assert answer.status == 302
+    (request,) = site.requests
+    assert request.url.host == str(PIN) and request.headers["host"] == "pages.example.com"
+    assert request.headers["authorization"] == f"Bearer {TOKEN}"
+    assert request.headers["content-type"] == "application/json"
+    assert request.headers["accept-encoding"] == "identity"
+    assert json.loads(request.content) == {"query": "runbook"}
+
+
+async def test_a_token_that_cannot_be_read_sends_nothing() -> None:
+    async def unreadable(deadline: float) -> str:
+        raise ReaderError("reconnect_required")
+
+    site = Origin(lambda request: json_answer({}))
+    with pytest.raises(ReaderError, match="^reconnect_required$"):
+        await _origin(site).request(
+            "GET", "/v1/pages", limit=100, deadline=_soon(), token=unreadable
+        )
+    assert site.requests == []
+
+
+async def test_only_every_status_reads_the_body_of_a_refusal() -> None:
+    site = Origin(lambda request: json_answer({"message": "Forbidden: archived"}, 403))
+    origin = _origin(site)
+    plain = await origin.request("GET", "/v1/pages/one", limit=1000, deadline=_soon())
+    assert (plain.status, plain.body) == (403, b"")
+    read = await origin.request(
+        "GET", "/v1/pages/one", limit=1000, deadline=_soon(), every_status=True
+    )
+    assert json.loads(read.body) == {"message": "Forbidden: archived"}
+
+
+async def test_the_deadline_bounds_a_body_that_trickles() -> None:
+    """Fails when an origin that sends its answer a byte at a time holds the call past
+    its deadline: the deadline covers the body, not only each read."""
+
+    async def trickle() -> AsyncIterator[bytes]:
+        while True:
+            yield b" "
+            await asyncio.sleep(0.02)
+
+    site = Origin(lambda request: httpx.Response(200, content=trickle()))
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    with pytest.raises(ReaderError, match="^timeout$"):
+        await _origin(site).request("GET", "/v1/pages", limit=10**6, deadline=_soon(0.3))
+    assert loop.time() - started < 1.3
+
+
+async def test_a_path_that_leaves_the_origin_is_never_asked() -> None:
+    site = Origin(lambda request: json_answer({}))
+    for path in ("//elsewhere.example.net/a", "/a/../b", "a", "/a#b"):
+        with pytest.raises(ReaderError, match="^protocol$"):
+            await _origin(site).request("GET", path, limit=100, deadline=_soon())
+    assert site.requests == []

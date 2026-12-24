@@ -370,7 +370,8 @@ def test_a_profile_is_checked_by_its_format_and_its_reader() -> None:
 
     unknown = {**_SITEMAP, "reader": "pages"}
     (finding,) = _profile_findings(unknown)
-    assert finding == Finding("$.reader", "this worker runs the readers sitemap, table", "invalid")
+    runs = "this worker runs the readers http_mapped, mcp_mapped, sitemap, table"
+    assert finding == Finding("$.reader", runs, "invalid")
     extra = {**_SITEMAP, "sitemap_paths": ["/sitemap.xml"]}
     del extra["max_pages"]
     assert [f.line() for f in _profile_findings(extra)] == [

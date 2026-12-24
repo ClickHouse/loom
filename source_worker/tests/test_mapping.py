@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 from loom_source_worker.mapping import definition_digest, digest, fill, load
-from loom_source_worker.readers.mcp_mapped import MappedReader
+from loom_source_worker.readers.mcp_mapped import mcp_reader
 from loom_source_worker.sync_types import ReaderError, SyncAccess, ToolDefinition, ToolResult
 
 _EXAMPLE = Path(__file__).parent / "fixtures" / "mapped" / "example" / "mapping.json"
@@ -175,7 +175,7 @@ async def test_a_mapping_may_name_a_tags_field() -> None:
     takes the path, or a mapping that names none changes its digest."""
     upstream = _Issues()
     mapping = load(json.dumps(_tagged(["fields", "labels"])).encode())
-    reader = MappedReader(mapping, upstream, items=["issue-1"], scope="")
+    reader = mcp_reader(mapping, upstream, items=["issue-1"], scope="")
 
     async def tags() -> tuple[str, ...]:
         deadline = asyncio.get_running_loop().time() + 30
@@ -202,7 +202,7 @@ async def test_a_mapping_may_name_a_tags_field() -> None:
     # A mapping that names no tags reads none, whatever the result holds.
     plain = load(json.dumps(_tagged(None)).encode())
     upstream.value = {"fields": {"labels": ["label:tides"]}}
-    unmapped = MappedReader(plain, upstream, items=["issue-1"], scope="")
+    unmapped = mcp_reader(plain, upstream, items=["issue-1"], scope="")
     fetched = await unmapped.fetch("issue-1", deadline=asyncio.get_running_loop().time() + 30)
     assert fetched.tags == ()
 
@@ -266,7 +266,7 @@ async def _access(upstream: _Issues, paths: dict[str, list[str]]) -> SyncAccess 
     """The access list of `issue-1` as a mapping with `paths` reads it."""
     raw = _tagged(None)
     raw["fetch"].update(paths)
-    reader = MappedReader(
+    reader = mcp_reader(
         load(json.dumps(raw).encode()),
         upstream,
         items=["issue-1"],

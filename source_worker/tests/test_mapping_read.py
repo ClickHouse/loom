@@ -1,8 +1,9 @@
 """How the mapped reader reads a result: dates, the revision that carries a link, the
-paths of both versions, and what of a mapping this build runs."""
+paths of both versions, and the transport a mapping's calls go by."""
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 from pathlib import Path
@@ -18,10 +19,11 @@ from loom_source_worker.mapping_read import (
     fields_profile,
     found,
     strings,
-    unsupported,
+    transport,
 )
 from loom_source_worker.sync_types import ReaderError
 from test_mapping_v2 import _LIVE_OP, v2
+from test_spec_check import _MAPPING as HTTP_MAPPING
 
 _EXAMPLE = Path(__file__).parent / "fixtures" / "mapped" / "example" / "mapping.json"
 
@@ -97,11 +99,12 @@ def test_tags_and_access_lists_read_through_a_star() -> None:
         assert _refused(strings, odd, "$.share.people") == "protocol"
 
 
-def test_this_build_runs_every_feature_of_the_example() -> None:
-    """Fails when a version 1 mapping, or a version 2 one with only the keys this build
-    runs, is named unsupported, or when a feature this build does not run is not."""
-    assert unsupported(load(_EXAMPLE.read_bytes())) == ()
-    assert unsupported(load(json.dumps(v2()).encode())) == ()
+def test_a_mapping_goes_by_the_one_transport_of_its_calls() -> None:
+    """Fails when a mapping of tool calls, with or without the keys version 2 adds, or
+    one of HTTP requests, is not named by its transport, or when one that mixes the two
+    is named by either."""
+    assert transport(load(_EXAMPLE.read_bytes())) == "tool"
+    assert transport(load(json.dumps(v2()).encode())) == "tool"
     follow_up = {
         "name": "comments",
         "call": {
@@ -116,13 +119,17 @@ def test_this_build_runs_every_feature_of_the_example() -> None:
         {"matcher": {"is_error": True, "text_prefix": "Locked:"}, "state": "rate_limited"}
     ]
     raw["pacing"] = {"requests_per_second": 2}
-    assert unsupported(load(json.dumps(raw).encode())) == ("follow_ups", "error_states", "pacing")
-    # A live operation runs through a tool, and a live HTTP call does not run.
+    assert transport(load(json.dumps(raw).encode())) == "tool"
     live = v2()
     live["live_ops"] = [_LIVE_OP]
-    assert unsupported(load(json.dumps(live).encode())) == ()
-    live["live_ops"] = [{**_LIVE_OP, "call": {"path": ["search"], "query": {"q": {"$param": "q"}}}}]
-    assert unsupported(load(json.dumps(live).encode())) == ("http",)
+    assert transport(load(json.dumps(live).encode())) == "tool"
+    search = {"path": ["search"], "query": {"q": {"$param": "q"}}}
+    live["live_ops"] = [{**_LIVE_OP, "call": search}]
+    assert transport(load(json.dumps(live).encode())) is None
+    over_http = copy.deepcopy(HTTP_MAPPING)
+    assert transport(load(json.dumps(over_http).encode())) == "http"
+    over_http["live_ops"] = [_LIVE_OP]
+    assert transport(load(json.dumps(over_http).encode())) is None
 
 
 def test_the_fields_profile_names_what_the_mapping_fills() -> None:

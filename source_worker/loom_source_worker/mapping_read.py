@@ -1,5 +1,6 @@
 """How the mapped reader reads a result through a mapping: its paths, its dates, the
-revision that carries a listed link, and what of a mapping this build's reader runs.
+revision that carries a listed link, the answers its matchers and error states name,
+and which transport runs a mapping.
 
 A path is a version 1 list of object keys or a version 2 JSON path (`jsonpath`). A key
 list keeps the reader's rules of version 1. A JSON path reaches nothing through an
@@ -11,14 +12,16 @@ from __future__ import annotations
 
 import hashlib
 import re
+from collections import abc
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
-from typing import Any, Final
+from typing import Any, Final, Literal
 
 from . import jsonpath
 from ._syntax import folded_revision, utf8_size
 from .jsonpath import Star
-from .mapping import DateFormat, HttpCall, Mapping, PathSpec
-from .sync_types import ReaderError
+from .mapping import DateFormat, HttpCall, Mapping, Matcher, PathSpec
+from .sync_types import ReaderCode, ReaderError
 
 EPOCH: Final = datetime(1970, 1, 1, tzinfo=UTC)
 _DIGITS: Final = re.compile(r"[0-9]{1,20}")
@@ -233,22 +236,41 @@ def fields_profile(m: Mapping) -> frozenset[str]:
     return frozenset(name for name, paths in mapped.items() if any(p is not None for p in paths))
 
 
-def unsupported(m: Mapping) -> tuple[str, ...]:
-    """The version 2 features of `m` the mapped reader of this build does not run, in a
-    fixed order. A worker leaves out a mapping that names any: a half-run feature would
-    write a partial document."""
-    fetch, listing = m.fetch, m.listing
-    tombstones = (fetch.tombstone, listing.tombstone if listing else None)
-    calls = (fetch.http, listing.http if listing else None, *(op.call for op in m.live_ops))
-    features = {
-        "http": any(isinstance(call, HttpCall) for call in calls),
-        "follow_ups": bool(fetch.follow_ups),
-        "levels": listing is not None and bool(listing.levels),
-        "pagination": listing is not None and listing.pagination is not None,
-        "tombstone": any(one is not None for one in tombstones),
-        "error_states": bool(m.error_states),
-        "expired_cursor": listing is not None and listing.expired_cursor is not None,
-        "pacing": m.pacing is not None,
-        "text/html": fetch.media_type == "text/html",
-    }
-    return tuple(name for name, used in features.items() if used)
+def transport(m: Mapping) -> Literal["tool", "http"] | None:
+    """How every call of `m` reaches its upstream: `tool` when each calls a protocol
+    tool, `http` when each is an HTTP request; None for a mapping that mixes the two,
+    which no reader runs."""
+    kinds = {isinstance(call, HttpCall) for call in m.calls()}
+    if len(kinds) != 1:
+        return None
+    return "http" if kinds.pop() else "tool"
+
+
+def matches(matcher: Matcher | None, *, is_error: bool, texts: Sequence[str]) -> bool:
+    """Whether an answer is the one `matcher` names: its error flag equals the
+    matcher's, and its one text starts with the matcher's prefix."""
+    return (
+        matcher is not None
+        and is_error == matcher.is_error
+        and len(texts) == 1
+        and texts[0].startswith(matcher.text_prefix)
+    )
+
+
+# The code a matched error state ends the turn with.
+_STATE_CODES: Final[abc.Mapping[str, ReaderCode]] = {
+    "needs_reconnect": "reconnect_required",
+    "rate_limited": "rate_limited",
+    "upstream_disabled": "upstream_disabled",
+}
+
+
+def error_state(m: Mapping, *, is_error: bool, texts: Sequence[str]) -> ReaderError | None:
+    """The error that ends the turn in the first of the mapping's error states an answer
+    matches, None when it matches none. `upstream_disabled` carries the mapping's own
+    `action`, never the upstream's text; a matched rate limit carries no observation, so
+    the turn's share keeps its own pace."""
+    for state in m.error_states:
+        if matches(state.matcher, is_error=is_error, texts=texts):
+            return ReaderError(_STATE_CODES[state.state], detail=state.action)
+    return None

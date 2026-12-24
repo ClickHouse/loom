@@ -128,6 +128,7 @@ class Pages:
     id to text, and refuses a profile without one."""
 
     budgeted = True
+    removal_needs_proof = False
 
     def __init__(self, profile: Profile) -> None:
         documents = profile.config.get("documents")

@@ -29,12 +29,21 @@ them, one whose claim answer lists `put_dates`. An older server would drop both,
 document is put again only at its next revision, so it would keep neither until then.
 
 Each call of the reader (a page of the listing, a fetch, a removal or move check) is a
-step the turn's share of its source's upstream budget allows first (`budget.Pacer`). The
-share counts a step once: a step that sends the upstream more than one request sends the
-rest at the reader's own pace. The exchanges with the server renew the share when it is
-due, and `renew` does when none is; a server that answers no share leaves the steps
-unpaced. A renewal the server does not answer, from a build without the op or over its
-rate limit, is a wait and never ends the turn.
+step the turn's share of its source's upstream budget allows first (`budget.Pacer`). A
+reader that makes more than one upstream call in a step (`sync_types.CallsPerStep`) has
+the share allow each call after the first as a step too; any other sends the rest at its
+own pace. The exchanges with the server renew the share when it is due, and `renew` does
+when none is; a server that answers no share leaves the steps unpaced. A renewal the
+server does not answer, from a build without the op or over its rate limit, is a wait and
+never ends the turn.
+
+A reader whose upstream answers that an upstream admin turned its API off ends the turn
+`upstream_disabled`, with what the mapping says that admin does to turn it on again,
+only against a server that lists `upstream_disabled` among its `server_features`. Any
+other server knows no such error: the turn ends `upstream_unavailable`.
+
+A reader that proves no removal by its listing (`removal_needs_proof`) retires nothing a
+complete listing leaves unnamed.
 
 A claim whose turn names `qualify`, from a server that lists `contract_v2` among its
 `server_features`, has the conformance harness qualify the source's spec before the
@@ -76,6 +85,8 @@ from .conformance import harness
 from .loom_client import ClaimLost, LoomError, LoomOps, OpsUnavailable, RateLimited
 from .sync_binding import SyncBackend, SyncBinding
 from .sync_types import (
+    ONE_DOCUMENT,
+    CallsPerStep,
     FollowsMoves,
     Listed,
     Page,
@@ -114,6 +125,9 @@ ACCESS_LISTS = "access_lists"
 CONTRACT_V2 = "contract_v2"
 # The word that says a put takes `created_at` and `source_author` and stores them.
 PUT_DATES = "put_dates"
+# The word that says a commit takes the error `upstream_disabled` and its
+# `disabled_action`.
+UPSTREAM_DISABLED = "upstream_disabled"
 
 _COUNTS = (
     "listed",
@@ -139,8 +153,6 @@ _COUNTS = (
 _PUT_COUNTED = frozenset({"unchanged", "too_large", "over_cap", "over_budget", "access_missing"})
 # What a put answers when the source holds the document at its revision afterwards.
 _PUT_HELD = frozenset({"stored", "unchanged"})
-# A reader's codes that concern one document: it is counted and the turn goes on.
-_ONE_DOCUMENT = frozenset({"protocol", "too_large", "denied", "profile_refused"})
 # The codes a commit's `error` may name.
 _TURN_ERRORS = frozenset(
     {
@@ -154,6 +166,8 @@ _TURN_ERRORS = frozenset(
         "timeout",
         "protocol",
         "internal",
+        # Sent only to a server that lists `UPSTREAM_DISABLED`.
+        "upstream_disabled",
     }
 )
 # A put the server refused for the one document it carries: the address is taken, the
@@ -225,14 +239,19 @@ class _Live:
 
         async def make_reader(upstream: Recorded | None, faults: Faults) -> SourceReader:
             reader = await subject.make_reader(upstream, faults)
-            return reader if upstream is not None else _LiveReader(reader, self)
+            if upstream is not None:
+                return reader
+            if isinstance(reader, CallsPerStep):
+                reader.before_call = self.step
+            return _LiveReader(reader, self)
 
         live_ops = tuple(_LiveOperation(op, self) for op in subject.live_ops)
         return dataclasses.replace(subject, make_reader=make_reader, live_ops=live_ops)
 
-    async def call[T](self, send: Callable[[], Awaitable[T]]) -> T:
-        """`send`'s answer, sent once the share allows the step. The turn's deadline
-        raises TimeoutError, which the harness reads as its own."""
+    async def step(self) -> None:
+        """Wait until the share allows one more step: before each call, and before each
+        upstream call of a reader's step after its first (`sync_types.CallsPerStep`).
+        The turn's deadline raises TimeoutError, which the harness reads as its own."""
         if self.ended is not None:
             raise self.ended
         try:
@@ -242,6 +261,10 @@ class _Live:
         except Exception as e:  # a stop, a lost claim or a renewal that failed
             self.ended = e
             raise
+
+    async def call[T](self, send: Callable[[], Awaitable[T]]) -> T:
+        """`send`'s answer, sent once the share allows the step."""
+        await self.step()
         try:
             return await send()
         except ReaderError as e:
@@ -259,6 +282,7 @@ class _LiveReader:
 
     def __init__(self, reader: SourceReader, live: _Live) -> None:
         self._reader, self._live = reader, live
+        self.removal_needs_proof = reader.removal_needs_proof
 
     async def list_since(
         self, checkpoint: str | None, *, full: bool, deadline: float
@@ -503,6 +527,8 @@ class _Turn:
         features = frozenset(
             one for one in (answered if isinstance(answered, list) else []) if isinstance(one, str)
         )
+        # Whether the server takes the error `upstream_disabled` and its action.
+        self._disabled = UPSTREAM_DISABLED in features
         # Whether the server stores a put's access list, and whether this source's copies
         # are read by their lists (an older server names no `access`).
         self._lists = ACCESS_LISTS in features
@@ -555,7 +581,7 @@ class _Turn:
         )
 
     async def run(self) -> TurnReport:
-        listing, error, paced = "partial", "", 0
+        listing, error, paced, action = "partial", "", 0, ""
         try:
             reader = await self._backend.bind(self._binding)
             if not reader.budgeted and not self.pacer.declared:
@@ -569,6 +595,10 @@ class _Turn:
                 self._mover = reader
             if self._qualify:
                 await self._qualify_spec()
+            if isinstance(reader, CallsPerStep):
+                # Each call of a step after its first waits for the share too. Set after
+                # the qualification, whose live readers wait through its own steps.
+                reader.before_call = self._step
             listing = await self._sync(reader)
         except ClaimLost:
             return self._report("lost")
@@ -582,6 +612,11 @@ class _Turn:
             paced = e.retry_after_s or POLL_INTERVAL_S
         except ReaderError as e:
             error = e.code if e.code in _TURN_ERRORS else "protocol"
+            if error == "upstream_disabled":
+                if self._disabled:
+                    action = e.detail
+                else:
+                    error = "upstream_unavailable"
             if e.observation is not None:
                 # The upstream's rate limit: the last commit reports it before the share
                 # is released.
@@ -589,7 +624,7 @@ class _Turn:
         except LoomError:
             error = "internal"
         try:
-            await self._commit(done=True, listing=listing, error=error)
+            await self._commit(done=True, listing=listing, error=error, disabled_action=action)
         except ClaimLost:
             return self._report("lost")
         except LoomError:
@@ -689,6 +724,7 @@ class _Turn:
         error: str = "",
         observations: list[tuple[str, str]] | None = None,
         checkpoint: str | None = None,
+        disabled_action: str = "",
     ) -> None:
         """Send one commit. `checkpoint` is the cursor it moves to; None keeps the
         cursor. The turn takes the cursor only when the commit landed, so a later commit
@@ -697,7 +733,8 @@ class _Turn:
         the deadline cut the absence check, and `absence_checked` when that check ran to
         its end. Each commit once the reader is bound names the digest of its field
         profile, '' for none (`fields_digest`). A server that does not read these names
-        them ignored and records the rest."""
+        them ignored and records the rest. `disabled_action`, sent only when set, says
+        what an upstream admin does to turn the API on again after `upstream_disabled`."""
         if checkpoint is None:
             checkpoint = self._checkpoint
         self._seq += 1
@@ -723,6 +760,8 @@ class _Turn:
             arguments["absence_checked"] = True
         if done and self._qualification is not None:
             arguments["qualification"] = self._qualification
+        if disabled_action:
+            arguments["disabled_action"] = disabled_action
         if self._fields_digest is not None:
             arguments["fields_digest"] = self._fields_digest
         # The last commit releases the share: it asks for none.
@@ -876,7 +915,13 @@ class _Turn:
         # that named every document of the scope and at least one. Finding it reads
         # every copy the source holds, once, and asks a mover where the documents it
         # stored nothing for live.
-        if self._full and complete and self._binding.selection == "listed" and seen:
+        if (
+            self._full
+            and complete
+            and self._binding.selection == "listed"
+            and seen
+            and not reader.removal_needs_proof
+        ):
             try:
                 copies = await self._stored()
                 # An excluded document was dropped from the listing, so the listing is
@@ -928,7 +973,7 @@ class _Turn:
                 try:
                     moved = await mover.locate(listed, deadline=self._deadline)
                 except ReaderError as e:
-                    if e.code not in _ONE_DOCUMENT:
+                    if e.code not in ONE_DOCUMENT:
                         raise
                     moved = mover.moved_to(listed)
             if moved in unnamed:
@@ -1008,7 +1053,7 @@ class _Turn:
         try:
             document = await reader.fetch(item.id, deadline=self._deadline)
         except ReaderError as e:
-            if e.code not in _ONE_DOCUMENT:
+            if e.code not in ONE_DOCUMENT:
                 raise
             # A fetch that failed after the document moved still names where it lives
             # now, so the absence check keeps a copy there.

@@ -28,9 +28,11 @@ A profile is a JSON file: the reader to run and that reader's configuration.
 - `reader` names a reader class the worker runs. A reader is registered under its name
   in `READERS` (`source_worker/loom_source_worker/service_backend.py`). The package
   registers `sitemap`, for
-  [a public documentation site](#a-public-documentation-site-from-its-sitemap), and
-  `table`, for [a table of documents](#a-table-of-documents-in-a-teams-own-clickhouse); a
-  deployment adds its own there, as `pages` is here. The other keys are the reader's.
+  [a public documentation site](#a-public-documentation-site-from-its-sitemap), `table`,
+  for [a table of documents](#a-table-of-documents-in-a-teams-own-clickhouse), and
+  `http_mapped` and `mcp_mapped`, for
+  [an upstream read through a mapping](#an-upstream-read-through-a-mapping); a deployment
+  adds its own there, as `pages` is here. The other keys are the reader's.
   A reader class is called with the profile and the keywords `transport`, `resolve` and
   `sleep`: what it sends every request with, resolves the origin's name with and waits
   any delay between requests with. [Qualification](#qualify-a-profile) replays a
@@ -106,7 +108,9 @@ The settings file, named by `LOOM_SOURCE_SYNC_CONFIG`:
 }
 ```
 
-`loom_ca_file` names PEM roots for a Loom served under a private CA. An unknown key, a
+`loom_ca_file` names PEM roots for a Loom served under a private CA.
+`call_timeout_seconds`, from 1 to 120 and 30 by default, bounds each upstream call of a
+mapped reader: the connection, the answer's headers and its whole body. An unknown key, a
 `loom_origin` that is not `https://host[:port]`, a `profiles_dir` that cannot be listed,
 a file that is not a profile, a profile its reader does not admit and a token file that
 cannot be read stop the process when it starts, with a message that names no value
@@ -734,6 +738,51 @@ six hours at the default full-listing interval.
 A page whose text a required regression suite holds is counted `failed` and the turn
 goes on; the source's status lists the page with its hash
 ([read the status](#read-the-status)).
+
+## An upstream read through a mapping
+
+A [read mapping](../architecture/source-mapping.md) names the calls that list an
+upstream's documents and fetch one, and how each result is read. The worker runs it over
+HTTP requests to the upstream's API (`http_mapped`), or over the tools of a protocol
+server at the upstream's origin (`mcp_mapped`). The mapping is held in the profile, so
+the profile's digest covers it: an edit of the mapping is a new digest to approve.
+
+```json
+{
+  "reader": "http_mapped",
+  "origin": "https://pages.example.com",
+  "credential_file": "/run/loom-source-sync/credentials/pages-token",
+  "mapping": {
+    "version": 2,
+    "fetch": { "http": { "path": ["v1", "pages", { "$value": "document_id" }] } }
+  }
+}
+```
+
+The mapping is shortened here; `loom-source-sync spec-check --profile FILE` checks a
+whole one ([draft and check a spec](#draft-and-check-a-spec)). An `mcp_mapped` profile
+names the server's `path` at the origin as well, such as `"path": "/mcp"`, and every
+call of its mapping is a tool call. Each profile's origin is `https`, and it takes no
+other key.
+
+- Every request goes to the one public address the origin's name resolved to, with the
+  credential file read before it and sent as a bearer token. No redirect is followed, no
+  proxy setting is read, and a next page the upstream names on another origin is
+  refused.
+- A tool is called only while the server advertises it read-only under the definition
+  the mapping pins: otherwise the turn ends `mapping_changed`. A `POST` goes only where
+  the mapping marks it a read.
+- Each call ends `call_timeout_seconds` after it starts, and each call of a turn, a
+  follow-up or a page of a listing level included, waits for the turn's share of the
+  upstream budget and for the mapping's `pacing`.
+- An answer that matches one of the mapping's `error_states` ends the turn in that
+  state. `upstream_disabled` reaches a Loom server that lists it among the claim's
+  `server_features`, with the mapping's `action` for the upstream's admin; any other
+  server records `upstream_unavailable`. Otherwise a `401` ends the turn
+  `reconnect_required`, a `429` or an outage ends it as a wait or `upstream_unavailable`,
+  and a `403`, `404` or `410` costs that one document.
+- A version 2 mapping retires no copy its complete listing leaves unnamed, and an item
+  its listing marks removed is neither fetched nor taken as proof of a removal.
 
 ## A table of documents in a team's own ClickHouse
 

@@ -33,7 +33,7 @@ from loom_source_worker.host_backend import HostBackend
 from loom_source_worker.mapping import Mapping, definition_digest, digest, load
 from loom_source_worker.mapping_budget import MappingRefused
 from loom_source_worker.sync_binding import SyncBinding
-from loom_source_worker.sync_types import ReaderError, ToolDefinition, ToolResult
+from loom_source_worker.sync_types import ONE_DOCUMENT, ReaderError, ToolDefinition, ToolResult
 from test_reader_contract import _mapping, _raw, _Upstream
 from test_sync_engine import _NO_COUNTS, _Server
 
@@ -485,7 +485,7 @@ _CHANNEL_CODES = (
 )
 # The codes the engine counts on one document, read from the engine: one it gains is a
 # case here. A tool listing reads no document, so each of them ends the turn there.
-_DOCUMENT_CODES = sorted(sync._ONE_DOCUMENT)
+_DOCUMENT_CODES = sorted(ONE_DOCUMENT)
 _REFUSALS = [
     *((code, "call", "listed") for code in (*_CHANNEL_CODES, "none of them")),
     *(
@@ -573,37 +573,39 @@ async def test_what_a_host_function_raises_when_called_is_upstream_unavailable(
         assert server.commits[-1]["done"] and server.observed() == [] and server.copies == {}
 
 
-def _follow_up(raw: dict[str, Any]) -> dict[str, Any]:
-    """`raw` as version 2, with a follow-up this build does not run."""
-    call = {"tool": "get", "definition_sha256": raw["fetch"]["definition_sha256"]}
-    return {
-        **raw,
-        "version": 2,
-        "fetch": {**raw["fetch"], "follow_ups": [{"name": "comments", "call": call}]},
+def _over_http(raw: dict[str, Any]) -> dict[str, Any]:
+    """`raw` as version 2, with a fetch that is an HTTP request, which the host's
+    channel does not send."""
+    fetch = {
+        key: value
+        for key, value in raw["fetch"].items()
+        if key not in ("tool", "definition_sha256", "arguments")
     }
+    fetch["http"] = {"path": ["pages", {"$value": "document_id"}]}
+    return {**raw, "version": 2, "fetch": fetch}
 
 
-def test_a_mapping_with_a_feature_this_build_does_not_run_is_left_out(
+def test_a_mapping_with_an_http_request_is_left_out(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Fails when a mapping with a follow-up is held, which would read its documents in
-    part, when the warning does not name its file, or when the version 1 mapping beside
-    it is left out too."""
+    """Fails when a mapping with an HTTP request is held, which the host's channel
+    cannot send, when the warning does not name its file, or when the tool mapping
+    beside it is left out too."""
     directory = _mappings(tmp_path)
-    (directory / "comments.json").write_text(json.dumps(_follow_up(_raw())))
+    (directory / "pages.json").write_text(json.dumps(_over_http(_raw())))
     with caplog.at_level(logging.WARNING, logger="loom_source_worker.host"):
         assert list(load_mappings(directory)) == [_DIGEST]
     (line,) = [r.getMessage() for r in caplog.records if r.name == "loom_source_worker.host"]
-    assert line == "mapping comments.json is left out: this worker does not run follow_ups"
+    assert line == "mapping pages.json is left out: this worker calls tools only"
 
 
-async def test_a_bound_mapping_this_build_does_not_run_is_refused_before_any_call() -> None:
-    """Fails when a backend given a mapping that `load_mappings` leaves out reads it in
-    part instead of refusing it before any call of the host."""
+async def test_a_bound_mapping_with_an_http_request_is_refused_before_any_call() -> None:
+    """Fails when a backend given a mapping that `load_mappings` leaves out sends any of
+    it through the host instead of refusing it before any call."""
     host = _Host(_Assigned())
-    raw = _follow_up(_raw())
+    raw = _over_http(_raw())
     backend = _holding(host, load(json.dumps(raw).encode()))
-    with pytest.raises(ValueError, match="^the mapped reader does not run follow_ups$"):
+    with pytest.raises(ValueError, match="^the mcp_mapped reader calls tools only$"):
         await backend.bind(_binding(raw))
     assert host.received == []
 

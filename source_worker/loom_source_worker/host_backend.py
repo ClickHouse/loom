@@ -16,9 +16,10 @@ from typing import Any
 from .conformance.fake_upstream import Faults, Recorded
 from .conformance.harness import Subject
 from .mapping import Mapping
-from .readers.mcp_mapped import MappedOperation, MappedReader
+from .readers.mapped import Binder, MappedOperation, bound_reader
+from .readers.mcp_mapped import McpBinder, mcp_reader
 from .sync_binding import SyncBinding
-from .sync_types import ReaderError, SourceReader, ToolCaller, ToolDefinition, ToolResult
+from .sync_types import ReaderError, SourceReader, ToolDefinition, ToolResult
 
 log = logging.getLogger(__name__)
 
@@ -26,8 +27,6 @@ log = logging.getLogger(__name__)
 READER = "mcp_mapped"
 # A connection id at the worker: the stricter of the server's bound and this one.
 _REF = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
-# The codes the engine counts on one document before it goes on with the turn.
-_ONE_DOCUMENT = frozenset({"protocol", "too_large", "denied", "profile_refused"})
 
 # The host's two functions: `call_tool(ref, tool, arguments)` and `list_tools(ref)`.
 # Each raises `ReaderError` with one of the reader's codes, and nothing else.
@@ -57,17 +56,7 @@ class _Connection:
         self._ref, self._call_tool, self._list_tools = ref, call_tool, list_tools
 
     async def list_tools(self) -> list[ToolDefinition]:
-        try:
-            return await guarded(self._list_tools, self._ref)
-        except ReaderError as e:
-            if e.code not in _ONE_DOCUMENT:
-                raise
-            # A listing reads no document. The reader lists the tools inside its first
-            # call, which may be a document's fetch: counted on that document, the
-            # refusal would repeat for each of the others and the turn would end
-            # without an error.
-            log.warning("the tool listing was refused with %s: upstream_unavailable", e.code)
-            raise ReaderError("upstream_unavailable") from None
+        return await guarded(self._list_tools, self._ref)
 
     async def call_tool(
         self, name: str, arguments: dict[str, Any], *, deadline: float
@@ -77,9 +66,9 @@ class _Connection:
 
 class HostBackend:
     """`SyncBackend` beside an account host. `mappings` are the read mappings the host
-    holds, by digest, each one this build runs (`host.load_mappings` leaves out the
-    rest, and the mapped reader refuses them); `allowed_refs` the connections it allowed
-    for indexing; `home_namespace` the one namespace whose sources this worker syncs."""
+    holds, by digest, each one whose every call is a tool call (`host.load_mappings`
+    leaves out the rest); `allowed_refs` the connections it allowed for indexing;
+    `home_namespace` the one namespace whose sources this worker syncs."""
 
     def __init__(
         self,
@@ -108,24 +97,9 @@ class HostBackend:
     async def bind(self, binding: SyncBinding) -> SourceReader:
         connection = self._connection(binding)
         mapping = self._mappings.get(binding.profile_digest)
-        listed = {"listed": True, "selected": False}.get(binding.selection)
-        if mapping is None or listed is None:
+        if mapping is None:
             raise ReaderError("mapping_changed")
-        listing = mapping.listing
-        # A listed source needs the mapping's listing, and a selected one a mapping
-        # without it: that reader would list an empty scope.
-        if listed != (listing is not None) or binding.changed_since != (
-            listing is not None and listing.changed_since
-        ):
-            raise ReaderError("mapping_changed")
-        if listed and len(binding.items) != 1:
-            raise ReaderError("protocol")
-        return MappedReader(
-            mapping,
-            connection,
-            items=[] if listed else list(binding.items),
-            scope=binding.items[0] if listed else "",
-        )
+        return bound_reader(mapping, McpBinder(mapping, connection), binding)
 
     async def still_bound(self, binding: SyncBinding) -> bool:
         return self._allowed(binding.ref)
@@ -146,20 +120,21 @@ class HostBackend:
             if upstream is None:
                 return await self.bind(binding)
             items = (upstream.scope,) if upstream.scope else binding.items
-            return MappedReader(
+            return mcp_reader(
                 mapping,
                 upstream.caller(faults),
                 items=[] if listed else list(items),
                 scope=items[0] if listed and items else "",
             )
 
-        def caller_of(upstream: Recorded | None) -> ToolCaller:
-            return self._connection(binding) if upstream is None else upstream.caller()
+        def binder_of(upstream: Recorded | None) -> Binder:
+            caller = self._connection(binding) if upstream is None else upstream.caller()
+            return McpBinder(mapping, caller)
 
         return Subject(
             spec_digest=binding.profile_digest,
             conformance=mapping.conformance,
             make_reader=make_reader,
             credential_mode="connected",
-            live_ops=tuple(MappedOperation(op, mapping, caller_of) for op in mapping.live_ops),
+            live_ops=tuple(MappedOperation(op, mapping, binder_of) for op in mapping.live_ops),
         )

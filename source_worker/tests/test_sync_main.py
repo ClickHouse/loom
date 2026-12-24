@@ -4,6 +4,7 @@ stops."""
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 import logging
 import os
@@ -23,6 +24,7 @@ from loom_source_worker.loom_client import ClaimLost, HttpLoom, LoomError, LoomO
 from loom_source_worker.service_backend import ServiceBackend, parse_profile
 from loom_source_worker.sync import SyncLimits
 from loom_source_worker.sync_main import parse_settings, serve, stop_on_signals
+from mapped_fakes import HTTP_MAPPING, ORIGIN, tool_call
 from turn_fakes import Loom, Pages, over_http, refusal
 
 _PAGES = {"reader": "pages", "documents": {"a": "text a", "b": "text b"}}
@@ -72,6 +74,7 @@ def test_an_unknown_settings_key_stops_the_process(
     good = _settings(tmp_path)
     parsed = parse_settings(json.dumps(good).encode())
     assert (parsed.poll_seconds, parsed.documents_per_turn, parsed.loom_ca_file) == (60, 40, None)
+    assert parsed.call_timeout_seconds == 30
     for changed in (
         {"loom_tokenfile": "/run/token"},
         {"loom_origin": "http://loom.example"},
@@ -80,6 +83,8 @@ def test_an_unknown_settings_key_stops_the_process(
         {"poll_seconds": 3601},
         {"poll_seconds": "60"},
         {"documents_per_turn": 0},
+        {"call_timeout_seconds": 0},
+        {"call_timeout_seconds": 121},
         {"profiles_dir": "profiles"},
         {"loom_ca_file": "ca.pem"},
         {"org": ""},
@@ -114,6 +119,42 @@ def test_a_profile_digest_is_canonical_and_check_prints_it(
 
     feeds = parse_profile(b'{"reader": "feeds"}').digest
     assert capsys.readouterr().out == f"{feeds}  feeds.json\n{profile.digest}  wiki.json\n"
+
+
+def test_check_prints_the_digest_of_each_mapped_profile(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a profile of a mapped reader, over HTTP or over a protocol server, does
+    not load, or when `--check` sends a request for one."""
+    tools = copy.deepcopy(HTTP_MAPPING)
+    tools["fetch"] = {
+        **{key: value for key, value in tools["fetch"].items() if key != "http"},
+        **tool_call("get", id={"$value": "document_id"}),
+    }
+    tools["list"] = {
+        **{key: value for key, value in tools["list"].items() if key != "http"},
+        **tool_call("list", cursor={"$value": "cursor"}, since={"$value": "since"}),
+    }
+    documents = {
+        "http.json": {"reader": "http_mapped", "origin": ORIGIN, "mapping": HTTP_MAPPING},
+        "tools.json": {"reader": "mcp_mapped", "origin": ORIGIN, "path": "/mcp", "mapping": tools},
+    }
+    settings = _settings(tmp_path, call_timeout_seconds=10)
+    for name, document in documents.items():
+        (tmp_path / "profiles" / name).write_text(json.dumps(document))
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", _no_request)
+    _run_main(monkeypatch, tmp_path, settings, "--check")
+
+    digests = {
+        name: parse_profile(json.dumps(doc).encode()).digest for name, doc in documents.items()
+    }
+    assert capsys.readouterr().out == "".join(
+        f"{digests[name]}  {name}\n" for name in sorted(documents)
+    )
+
+
+async def _no_request(*_: object) -> httpx.Response:
+    raise AssertionError("--check sent a request")
 
 
 def test_check_prints_how_many_paths_a_field_profile_keeps_and_redacts(
@@ -460,12 +501,15 @@ async def test_a_turn_logs_one_line_with_its_source_and_no_text(
 
 
 def test_the_sync_worker_loads_no_listener() -> None:
-    """Fails when the sync entry point imports the read service, its HTTP server or the
-    credential store: the sync worker listens to nothing and holds no sealed credential."""
+    """Fails when the sync entry point imports the read service, its HTTP server, the
+    protocol SDK, the read service's protocol client or the credential store: the sync
+    worker listens to nothing, holds no sealed credential, and its mapped readers speak
+    to a protocol server through their own minimal session."""
     script = (
         "import sys, loom_source_worker.sync_main\n"
-        "loaded = [name for name in ('uvicorn', 'starlette', 'loom_source_worker.main',"
+        "loaded = [name for name in ('uvicorn', 'starlette', 'mcp', 'loom_source_worker.main',"
         " 'loom_source_worker.http_service', 'loom_source_worker.credential_store',"
+        " 'loom_source_worker.protocol', 'loom_source_worker.mcp_client',"
         " 'loom_source_worker.read_service') if name in sys.modules]\n"
         "print('loaded:', ','.join(loaded))"
     )
