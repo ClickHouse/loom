@@ -700,16 +700,16 @@ describe("the stewardship item dialog", () => {
 
   // Fails when the drawer's entry addresses another row than the one on screen, sends a
   // field the admin did not set, or saves without telling the page under the drawer.
-  it("an admin assigns from the drawer", async () => {
+  it.each(["support", "", "-"])("an admin assigns from the drawer for writer %j", async (agent) => {
     vi.mocked(getStewardship).mockResolvedValue({ found: false });
     seed("admin");
     const changed = vi.fn();
-    await userEvent.click(await drawer(SHARED, changed));
+    await userEvent.click(await drawer({ ...SHARED, agent }, changed));
     const box = await screen.findByRole("dialog", { name: "Owner & review date · refund-window" });
     expect(
       await within(box).findByText("No review owner is assigned. A namespace admin can assign one."),
     ).toBeVisible();
-    const target = { kind: "memory", key: "refund-window", agent: "support" };
+    const target = { kind: "memory", key: "refund-window", agent };
     expect(vi.mocked(getStewardship).mock.calls[0].slice(0, 2)).toEqual([SCOPE, target]);
     expect(within(box).getByText(/The first review is due immediately/)).toBeVisible();
     const steward = within(box).getByRole("combobox", { name: "Review owner" });

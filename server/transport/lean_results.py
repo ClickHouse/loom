@@ -139,11 +139,13 @@ def _drops_stage(payload: dict[str, Any]) -> bool:
 
 
 def _has_memory_address(row: dict[str, Any]) -> bool:
-    """A blank agent is part of a memory's address. An unchanged read has no writer."""
+    """A projected memory.get can omit the ID. A miss or unchanged read has no writer."""
+    if row.get("unchanged"):
+        return False
     return bool(
         row.get("memory_key")
         or (row.get("target_kind") == "memory" and row.get("target_key"))
-        or (row.get("found") and row.get("memory_id") and not row.get("unchanged"))
+        or (row.get("found") and ("unchanged" in row or row.get("memory_id")))
     )
 
 

@@ -728,11 +728,21 @@ async def test_mcp_keeps_a_blank_writer_from_assignment_through_the_first_review
         assert (await call("stewardship.get", **address))["item"]["agent"] == ""
         read = await call("memory.get", memory_key=key, agent=listed["agent"])
         assert (read["agent"], read["memory_id"]) == ("", selected["memory_id"])
+        projected = await call(
+            "memory.get",
+            memory_key=key,
+            agent=listed["agent"],
+            fields=["agent", "value", "content_sha256"],
+        )
+        assert "memory_id" not in projected
+        assert (projected["agent"], projected["value"]) == ("", selected["value"])
         reviewed = await call(
             "stewardship.review",
-            **address,
+            target_kind=address["target_kind"],
+            target_key=address["target_key"],
+            agent=projected["agent"],
             result="confirmed",
-            if_match_sha256=read["content_sha256"],
+            if_match_sha256=projected["content_sha256"],
         )
         assert reviewed["item"]["agent"] == ""
         assert reviewed["item"]["state"] == "current"

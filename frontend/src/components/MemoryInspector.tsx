@@ -1809,7 +1809,7 @@ export function MemoryInspector({
           label: "Owners & review dates…",
           icon: "user",
           reason: stewardReason,
-          onSelect: handOff(() => setStewardOf({ kind: "memory", key: memoryKey, agent: detail.agent || "-" })),
+          onSelect: handOff(() => setStewardOf({ kind: "memory", key: memoryKey, agent: detail.agent ?? "-" })),
         },
         !repository &&
           factScopeOf(detail) !== "everywhere" && {
