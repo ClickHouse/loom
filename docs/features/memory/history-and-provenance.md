@@ -1351,8 +1351,10 @@ files the report a correction request needs.
 A memory target is addressed by the row's agent and key: `agent` is the agent that wrote
 the memory, as `memory.list` returns it. `loom call`, the Python SDK and MCP send the
 caller's own agent on a call that leaves `agent` out, which names another row, and an
-assignment of a key that agent does not hold answers 404. The namespace target is one
-row whatever `agent` the call carries.
+assignment of a key that agent does not hold answers 404. If `loom stewardship list`
+shows `''` in the writer column, pass `--agent ''` to open that memory. In a report
+command, keep the empty `agent=` field. A dash names a different writer. The namespace
+target is one row whatever `agent` the call carries.
 
 A document target is `target_kind=document` with the document's `source_uri` as
 `target_key`; `agent` is not read. It names a document of the namespace itself, the kind

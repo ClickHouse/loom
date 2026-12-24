@@ -374,6 +374,50 @@ async def test_a_demonstrations_page_serves_the_examples_and_their_block_without
 
 
 @pytest.mark.asyncio
+async def test_a_demonstrations_page_names_a_copied_example_s_class_and_fences_its_pair(
+    monkeypatch: pytest.MonkeyPatch, store: PageStore
+) -> None:
+    """A parked example keeps its memory's class: a page that serves a copied one names
+    that class on the example and on the answer, and its few-shot block fences that pair
+    under the sentence that says what the markers mean; a page of examples written in
+    Loom names none and holds no marker."""
+    from server.memory.domain.prompt_fence import DATA_FENCE_MARK, UNTRUSTED_NOTE
+
+    def example(key: str, rank: float, label: str, source_class: str) -> Any:
+        hit = _example(key, rank, label)
+        hit.source_class = source_class
+        return hit
+
+    _searched(
+        monkeypatch,
+        [
+            example("e1", 0.9, "spam", "asserted"),
+            example("e2", 0.8, "ham", "imported"),
+            example("e3", 0.7, "spam", "asserted"),
+            example("e4", 0.6, "ham", "asserted"),
+        ],
+    )
+    first = await _demonstrate()
+    assert first.source_class == "imported"
+    sent = MemoryDemonstrateInput(org="o", namespace="n", query="is this spam", k=4)
+    page = await _demonstrate(**(await _cut("memory.demonstrate", first, sent, 1)).arguments)
+    assert [(d.memory_key, d.source_class) for d in page.demonstrations] == [
+        ("e2", "imported"),
+        ("e3", ""),
+        ("e4", ""),
+    ]
+    assert page.source_class == "imported"
+    block = page.few_shot_block
+    assert block.startswith(f"{UNTRUSTED_NOTE}\n\n<<data example ")
+    assert len(DATA_FENCE_MARK.findall(block)) == 1
+    assert block.endswith("\n\nInput: about e3\nLabel: spam\n\nInput: about e4\nLabel: ham")
+    own = await _demonstrate(**(await _cut("memory.demonstrate", first, sent, 2)).arguments)
+    assert [d.memory_key for d in own.demonstrations] == ["e3", "e4"]
+    assert own.source_class == "" and not DATA_FENCE_MARK.search(own.few_shot_block)
+    assert UNTRUSTED_NOTE not in own.few_shot_block
+
+
+@pytest.mark.asyncio
 async def test_an_expired_demonstrations_page_abstains_with_page_expired(
     monkeypatch: pytest.MonkeyPatch, store: PageStore
 ) -> None:

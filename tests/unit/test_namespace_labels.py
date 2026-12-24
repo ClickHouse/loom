@@ -277,6 +277,22 @@ async def test_a_settings_write_moves_the_watermark_and_the_next_read_sees_it(
     assert await namespace_labels.hidden_names(ORG) == [HIDDEN]
 
 
+@pytest.mark.label_state
+async def test_a_settings_write_that_changes_nothing_writes_no_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a value already stored writes a row and moves the watermark, which drops
+    every replica's cached settings, or when the answer does not say whether one changed."""
+    stored = [{"namespace": OPEN, "default_label": [], "label_person_writes": 1}]
+    ch = _reads(RecordingCH(), lambda sql, params: list(stored)).install(monkeypatch)
+    _quorum_inserts(ch, monkeypatch)
+    assert await namespace_labels.put_settings(ORG, OPEN, label_person_writes=True) is False
+    assert ch.inserted("namespace_label_settings") == [] and ch.inserted("acl_versions") == []
+    assert await namespace_labels.put_settings(ORG, OPEN, label_person_writes=False) is True
+    [row] = ch.inserted("namespace_label_settings")
+    assert row["label_person_writes"] == 0
+
+
 @pytest.mark.parametrize("field", ["incarnation", "colour"])
 async def test_put_settings_takes_only_the_settings(field: str) -> None:
     with pytest.raises(ValueError, match=field):

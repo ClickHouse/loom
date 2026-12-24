@@ -173,6 +173,32 @@ async def test_decisions_expiry_and_recovery(team: tuple[Agent, Agent], reader: 
         assert not (await admin.call("memory.get", {"memory_key": key}))["expires_at"]
 
 
+async def test_expiry_preview_skips_rows_it_cannot_check_by_key(team: tuple[Agent, Agent]) -> None:
+    admin, writer = team
+    saved = {}
+    for key, text in (
+        ("", "An event without a key"),
+        ("chunk:note", "A passage key"),
+        ("log", "A normal event"),
+    ):
+        row = await writer.call(
+            "memory.set", {"memory_key": key, "value": text, "memory_type": "episodic"}
+        )
+        saved[key] = row["memory_id"]
+    preview = await run(admin, now=datetime.now(UTC))
+    assert [(item["memory_key"], item["action"]) for item in preview["items"]] == [
+        ("log", "expire")
+    ]
+    manual = next(note for note in preview["notes"] if "memory.get_by_id" in note)
+    assert saved[""] in manual and saved["chunk:note"] in manual and saved["log"] not in manual
+    preview["items"][0]["selected"] = True
+    receipt = await run(admin, now=datetime.now(UTC), plan=preview, apply=True)
+    assert receipt["items"][0]["result"] == "applied"
+    for key, mid in saved.items():
+        row = await admin.call("memory.get_by_id", {"memory_id": mid})
+        assert row["found"] and bool(row["expires_at"]) == (key == "log")
+
+
 async def test_selected_changes_expire_on_edit(team: tuple[Agent, Agent]) -> None:
     admin, writer = team
     await writer.call("memory.set", {"memory_key": "retry", "value": "Try twice."})
