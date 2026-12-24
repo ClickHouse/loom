@@ -235,11 +235,14 @@ def advance_native(
     now: str,
     seen: int,
     complete: bool,
+    carries_on: bool,
 ) -> ListingProgress:
-    """`advance` for a native turn, which lists from the source's own stamp each time: a
-    listing has reached the most documents one of its turns saw (`seen`). No native kind
-    counts its listing's pages or estimates its documents."""
-    if prev is not None and not prev.ended_at:
+    """`advance` for a native turn that saw `seen` documents. A kind whose turns go on
+    from where the last one stopped (`carries_on`) lists other documents each turn, so
+    its listing adds them; any other lists from the source's own stamp each time, so its
+    listing has reached the most documents one of its turns saw. No native kind counts
+    its listing's pages or estimates its documents."""
+    if not carries_on and prev is not None and not prev.ended_at:
         seen = max(0, seen - prev.base_done)  # what the listing had not reached yet
     return advance(
         prev,
@@ -329,12 +332,13 @@ class KindProgress:
 
 
 def _chat(detail: Mapping[str, Any], src: KnowledgeSource) -> KindProgress:
-    """A chat source's channels it reads: each done once a walk reached its read floor."""
+    """A chat source's channels it reads: each done once a walk reached its read floor
+    and while no later walk of it is open (`before`, where that walk goes on)."""
     channels = detail.get("slack_channels")
     if not isinstance(channels, Mapping):
         return KindProgress()
     read = [
-        bool(_text(e.get("walked_at")))
+        bool(_text(e.get("walked_at"))) and not _text(e.get("before"))
         for e in channels.values()
         if isinstance(e, Mapping)
         and _text(e.get("status")) not in CHANNEL_STOPPED
@@ -364,15 +368,34 @@ PROGRESS_SIGNALS: Mapping[str, Callable[[Mapping[str, Any], KnowledgeSource], Ki
 }
 
 
+# The native kinds whose turns go on from where the last one stopped: a chat turn walks
+# each channel's history a bounded stretch further, and ends complete with walks open.
+CARRYING_KINDS = frozenset({"slack"})
+
+
 def kind_progress(src: KnowledgeSource, detail: Mapping[str, Any]) -> KindProgress:
     signal = PROGRESS_SIGNALS.get(src.kind)
     return signal(detail, src) if signal is not None else KindProgress()
 
 
+def carries_on(src: KnowledgeSource) -> bool:
+    """Whether `src`'s native turns go on from where the last one stopped, so each lists
+    documents the others did not: a kind of `CARRYING_KINDS`, or a worker source whose
+    owner's copy the sync keeps, whose next turn reads the resources the last one left."""
+    return src.kind in CARRYING_KINDS or worker_copied(src)
+
+
+def listing_ended(complete: bool, kind: KindProgress) -> bool:
+    """Whether a native turn ended its source's listing: it reached its end (`complete`)
+    and every item its kind names (`kind_progress`) was read whole."""
+    return complete and kind.items_done == kind.items_total
+
+
 def listing_in_mirror(src: KnowledgeSource) -> bool:
-    """Whether `src`'s sync state beside its counts, its listing's progress among them,
-    lives in its mirror's row: a mirrored native source, or a worker source whose owner's
-    copy the sync keeps. Its namespace row holds codes and times."""
+    """Whether the sync writes `src` into its namespace's mirror, and so keeps its sync
+    state beside its counts, its listing's progress among them, in the mirror's row: a
+    mirrored native source, or a worker source whose owner's copy the sync keeps. Its
+    namespace row holds codes and times."""
     return mirror_synced(src) or worker_copied(src)
 
 

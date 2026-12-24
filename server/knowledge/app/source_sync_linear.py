@@ -38,7 +38,13 @@ from server.knowledge.app import source_sync as sync
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain import access_list
 from server.knowledge.domain.source_passes import LISTED_ITEMS
-from server.knowledge.domain.sources import KnowledgeSource, home, item_ids, json_object
+from server.knowledge.domain.sources import (
+    KnowledgeSource,
+    home,
+    item_ids,
+    item_key,
+    json_object,
+)
 from server.knowledge.store import documents
 from server.knowledge.store import sources as store
 from server.settings import settings
@@ -104,7 +110,7 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
             # and the other projects' documents are still written.
             result.fail("failed", sync.client_error(e))
             continue
-        read.append(f"project:{project_id}")
+        read.append(item_key({"type": "project", "id": project_id}))
         for node in nodes:
             f = _as_file(node)
             if src.credential_mode == "connected":

@@ -80,7 +80,7 @@ import math
 import re
 import secrets
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from datetime import datetime
 from typing import Any, NamedTuple
 
@@ -596,7 +596,8 @@ async def _fold_lapsed(found: _Due, home: str) -> None:
             if folded is None:
                 return
             counted, listing = folded
-            await source_ops._update_state(src, stored, {passes.LISTING: listing.stored()})
+            folded_in = {passes.LISTING: listing.stored()}
+            await source_ops._update_state(src, stored, folded_in)
         state = schedule.turn_state(detail)
         claimed_at = schedule.parsed_time(counted.started_at) or now
         full = schedule.claimed_full(
@@ -606,19 +607,11 @@ async def _fold_lapsed(found: _Due, home: str) -> None:
             claimed_at=claimed_at,
             periodic=source_push_turns.periodic(found.config),
         )
-        lapsed = Turn(
-            src=src,
-            config=found.config,
-            holder="",
-            claimed_at=claimed_at,
-            stored=stored,
-            detail=detail,
-            home=home,
-            bound_s=0,
-        )
         recorded = _ended_pass(
-            lapsed,
-            detail,
+            src,
+            home,
+            claimed_at,
+            {**detail, **folded_in},
             state,
             full=full,
             status="failed",
@@ -1019,7 +1012,9 @@ def _turn_progress(
         )
         after[passes.LISTING] = listing.stored()
     return _ended_pass(
-        turn,
+        turn.src,
+        turn.home,
+        turn.claimed_at or now,
         after,
         state,
         full=full,
@@ -1035,8 +1030,10 @@ def _second(at: datetime) -> str:
 
 
 def _ended_pass(
-    turn: Turn,
-    after: dict[str, Any],
+    src: KnowledgeSource,
+    home: str,
+    claimed_at: datetime,
+    after: Mapping[str, Any],
     state: schedule.TurnState,
     *,
     full: bool,
@@ -1045,12 +1042,12 @@ def _ended_pass(
     trigger: passes.Trigger | None,
     now: datetime,
 ) -> list[passes.PassRecord]:
-    """The records of the pass `turn` made, ended at `now` with the sync state `after`,
-    from the state `state` it read: started by the request it claimed with, the full one
-    when that asked for it, else by the schedule, unless `trigger` says. A mirrored
-    source's records are placed as `source_passes.copy_records` says."""
-    src = turn.src
-    claimed_at = turn.claimed_at or now
+    """The records of the pass of `src` claimed at `claimed_at` whose copies live at
+    `home` (`Turn.home`), ended at `now` with the sync state `after`, its listing's
+    estimate among it, from the state `state` it read: started by the request it claimed
+    with, the full one when that asked for it, else by the schedule, unless `trigger`
+    says. A mirrored source's records are placed as `source_passes.copy_records` says."""
+    listing = passes.ListingProgress.of(after)
     if trigger is None:
         trigger = "schedule"
         if schedule.own_request(state, claimed_at):
@@ -1072,13 +1069,13 @@ def _ended_pass(
         status=status,
         started_at=claimed_at,
         ended_at=now,
-        total_estimate=after.get(passes.TURN_ESTIMATE),
+        total_estimate=listing.total_estimate if listing is not None else None,
         **passes.worker_counts(
             counts if isinstance(counts, dict) else {},
             retired if isinstance(retired, int) else 0,
         ),
     )
-    return passes.copy_records(record, mirrored=src.access == MIRRORED_ACCESS, mirror=turn.home)
+    return passes.copy_records(record, mirrored=src.access == MIRRORED_ACCESS, mirror=home)
 
 
 def _profile_read(

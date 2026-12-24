@@ -122,10 +122,38 @@ def test_a_listing_adds_its_turns_until_it_ends_and_the_next_starts_afresh() -> 
     )
     assert after.base_pages is None
     # A native listing counts the most documents one of its turns listed, and no pages.
-    native = passes.advance_native(None, started=T0, now=T1, seen=30, complete=False)
-    native = passes.advance_native(native, started=T1, now=T2, seen=25, complete=False)
+    native = passes.advance_native(
+        None, started=T0, now=T1, seen=30, complete=False, carries_on=False
+    )
+    native = passes.advance_native(
+        native, started=T1, now=T2, seen=25, complete=False, carries_on=False
+    )
     assert (native.base_pages, native.base_done) == (None, 30)
-    assert passes.advance_native(native, started=T1, now=T2, seen=45, complete=True).base_done == 45
+    ended = passes.advance_native(
+        native, started=T1, now=T2, seen=45, complete=True, carries_on=False
+    )
+    assert ended.base_done == 45
+    # A kind whose turns go on from where the last one stopped adds each turn's documents.
+    walked = passes.advance_native(
+        native, started=T1, now=T2, seen=25, complete=False, carries_on=True
+    )
+    assert (walked.base_pages, walked.base_done, walked.started_at) == (None, 55, T0)
+
+
+def test_a_native_kind_carries_on_only_where_its_turns_go_on_from_the_last(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a chat source or a worker source whose copy the sync keeps is taken to
+    list from its stamp, or a kind that lists from its stamp to carry on; or a turn ends a
+    listing with an item of its kind not read whole."""
+    assert passes.carries_on(_source(kind="slack"))
+    assert not passes.carries_on(_source(kind="notion"))
+    monkeypatch.setattr(passes, "worker_copied", lambda src: True)
+    assert passes.carries_on(_source())
+    assert passes.listing_ended(True, passes.KindProgress())
+    assert passes.listing_ended(True, passes.KindProgress(2, 2))
+    assert not passes.listing_ended(True, passes.KindProgress(1, 2))
+    assert not passes.listing_ended(False, passes.KindProgress(2, 2))
 
 
 def test_a_worker_turn_is_folded_in_once() -> None:
@@ -153,8 +181,8 @@ def test_a_worker_turn_is_folded_in_once() -> None:
 
 
 def test_a_kind_counts_the_items_its_listing_read_whole() -> None:
-    """Fails when a stopped or unfollowed channel counts, or an item listed by no turn
-    counts done."""
+    """Fails when a stopped or unfollowed channel counts, a channel whose walk is open
+    counts done, or an item listed by no turn counts done."""
     chat = _source(kind="slack")
     detail = {
         "slack_channels": {
@@ -162,9 +190,10 @@ def test_a_kind_counts_the_items_its_listing_read_whole() -> None:
             "C2": {"status": "ok"},
             "C3": {"walked_at": T0, "status": "not_in_channel"},
             "C4": {"walked_at": T0, "follow": "waiting"},
+            "C5": {"walked_at": T0, "status": "ok", "before": "1767225600.000000"},
         }
     }
-    assert passes.kind_progress(chat, detail) == passes.KindProgress(1, 2)
+    assert passes.kind_progress(chat, detail) == passes.KindProgress(1, 3)
     pages = _source(
         kind="notion", items=[{"type": "page", "id": "p1"}, {"type": "database", "id": "d1"}]
     )
@@ -198,7 +227,9 @@ def test_a_reader_not_shown_a_sources_counts_sees_only_what_it_may_read() -> Non
     # whose copy it keeps shows none.
     synced = passes.progress_view(
         engine="worker",
-        listing=passes.advance_native(None, started=T0, now=T1, seen=30, complete=False),
+        listing=passes.advance_native(
+            None, started=T0, now=T1, seen=30, complete=False, carries_on=False
+        ),
         running=None,
         kind=passes.KindProgress(),
         rate=None,
@@ -331,7 +362,6 @@ def test_list_shows_a_served_sources_progress_and_its_last_good_pass(
         )
     )
     docs = covered["docs"]
-    assert docs.progress is not None
     assert (docs.progress.scope, docs.progress.documents_done, docs.progress.listing_ended_at) == (
         "all",
         9,
@@ -344,7 +374,7 @@ def test_list_shows_a_served_sources_progress_and_its_last_good_pass(
         "2026-03-01T11:00:00+00:00",
     )
     private = covered["private"]
-    assert private.progress is not None and private.progress.scope == "admitted"
+    assert private.progress.scope == "admitted"
     assert private.progress.documents_done is None
     [shown] = private.last_good_pass
     assert (shown.listed, shown.written, shown.ended_at) == (0, 0, last.ended_at)
@@ -428,16 +458,40 @@ def test_a_native_turn_that_listed_nothing_and_failed_leaves_the_listing() -> No
     of one that ended, or when a turn that listed documents is left out."""
     from server.knowledge.app import source_sync
 
+    src = _source()
     ended = passes.ListingProgress(T0, T1, None, 9, None).stored()
     for status in ("credential_invalid", "blocked"):
         turn = source_sync.TurnResult()
         turn.fail(status, "the source connection is unavailable")
         detail: dict[str, Any] = {passes.LISTING: ended}
-        source_sync._advance_listing(detail, turn, T2)
+        source_sync._advance_listing(src, detail, turn, T2)
         assert detail[passes.LISTING] == ended, status
     # One that failed after listing some documents starts the next listing with them.
     turn = source_sync.TurnResult(documents_seen=4)
     turn.fail("failed", "a project could not be read")
     detail = {passes.LISTING: ended}
-    source_sync._advance_listing(detail, turn, T2)
+    source_sync._advance_listing(src, detail, turn, T2)
     assert passes.ListingProgress.of(detail) == passes.ListingProgress(T2, "", None, 4, None)
+
+
+def test_a_chat_listing_goes_on_while_a_channel_walk_is_open() -> None:
+    """Fails when a chat turn that ends complete with a channel's walk still open ends its
+    listing, a later turn's documents replace the earlier ones', or the listing does not
+    end once every walk reached its floor."""
+    from server.knowledge.app import source_sync
+
+    src = _source(kind="slack")
+    walking = {
+        "C1": {"walked_at": T0, "status": "ok"},
+        "C2": {"walked_at": "", "status": "ok", "before": "1767225600.000000"},
+    }
+    detail: dict[str, Any] = {"slack_channels": walking}
+    for started, seen in ((T0, 40), (T1, 25)):
+        turn = source_sync.TurnResult(documents_seen=seen)
+        turn.started_at = started
+        assert turn.complete
+        source_sync._advance_listing(src, detail, turn, T2)
+    assert passes.ListingProgress.of(detail) == passes.ListingProgress(T0, "", None, 65, None)
+    detail["slack_channels"] = {**walking, "C2": {"walked_at": T2, "status": "ok"}}
+    source_sync._advance_listing(src, detail, source_sync.TurnResult(documents_seen=5), T2)
+    assert passes.ListingProgress.of(detail) == passes.ListingProgress(T0, T2, None, 70, None)

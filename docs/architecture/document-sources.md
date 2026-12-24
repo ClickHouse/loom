@@ -164,8 +164,12 @@ The source's current listing lives in its sync state beside the full-listing tim
 a worker source whose owner's copy the sync keeps. Each turn that ends adds its pages and
 documents, so the figures only rise within a listing, and the first turn after a listing
 ended starts the next; a native turn that listed nothing and did not end `ok` leaves it as
-it was. A worker turn's own commits carry its running counts, which `progress` adds to
-the listing until its last commit folds them in.
+it was. A native kind that lists from its own stamp each turn counts the most documents
+one of its turns saw instead (`source_passes.advance_native`). A native listing ends with
+a turn that reached its end and read every item of its kind whole
+(`source_passes.listing_ended`): a Slack turn ends complete with channel walks still open,
+which later turns go on with. A worker turn's own commits carry its running counts, which
+`progress` adds to the listing until its last commit folds them in.
 
 Who sees what (`source_passes.counts_shown`): every reader of the namespace sees the
 listing, the write rate and the counts of the last good passes of a source with a shared

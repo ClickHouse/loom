@@ -302,9 +302,10 @@ class _Statements:
             f"AND length({key}) BETWEEN 1 AND {{id_bytes:UInt32}} "
         )
         self.listing = f"SELECT {', '.join(listed)} FROM {table} {after}{order}"
-        # The rows a listing from the table's start names, as it bounds them: every such
-        # listing reads the count with its first page, as a scalar of that statement, its
-        # estimate, and a snapshot listing again after its last page.
+        # The rows a listing from the table's start names, as it bounds them, its
+        # estimate: a snapshot listing reads the count with its first page, as a scalar of
+        # that statement, and again after its last page; a column listing reads it alone,
+        # before its first page.
         scope = f"FROM {table} WHERE length({key}) BETWEEN 1 AND {{id_bytes:UInt32}}{inside}"
         self.end_count = f"SELECT count() AS total {scope} FORMAT JSON"
         first_page = [*listed, f"(SELECT count() {scope}) AS total"]
@@ -722,8 +723,9 @@ class TableReader:
         checkpoint, or lists from LOOKBACK_MS before a finished one. Only a listing one
         call read from the table's start to its end is complete, and of a snapshot
         table only while the scope held the rows it named (`_snapshot_held`). A listing
-        from the table's start counts the scope's rows with its first page, and each of
-        its pages carries that count as the listing's estimate."""
+        from the table's start counts the scope's rows before or with its first page
+        (`_estimate`), and each of its pages carries that count as the listing's
+        estimate."""
         at, key, more, whole = _decode(checkpoint)
         # The next listing by time starts before the newest row any listing named.
         newest = at
@@ -737,6 +739,8 @@ class TableReader:
         total: int | None = None
         seen = 0
         await self._refuse_stale(deadline)
+        if estimated and not counted:
+            total = await self._estimate(deadline)
         for page in range(self._pages_per_call):
             values = {
                 "at": _stamp(at),
@@ -745,7 +749,7 @@ class TableReader:
                 "page_rows": str(self._config.page_rows),
                 **self._item,
             }
-            first = estimated and page == 0
+            first = counted and page == 0
             statement = self._statements.first_page if first else self._statements.listing
             found = await self._session.rows(
                 statement, values, most=self._config.page_rows, deadline=deadline
@@ -792,17 +796,33 @@ class TableReader:
             cursor = _encode(at, key, more=True, whole=whole)
             yield Page(items, gone, cursor, False, more=True, total_estimate=total)
 
+    async def _scope_rows(self, deadline: float) -> int | None:
+        """The rows of the scope now; None for an answer that names no count."""
+        values = {"id_bytes": str(MAX_ID_BYTES), **self._item}
+        found = await self._session.rows(
+            self._statements.end_count, values, most=1, deadline=deadline
+        )
+        return _count(found[0].get("total")) if len(found) == 1 else None
+
+    async def _estimate(self, deadline: float) -> int | None:
+        """A column listing's estimate, the scope's rows read before its first page: a
+        progress figure, so a count the table's ClickHouse does not answer in time, or
+        at all, leaves it None and the listing goes on without it."""
+        try:
+            return await self._scope_rows(deadline)
+        except ReaderError as error:
+            if error.code not in ("timeout", "upstream_unavailable"):
+                raise
+            log.warning("table row count failed: source=%r code=%s", self._source, error.code)
+            return None
+
     async def _snapshot_held(self, total: int | None, seen: int, deadline: float) -> bool:
         """Whether the scope still holds the rows the first page counted after the last
         page, and the listing named that many: a row added or removed while it was read
         would make its absence say nothing about the table. A row added and another
         removed both past the cursor change neither, and the listing then named the
         table as it ended."""
-        values = {"id_bytes": str(MAX_ID_BYTES), **self._item}
-        found = await self._session.rows(
-            self._statements.end_count, values, most=1, deadline=deadline
-        )
-        ended = _count(found[0].get("total")) if len(found) == 1 else None
+        ended = await self._scope_rows(deadline)
         if total is not None and ended == total == seen:
             return True
         log.warning(

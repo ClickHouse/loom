@@ -274,14 +274,13 @@ async def test_values_are_parameters_never_spliced(password: Path) -> None:
         assert hostile not in statement and item not in statement and " OR " not in statement
         if kind != "readonly":
             assert values["item"] == item
-    # A listing from the table's start reads the scope's count with its first page, its
-    # estimate; every later page is the one listing statement.
-    first_page, *rest = [statement for kind, statement, _ in table.sent if kind == "listing"]
-    assert ") AS total FROM" in first_page and len(rest) == 2 and len(set(rest)) == 1
-    assert {kind: len(texts) for kind, texts in by_kind.items() if kind != "listing"} == (
-        dict.fromkeys(("readonly", "body", "marks"), 1)
+    # A column listing from the table's start reads the scope's count, its estimate, on
+    # its own before its first page.
+    assert table.kinds()[:2] == ["readonly", "count"]
+    assert {kind: len(texts) for kind, texts in by_kind.items()} == dict.fromkeys(
+        ("readonly", "count", "listing", "body", "marks"), 1
     )
-    listing = rest[0]
+    (listing,) = by_kind["listing"]
     # Every column is written with its table, so a column the profile maps is never
     # read as one of the statement's own aliases.
     table_name = "`feed`.`documents`"
@@ -302,7 +301,7 @@ async def test_values_are_parameters_never_spliced(password: Path) -> None:
         (f"{START_MS // 1000}.000", hostile),
         (f"{START_MS // 1000}.001", "plain"),
     ]
-    sent = table.requests[2].url.params["param_id"]
+    sent = table.requests[3].url.params["param_id"]
     assert sent == "it's \\\\ a\\tid' OR 1 = 1 --"
     # `FINAL` is the profile's to ask.
     final = Table(_rows(1))

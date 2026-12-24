@@ -71,7 +71,7 @@ async def record(records: Sequence[passes.PassRecord]) -> None:
 class Coverage:
     """One source's `progress` and `last_good_pass`, as one caller is shown them."""
 
-    progress: KnowledgeSourceProgress | None = None
+    progress: KnowledgeSourceProgress
     last_good_pass: list[KnowledgeSourcePass] = field(default_factory=list)
 
 

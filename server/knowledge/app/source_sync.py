@@ -1310,8 +1310,8 @@ def _turn_failed(src: KnowledgeSource, turn: TurnResult) -> bool:
 
 def _mirrored(src: KnowledgeSource) -> bool:
     """Whether the sync writes `src` into its namespace's mirror: a mirrored native source,
-    or a worker source whose owner's copy it keeps."""
-    return mirror_synced(src) or worker_copied(src)
+    or a worker source whose owner's copy it keeps (`source_passes.listing_in_mirror`)."""
+    return passes.listing_in_mirror(src)
 
 
 async def _registered(src: KnowledgeSource) -> KnowledgeSource | None:
@@ -2947,7 +2947,7 @@ async def _write_state(
         detail = json_object(current.get("detail", ""))
         now = _now_iso()
         _record_turn(detail, turn, now)
-        _advance_listing(detail, turn, now)
+        _advance_listing(src, detail, turn, now)
         if follow_item(fresh.items) is None:
             slack_follow.clear_follow_state(detail)
         # With the turn's own stamp, on every turn: a reader is shown the reason of the
@@ -2978,11 +2978,14 @@ async def _write_state(
     return [_pass_record(src, read, turn, now)]
 
 
-def _advance_listing(detail: dict[str, Any], turn: TurnResult, now: str) -> None:
-    """The source's current listing in the sync state `detail` once `turn` ended at
-    `now` (`source_passes.advance_native`). A turn that listed nothing and did not end
-    ok, as one whose credential or upstream failed, leaves it as it was: it neither starts
-    a listing nor takes an ended one's place."""
+def _advance_listing(
+    src: KnowledgeSource, detail: dict[str, Any], turn: TurnResult, now: str
+) -> None:
+    """`src`'s current listing in the sync state `detail`, which holds what `turn` wrote,
+    once the turn ended at `now` (`source_passes.advance_native`): it ends with a turn
+    that reached its end and read every item of its kind whole. A turn that listed
+    nothing and did not end ok, as one whose credential or upstream failed, leaves it as
+    it was: it neither starts a listing nor takes an ended one's place."""
     if turn.status != "ok" and not turn.documents_seen:
         return
     listing = passes.advance_native(
@@ -2990,7 +2993,8 @@ def _advance_listing(detail: dict[str, Any], turn: TurnResult, now: str) -> None
         started=turn.started_at or now,
         now=now,
         seen=turn.documents_seen,
-        complete=turn.complete,
+        complete=passes.listing_ended(turn.complete, passes.kind_progress(src, detail)),
+        carries_on=passes.carries_on(src),
     )
     detail[passes.LISTING] = listing.stored()
 
@@ -3140,7 +3144,7 @@ async def _write_mirrored_state(
     if turn.mirror:
         detail = json_object(mirror_row.get("detail", ""))
         _record_turn(detail, turn, now)
-        _advance_listing(detail, turn, now)
+        _advance_listing(src, detail, turn, now)
         if turn.complete and turn.full:
             detail["full_listed_at"] = now
         if isinstance(listed := detail.get("full_listed_at"), str) and listed:

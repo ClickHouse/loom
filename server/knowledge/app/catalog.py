@@ -709,10 +709,9 @@ async def _namespace_cards(
             admitted={card.name: card.documents for card in out.cards},
         )
         for card in out.cards:
-            if (shown := covered.get(card.name)) is not None and shown.progress is not None:
-                # The card's own engine word: a card never says how a worker or a crawl
-                # reads its source.
-                card.progress = shown.progress.model_copy(update={"engine": card.engine})
+            # The card's own engine word: a card never says how a worker or a crawl reads
+            # its source.
+            card.progress = covered[card.name].progress.model_copy(update={"engine": card.engine})
     return out
 
 

@@ -156,6 +156,7 @@ from server.knowledge.domain.source_links import (
     is_slack_message_link,
     parse_links,
 )
+from server.knowledge.domain.source_passes import counts_shown
 from server.knowledge.domain.source_rules import Rule, parse_rule
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.domain.transcripts import parse_time
@@ -1280,6 +1281,7 @@ async def handle_knowledge_source_list(
         entries,
         {s.name: _state_detail(states.get(s.name)) for s in found},
         op="knowledge.source.list",
+        platform_admin=authz.is_platform_admin(current_auth()),
         sync_shown=synced,
     )
     return KnowledgeSourceListOutput(
@@ -1299,23 +1301,24 @@ async def _fill_coverage(
     details: Mapping[str, dict[str, Any]],
     *,
     op: str,
+    platform_admin: bool,
     sync_shown: Container[str],
 ) -> None:
     """Each entry's `progress` and `last_good_pass` (`source_passes.coverage`), from the
-    sources' sync states `details` by name; the last good passes only of the sources
-    `sync_shown` names (`_sync_shown`)."""
+    sources' sync states `details` by name, for a caller who is a platform admin or not;
+    the last good passes only of the sources `sync_shown` names (`_sync_shown`)."""
     covered = await source_passes.coverage(
         org,
         namespace,
         found,
         details,
-        platform_admin=authz.is_platform_admin(current_auth()),
+        platform_admin=platform_admin,
         op=op,
         sync_shown=sync_shown,
     )
     for src, entry in zip(found, entries, strict=True):
-        if (shown := covered.get(src.name)) is not None:
-            entry.progress, entry.last_good_pass = shown.progress, shown.last_good_pass
+        shown = covered[src.name]
+        entry.progress, entry.last_good_pass = shown.progress, shown.last_good_pass
 
 
 async def _governance(
@@ -1596,18 +1599,23 @@ async def handle_knowledge_source_inspect(
         await _fill_rate(src, output, viewer, detail, details=details)
         _fill_governance([src], [output], views)
         output.archive_imports = await _archive_imports(src, viewer)
-        if not read:  # the state the progress is read from
-            unread = await store.read_states(src.org, src.namespace, {src.name: src.source_id})
-            detail = _state_detail(unread.get(src.name))
-        await _fill_coverage(
-            src.org,
-            src.namespace,
-            [src],
-            [output],
-            {src.name: detail},
-            op="knowledge.source.inspect",
-            sync_shown={src.name} if _sync_shown(src, details) else (),
-        )
+        platform_admin = authz.is_platform_admin(current_auth())
+        # Inspect right after a turn shows the pass it recorded and the listing it wrote.
+        with sequential_reads():
+            if not read and (platform_admin or counts_shown(src)):
+                # The state the progress is read from, read only for a caller shown it.
+                unread = await store.read_states(src.org, src.namespace, {src.name: src.source_id})
+                detail = _state_detail(unread.get(src.name))
+            await _fill_coverage(
+                src.org,
+                src.namespace,
+                [src],
+                [output],
+                {src.name: detail},
+                op="knowledge.source.inspect",
+                platform_admin=platform_admin,
+                sync_shown={src.name} if _sync_shown(src, details) else (),
+            )
         return output
 
 

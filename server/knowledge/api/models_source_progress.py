@@ -14,9 +14,10 @@ PROGRESS_DESCRIPTION = (
 )
 LAST_GOOD_DESCRIPTION = (
     "The source's newest pass that ended ok in the last seven days, one per engine, to a "
-    "caller shown its `sync`: its home namespace's records, and a mirror's too to a "
-    "platform admin; every count 0 where `progress.scope` is `admitted`; [] before one, "
-    "and to a caller not shown the source's `sync`."
+    "caller shown its `sync`, from its home namespace's records; of a source whose copies "
+    "live in a mirror, a platform admin gets the mirror's records in place of the home "
+    "namespace's. Every count 0 where `progress.scope` is `admitted`; [] before one, and "
+    "to a caller not shown the source's `sync`."
 )
 
 

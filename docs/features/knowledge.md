@@ -2976,12 +2976,14 @@ build that adds the table, and kept 90 days; an erasure of the namespace deletes
 
 A source's sync state keeps its current listing beside them: when its first pass
 started, the pages and documents its passes read, the upstream's estimate of its
-documents when the reader gives one (a table reader counts the scope's rows with the
-first page of a listing from the table's start), and when it ended. A listing that
-takes many passes, as a backfill does, adds each pass's documents; the first pass after
-it ended starts the next. A native kind lists from its own stamp each pass, so its
-listing counts the most documents one of its passes listed, and a native pass that
-listed nothing and did not end `ok` leaves the listing as it was.
+documents when the reader gives one (a table reader counts the scope's rows as a
+listing from the table's start begins), and when it ended. A listing that takes many
+passes, as a backfill does, adds each pass's documents; the first pass after it ended
+starts the next. A native kind that lists from its own stamp each pass counts the most
+documents one of its passes listed instead. A Slack source's passes each walk its
+channels' history a stretch further, so its listing ends only once no channel's walk is
+open. A native pass that listed nothing and did not end `ok` leaves the listing as it
+was.
 `knowledge.source.list` and `knowledge.source.inspect` answer it as `progress`:
 
 | Field                                        | What it holds                                                                                                                                                                                                            |
@@ -2991,7 +2993,7 @@ listed nothing and did not end `ok` leaves the listing as it was.
 | `pages_listed`                               | Pages a worker's listing committed; null for a listing the server's own sync reads, which counts no pages, and once a pass of the listing came from a worker that counts none                                            |
 | `documents_done`, `documents_total_estimate` | Documents the listing read, and the upstream's estimate of its total, null when it gives none; a worker turn that runs counts as if it ended now                                                                         |
 | `rate_per_hour`                              | Documents the source's passes wrote in the last hour; null with no record in it                                                                                                                                          |
-| `items_done`, `items_total`                  | A Slack source's channels it reads and those a walk reached the end of; a Notion source's listed pages and databases, and a Linear source's projects, and those its last pass read whole; null for any other kind        |
+| `items_done`, `items_total`                  | A Slack source's channels it reads and those a walk finished, none open since; a Notion source's listed pages and databases, and a Linear source's projects, and those its last pass read whole; null for any other kind |
 | `listing_started_at`, `listing_ended_at`     | When the listing started, and when it ended (`''` while it runs)                                                                                                                                                         |
 
 `last_good_pass` lists the source's newest pass of the last seven days that ended `ok`,

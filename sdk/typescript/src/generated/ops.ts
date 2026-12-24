@@ -11287,7 +11287,7 @@ export interface KnowledgeSourceInspectOutput {
   rate?: KnowledgeSourceRate | null;
   /** How far the source's current listing has come, as the caller may see it; null from a build that does not report it. */
   progress?: KnowledgeSourceProgress | null;
-  /** The source's newest pass that ended ok in the last seven days, one per engine, to a caller shown its `sync`: its home namespace's records, and a mirror's too to */
+  /** The source's newest pass that ended ok in the last seven days, one per engine, to a caller shown its `sync`, from its home namespace's records; of a source whos */
   last_good_pass?: KnowledgeSourcePass[];
   /** A chat source's newest five archive import jobs, newest first; namespace admins only, [] for anyone else. */
   archive_imports?: KnowledgeSourceArchiveImport[];
@@ -11395,7 +11395,7 @@ export interface KnowledgeSourceEntry {
   rate?: KnowledgeSourceRate | null;
   /** How far the source's current listing has come, as the caller may see it; null from a build that does not report it. */
   progress?: KnowledgeSourceProgress | null;
-  /** The source's newest pass that ended ok in the last seven days, one per engine, to a caller shown its `sync`: its home namespace's records, and a mirror's too to */
+  /** The source's newest pass that ended ok in the last seven days, one per engine, to a caller shown its `sync`, from its home namespace's records; of a source whos */
   last_good_pass?: KnowledgeSourcePass[];
   /** Documents the source's last turn could not store for want of a usable access list (mirrored sources); namespace admins only. */
   access_missing?: number | null;

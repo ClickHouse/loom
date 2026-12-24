@@ -42,7 +42,7 @@ from server.knowledge.app import source_sync as sync
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain import convert
 from server.knowledge.domain.source_passes import LISTED_ITEMS
-from server.knowledge.domain.sources import KnowledgeSource, item_ids, json_object
+from server.knowledge.domain.sources import KnowledgeSource, item_ids, item_key, json_object
 from server.settings import settings
 
 log = logging.getLogger("loom.knowledge.source_sync")
@@ -271,7 +271,7 @@ async def _list(t: _Turn, edited_after: str) -> None:
         except notion.VendorError as e:
             _container_failed(t.result, e)
             continue
-        read.append(f"page:{page_id}")
+        read.append(item_key({"type": "page", "id": page_id}))
         if not page.get("in_trash"):
             t.add(page)
     for database_id in item_ids(t.src.items, "database"):
@@ -302,7 +302,7 @@ async def _list(t: _Turn, edited_after: str) -> None:
                 t.result.mark(sync.TurnMark.INCOMPLETE_RESULT)
                 listed = False
         if listed:
-            read.append(f"database:{database_id}")
+            read.append(item_key({"type": "database", "id": database_id}))
     for child_id in list(t.known):
         try:
             page = await notion.page(t.token, child_id)

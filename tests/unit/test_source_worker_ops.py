@@ -1150,7 +1150,8 @@ def test_any_rewrite_of_the_source_row_ends_the_turn(world: _World) -> None:
 
 def test_a_turn_ends_at_its_bound(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails when a commit lands after the turn's bound, an unreadable lease row is read
-    as a held one, or the turn that lapsed leaves no failed pass with its counts."""
+    as a held one, or the turn that lapsed leaves no failed pass with its counts and its
+    listing's estimate."""
     recorded: list[Any] = []
 
     async def record(records: list[Any]) -> None:
@@ -1162,7 +1163,7 @@ def test_a_turn_ends_at_its_bound(world: _World, monkeypatch: pytest.MonkeyPatch
     world.tick(BOUND)
     counts = {"listed": 3, "uploaded": 2, "unchanged": 1, "pages": 1, "passed": 3}
     # The sentinel write.
-    assert _commit(claim, checkpoint="in time", counts=counts).status == "ok"
+    assert _commit(claim, checkpoint="in time", counts=counts, total_estimate=9).status == "ok"
     writes = world.state_writes
     world.tick(1)
     _lost(claim, 2, checkpoint="late")
@@ -1177,6 +1178,7 @@ def test_a_turn_ends_at_its_bound(world: _World, monkeypatch: pytest.MonkeyPatch
     assert world.state_writes == writes + 1 and lapsed["listing"]["turn"] == lapsed["turn"]
     listing = lapsed["listing"]
     assert (listing["base_pages"], listing["base_done"], listing["ended_at"]) == (1, 3, "")
+    assert listing["total_estimate"] == 9
     # And recorded its pass as failed, from its claim to the claim that found it.
     [one] = recorded
     assert (one.status, one.complete, one.trigger, one.pass_id) == (
@@ -1186,6 +1188,7 @@ def test_a_turn_ends_at_its_bound(world: _World, monkeypatch: pytest.MonkeyPatch
         lapsed["turn"],
     )
     assert (one.listed, one.written, one.unchanged, one.namespace) == (3, 2, 1, HOME)
+    assert one.total_estimate == 9
     assert one.started_at.isoformat() == lapsed["turn_started_at"]
     assert (one.ended_at - one.started_at).total_seconds() >= BOUND
     writes = world.state_writes
@@ -3746,10 +3749,11 @@ def test_a_turns_last_commit_folds_its_counts_into_the_listing_and_records_its_p
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a worker turn's pages and documents are not added to the source's
-    listing once, the listing's estimate is lost between turns, a completed listing's
-    documents differ from the estimate its pages named, the pass leaves no record past
-    the lease, or a commit from an older worker, without the pages, the documents they
-    named and the estimate, is not read as pages and estimate unknown."""
+    listing once, the listing's estimate is lost between turns or missing from a pass's
+    record, a completed listing's documents differ from the estimate its pages named, the
+    pass leaves no record past the lease, or a commit from an older worker, without the
+    pages, the documents they named and the estimate, is not read as pages and estimate
+    unknown."""
     recorded: list[Any] = []
 
     async def record(records: list[Any]) -> None:
@@ -3777,7 +3781,7 @@ def test_a_turns_last_commit_folds_its_counts_into_the_listing_and_records_its_p
     assert (first.listed, first.written, first.unchanged, first.total_estimate) == (5, 4, 1, 7)
     assert first.pass_id == detail["turn"] and first.namespace == first.home_namespace == HOME
     # The next turn goes on with the listing and ends it, at the documents its pages named,
-    # the estimate; its own estimate is none.
+    # the estimate; it sends none of its own, and its record carries the listing's.
     again = _claim().claim
     counts = {"listed": 2, "uploaded": 2, "pages": 1, "passed": 2}
     assert _done(again, counts=counts).status == "ok"
@@ -3785,7 +3789,7 @@ def test_a_turns_last_commit_folds_its_counts_into_the_listing_and_records_its_p
     assert (listing["base_pages"], listing["base_done"], listing["total_estimate"]) == (3, 7, 7)
     assert listing["ended_at"] != "" and listing["started_at"] == detail["listing"]["started_at"]
     assert [r.status for r in recorded] == ["partial", "ok"]
-    assert recorded[1].total_estimate is None
+    assert recorded[1].total_estimate == 7
     # An older worker counts no pages and sends no estimate: the next listing's pages and
     # estimate are unknown, and the documents it listed stand for the ones its pages named.
     world.tick(INTERVAL)
