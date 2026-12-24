@@ -1137,6 +1137,23 @@ describe("the memory steps and the cost", () => {
     expect(kindsSaid()).toEqual(["All 12", "Code 4", "Memory 8"]);
   });
 
+  it("Try again drops the failure of a re-read that an older server refused", async () => {
+    const user = userEvent.setup();
+    vi.mocked(sessionReceipt)
+      .mockResolvedValueOnce(receiptOf(READS))
+      .mockRejectedValueOnce(absent())
+      .mockReturnValueOnce(pending<SessionReceipt>().promise);
+    show();
+    await screen.findByText("13 steps", { exact: false });
+    act(() => useStore.getState().bumpMemoriesVersion());
+    await screen.findByText(/^Showing the last read; /);
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(screen.queryByText(/^Showing the last read; /)).toBeNull());
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    expect(sessionReceipt).toHaveBeenCalledTimes(3);
+    expect(rows(steps())).toHaveLength(13);
+  });
+
   it("is the person's the code steps name, whoever else called in it", async () => {
     vi.mocked(codeSessionTimeline).mockResolvedValue(
       timeline(STEPS, { own: false, actor: "alice", unattributed: [lane] }),

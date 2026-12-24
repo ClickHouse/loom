@@ -315,19 +315,16 @@ export function SessionTimelinePage({
     [org, key, codeReads],
   );
 
-  // What the last read of the receipt failed at or lacked is on its way again. A server
-  // without the op stays one without it, or each read would draw the toggle and the cost.
-  const receiptOnItsWay = () => {
-    setReceiptError((e: unknown) => (isOpAbsent(e) ? e : null));
-    setStale("");
-    setReading(true);
-  };
-
+  const receiptAbsent = receipt === null && isOpAbsent(receiptError);
   // A change made in the drawer (`memoriesVersion`) reads the receipt again: a memory it
   // changed reads "changed since". The answer on screen stays until the new one lands.
   useAbortableEffect(
     (signal, live) => {
-      receiptOnItsWay();
+      // What the last read failed at or lacked is on its way again. A server without the op
+      // stays one without it, or each read would draw the toggle and the cost.
+      if (!receiptAbsent) setReceiptError(null);
+      setStale("");
+      setReading(true);
       return sessionReceipt({ org, session_id: session, since_hours: hours }, { signal }).then(
         (answer) => {
           if (!live()) return;
@@ -355,7 +352,6 @@ export function SessionTimelinePage({
   const current = shown?.key === key;
   const more = current && !!shown?.next;
 
-  const receiptAbsent = receipt === null && isOpAbsent(receiptError);
   const codeAbsent = shown === null && isOpAbsent(error);
   // Nothing records code steps here, so none is late, failed or none.
   const codeOff = codeAbsent || shown?.data.empty_reason === "trace_log_off";
@@ -539,14 +535,8 @@ export function SessionTimelinePage({
       </PageContainer>
     );
 
-  const rereadCode = () => {
-    setError(null);
-    setCodeReads((n) => n + 1);
-  };
-  const rereadReceipt = () => {
-    receiptOnItsWay();
-    setReceiptReads((n) => n + 1);
-  };
+  const rereadCode = () => setCodeReads((n) => n + 1);
+  const rereadReceipt = () => setReceiptReads((n) => n + 1);
   const failed = shown === null && receipt === null && settled;
   const nothing =
     steps.length + reads.length === 0 && (data || codeAbsent) && (receiptAbsent || !!receipt?.empty_reason);
