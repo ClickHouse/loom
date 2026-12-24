@@ -33,12 +33,17 @@ async def _run(dsn: str, sql: str, *args: Any) -> list[Any]:
         await conn.close()
 
 
-async def test_the_copy_replaces_the_targets_governance_journal_and_keeps_it_append_only() -> None:
+@pytest.mark.parametrize("owner", [False, True], ids=["superuser", "table-owner"])
+async def test_the_copy_replaces_the_targets_governance_journal_and_keeps_it_append_only(
+    owner: bool,
+) -> None:
     """Fails when the copy's `TRUNCATE` meets the journal's refusal (every move between two
-    Postgres then stops), or when the copy leaves the journal's triggers off."""
+    Postgres then stops), or when the copy leaves the journal's triggers off. With `owner`,
+    the move's role is no superuser but owns the target's tables, as on a managed service:
+    the role the move guide requires."""
     import asyncpg
 
-    async with own_database() as source, own_database() as target:
+    async with own_database() as source, own_database(owner=owner) as target:
         for seq, kind in ((1, "genesis"), (2, "coverage")):
             await _run(source, _JOURNAL, seq, uuid.uuid4(), kind, bytes([seq]) * 32, f"n{seq}")
         await _run(target, _JOURNAL, 1, uuid.uuid4(), "genesis", b"\xff" * 32, "the target's")

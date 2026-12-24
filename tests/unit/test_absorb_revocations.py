@@ -125,13 +125,18 @@ def test_a_person_the_source_revoked_outright_refuses_until_revoked_here() -> No
     assert why is not None
     assert "2 subject(s)" in why and "'Ann@acme.example'" in why and "'cy@acme.example'" in why
     assert "loom revoke-token --jti <subject>" in why
-    # Revoked here outright as written, on its own key or SCIM's, each clears. In another
-    # case it does not, as the token gates match a key exactly; nor does a cutoff here, as
-    # a token minted after it stays valid.
-    here = [_row("ann@acme.example"), _row(revocation.SCIM_PREFIX + "cy@acme.example", _AT)]
+    # Revoked here outright on the same key, as written, each clears. In another case it
+    # does not, as the token gates match a key exactly; nor does SCIM's key of the subject,
+    # which this deployment's IdP lifts on its own, nor a cutoff, as a token minted after
+    # it stays valid.
+    here = [
+        _row("ann@acme.example"),
+        _row(revocation.SCIM_PREFIX + "cy@acme.example"),
+        _row("cy@acme.example", _AT),
+    ]
     why = ar.refusal(rows, ["acme"], [], here) or ""
     assert "'Ann@acme.example'" in why and "'cy@acme.example'" in why
-    here = [_row("Ann@acme.example"), _row(revocation.SCIM_PREFIX + "cy@acme.example")]
+    here = [_row("Ann@acme.example"), _row("cy@acme.example")]
     assert ar.refusal(rows, ["acme"], [], here) is None
     # What the absorb copies or leaves behind never refuses.
     assert ar.refusal([_row("acme/user:u-1"), _row("globex/user:u-1")], ["acme"], [], []) is None
@@ -148,7 +153,7 @@ def test_a_revocation_here_that_lapses_first_does_not_clear_the_refusal() -> Non
     # Until as late, or for good, clears it; of two rows here, the later counts.
     here = [
         _row("ann@acme.example", expires_at=_LATER),
-        _row(revocation.SCIM_PREFIX + "ann@acme.example", expires_at=forever),
+        _row("ann@acme.example", expires_at=forever, version=2),
         _row("cy@acme.example", expires_at=_LATER),
     ]
     assert ar.refusal(rows, ["acme"], [], here) is None

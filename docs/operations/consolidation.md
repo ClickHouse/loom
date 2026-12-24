@@ -240,18 +240,21 @@ loom instance absorb --from-clickhouse https://loom@team-a-ch:8443/loom --source
   revoked in each of the orgs here, until the same time and with SCIM's reason, and
   another org's account of that name here keeps working. This deployment's SCIM does not
   lift that revocation: to give the person back in an org, run
-  `loom revoke-token --subject <subject> --org <org> --issued-before <now>`. A subject the
-  team revoked outright any other way with a key that names no org (by name under a build
-  before revocations named their org, by `loom revoke-token --jti`, or another issuer's
-  token id) is revoked in every org of the team's deployment: the absorb refuses, naming
-  each such subject, until this deployment revokes the same key too, until as late or for
-  good, spelled as the refusal names it (`loom revoke-token --jti <subject>`, which
-  revokes it in every org here; `--subject` takes one org). When each of the team's
-  revocations lapses, the refusal says that waiting for them works too. A token id revoked
-  for good that reads as an undashed UUID, which an issuer may give a person as a subject,
-  is refused as a person is; revoking it here settles it either way. A person's subject of
-  32 lowercase hex characters is copied as a token id, and revokes the person in every org
-  here, when it was revoked until a given time (until then) or is no UUID.
+  `loom revoke-token --subject <subject> --org <org> --issued-before <now>`. Where the
+  team's org had revoked the person too, both land as the one revocation, so that command
+  ends the org's as well. A subject the team revoked outright any other way with a key
+  that names no org (by name under a build before revocations named their org, by
+  `loom revoke-token --jti`, or another issuer's token id) is revoked in every org of the
+  team's deployment: the absorb refuses, naming each such subject, until this deployment
+  revokes the same key too, until as late or for good, spelled as the refusal names it
+  (`loom revoke-token --jti <subject>`, which revokes it in every org here; `--subject`
+  takes one org). This deployment's SCIM revoking the person does not count, since it
+  lifts its own revocations. When each of the team's revocations lapses, the refusal says
+  that waiting for them works too. A token id revoked for good that reads as an undashed
+  UUID, which an issuer may give a person as a subject, is refused as a person is;
+  revoking it here settles it either way. A person's subject of 32 lowercase hex
+  characters is copied as a token id, and revokes the person in every org here, when it
+  was revoked until a given time (until then) or is no UUID.
 - **Grants under `public`.** A grant the team holds under the reserved subject `public`
   ([upgrades](upgrades.md#the-reserved-subject-public)) lands as stored and keeps serving
   its email here, as it does there: the absorb copies the team's rows, as a move does,

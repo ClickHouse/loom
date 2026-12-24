@@ -749,12 +749,14 @@ merge`.
   SCIM's reason and revoker, and another org's account of that name here keeps working.
   One that lands on the key of the org's own revocation of the subject is folded into it,
   under the org's reason. This deployment's SCIM does not lift it;
-  `loom revoke-token --subject --org --issued-before` gives the person back in an org. Any
-  other subject revoked outright that names no org (a person, by name under a build before
-  revocations named their org or by `loom revoke-token --jti`, or another issuer's token
-  id) holds in every org of the source deployment: every pass refuses, naming each such
-  subject, until this deployment revokes the same key outright too, in the same case, as
-  the token gates match a key exactly, and until as late, or for good
+  `loom revoke-token --subject --org --issued-before` gives the person back in an org, and
+  so ends an org revocation the deactivation was folded into as well. Any other subject
+  revoked outright that names no org (a person, by name under a build before revocations
+  named their org or by `loom revoke-token --jti`, or another issuer's token id) holds in
+  every org of the source deployment: every pass refuses, naming each such subject, until
+  this deployment revokes the same key outright too, in the same case, as the token gates
+  match a key exactly (SCIM's key of the subject here does not count: this deployment's
+  IdP lifts it on its own), and until as late, or for good
   (`loom revoke-token --jti <subject>`, the one command that writes a person's key of no
   org); that revokes it in every org here. A copy would make that decision for this
   deployment's other orgs, and leaving the row behind would let the person sign in here

@@ -144,26 +144,23 @@ def carried(rows: Sequence[Row], orgs: Collection[str], bots: Collection[str]) -
     return list(out.values())
 
 
-def subject(key: str) -> str:
-    """The subject an outright revocation names on its own key or SCIM's, in the case it
-    was written: the token gates match a key exactly (`revocation.is_revoked`)."""
-    return key.removeprefix(revocation.SCIM_PREFIX)
-
-
 def refusal(
     rows: Sequence[Row], orgs: Collection[str], bots: Collection[str], here: Sequence[Row]
 ) -> str | None:
     """Why the absorb cannot go on while the source revokes outright a subject that names no
-    org and this deployment does not revoke it outright until as late (`here`: its unexpired
-    rows); a revocation here for good covers any."""
+    org and this deployment does not revoke the same key outright until as late (`here`:
+    its unexpired rows); a revocation here for good covers any. The key must match as
+    written, since the token gates match a key exactly (`revocation.is_revoked`). SCIM's key
+    of the subject here does not count: this deployment's IdP lifts it on a reactivation of
+    its own account of that name."""
     held: dict[str, datetime] = {}
     for r in here:
         if r.issued_before is None:
-            name, until = subject(r.key), as_aware_utc(r.expires_at)
-            held[name] = max(until, held.get(name, until))
+            until = as_aware_utc(r.expires_at)
+            held[r.key] = max(until, held.get(r.key, until))
 
     def covered(r: Row) -> bool:
-        until = held.get(subject(r.key))
+        until = held.get(r.key)
         return until is not None and (
             revocation.never_lapses({"expires_at": until}) or until >= as_aware_utc(r.expires_at)
         )
@@ -172,7 +169,7 @@ def refusal(
     owed = [r for r in rows if verdict(r, orgs, folded) is None and not covered(r)]
     if not owed:
         return None
-    names = sorted({subject(r.key) for r in owed})
+    names = sorted({r.key for r in owed})
     why = (
         f"the source revokes {len(names)} subject(s) outright that name no org ("
         + ", ".join(repr(s) for s in names)
@@ -194,7 +191,9 @@ def refusal(
 def union(theirs: Row, ours: Row | None) -> Row:
     """One key's revocation from the source over this deployment's own: outright when
     either is, else the later cutoff, and the later expiry, under a version past both and
-    this deployment's reason and revoker; `ours` itself when it covers the source's."""
+    this deployment's reason and revoker; `ours` itself when it covers the source's.
+    `carried` also folds the source's SCIM deactivation (`theirs`) into the org's own
+    revocation of the subject from the source (`ours`) this way."""
     if ours is None:
         return theirs
     cutoffs = (theirs.issued_before, ours.issued_before)
