@@ -131,7 +131,7 @@ export const RUNS_FIELDS = [
  * grouping of the runs that shared one connection (1 session → N runs).
  * "Group by session" puts the page's runs under a heading per session. Runs loom
  * only inferred from a connection that did no memory work (implicit MCP
- * runs, idle-closed, nothing recalled or written) are "connection-only": hidden by
+ * runs, idle-closed, nothing served or written) are "connection-only": hidden by
  * default so empty shells don't masquerade as real agent work, revealable with one
  * toggle.
  *

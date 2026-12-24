@@ -2796,7 +2796,7 @@ and by "falls to `<name>`" or "nobody can act"; "No steward; the namespace's fal
 `<name>`" when a fallback steward can act; "No steward"; or "Steward: not available" when
 the stewards could not be read. A review, a report or another entry about a memory or a
 document carries the same line. Two lines of numbers follow. The first holds the window's
-numbers, which are the key's: "Served N× by A agents, of the namespace's M reads in the
+numbers, which are the key's: "Served N× to A agents, of the namespace's M reads in the
 last D days", then the runs the key was served to, "R runs: P passed, F failed, U ungraded
 of K readable here", with "(newest E examined)" when the key has more runs than were
 examined and "K of E examined runs are stored in this namespace" when some are stored

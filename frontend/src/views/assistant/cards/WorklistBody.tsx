@@ -902,13 +902,13 @@ function Row({
   // belonged to.
   const windowed: ReactNode[] = [];
   if (served !== null) {
-    const by = `by ${item.served_agents.toLocaleString()} ${item.served_agents === 1 ? "agent" : "agents"}`;
+    const to = `to ${item.served_agents.toLocaleString()} ${item.served_agents === 1 ? "agent" : "agents"}`;
     windowed.push(
       item.served_count === 0
         ? `No agent read in ${served}`
         : total == null
-          ? `Served ${item.served_count.toLocaleString()}× ${by} in ${served}`
-          : `Served ${item.served_count.toLocaleString()}× ${by}, of the namespace's ${total.toLocaleString()} reads in ${served}`,
+          ? `Served ${item.served_count.toLocaleString()}× ${to} in ${served}`
+          : `Served ${item.served_count.toLocaleString()}× ${to}, of the namespace's ${total.toLocaleString()} reads in ${served}`,
     );
   }
   const runs = runsPart(item, answer.runs_evidence);

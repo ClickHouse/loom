@@ -103,7 +103,7 @@ describe("ProposeToNamespaceDialog", () => {
   });
 
   // Fails when the dialog says nothing of the review, or sends before a namespace is picked.
-  it("says who accepts the proposal and that agents there do not recall it before", async () => {
+  it("says who accepts the proposal and that it is served to no agent there before", async () => {
     open();
     const dialog = screen.getByRole("dialog", { name: "Propose to namespace" });
     expect(dialog).toHaveTextContent(

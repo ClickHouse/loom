@@ -466,7 +466,7 @@ def test_show_prints_the_run_with_its_figures_grade_and_metadata(
         "  grade           not graded",
         "  used            0",
         "  wrote           0",
-        "  recall history  3",
+        "  recall history  3 keys",
         "  observations    0",
         "  turns           no session",
         "  elapsed         12 s",

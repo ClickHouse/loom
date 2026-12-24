@@ -1623,7 +1623,7 @@ answers without the session's reads while a rolling upgrade lasts
 
 - **A read that wrote no receipt**: the cases of
   [what gets none](../architecture/read-receipts.md#what-gets-none).
-- **A read that recalled no item.** The list holds the memory rows, documents and skills
+- **A read that served no item.** The list holds the memory rows, documents and skills
   an answer carried, and kept catch-up positions. The entries of a list read
   (`memory.list`, `knowledge.list`), a source's copy and a live source's operations and
   hits leave receipts of their own kinds, which it does not read.

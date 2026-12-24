@@ -84,7 +84,7 @@ OLD = {
     # "Recalled memory" stays: it names what the plugin's recall adds, in the plugin's words.
     "recalled": Old(
         rf"\b(?:{_MEMORY}|keys?|writes?) (?:is|are|was|were) (?:not )?recalled\b"
-        r"|\b(?:run|session|agent)s? recalled\b|\b(?:last|ever|not) recalled\b",
+        r"|\b(?:run|session|agent|read)s? (?:that )?recalled\b|\b(?:last|ever|not) recalled\b",
         "served",
     ),
     "injected": Old(

@@ -805,7 +805,7 @@ and the pass logs a warning naming `LOOM_MEMORY_USAGE_FOLD_ACTED_MAX_ROWS_PER_PA
 `recall_count` counts **recall credits** only: a `memory.search` from a reader that closes
 the loop (`server/memory/app/recall_credit.py`). How often agents were shown a memory is
 kept apart, in `loom.memory_served_daily` (`server/memory/app/served_reads.py`): every agent
-read that recalls memory, credited or not, adds one row per key its answer returned. That is
+read that serves memory, credited or not, adds one row per key its answer returned. That is
 `memory.search`, `search.query`, `context.pack` (the stored rows whose item lines its
 `rendered` answer still holds after every section and pack budget, memory stack rows
 included, and none from a memories search that abstained), `memory.stack`, `memory.ask`,

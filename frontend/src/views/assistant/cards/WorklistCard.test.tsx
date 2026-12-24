@@ -484,7 +484,7 @@ describe("Assistant: the worklist card", () => {
 
     // A served key says how often and by how many; an unserved one says so.
     const [first] = rowsOf(card, "Conflicts");
-    expect(first).toHaveTextContent("Served 12× by 3 agents in the last 30 days");
+    expect(first).toHaveTextContent("Served 12× to 3 agents in the last 30 days");
     expect(first).toHaveTextContent("used 4×, harm 1× (this row, all time)");
     expect(first).toHaveTextContent("last written");
     const [proposal] = rowsOf(card, "Proposals");
@@ -556,7 +556,7 @@ describe("Assistant: the worklist card", () => {
     expect(second).toHaveTextContent("ada");
     expect(second).not.toHaveTextContent("sre-agent");
     // The copies of a key share its count.
-    for (const copy of [first, second]) expect(copy).toHaveTextContent("Served 12× by 3 agents in the last 30 days");
+    for (const copy of [first, second]) expect(copy).toHaveTextContent("Served 12× to 3 agents in the last 30 days");
   });
 
   it("a stale row names who verified it", async () => {
@@ -912,7 +912,7 @@ describe("Assistant: the worklist card", () => {
     expect(headings).toEqual(["Conflicts", "Proposals"]);
     expect(cutLine(card, "Conflicts")).toHaveTextContent(/^Showing 2 of 12$/);
     expect(section(card, "Proposals")).toHaveTextContent("1 proposals");
-    expect(rowsOf(card, "Conflicts")[0]).toHaveTextContent("Served 12× by 3 agents in the last 30 days");
+    expect(rowsOf(card, "Conflicts")[0]).toHaveTextContent("Served 12× to 3 agents in the last 30 days");
     expect(card).not.toHaveTextContent(NOT_LISTED_HERE);
     expect(card).not.toHaveTextContent(
       /not shown to your role|could not be read|at least|Show the other|waiting since/,
@@ -1326,7 +1326,7 @@ describe("Assistant: the worklist card", () => {
     });
     const [changed, gone, later, older] = rowsOf(card, "Evidence changed").map(linesOf);
     expect(changed).toHaveLength(1);
-    expect(changed[0]).toMatch(/^Source changed · Served 12× by 3 agents in the last 30 days · used 2×, harm 0× /);
+    expect(changed[0]).toMatch(/^Source changed · Served 12× to 3 agents in the last 30 days · used 2×, harm 0× /);
     expect(gone[0]).toMatch(/^Source gone · Served 12× /);
     // A state a later server answers shows as its own words.
     expect(later[0]).toMatch(/^Source moved · Served 12× /);
@@ -1734,7 +1734,7 @@ describe("Assistant: the worklist card", () => {
     const lines = linesOf(rowsOf(card, "Conflicts")[0]);
     const windowed = lines.filter((line) => line.startsWith("Served"));
     expect(windowed).toEqual([
-      "Served 12× by 3 agents, of the namespace's 240 reads in the last 30 days · " +
+      "Served 12× to 3 agents, of the namespace's 240 reads in the last 30 days · " +
         "7 runs: 3 passed, 2 failed, 2 ungraded of 7 readable here",
     ]);
     const own = lines.filter((line) => line.includes("used"));
@@ -1754,7 +1754,7 @@ describe("Assistant: the worklist card", () => {
       }),
     );
     expect(rowsOf(single, "Conflicts")[0]).toHaveTextContent(
-      "Served 12× by 1 agent, of the namespace's 240 reads in the last 30 days · 1 run: 1 passed, 0 failed, 0 ungraded of 1 readable here",
+      "Served 12× to 1 agent, of the namespace's 240 reads in the last 30 days · 1 run: 1 passed, 0 failed, 0 ungraded of 1 readable here",
     );
     cleanup();
     resetInsights();
@@ -1801,7 +1801,7 @@ describe("Assistant: the worklist card", () => {
     const card = await openWorklist(evidence(UNREAD, { runs_evidence: "not_recorded" }));
     const [row] = rowsOf(card, "Conflicts");
     expect(row).toHaveTextContent(
-      "Served 12× by 3 agents, of the namespace's 240 reads in the last 30 days · runs: not recorded",
+      "Served 12× to 3 agents, of the namespace's 240 reads in the last 30 days · runs: not recorded",
     );
     expect(row).not.toHaveTextContent(/no run|\b0 (runs|passed|failed|ungraded)|readable/);
     expect(within(row).queryByRole("button", { name: /^Runs / })).toBeNull();
@@ -1973,7 +1973,7 @@ describe("Assistant: the worklist card", () => {
     const lines = linesOf(first);
     expect(lines).toHaveLength(1);
     expect(lines[0]).toMatch(
-      /^Served 12× by 3 agents in the last 30 days · used 4×, harm 1× \(this row, all time\) · last written /,
+      /^Served 12× to 3 agents in the last 30 days · used 4×, harm 1× \(this row, all time\) · last written /,
     );
     expect(stewardOf(first)).toBeNull();
     expect(first).not.toHaveTextContent(/run|Steward|of the namespace's/);
