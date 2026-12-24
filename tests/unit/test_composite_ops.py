@@ -173,7 +173,7 @@ async def test_a_dry_run_answers_each_parts_errors_and_stores_nothing(world: _Wo
         "request.top_k",
     )
     assert refused.value.message == mark_notes.refusal_text(
-        "composite_invalid_part", part="blockers", field="request.top_k"
+        "composite_invalid_part", part="blockers", field="'request.top_k'"
     )
     assert world.written == []
 
@@ -191,15 +191,17 @@ async def test_a_parts_errors_never_carry_the_value_sent(world: _World) -> None:
 
 
 async def test_a_request_key_its_op_has_no_field_for_is_refused(world: _World) -> None:
-    """Fails when a part's request keeps a key its op's input would drop at run, such as a
-    misspelled `top_k`, or refuses a key every call may carry, such as `consumer`."""
+    """Fails when a part's request keeps a key its op's input would drop at run: a
+    misspelled `top_k`, or a key a transport reads off a call, such as `consumer`, which
+    nothing reads in a part. `explain` passes where the op has the field."""
     raw = composite_decl()
-    raw["parts"][0]["request"] |= {"top_kk": 5, "consumer": "dashboard"}
+    raw["parts"][0]["request"] |= {"top_kk": 5, "consumer": "dashboard", "explain": True}
+    raw["parts"][1]["request"] |= {"explain": True, "traffic_class": "batch"}
     raw["parts"][2]["bindings"].append({"path": "linx.depth", "param": "topic"})
     out = await h.handle_set(_set(parts=raw["parts"], dry_run=True))
     assert [(p.id, p.valid, [e.loc for e in p.errors]) for p in out.parts] == [
-        ("blockers", False, ["request.top_kk"]),
-        ("branches", True, []),
+        ("blockers", False, ["request.top_kk", "request.consumer"]),
+        ("branches", False, ["request.explain", "request.traffic_class"]),
         ("fixes", False, ["request.linx"]),
         ("lines", True, []),
     ]
@@ -218,8 +220,25 @@ async def test_a_request_key_its_op_has_no_field_for_is_refused(world: _World) -
     raw["parts"][0]["request"]["\ud83d"] = 5
     out = await h.handle_set(_set(parts=raw["parts"], dry_run=True))
     assert [(e.loc, e.msg) for e in out.parts[0].errors] == [
-        ("request", "search.query has no field for keys it holds, whose names are not shown")
+        (
+            "request",
+            "The request holds keys search.query has no field for; their names are not shown",
+        )
     ]
+
+
+async def test_a_refusal_writes_a_parts_key_escaped(world: _World) -> None:
+    """Fails when the sentence of a set's refusal holds a request key as sent, such as a
+    bidirectional override that reorders it; `field` keeps the key as sent."""
+    raw = composite_decl()
+    raw["parts"][0]["request"]["top\u202ek"] = 5
+    with pytest.raises(ValidationError) as refused:
+        await h.handle_set(_set(parts=raw["parts"]))
+    assert refused.value.extra["field"] == "request.top\u202ek"
+    assert refused.value.message == mark_notes.refusal_text(
+        "composite_invalid_part", part="blockers", field="'request.top\\u202ek'"
+    )
+    assert world.written == []
 
 
 def test_the_set_input_takes_a_clients_labels_and_refuses_a_parts_unknown_key() -> None:

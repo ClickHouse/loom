@@ -29,7 +29,7 @@ from server.core.errors import (
     OverloadedError,
     ValidationError,
 )
-from server.core.listed_names import names_fit
+from server.core.listed_names import names_fit, quoted_name
 from server.core.read_envelope import Applied
 from server.knowledge.api.models_catalog import CatalogCard, CompositeCardView
 from server.knowledge.api.models_composite import (
@@ -54,7 +54,7 @@ from server.knowledge.app.catalog import IndexLine
 from server.knowledge.domain import catalog_card, mark_notes
 from server.knowledge.domain import composites as dom
 from server.knowledge.store import composites as store
-from server.operations.arguments import unread_keys
+from server.operations.arguments import IDENTITY_KEYS, unread_keys
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -90,17 +90,16 @@ def _request_loc(kind: dom.PartKind, loc: Sequence[str | int]) -> str:
 
 def _unread(op_name: str, model: type[pydantic.BaseModel], payload: Any) -> list[FieldError]:
     """An error for each top-level key of a part's op input (`dom.op_payload`) that the
-    op's input model has no field for (`unread_keys`, as the transports read a call): a
-    call would drop it, so a stored request holds none. The keys are named together or,
-    when they cannot all be listed (`names_fit`), not at all, in one error at `request`."""
-    unread = list(unread_keys(model, payload))
+    op's input model has no field for (`unread_keys`): the op would drop it, so a stored
+    request holds none. A key a transport reads off a call (`TRANSPORT_KEYS`) is one too
+    unless the op has a field for it: a part runs through no transport, so nothing would
+    read it. The identity keys pass: each call supplies them (`dom.RESERVED_FIELDS`). The
+    keys are named together or, when they cannot all be listed (`names_fit`), not at all,
+    in one error at `request`."""
+    unread = list(unread_keys(model, payload, skip=IDENTITY_KEYS))
     if not names_fit(unread):
-        return [
-            FieldError(
-                loc="request",
-                msg=f"{op_name} has no field for keys it holds, whose names are not shown",
-            )
-        ]
+        told = f"The request holds keys {op_name} has no field for; their names are not shown"
+        return [FieldError(loc="request", msg=told)]
     return [FieldError(loc=f"request.{k}", msg=f"{op_name} has no such field") for k in unread]
 
 
@@ -264,7 +263,10 @@ async def handle_set(input: CompositeSetInput) -> CompositeSetOutput:
         first = bad[0]
         field = first.errors[0].loc
         raise ValidationError(
-            mark_notes.refusal_text("composite_invalid_part", part=first.id, field=field),
+            # `field` may name a caller's key, which the sentence holds escaped.
+            mark_notes.refusal_text(
+                "composite_invalid_part", part=first.id, field=quoted_name(field)
+            ),
             reason="invalid_part",
             part=first.id,
             field=field,

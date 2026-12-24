@@ -2794,9 +2794,11 @@ and stores nothing. A field a column fills is checked only when the composite ru
 its value exists; so are the op's own limits, such as `knowledge_fetch_max_items`, and
 whether the caller reads a part's namespace. A request key the op's input has no field
 for is an error at `request.<key>`, since a call of the op would run without it: a stored
-request holds no key its op drops. The keys a transport reads off every call itself, such
-as `consumer` and `traffic_class`, pass, as they do on a call. From the command line, with
-the declaration in a file:
+request holds no key its op drops. That includes the keys a transport reads off a call
+itself, such as `consumer` and `traffic_class`: a part runs through no transport, so
+nothing would read them. When the keys cannot all be listed (an empty name, one that is not
+valid UTF-8, or names past 2,048 bytes together), one error at `request` names none of
+them. From the command line, with the declaration in a file:
 
 ```bash
 loom call knowledge.composite.set --data @composite.json dry_run=true
