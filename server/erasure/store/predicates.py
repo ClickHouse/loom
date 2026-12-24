@@ -24,6 +24,7 @@ from server.knowledge.domain.item_links import person_asserter
 from server.memory.domain.curator import REPORT_SOURCE_PREFIX
 from server.memory.domain.definitions import CURATOR_DRAFT_KIND
 from server.memory.domain.delete_marks import MOVE_MARK
+from server.memory.domain.entity_kinds import PERSON_KEYS_SQL, PERSON_RECORD_SQL
 from server.memory.domain.trust import HUMAN_PREFIX, PROCESS_PREFIX, fold_principal
 from server.tasks.domain.questions import QUESTION_KIND
 from server.tasks.domain.reminders import REMINDER_KIND
@@ -556,6 +557,13 @@ DECISION_PERSON = (
     f"({LABEL_ACTOR} OR {DECISION_REVOKER} OR (actor = '{ERASED}' AND reason != '')"
     f" OR (revoked_by = '{ERASED}' AND revoke_reason != ''))"
 )
+# An entity record of the user: one holding a person key of one of their verified emails
+# (`saga_steps.verified_contact_keys`), or written under their user id. Every version
+# counts: an older version that held the email is theirs too.
+ENTITY_PERSON = PERSON_RECORD_SQL
+# An entity pair of the user: one naming a record of theirs (a pair copies its records'
+# person keys), or one the user decided or revoked.
+ENTITY_PAIR_PERSON = f"({PERSON_KEYS_SQL} OR {DECISION_PERSON})"
 # A code call the user made: its row is filed under the user id the request named, or
 # stamped with the principal of the token that made it (`actor`, as a usage label's is).
 CODE_CALLER = f"({UID} OR {LABEL_ACTOR})"
@@ -614,6 +622,21 @@ def label_actors(spellings: Iterable[str]) -> list[str]:
     mutation."""
     kinds = (HUMAN_PREFIX, f"{HUMAN_PREFIX}{USER}", PROCESS_PREFIX)
     return sorted({fold_principal(f"{kind}{s}") for kind in kinds for s in spellings})
+
+
+def user_params(
+    org: str, uid: object, spellings: Sequence[str], contact_keys: Sequence[str]
+) -> dict[str, Any]:
+    """What every user predicate binds, the census's and a release's alike: the user id,
+    the user's spellings lower-cased, the principals their labels carry, their person
+    entity's ends and their entity person keys."""
+    return {
+        "uid": uid,
+        "spellings": list(spellings),
+        "label_actors": label_actors(spellings),
+        **person_ends(org, spellings),
+        "contact_keys": list(contact_keys),
+    }
 
 
 def person_ends(org: str, spellings: Sequence[str]) -> dict[str, list[Any]]:

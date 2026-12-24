@@ -18,7 +18,7 @@ def test_the_speaker_erasure_gate_names_its_migration() -> None:
     assert int(migration.name.split("_", 1)[0]) == SPEAKER_ERASURE_MIGRATION
 
 
-def test_twelve_tables_belong_to_a_speaker_step() -> None:
+def test_eighteen_tables_belong_to_a_speaker_step() -> None:
     owned = {s.table: s.speaker_step for s in census._CENSUS if s.speaker_step}
     assert owned == {
         **dict.fromkeys(
@@ -38,6 +38,12 @@ def test_twelve_tables_belong_to_a_speaker_step() -> None:
         "loom.discussion_turns": "speaker.rewrite",
         "loom.read_receipts": "speaker.receipts",
         "loom.read_receipts_private": "speaker.receipts",
+        "loom.entity_records": "speaker.entities",
+        "loom.entity_pairs": "speaker.entities",
+        "loom.item_links": "speaker.entities",
+        "loom.item_link_ends": "speaker.entities",
+        "loom.address_aliases": "speaker.entities",
+        "loom.address_alias_owners": "speaker.entities",
     }
     assert census.census_tables("speaker") == [s.table for s in census._CENSUS if s.speaker_step]
 
@@ -59,6 +65,8 @@ def test_the_suppressions_are_a_guard_a_speaker_census_does_not_count() -> None:
         ({"loom.read_receipts_private": 1}, {"speaker.receipts"}),
         ({"events:loom.agent_events": 2}, {"speaker.receipts"}),
         ({"events:loom.agent_spend_hourly": 1}, {"speaker.receipts"}),
+        ({"loom.entity_records": 1}, {"speaker.entities"}),
+        ({"address_alias_owners": 1}, {"speaker.entities"}),
         ({"loom.documents": 0, "versions:loom.chunks": 0}, set()),
     ],
 )

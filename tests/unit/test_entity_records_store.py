@@ -1,8 +1,9 @@
 """Entity record statements and writes: every read takes FINAL and one history window
 text, the owners read decides, the row builder fills every column, a key read serves
 every record asked for and a match-key read bounds each key's holders alone; a write
-waits for the fleet and the link writers, refuses what no record of the kind can be and
-an actor that is no pipeline's, refuses a record its kind's stored spec does not take or that
+waits for the fleet and the link writers, a person kind's for the person erasure too,
+refuses what no record of the kind can be and an actor that is no pipeline's, refuses a
+record of a person an erasure keeps out, refuses a record its kind's stored spec does not take or that
 holds a contact in clear, holds the kind's lease around the owners read so two origins
 racing for one key cannot both write it, refuses a key another origin owns live, stores
 only new or changed records with their aliases first, and keeps a record's first
@@ -14,6 +15,7 @@ import asyncio
 import contextlib
 from collections.abc import AsyncIterator, Mapping, Sequence
 from datetime import datetime
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -21,12 +23,17 @@ import pytest
 from server.auth import machines
 from server.core import keyed_hash, leases
 from server.core.errors import OverloadedError, ValidationError
-from server.knowledge.app import item_links_write
+from server.erasure.domain.person_hash import person_hash
+from server.knowledge.app import item_links_write, suppression
 from server.knowledge.domain.item_links import AliasAssertion, AliasReason
 from server.memory.app import entity_key
 from server.memory.app import entity_records as app
 from server.memory.domain import entity_kinds as ek
-from server.memory.domain.entity_kinds import ENTITY_RECORDS_MIGRATION, EntitySpec
+from server.memory.domain.entity_kinds import (
+    ENTITY_PERSON_MIGRATION,
+    ENTITY_RECORDS_MIGRATION,
+    EntitySpec,
+)
 from server.memory.domain.provenance import cli_actor
 from server.memory.store import entity_records as store
 from tests.unit.ch_fake import RecordingCH
@@ -214,7 +221,13 @@ class Records:
         self.rows: dict[str, dict[str, Any]] = {}
         self.events: list[tuple[str, Any]] = []
         self.fleet = True
+        self.person_fleet = True
         self.links = True
+        self.kept_out: list[str] | None = []  # email hashes; None: the entries are unreadable
+        self.keep_out_reads = 0
+        # The ids of the keep-out entries each later compare reads, in turn: the entry
+        # read first ("e1") until the list runs out.
+        self.entry_ids: list[frozenset[str] | None] = []
         self.kinds: dict[str, EntitySpec] = {"service": SERVICE}
         self.ensured = 0
         self.sources: list[str] = []
@@ -223,8 +236,25 @@ class Records:
         self.lock = asyncio.Lock()
 
         async def fleet_at_cached(migration: int) -> bool:
-            assert migration == ENTITY_RECORDS_MIGRATION
-            return self.fleet
+            gates = {
+                ENTITY_RECORDS_MIGRATION: self.fleet,
+                ENTITY_PERSON_MIGRATION: self.person_fleet,
+            }
+            return gates[migration]
+
+        async def suppressor(org: str, ns: str) -> Any:
+            self.keep_out_reads += 1
+            if self.kept_out is None:
+                raise suppression.SuppressionUnreadable(ns)
+            person = SimpleNamespace(emails=frozenset(self.kept_out))
+            return SimpleNamespace(entries=(SimpleNamespace(entry_id="e1", person=person),))
+
+        async def entry_ids(org: str, ns: str) -> frozenset[str]:
+            ids = self.entry_ids.pop(0) if self.entry_ids else frozenset({"e1"})
+            self.events.append(("entry_ids", ids))
+            if ids is None:
+                raise suppression.SuppressionUnreadable(ns)
+            return ids
 
         async def links_open() -> bool:
             return self.links
@@ -274,6 +304,8 @@ class Records:
                 self.events.append(("released", name))
 
         monkeypatch.setattr(machines, "fleet_at_cached", fleet_at_cached)
+        monkeypatch.setattr(suppression, "suppressor", suppressor)
+        monkeypatch.setattr(suppression, "entry_ids", entry_ids)
         monkeypatch.setattr(leases, "cluster_lease", cluster_lease)
         monkeypatch.setattr(item_links_write, "links_open", links_open)
         monkeypatch.setattr(item_links_write, "assert_aliases", assert_aliases)
@@ -321,7 +353,6 @@ async def test_a_write_waits_for_the_fleet_and_the_link_writers(
         ({"ns": "acl-0123456789abcdef01234567"}, "namespace_kind"),
         ({"ns": "crs-0123456789abcdef01234567"}, "namespace_kind"),
         ({"kind": "host"}, "kind_unknown"),
-        ({"kind": "person"}, "kind_needs_person_erasure"),
         ({"origin": "manual"}, "origin_invalid"),
         ({"actor": "human:ada@example.com"}, "actor_invalid"),
         ({"actor": "human:ada"}, "actor_invalid"),
@@ -331,15 +362,91 @@ async def test_a_write_waits_for_the_fleet_and_the_link_writers(
 async def test_a_write_no_record_of_the_kind_can_take_is_refused(
     records: Records, call: dict[str, Any], reason: str
 ) -> None:
-    records.kinds["person"] = EntitySpec(
-        key_pattern=".+",
-        match_keys=[{"name": "email", "contact": True}],  # type: ignore[list-item]
-        person=True,
-    )
     with pytest.raises(ValidationError) as refused:
         await records.put([_record("billing")], **call)
     assert refused.value.extra["reason"] == reason
     assert records.events == []
+
+
+PERSON = EntitySpec(
+    key_pattern="[a-z][a-z0-9-]{1,62}",
+    names=["name"],
+    match_keys=[{"name": "email", "contact": True}],  # type: ignore[list-item]
+    person=True,
+)
+
+
+def _person(key: str, email: str) -> ek.RecordInput:
+    return ek.record_input("acme", "person", PERSON, key=key, match_values={"email": [email]})
+
+
+async def test_a_person_kind_is_written_once_every_replica_erases_its_records(
+    records: Records,
+) -> None:
+    """The person erasure's entity step ships with the migration the gate waits for: a
+    replica without it would leave a person's record behind. Other kinds do not wait."""
+    records.kinds["person"] = PERSON
+    records.person_fleet = False
+    with pytest.raises(OverloadedError) as waiting:
+        await records.put([_person("ada", "ada@example.com")], kind="person")
+    assert waiting.value.extra == {"retry_after_s": 30, "reason": "rollout_incomplete"}
+    assert records.events == []
+    assert (await records.put([_record("billing")])).written == 1
+    records.person_fleet = True
+    assert (await records.put([_person("ada", "ada@example.com")], kind="person")).written == 1
+
+
+async def test_a_record_of_a_person_an_erasure_keeps_out_is_refused(records: Records) -> None:
+    """The keep-out entries hold each erased email as `person_hash`, the value a record's
+    contact match is kept as, whatever its case and spacing."""
+    records.kinds["person"] = PERSON
+    records.kept_out = [person_hash("acme", "email", "ada@example.com")]
+    out = await records.put(
+        [_person("ada", " ADA@Example.com "), _person("grace", "grace@example.com")],
+        kind="person",
+    )
+    assert (out.written, out.refused) == (1, {"person_excluded": 1})
+    assert sorted(records.rows) == ["grace"]
+
+
+@pytest.mark.parametrize("now", [frozenset({"e1", "e2"}), None], ids=["changed", "unreadable"])
+async def test_a_chunk_is_stored_only_while_the_keep_out_list_is_the_one_applied(
+    records: Records, monkeypatch: pytest.MonkeyPatch, now: frozenset[str] | None
+) -> None:
+    """An erasure that writes an entry after the list was read may erase the person's
+    records before a later chunk lands: under the lease each chunk compares the entries
+    first, and one that changed, or cannot be read, stops the write before that chunk."""
+    monkeypatch.setattr(app, "CHUNK_RECORDS", 1)
+    records.kinds["person"] = PERSON
+    records.entry_ids = [frozenset({"e1"}), now]
+    with pytest.raises(OverloadedError) as stopped:
+        await records.put(
+            [_person("ada", "ada@example.com"), _person("grace", "grace@example.com")],
+            kind="person",
+        )
+    assert stopped.value.extra == {"retry_after_s": 30 if now else 60}
+    assert [e for e in records.events if e[0] in ("entry_ids", "insert")] == [
+        ("entry_ids", frozenset({"e1"})),
+        ("insert", ["ada"]),
+        ("entry_ids", now),
+    ]
+    # a write of a kind with no contact reads and compares no entry
+    records.events.clear()
+    assert (await records.put([_record("billing")])).written == 1
+    assert all(e[0] != "entry_ids" for e in records.events)
+
+
+async def test_an_unreadable_keep_out_list_writes_nothing(records: Records) -> None:
+    records.kinds["person"] = PERSON
+    records.kept_out = None
+    with pytest.raises(OverloadedError) as unread:
+        await records.put([_person("ada", "ada@example.com")], kind="person")
+    assert unread.value.extra == {"retry_after_s": 60}
+    assert records.events == []
+    # a write with no contact in it reads no keep-out list
+    reads = records.keep_out_reads
+    assert (await records.put([_record("billing")])).written == 1
+    assert records.keep_out_reads == reads
 
 
 async def test_a_write_holds_the_kinds_lease_and_a_busy_one_answers_a_retry(

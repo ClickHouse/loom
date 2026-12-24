@@ -1011,7 +1011,9 @@ async def test_a_users_erasure_step_removes_their_namespaces_from_the_copy(
 
     # Before the step the census finds the user in the copy, and reopens the step.
     spellings = await saga_steps.census_spellings(org, "user_id", user)
-    before = await census.residue_census(org, "user_id", user, ch=stores, spellings=spellings)
+    before = await census.residue_census(
+        org, "user_id", user, ch=stores, contact_keys=[], spellings=spellings
+    )
     assert before["copy:loom.memory_current"] == 1
     assert "authority_copy.forget" in census.steps_to_reopen(before, "user_id")
     # The step counts the user's head, not the other writer's in that namespace, which go
@@ -1030,12 +1032,14 @@ async def test_a_users_erasure_step_removes_their_namespaces_from_the_copy(
     )
     assert kept == 1, "the erasure removed a namespace the user holds nothing in"
     # The census counts the copy, and finds the user gone from it.
-    counted = await census.residue_census(org, "user_id", user, ch=stores, spellings=spellings)
+    counted = await census.residue_census(
+        org, "user_id", user, ch=stores, contact_keys=[], spellings=spellings
+    )
     assert {k: counted[k] for k in authority_copy.residue_tables()} == dict.fromkeys(
         authority_copy.residue_tables(), 0
     )
     evidence, errors = await census.evidence_census(
-        org, "user_id", user, ch=stores, spellings=spellings
+        org, "user_id", user, ch=stores, contact_keys=[], spellings=spellings
     )
     assert not errors
     assert {k: evidence[k] for k in authority_copy.residue_tables()} == dict.fromkeys(
@@ -1087,11 +1091,13 @@ async def test_a_users_erasure_takes_another_writers_head_naming_them_out_of_the
     assert await _copied_column(org, ns, DOCS[2], "protected_by") == f"human:{user}"
     # The census finds the head through the name alone: the user wrote nothing.
     spellings = await saga_steps.census_spellings(org, "user_id", user)
-    before = await census.residue_census(org, "user_id", user, ch=stores, spellings=spellings)
+    before = await census.residue_census(
+        org, "user_id", user, ch=stores, contact_keys=[], spellings=spellings
+    )
     assert before["copy:loom.knowledge_heads"] == 1
     assert "authority_copy.forget" in census.steps_to_reopen(before, "user_id")
     evidence, errors = await census.evidence_census(
-        org, "user_id", user, ch=stores, spellings=spellings
+        org, "user_id", user, ch=stores, contact_keys=[], spellings=spellings
     )
     assert not errors and evidence["copy:loom.knowledge_heads"] == 1
     # The documents step blanks the name in ClickHouse; the copy step takes the namespace
@@ -1099,7 +1105,9 @@ async def test_a_users_erasure_takes_another_writers_head_naming_them_out_of_the
     assert await steps_living_documents.scrub_document_people(org, spellings, ch=stores)
     assert await saga_steps.forget_copy_by_user(org, user) == 1
     assert await _copied_column(org, ns, DOCS[2], "protected_by") is None
-    counted = await census.residue_census(org, "user_id", user, ch=stores, spellings=spellings)
+    counted = await census.residue_census(
+        org, "user_id", user, ch=stores, contact_keys=[], spellings=spellings
+    )
     assert counted["copy:loom.knowledge_heads"] == 0
     # The next pass copies the namespace again, without the name.
     await _pass(stores)

@@ -387,7 +387,9 @@ async def _census_and_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     scope_type = "user_id" if c["scope"] == "user_id" else "namespace"
     spellings = ["alice"] if scope_type == "user_id" else None
-    await erasure_census.residue_census(ORG, scope_type, scope_value, ch=ch, spellings=spellings)
+    await erasure_census.residue_census(
+        ORG, scope_type, scope_value, ch=ch, contact_keys=[], spellings=spellings
+    )
     cut = datetime(2026, 1, 1)
     # what an older build's saga stamped, which `loom erasure-re-verify --purge` deletes
     await stamped.count_stamped(ORG, scope_type, scope_value, before=cut, ch=ch)
@@ -752,7 +754,9 @@ async def _legal_hold_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     ):
         await _document_steps(ch, user, scope)
     kind = "user_id" if user else "namespace"
-    await erasure_census.residue_census(ORG, kind, scope, ch=ch, spellings=spellings or None)
+    await erasure_census.residue_census(
+        ORG, kind, scope, ch=ch, contact_keys=[], spellings=spellings or None
+    )
     cut = datetime(2026, 1, 1)
     await living.count_before(ORG, kind, scope, spellings=spellings, verified_at=cut, ch=ch)
     await living.count_drafts_before(ORG, kind, scope, spellings=spellings, verified_at=cut, ch=ch)

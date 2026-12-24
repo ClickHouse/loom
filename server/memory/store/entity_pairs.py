@@ -134,6 +134,22 @@ IN_FORCE_ON: Final = (
 )
 # The decisions in force on two records of the kind that name one of the ends.
 RECORD_DECISIONS_NAMING: Final = _naming(_PAIR, f"{_IN_FORCE} AND pair_kind = 'record_record'")
+# Every version of every row of the kinds in several namespaces that names one of the
+# ends: what a person erasure plans from, since a version a merge has not replaced yet
+# names the person too. The left branch on the sort key, the right on `idx_right` leaving
+# out what the left one served; the outer `SELECT` carries the `LIMIT`, since one written
+# after `UNION ALL` binds its last branch alone.
+_KINDS_IN: Final = (
+    "org = {org:String} AND namespace IN {nss:Array(String)} AND kind IN {kinds:Array(String)}"
+)
+PAIRS_NAMING: Final = (
+    f"SELECT * FROM (SELECT {_PAIR} FROM {TABLE} WHERE {_KINDS_IN} "
+    "AND left_address IN {ends:Array(String)} "
+    "UNION ALL "
+    f"SELECT {_PAIR} FROM {TABLE} WHERE {_KINDS_IN} "
+    "AND right_address IN {ends:Array(String)} AND left_address NOT IN {ends:Array(String)}) "
+    "LIMIT {limit:UInt32}"
+)
 BY_DECISION_ID: Final = (
     f"SELECT {_DECISION} FROM {TABLE} FINAL "
     "WHERE org = {org:String} AND namespace = {ns:String} AND decision_id = {id:String} LIMIT 1"
@@ -644,6 +660,36 @@ async def record_decisions_naming(
         ),
     )
     return [_row(r) for rows in pages for r in rows]
+
+
+async def pairs_naming(
+    org: str,
+    namespaces: Sequence[str],
+    kinds: Sequence[str],
+    ends: Sequence[str],
+    *,
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[PairRow]:
+    """Every version of every row, suggestion and decision, of `kinds` in `namespaces`
+    that names one of `ends`, each once; past `limit` rows, `limit + 1` of them, so the
+    caller can tell the bound was passed. One read per chunk of ends."""
+    if not namespaces or not kinds or not ends:
+        return []
+    client = ch or _default_client()
+    params = {
+        "org": org,
+        "nss": sorted(set(namespaces)),
+        "kinds": sorted(set(kinds)),
+        "limit": limit + 1,
+    }
+    out: dict[tuple[str, str, str, str, str, int], PairRow] = {}
+    for part in ch_params.chunks(sorted(set(ends))):
+        for r in map(_row, await client.query_all(PAIRS_NAMING, params={**params, "ends": part})):
+            out[(r.namespace, r.kind, r.left, r.right, r.decision_id, r.version)] = r
+        if len(out) > limit:
+            break
+    return list(out.values())[: limit + 1]
 
 
 async def by_decision_id(

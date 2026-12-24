@@ -466,7 +466,9 @@ async def test_erasure_census_and_orphan_statements_pass_the_analyzer(ch_client)
 
     ch = _RecordingCH()
     await erasure_census.residue_census("o", "namespace", ["a", "b"], ch=ch)  # type: ignore[arg-type]
-    await erasure_census.residue_census("o", "user_id", "alice", ch=ch, spellings=["alice"])  # type: ignore[arg-type]
+    await erasure_census.residue_census(
+        "o", "user_id", "alice", ch=ch, contact_keys=[], spellings=["alice"]
+    )  # type: ignore[arg-type]
     await graph_steps.delete_entity_vectors_by_namespace("o", ["a", "b"], ch=ch)  # type: ignore[arg-type]
     await graph_steps.delete_entity_vectors_by_user("o", "alice", ch=ch)  # type: ignore[arg-type]
     await erasure_ledger.list_failed_requests(org="o", ch=ch)  # type: ignore[arg-type]
@@ -912,7 +914,9 @@ async def test_chunk_provenance_and_rollup_statements_pass_the_analyzer(ch_clien
             return [{"namespace": "n", "memory_key": "k"}] if "FROM loom.memory " in sql else []
 
     ch = _KeysCH()
-    await erasure_census.residue_census("o", "user_id", "alice", ch=ch, spellings=["alice"])  # type: ignore[arg-type]
+    await erasure_census.residue_census(
+        "o", "user_id", "alice", ch=ch, contact_keys=[], spellings=["alice"]
+    )  # type: ignore[arg-type]
     await graph_steps.delete_source_links_by_user("o", "alice", ch=ch)  # type: ignore[arg-type]
     await graph_steps.delete_source_links_by_namespace("o", ["a", "b"], ch=ch)  # type: ignore[arg-type]
     links = [(sql, p) for sql, p in ch.calls if "loom.memory_chunk_sources" in sql]
@@ -1586,7 +1590,9 @@ async def test_uncounted_table_erasure_statements_pass_the_analyzer(ch_client, m
     # The trace and outcome rows filed under the user id or made with the user's token.
     await ledger_steps.delete_code_search_trace_by_user("o", "alice", ["alice"], ch=ch)  # type: ignore[arg-type]
     await erasure_census.residue_census("o", "namespace", ns, ch=ch)  # type: ignore[arg-type]
-    await erasure_census.residue_census("o", "user_id", "alice", ch=ch, spellings=["alice"])  # type: ignore[arg-type]
+    await erasure_census.residue_census(
+        "o", "user_id", "alice", ch=ch, contact_keys=[], spellings=["alice"]
+    )  # type: ignore[arg-type]
     assert ch.leases.keys == {}
     assert len(mutations) >= 30 and len(ch.calls) >= 30 + 50 + 32
     for i, (sql, params) in enumerate(ch.calls):
@@ -1628,7 +1634,9 @@ async def test_cache_key_axis_and_credential_ledger_statements_pass_the_analyzer
     await graph_steps.delete_entity_communities_by_user("o", "alice", ch=ch)  # type: ignore[arg-type]
     await memory_repo.delete_llm_response_cache_by_key("o", "k1", ch=ch)  # type: ignore[arg-type]
     await memory_repo.delete_ask_precedents_by_key("o", "k1", ch=ch)  # type: ignore[arg-type]
-    await erasure_census.residue_census("o", "user_id", "alice", ch=ch, spellings=["alice"])  # type: ignore[arg-type]
+    await erasure_census.residue_census(
+        "o", "user_id", "alice", ch=ch, contact_keys=[], spellings=["alice"]
+    )  # type: ignore[arg-type]
     counts = [c for c in ch.calls if c[0].lstrip().startswith("SELECT count()")]
     assert len(counts) >= 5 + 23
     assert any("hasAny(window_keys," in sql for sql, _ in counts)

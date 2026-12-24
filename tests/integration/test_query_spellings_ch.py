@@ -197,7 +197,9 @@ def _drop_link_queue(ch: Any, ns: str) -> None:
 
 
 async def _residue(ch: Any, user: str) -> dict[str, int]:
-    return await census.table_residue(ORG, "user_id", user, ch=ch, spellings=[user])
+    return await census.table_residue(
+        ORG, "user_id", user, ch=ch, contact_keys=[], spellings=[user]
+    )
 
 
 async def _retire(ch: Any, user: str) -> None:
@@ -519,7 +521,9 @@ async def test_the_user_census_counts_the_rollup_while_a_search_row_of_the_user_
 ):
     _insert(ch_client, ns, [("a1", "the DataLakeCatalog engine", "alice", "s", 1)])
     await _rebuild(ach, ns)
-    residue = await census.table_residue(ORG, "user_id", "alice", ch=ach, spellings=["alice"])
+    residue = await census.table_residue(
+        ORG, "user_id", "alice", ch=ach, contact_keys=[], spellings=["alice"]
+    )
     assert residue[TABLE] == 2  # DataLakeCatalog and engine
 
 

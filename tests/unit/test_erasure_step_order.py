@@ -768,7 +768,11 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
         ),
     ),
     ("entity_decisions.scrub", ((U, "loom.entity_decisions"),)),
-    ("entity.erase_person", (("OTHER", "INSERT"), (D, "loom.entity_pairs"))),
+    # the user's principal off the pair rows, then the records written under their id
+    (
+        "entity.erase_person",
+        (("OTHER", "INSERT"), (D, "loom.entity_pairs"), (D, "loom.entity_records")),
+    ),
     (
         "tasks.person_delete",
         (("OTHER", "INSERT"), (D, "loom.tasks"), (D, "loom._migration_lock")),

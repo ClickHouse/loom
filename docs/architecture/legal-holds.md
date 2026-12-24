@@ -836,6 +836,12 @@ scrubs it. Two edges go although a hold keeps one end of them:
   the edge names an address of the erased namespace. Keeping the edge would take a wait
   row in the other namespace and a census that counts across namespaces.
 
+**Entity mention links.** A person's erasure (`entity.erase_person` in a user saga,
+`speaker.entities` in a speaker saga) does not run beside the holds: it deletes the mention links
+that name the person's entity records, a held document's included. Its plan is read from those
+records, which the step deletes last, so a release leg would have nothing left to find the held
+links by ([entity identity](entity-identity.md#erasure)). The held document and its text stay.
+
 **The index.** No statement deletes a `loom.chunk_vectors` row: the table is partitioned
 by namespace and carries an HNSW index. A held namespace's index partitions are dropped
 and the build refills them from the chunks the hold kept (`rebuild_document_index`), with
@@ -967,8 +973,9 @@ store's own copies) before an org is deleted.
 - Only a namespace admin learns a hold's id or matter.
 - A reconcile writes only rows a hold write wrote, at their own versions, and never moves
   a hold back to an older version: it places no hold and releases none.
-- An erasure skips every document a hold covers and finishes for it once no hold does; a
-  namespace with an active hold is never removed. No document moves from an address an
+- An erasure skips every document a hold covers and finishes for it once no hold does, but
+  for the mention links a person's erasure deletes with their entity records; a namespace with
+  an active hold is never removed. No document moves from an address an
   erasure waits on, or to one, until the release leg has run for it.
 
 ## Related

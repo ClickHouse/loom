@@ -176,6 +176,7 @@ from server.memory.app import (
     decision_people_read,
     decision_purge,
     decision_versions_read,
+    entity_person_erasure,
     run_reads,
 )
 from server.memory.store import (
@@ -429,7 +430,7 @@ async def _speaker_census(client: _SettingsRecorder) -> None:
 
     run = SimpleNamespace(
         org="acme",
-        scope=SimpleNamespace(namespaces=("docs",)),
+        scope=SimpleNamespace(namespaces=("docs",), emails=()),
         namespaces=(),
         recorded=recorded,
         person=HashedPerson(
@@ -1237,6 +1238,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         "user_id",
         "ada",
         ch=c,  # type: ignore[arg-type]
+        contact_keys=[],
         spellings=["ada"],
     ),
     "speaker erasure census": _speaker_census,
@@ -1390,6 +1392,10 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "erased user's alias addresses": lambda c: alias_rows.addresses_of(
         "acme", ["ada", "ada@example.com"], c
     ),
+    # A person's entity records, which name every row the person erasure deletes, and the
+    # counts of those rows left, which gate the records' delete and pass the census.
+    "person entity plan": lambda c: entity_person_erasure.plan("acme", ["k"], user_id="ada"),
+    "person entity rows left": lambda c: saga_steps.entity_person_residue("acme", ["k"], ["eng"]),
     "org deletion count": _org_deletion_count,
     "repository add registry read": _repo_add_registry_read,
     "erased receipt markers": _receipt_marking,
