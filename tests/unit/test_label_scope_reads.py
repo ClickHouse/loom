@@ -595,6 +595,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.item_derive:keys_at",
             "server.knowledge.store.item_derive:live_count",
             "server.knowledge.store.item_derive:page_keys",
+            "server.knowledge.store.org_identity:evidence_matches",
             "server.knowledge.store.rolling:stale_addresses",
             "server.knowledge.store.source_governance:counts",
             "server.knowledge.store.source_governance:plan_items",
