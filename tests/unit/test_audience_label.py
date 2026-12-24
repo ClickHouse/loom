@@ -1,0 +1,268 @@
+"""A namespace's audience label comes from the reach settings it holds, the narrowest rule
+first; a lookup that fails labels every namespace `unknown`, never a wider audience; one
+reply costs one lookup per input, asked of its own namespaces; a request keeps the label
+it gave first, in every task of it; and the label is the namespace's, whoever reads."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Iterable
+from dataclasses import dataclass, field
+
+import pytest
+
+from server.auth import audience_label as al
+from server.auth import context, namespace_labels, reach
+from server.auth.directory import ClassificationUnavailable
+from server.auth.namespace_labels import LabelStateUnavailable, NamespaceLabelFacts
+from server.core import request_work
+from server.core.diagnostics import private_work
+from server.core.ifc import DEFAULT_LABEL, UNKNOWN
+from server.core.principals import PERSONAL_PREFIX
+from server.observability import degradations
+from tests.unit.principals import principal
+
+ORG = "acme"
+MIRROR = "acl-" + "0" * 24
+PERSONAL = PERSONAL_PREFIX + "ana"
+
+
+@dataclass
+class _Reach:
+    """Stub reach settings, counting each lookup and the namespaces each audience was
+    asked about."""
+
+    restricted: frozenset[str] = frozenset()
+    config_restricted: frozenset[str] = frozenset()
+    public: frozenset[str] = frozenset()
+    everyone: frozenset[str] = frozenset()
+    default_label: frozenset[str] = frozenset()
+    calls: dict[str, int] = field(default_factory=dict)
+    asked: list[frozenset[str]] = field(default_factory=list)
+
+    def count(self, name: str) -> None:
+        self.calls[name] = self.calls.get(name, 0) + 1
+
+    async def restricted_set(self, org: str) -> frozenset[str]:
+        self.count("restricted_set")
+        return self.restricted
+
+    def config_classification(self, org: str, namespace: str) -> str:
+        return "restricted" if namespace in self.config_restricted else "standard"
+
+    async def audience_reads(
+        self, org: str, namespaces: Iterable[str], audience: reach.Audience
+    ) -> frozenset[str]:
+        self.count(f"audience_reads:{audience.kind}")
+        names = frozenset(namespaces)
+        self.asked.append(names)
+        granted = self.public if audience.kind == "public" else self.public | self.everyone
+        return names & granted
+
+    async def facts(self, org: str, names: Iterable[str]) -> dict[str, NamespaceLabelFacts]:
+        self.count("facts")
+        return {
+            n: NamespaceLabelFacts(default_label=("other",) if n in self.default_label else ())
+            for n in names
+        }
+
+
+@pytest.fixture
+def stub(monkeypatch: pytest.MonkeyPatch) -> _Reach:
+    settings = _Reach()
+    monkeypatch.setattr(al, "directory", lambda: settings)
+    monkeypatch.setattr(reach, "audience_reads", settings.audience_reads)
+    monkeypatch.setattr(namespace_labels, "facts", settings.facts)
+    return settings
+
+
+async def test_each_rule_gives_its_label(stub: _Reach) -> None:
+    stub.restricted = frozenset({"vault"})
+    stub.config_restricted = frozenset({"repo-vault"})
+    stub.public = frozenset({"handbook", "repo-vault"})
+    stub.everyone = frozenset({"all-hands"})
+    stub.default_label = frozenset({"held"})
+    names = ["c~derived", "held", MIRROR, "vault", "repo-vault", PERSONAL, "handbook"]
+    names += ["all-hands", "team"]
+    assert await al.audience_labels(ORG, names) == {
+        "c~derived": "labelled",
+        "held": "labelled",
+        MIRROR: "item_access",
+        "vault": "restricted:vault",
+        "repo-vault": "restricted:repo-vault",
+        PERSONAL: "personal",
+        "handbook": "public",
+        "all-hands": "internal",
+        "team": "members",
+    }
+
+
+async def test_the_narrowest_rule_wins(stub: _Reach) -> None:
+    """A restricted namespace granted to the public is restricted; a shadow is labelled
+    whatever else holds for its name; a mirror's name is never served, so a restricted
+    mirror is `item_access`."""
+    stub.restricted = frozenset({"vault", "c~derived", MIRROR})
+    stub.public = frozenset({"vault", "c~derived", MIRROR})
+    labels = await al.audience_labels(ORG, ["vault", "c~derived", MIRROR])
+    assert labels == {"vault": "restricted:vault", "c~derived": "labelled", MIRROR: "item_access"}
+
+
+@pytest.mark.parametrize("fails", ["restricted_set", "audience_reads", "facts"])
+async def test_a_lookup_that_fails_labels_every_namespace_unknown(
+    stub: _Reach, monkeypatch: pytest.MonkeyPatch, fails: str
+) -> None:
+    """The classification, the grant map or the label state unread: every namespace of the
+    call is `unknown`, never `members` or a wider label, and nothing is raised."""
+    stub.public = frozenset({"handbook"})
+    error = {
+        "restricted_set": ClassificationUnavailable("unread"),
+        "audience_reads": ConnectionError("grants unread"),
+        "facts": LabelStateUnavailable(),
+    }[fails]
+
+    async def raises(*args: object) -> None:
+        raise error
+
+    target = {"restricted_set": stub, "audience_reads": reach, "facts": namespace_labels}[fails]
+    monkeypatch.setattr(target, fails, raises)
+    with degradations.scoped():
+        labels = await al.audience_labels(ORG, ["handbook", "team", "c~derived"])
+        noted = degradations.current()
+    assert labels == dict.fromkeys(["handbook", "team", "c~derived"], UNKNOWN)
+    assert [n.split(" (")[0] for n in noted] == ["audience_label: labels_unknown"]
+
+
+async def test_each_answer_served_an_unknown_label_notes_it(
+    stub: _Reach, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A render that is discarded takes its notes along: the next answer of the request,
+    served the `unknown` label the request's lookup gave, notes it again, the same note."""
+
+    async def unread(*args: object) -> None:
+        raise LabelStateUnavailable()
+
+    monkeypatch.setattr(namespace_labels, "facts", unread)
+    request_work.begin()
+    notes = []
+    for _ in range(2):
+        with degradations.scoped():
+            assert await al.audience_labels(ORG, ["team"]) == {"team": UNKNOWN}
+            notes.append(degradations.current())
+    assert stub.calls["restricted_set"] == 1
+    assert notes[0] == notes[1] and len(notes[0]) == 1
+
+
+async def test_a_hundred_namespaces_cost_one_lookup_per_input(stub: _Reach) -> None:
+    """Each audience is asked about the call's namespaces alone, once."""
+    names = [f"team-{i}" for i in range(100)]
+    labels = await al.audience_labels(ORG, names)
+    assert set(labels.values()) == {DEFAULT_LABEL}
+    assert stub.calls == {
+        "restricted_set": 1,
+        "audience_reads:public": 1,
+        "audience_reads:everyone": 1,
+        "facts": 1,
+    }
+    assert stub.asked == [frozenset(names)] * 2
+
+
+async def test_a_request_keeps_its_labels_and_the_next_request_reads_again(
+    stub: _Reach,
+) -> None:
+    request_work.begin()
+    assert await al.audience_label(ORG, "team") == "members"
+    stub.public = frozenset({"team"})
+    # The same request: no second lookup, the label it gave stays.
+    assert await al.audience_labels(ORG, ["team"]) == {"team": "members"}
+    assert stub.calls["restricted_set"] == 1
+    # Only the namespaces it did not label yet are read.
+    assert await al.audience_labels(ORG, ["team", "handbook"]) == {
+        "team": "members",
+        "handbook": "members",
+    }
+    assert stub.calls["restricted_set"] == 2
+    request_work.begin()  # the next request
+    assert await al.audience_label(ORG, "team") == "public"
+    assert stub.calls["restricted_set"] == 3
+
+
+async def test_a_label_a_task_gave_holds_for_the_requests_other_tasks(stub: _Reach) -> None:
+    """A search runs each section in a task of its own: the label the first section's
+    task gave is the one its sibling and the request itself read."""
+    request_work.begin()
+
+    async def section() -> dict[str, str]:
+        return await al.audience_labels(ORG, ["team"])
+
+    assert await asyncio.create_task(section()) == {"team": "members"}
+    stub.public = frozenset({"team"})
+    assert await asyncio.create_task(section()) == {"team": "members"}
+    assert await al.audience_label(ORG, "team") == "members"
+    assert stub.calls["restricted_set"] == 1
+
+
+async def test_a_request_keeps_its_labels_under_private_work(stub: _Reach) -> None:
+    """A marked search renders under private work, which hides the request's diagnostics:
+    its labels are still the request's, read once."""
+    request_work.begin()
+    with private_work():
+        assert await al.audience_label(ORG, "team") == "members"
+        stub.public = frozenset({"team"})
+        assert await al.audience_label(ORG, "team") == "members"
+    assert await al.audience_label(ORG, "team") == "members"
+    assert stub.calls["restricted_set"] == 1
+
+
+async def test_tasks_that_label_one_namespace_at_once_share_one_lookup(
+    stub: _Reach, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two sections labelling the same namespace together: one lookup, whose label both
+    answer, and a section cancelled while it waits leaves the lookup to the other."""
+    request_work.begin()
+    started, release = asyncio.Event(), asyncio.Event()
+    unpaused = stub.restricted_set
+
+    async def paused(org: str) -> frozenset[str]:
+        started.set()
+        await release.wait()
+        return await unpaused(org)
+
+    monkeypatch.setattr(stub, "restricted_set", paused)
+    first = asyncio.create_task(al.audience_labels(ORG, ["team"]))
+    await started.wait()
+    second = asyncio.create_task(al.audience_labels(ORG, ["team", "handbook"]))
+    third = asyncio.create_task(al.audience_label(ORG, "team"))
+    await asyncio.sleep(0)
+    first.cancel()
+    stub.public = frozenset({"team", "handbook"})
+    release.set()
+    assert await second == {"team": "public", "handbook": "public"}
+    assert await third == "public"
+    assert first.cancelled()
+    assert stub.calls["restricted_set"] == 2  # "team" once, "handbook" once
+
+
+async def test_two_callers_of_one_namespace_see_one_label(stub: _Reach) -> None:
+    """A writer of every namespace reading for itself and a person who reads one of them,
+    reading for a group: each request labels the namespaces alike, and neither caller's
+    reach is an input."""
+    stub.everyone = frozenset({"all-hands"})
+    group = reach.Audience("group", "g", "group:g")
+    callers = [
+        (principal("writer", namespaces=("*",)), reach.Reach(ORG)),
+        (
+            principal("viewer", namespaces=("all-hands",), service_account=False),
+            reach.Reach(ORG, mode="delegated", person="ana", audience=group),
+        ),
+    ]
+    seen = []
+    try:
+        for auth, bound in callers:
+            request_work.begin()
+            context.set_current_auth(auth)
+            with reach.bound(bound):
+                seen.append(await al.audience_labels(ORG, ["all-hands", "team"]))
+    finally:
+        context.set_current_auth(None)
+    assert seen == [{"all-hands": "internal", "team": "members"}] * 2
+    assert stub.calls["restricted_set"] == 2

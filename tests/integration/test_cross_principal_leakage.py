@@ -22564,3 +22564,155 @@ async def test_person_grouping_denied_where_the_caller_cannot_read_is_never_name
     assert rows.status_code == 200, rows.text[:300]
     [row] = rows.json()["rows"]
     assert row["actor"].endswith(f":reader-2-{tag}"), rows.text[:300]
+
+
+# The label fields a found document hit or fetch carries.
+_LABEL_FIELDS = ("audience_label", "machine_authored", "source_class", "_meta")
+
+
+def test_a_label_reads_the_same_whatever_a_namespace_the_caller_cannot_read_holds(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    """A viewer of `team` alone fetches its document: the answer, label included, is the
+    same before `other` holds anything, once it holds a document and once it is registered
+    restricted. Fails when a namespace the caller cannot read moves a field."""
+    org, tag = unique_org("leak-label-same"), uuid.uuid4().hex[:6]
+    team, other = f"team-{tag}", f"other-{tag}"
+    writer = mint_test_token(
+        org=org, namespaces=[team, other], roles=["writer"], subject="sa:label-writer"
+    )
+    viewer = mint_test_token(org=org, namespaces=[team], roles=["viewer"], subject="sa:viewer")
+    doc = {"org": org, "namespace": team, "source_uri": "notes/rota.md"}
+    wrote = _post(control_plane_url, writer, "knowledge.upsert", {**doc, "content": "Rota."})
+    assert wrote.status_code == 200, wrote.text[:300]
+
+    def fetched() -> dict[str, Any]:
+        r = _post(control_plane_url, viewer, "knowledge.get", doc)
+        assert r.status_code == 200, r.text[:300]
+        return {k: v for k, v in r.json().items() if k != "request_id"}
+
+    before = fetched()
+    assert before["found"] is True and before["audience_label"] == "members", before
+    elsewhere = {"org": org, "namespace": other, "source_uri": "notes/vault.md"}
+    wrote = _post(control_plane_url, writer, "knowledge.upsert", {**elsewhere, "content": "V."})
+    assert wrote.status_code == 200, wrote.text[:300]
+    assert fetched() == before
+    _register(_restricted_row(org, other, "sa:label-writer", "restricted"))
+    assert fetched() == before
+
+
+async def test_a_mirrored_copy_is_labelled_item_access_and_names_no_reader(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    """The reader a copy's list names is served it labelled `item_access`, on a fetch and on
+    a hit, a label that names no person, list or mirror; a person of the namespace the list
+    leaves out is answered as for a missing document, with no label field. Fails when an
+    answer tells of the list."""
+    from server.knowledge.domain.access_list import AccessList
+    from tests.integration import _mirrored_copy
+    from tests.integration._consolidation import process_stores
+
+    org, ns = unique_org("leak-label-copy"), f"team-{uuid.uuid4().hex[:6]}"
+    domain, nonce = f"{uuid.uuid4().hex[:8]}.example.com", _canary()
+    listed = f"yui@{domain}"
+    async with process_stores(control_plane_url) as ch:
+        await _alias_accounts(ch, org, {"xan": f"xan@{domain}", "yui": listed})
+        copy = await _mirrored_copy.install(
+            org, ns, f"{nonce} minutes of the harbour board", AccessList(emails=(listed,))
+        )
+    body = {"org": org, "namespace": ns, "source_uri": copy.public_uri}
+    yui = _signed_in(mint_test_token, org, [ns], "yui")
+    got = _post(control_plane_url, yui, "knowledge.get", body)
+    assert got.status_code == 200, got.text[:300]
+    served = got.json()
+    assert served["found"] is True and nonce in served["content"], served
+    searched = _post(
+        control_plane_url,
+        yui,
+        "knowledge.search",
+        {"org": org, "namespace": ns, "query": f"{nonce} harbour board minutes"},
+    )
+    assert searched.status_code == 200, searched.text[:300]
+    hits = [h for h in searched.json()["results"] if nonce in h["content"]]
+    assert hits, searched.text[:400]
+    for item in (served, *hits):
+        assert item["namespace"] == ns and item["audience_label"] == "item_access", item
+        assert item["_meta"]["ifc"]["audience_label"] == "item_access"
+        label = json.dumps({k: item[k] for k in _LABEL_FIELDS})
+        for trace in (listed, "yui", domain, copy.mirror, copy.source):
+            assert trace not in label, trace
+    xan = _signed_in(mint_test_token, org, [ns], "xan")
+    refused = _post(control_plane_url, xan, "knowledge.get", body)
+    assert refused.status_code == 200, refused.text[:300]
+    missing = refused.json()
+    assert missing["found"] is False and nonce not in refused.text
+    assert not set(_LABEL_FIELDS) & missing.keys(), missing
+
+
+def _delegation_token(org: str, person: str, bot: str, ns_roles: dict[str, str]) -> str:
+    """A token that reads as `person` for bot `bot` under a consent, as the token exchange
+    mints it: the person's subject and creator, the bot as `act`, the consent its parent."""
+    from server.auth.jwt import mint_token
+
+    consent_id, now = uuid.uuid4().hex, int(time.time())
+    return mint_token(
+        person,
+        org,
+        list(ns_roles),
+        [],
+        ns_roles=ns_roles,
+        ttl_seconds=300,
+        is_service_account=False,
+        issued_at=now,
+        parents=[consent_id],
+        parent_subjects=[f"sa:{bot}"],
+        parent_iats=[now],
+        creator=person,
+        reads_as_creator=True,
+        ceiling_bound=True,
+        act=f"sa:{bot}",
+        delegation_id=consent_id,
+    )
+
+
+def test_a_delegated_read_labels_an_item_as_its_person_reads_it(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    """A bot reading as a person under a consent is served the person's document with the
+    label the person's own session reads: the label is the namespace's, never the reader's.
+    Skipped where the server under test has delegation off, which refuses every such
+    token."""
+    operator = mint_test_token(
+        org="*",
+        namespaces=["*"],
+        roles=["platform_admin"],
+        subject="operator@example.com",
+        is_service_account=False,
+    )
+    org, tag = unique_org("leak-label-deleg"), uuid.uuid4().hex[:6]
+    ns, bot, person = f"team-{tag}", f"lbl{tag}x", f"p-{tag}@example.com"
+    body = {"name": bot, "org": org, "namespace_roles": [f"{ns}=viewer"]}
+    created = _post(control_plane_url, operator, "admin/bots.create", body)
+    assert created.status_code == 200, created.text[:300]
+    _grant(org, ns, person, "viewer", by="ops")
+    writer = mint_test_token(org=org, namespaces=[ns], roles=["writer"], subject="sa:writer")
+    nonce = _canary()
+    doc = {"org": org, "namespace": ns, "source_uri": "notes/rota.md"}
+    wrote = _post(
+        control_plane_url, writer, "knowledge.upsert", {**doc, "content": f"{nonce} rota plan"}
+    )
+    assert wrote.status_code == 200, wrote.text[:300]
+    delegated = _delegation_token(org, person, bot, {ns: "viewer"})
+    with httpx.Client(base_url=control_plane_url, timeout=30.0) as c:
+        who = c.get("/v1/whoami", headers={"Authorization": f"Bearer {delegated}"})
+    if who.json().get("act") != f"sa:{bot}":
+        pytest.skip("the server under test has delegation off")
+    labels = []
+    for token in (_signed_in(mint_test_token, org, [ns], person), delegated):
+        query = {"org": org, "namespace": ns, "query": f"{nonce} rota"}
+        r = _post(control_plane_url, token, "knowledge.search", query)
+        assert r.status_code == 200, r.text[:300]
+        hit = next(h for h in r.json()["results"] if nonce in h["content"])
+        labels.append({k: hit[k] for k in _LABEL_FIELDS})
+    assert labels[0]["audience_label"] == "members", labels
+    assert labels[1] == labels[0]

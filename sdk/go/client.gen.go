@@ -2387,6 +2387,9 @@ type IdentityMembersInInput = wire.IdentityMembersInInput
 // IdentityMembersInOutput is the response from identity.members_in.
 type IdentityMembersInOutput = wire.IdentityMembersInOutput
 
+// IfcLabel is a model used by Loom operations.
+type IfcLabel = wire.IfcLabel
+
 // InboxCount is a model used by Loom operations.
 type InboxCount = wire.InboxCount
 
@@ -2575,6 +2578,9 @@ type InviteEntry = wire.InviteEntry
 
 // ItemFilter is a model used by Loom operations.
 type ItemFilter = wire.ItemFilter
+
+// ItemMeta is a model used by Loom operations.
+type ItemMeta = wire.ItemMeta
 
 // KeepCall is a model used by Loom operations.
 type KeepCall = wire.KeepCall

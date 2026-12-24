@@ -23942,6 +23942,9 @@ class KnowledgeGetOutput(TypedDict, total=False):
     applied: NotRequired[list["Applied"]]
     ignored_args: NotRequired[Optional[list[str]]]
     namespaces_unread_count: NotRequired[Optional[int]]
+    audience_label: NotRequired[str]
+    machine_authored: NotRequired[bool]
+    _meta: NotRequired[Optional["ItemMeta"]]
 
 
 class TextRange(TypedDict, total=False):
@@ -24246,6 +24249,20 @@ class DerivedWarning(TypedDict, total=False):
         ]
     ]
     relation: NotRequired[str]
+
+
+class ItemMeta(TypedDict, total=False):
+    "A served item's `_meta`."
+
+    ifc: Required["IfcLabel"]
+
+
+class IfcLabel(TypedDict, total=False):
+    "A served item's information-flow label."
+
+    source_class: Required[str]
+    audience_label: Required[str]
+    machine_authored: Required[bool]
 
 
 class KnowledgeGrepInput(TypedDict, total=False):
@@ -26870,6 +26887,9 @@ class SearchHit(TypedDict, total=False):
     linked: NotRequired[Optional[list["LinkedItem"]]]
     linked_cut: NotRequired[Optional["NodeCut"]]
     facets: NotRequired[Optional[dict[str, list[str]]]]
+    audience_label: NotRequired[str]
+    machine_authored: NotRequired[bool]
+    _meta: NotRequired[Optional["ItemMeta"]]
 
 
 class Alternate(TypedDict, total=False):

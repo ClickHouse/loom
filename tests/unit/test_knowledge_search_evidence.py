@@ -134,7 +134,7 @@ async def test_every_evidence_field_is_served_on_every_hit(
     assert len(out.results) == 2
     for hit in out.results:
         served = hit.model_dump()
-        assert set(Evidence.model_fields) <= set(served)
+        assert {f.alias or name for name, f in Evidence.model_fields.items()} <= set(served)
         assert hit.ref == hit_ref("team", hit.source_uri, 0, 3)
         assert hit.evidence == "discovery"
         assert hit.matched_by == ["words", "meaning"]

@@ -460,6 +460,10 @@ stored epoch, reads `null`.
 | `alternates`        | list of objects | The readable [copies](../features/knowledge.md#copies-seen-hits-and-one-hit-per-document) folded into the hit, each with its `ref`, `namespace`, `source_uri`, `chunk_idx`, `revision`, `title`, `synced_from` and `why`; absent when none did.                                                                         |
 | `snippet_truncated` | boolean         | `true` when `snippet_chars` cut the hit's text to a window of its passage ([shaping a reply](../features/knowledge.md#shaping-a-reply)); absent otherwise.                                                                                                                                                              |
 | `next`              | object          | The read that opens the hit's whole document: `knowledge.get` with its `source_uri` and `namespace`, and on a search about another time its `known_as_of` ([continuation](#continuation)). On a cut hit (`snippet_truncated`) whose `text_range` is known, the `knowledge.get` that reads its whole passage by `chars`. |
+| `audience_label`    | string          | The audience the namespace that stores the item declares: `public`, `internal`, `members`, `personal`, `restricted:<namespace>`, `item_access`, `labelled`, or `unknown` when it could not be read ([result labels](../architecture/security.md#result-labels)).                                                        |
+| `machine_authored`  | boolean         | True when the passage's stored author kind (`author_kind`) is `bot` or `agent`, or a program wrote a turn the hit cites, as its meeting's or chat's turn map stores the author.                                                                                                                                         |
+| `source_class`      | string          | How the writer came by the text: `asserted`, `derived`, `external` or `imported`; `""` for a row stored before its class was kept.                                                                                                                                                                                      |
+| `_meta`             | object          | `{ifc: {source_class, audience_label, machine_authored}}`, the hit's information-flow label, `source_class` `unknown` when empty.                                                                                                                                                                                       |
 
 A search about another time (`known_as_of`) serves what its hits' documents say today
 (`created_at`, `synced_from`, the item's author) and reads neither the hidden passages
@@ -509,6 +513,13 @@ lines from 1, both ends inclusive: `line_end` is the line of the hit's last char
 `body_total`, the characters of the whole text, `range`, the span the page serves, and
 `complete`, `true` when the pages of the read, this one included, cover the whole text of
 one version ([reading ranges and pages](../features/knowledge.md#reading-ranges-and-pages)).
+An answer that found a document carries the same label fields as a hit, from the row it
+read: `audience_label`, `source_class`, `_meta`, and `machine_authored`, true when the
+document's stored author kind is `bot` or `agent` and `machine_authored: exclude` left
+none of its text out, or when a program wrote a turn of a meeting or chat that shares a
+character with `range`. Only a read with `include_turns` reads the turns' authors: without
+it, a turn is not known to be machine-written. A read of several documents (`items`)
+labels none of its items.
 
 | Field        | Meaning                                                                   |
 | ------------ | ------------------------------------------------------------------------- |

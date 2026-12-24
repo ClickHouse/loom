@@ -10518,6 +10518,16 @@ export interface DerivedWarning {
   relation?: string;
 }
 
+export interface ItemMeta {
+  ifc: IfcLabel;
+}
+
+export interface IfcLabel {
+  source_class: string;
+  audience_label: string;
+  machine_authored: boolean;
+}
+
 export interface KnowledgeGetOutput {
   audience?: string | null;
   namespace?: string | null;
@@ -10595,6 +10605,9 @@ export interface KnowledgeGetOutput {
   applied?: Applied[];
   ignored_args?: string[] | null;
   namespaces_unread_count?: number | null;
+  audience_label?: string;
+  machine_authored?: boolean;
+  _meta?: ItemMeta | null;
 }
 
 export interface KnowledgeGrepInput {
@@ -12471,6 +12484,9 @@ export interface SearchHit {
   linked?: LinkedItem[] | null;
   linked_cut?: NodeCut | null;
   facets?: Record<string, string[]> | null;
+  audience_label?: string;
+  machine_authored?: boolean;
+  _meta?: ItemMeta | null;
 }
 
 export interface Alternate {

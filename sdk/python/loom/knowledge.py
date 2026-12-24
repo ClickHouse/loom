@@ -97,6 +97,17 @@ class SearchHit:
     # The read that opens more of the hit (`op`, `arguments`): on a cut hit, the
     # `knowledge.get` of the whole passage; None when the server sent none.
     next: dict[str, Any] | None = None
+    # Who the namespace that stores the chunk declares may read it: `public`, `internal`,
+    # `members`, `personal`, `restricted:<namespace>`, `item_access` or `labelled`;
+    # `unknown` when the server could not read it or does not label hits. Check it before
+    # repeating the hit to other people.
+    audience_label: str = "unknown"
+    # True when a program wrote a passage the hit cites; False when none did, or none is
+    # known.
+    machine_authored: bool = False
+    # How the writer came by the text: `asserted`, `derived`, `external` or `imported`;
+    # '' for a document stored before its class was kept.
+    source_class: str = ""
 
 
 @dataclass(frozen=True)
@@ -165,6 +176,9 @@ def _hit(payload: dict[str, Any]) -> SearchHit:
         snippet_truncated=bool(payload.get("snippet_truncated")),
         text_range=payload.get("text_range") or None,
         next=payload.get("next") or None,
+        audience_label=str(payload.get("audience_label") or "unknown"),
+        machine_authored=bool(payload.get("machine_authored")),
+        source_class=str(payload.get("source_class") or ""),
     )
 
 

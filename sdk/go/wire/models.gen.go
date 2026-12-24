@@ -10601,6 +10601,13 @@ type IdentityMembersInOutput struct {
 	Unresolved  int64              `json:"unresolved"`
 }
 
+// IfcLabel is a model used by Loom operations.
+type IfcLabel struct {
+	SourceClass     string `json:"source_class"`
+	AudienceLabel   string `json:"audience_label"`
+	MachineAuthored bool   `json:"machine_authored"`
+}
+
 // InboxCount is a model used by Loom operations.
 type InboxCount struct {
 	Inbox     string           `json:"inbox"`
@@ -11266,6 +11273,11 @@ type InviteEntry struct {
 type ItemFilter struct {
 	Kind string `json:"kind"`
 	Key  string `json:"key"`
+}
+
+// ItemMeta is a model used by Loom operations.
+type ItemMeta struct {
+	Ifc IfcLabel `json:"ifc"`
 }
 
 // KeepCall is a model used by Loom operations.
@@ -12159,6 +12171,9 @@ type KnowledgeGetOutput struct {
 	Graph                 Optional[Graph]                      `json:"graph,omitempty"`
 	Applied               *[]Applied                           `json:"applied,omitempty"`
 	NamespacesUnreadCount Optional[int64]                      `json:"namespaces_unread_count,omitempty"`
+	AudienceLabel         *string                              `json:"audience_label,omitempty"`
+	MachineAuthored       *bool                                `json:"machine_authored,omitempty"`
+	Meta                  *ItemMeta                            `json:"_meta,omitempty"`
 }
 
 // KnowledgeGrepInput is the request to knowledge.grep.
@@ -26233,6 +26248,9 @@ type SearchHit struct {
 	Linked             Optional[[]LinkedItem]               `json:"linked,omitempty"`
 	LinkedCut          Optional[NodeCut]                    `json:"linked_cut,omitempty"`
 	Facets             Optional[map[string][]string]        `json:"facets,omitempty"`
+	AudienceLabel      *string                              `json:"audience_label,omitempty"`
+	MachineAuthored    *bool                                `json:"machine_authored,omitempty"`
+	Meta               *ItemMeta                            `json:"_meta,omitempty"`
 }
 
 // SearchInput is a model used by Loom operations.

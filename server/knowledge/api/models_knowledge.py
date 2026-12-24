@@ -19,6 +19,7 @@ from pydantic import (
     PrivateAttr,
     SerializerFunctionWrapHandler,
     StringConstraints,
+    field_serializer,
     field_validator,
     model_serializer,
     model_validator,
@@ -34,7 +35,7 @@ from server.core.evidence import (
     FoldReason,
     SyncedFrom,
 )
-from server.core.ifc import EvidenceClass
+from server.core.ifc import UNKNOWN, EvidenceClass, ItemMeta, ifc_of
 from server.core.input_bounds import ClosedModel
 from server.core.naming import NAMESPACE_MAX_LEN
 from server.core.read_envelope import (
@@ -432,6 +433,9 @@ class KnowledgeUpsertOutput(LabelReply, _TextWriteAnswer, AudienceEcho):
 
 # The hit fields only a search at a past record time carries.
 _PAST_TIME_HIT_FIELDS = ("doc_version", "recorded_at", "since", "superseded_at", "restored_since")
+# The information-flow label of a `knowledge.get` answer of one document beside its
+# `source_class` (`server.core.ifc`), which only an answer that found a document carries.
+_LABEL_FIELDS = ("audience_label", "machine_authored", "_meta")
 # The fields of a `knowledge.get` answer only a read at a past record time or of a
 # revision carries.
 _PAST_TIME_GET_FIELDS = (
@@ -462,6 +466,8 @@ class DecisionChangeOut(BaseModel):
 
 
 class _SearchHit(Evidence):
+    model_config = ConfigDict(serialize_by_alias=True)
+
     @model_serializer(mode="wrap")
     def _omit_past_time(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         data: dict[str, Any] = handler(self)
@@ -485,6 +491,13 @@ class _SearchHit(Evidence):
         if self.facets is None:  # only a hit of a search whose `fields` names them
             data.pop("facets", None)
         return data
+
+    @field_serializer("meta")
+    def _label(self, _: ItemMeta | None) -> ItemMeta:
+        # Built from the label fields on every dump, so it never disagrees with them. The
+        # attribute stays None: a computed field would be missing from the validation
+        # schema the SDK types and the operation reference are generated from.
+        return ifc_of(self.source_class, self.audience_label, self.machine_authored)
 
     use_guidance: UseGuidance | None = None
     source_uri: str
@@ -646,6 +659,18 @@ class _SearchHit(Evidence):
     # for a field whose class your access does not include. Absent on every hit of a
     # search whose `fields` does not name it.
     facets: Annotated[dict[str, list[str]] | None, CONTENT] = None
+    # The audience the namespace that stores the hit's row declares, read from its reach
+    # settings: `public`, `internal`, `members`, `personal`, `restricted:<namespace>`,
+    # `item_access` or `labelled`; `unknown` when they could not be read.
+    audience_label: str = UNKNOWN
+    # True when the passage's stored author kind (`author_kind`) is a bot's or an agent's,
+    # or a turn of a meeting or chat the hit cites was written by a bot, an app or an
+    # agent, as its turn map stores the author; false when none was, or none is known.
+    machine_authored: bool = False
+    # `{"ifc": {source_class, audience_label, machine_authored}}`: the hit's
+    # information-flow label (`server.core.ifc`), `source_class` `unknown` when empty.
+    # Null only from a server that does not label.
+    meta: ItemMeta | None = Field(default=None, alias="_meta")
     # The chunk's context (title, description, breadcrumb), shown to a reranker; not served.
     _context: str = PrivateAttr(default="")
     # A mirrored chunk's stored document, `(mirror, source_uri)`; not served.
@@ -1504,15 +1529,16 @@ class KnowledgeGetInput(ReplyResume, PerItemInput, AudienceInput):
         default=None, json_schema_extra=MCP_HIDDEN
     )
     # Only these answer fields (of each item, with `items`), by name, beside `found`,
-    # `source_uri`, `namespace`, `source_class`, `deferred`, what says which answer it is
-    # (`replaced_by`, `your_draft`, `draft`, and at another time `as_recorded`, `since`,
-    # `history_coverage`) and what says which span the answer holds and how it continues
-    # (`range`, `complete`, `evidence`, `body_total`, `truncated`, `cut`, `set_changed`,
-    # and with `fresh` `fresh` and `fresh_unavailable`), the answer's `audience`, and with
-    # `links` the graph and how it was read (`applied`, `ignored_args`,
-    # `namespaces_unread_count`): a read with `links` that names `source_uri` alone reads
-    # the graph alone, and any other names read the document. An unknown name is refused
-    # (reason `unknown_field`). Unset = every field.
+    # `source_uri`, `namespace`, `source_class` and the rest of a read of one document's
+    # label (`audience_label`, `machine_authored`, `_meta`), `deferred`, what says which
+    # answer it is (`replaced_by`, `your_draft`, `draft`, and at another time
+    # `as_recorded`, `since`, `history_coverage`) and what says which span the answer
+    # holds and how it continues (`range`, `complete`, `evidence`, `body_total`,
+    # `truncated`, `cut`, `set_changed`, and with `fresh` `fresh` and
+    # `fresh_unavailable`), the answer's `audience`, and with `links` the graph and how it
+    # was read (`applied`, `ignored_args`, `namespaces_unread_count`): a read with `links`
+    # that names `source_uri` alone reads the graph alone, and any other names read the
+    # document. An unknown name is refused (reason `unknown_field`). Unset = every field.
     fields: list[FieldName] | None = Field(default=None, max_length=FIELDS_MAX)
     # Also read each document served from its source now, answered in `fresh` or
     # `fresh_unavailable` and never stored; false serves the stored copy alone.
@@ -2153,6 +2179,8 @@ class FetchItemOut(DocumentAnswer):
 
 
 class KnowledgeGetOutput(DocumentAnswer, AudienceEcho):
+    model_config = ConfigDict(serialize_by_alias=True)
+
     # With `items`: each document in the order the call named it, its `namespace` the one
     # it was read in; the answer then holds `found` (true when any item was found),
     # `source_uri` '', `truncated`, `cut` and the `audience` sent, and with `links` also
@@ -2175,6 +2203,21 @@ class KnowledgeGetOutput(DocumentAnswer, AudienceEcho):
     # The caller's namespaces past the fan-out cap, whose links the graph does not read.
     namespaces_unread_count: int | None = Field(default=None, ge=0)
 
+    # The audience the namespace that stores the document's row declares, read from its
+    # reach settings: `public`, `internal`, `members`, `personal`,
+    # `restricted:<namespace>`, `item_access` or `labelled`; `unknown` when they could
+    # not be read.
+    audience_label: str = UNKNOWN
+    # True when the document's stored author kind is a bot's or an agent's, or a turn of a
+    # meeting or chat that shares a character with `range` was written by a bot, an app
+    # or an agent, as its turn map stores the author. Only a read with `include_turns`
+    # reads the turns' authors: without it, false means not known to be machine-authored.
+    machine_authored: bool = False
+    # `{"ifc": {source_class, audience_label, machine_authored}}`: the document's
+    # information-flow label (`server.core.ifc`), `source_class` `unknown` when empty.
+    # Null only from a server that does not label.
+    meta: ItemMeta | None = Field(default=None, alias="_meta")
+
     def _shaped(self, data: dict[str, Any]) -> dict[str, Any]:
         # The links fields ride only on an answer to a request that sent `links`.
         if not self.applied:
@@ -2183,7 +2226,15 @@ class KnowledgeGetOutput(DocumentAnswer, AudienceEcho):
         if self.items is not None:
             return project(data, _ITEMS_ANSWER_FIELDS)
         data.pop("items", None)
+        if not self.found:  # no document, no label: a missing one and an unreadable one alike
+            for name in _LABEL_FIELDS:
+                data.pop(name, None)
         return data
+
+    @field_serializer("meta")
+    def _label(self, _: ItemMeta | None) -> ItemMeta:
+        # As a hit's: built from the label fields on every dump.
+        return ifc_of(self.source_class or "", self.audience_label, self.machine_authored)
 
 
 class KnowledgeListInput(ReplyChars, PerItemInput, AudienceInput):

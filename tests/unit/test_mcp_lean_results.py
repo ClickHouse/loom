@@ -19,7 +19,7 @@ from server.core.read_envelope import Coverage, LegCoverage, finish_coverage
 from server.memory.api.models_loom_search import SearchOutput
 from server.memory.domain.use_guidance import document_guidance, guidance_for_row, with_lifecycle
 from server.operations import read_projection
-from server.transport import mcp_call, mcp_outcome, mcp_tools
+from server.transport import lean_results, mcp_call, mcp_outcome, mcp_tools
 from server.transport.lean_results import (
     DIAGNOSTIC_KEYS,
     lean,
@@ -1318,3 +1318,190 @@ def test_a_search_records_how_many_catalogue_hits_it_served() -> None:
     assert project_result(empty, op_name="search.query")["out_catalog_hits"] == "0"
     assert "out_catalog_hits" not in project_result({"memory": {}}, op_name="search.query")
     assert "out_catalog_hits" not in project_result(served, op_name="knowledge.search")
+
+
+def _labelled_hit(n: int, label: str, *, machine: bool = False) -> dict[str, Any]:
+    """A `knowledge.search` hit with its information-flow label, as the op answers it."""
+    ifc = {"source_class": "asserted", "audience_label": label, "machine_authored": machine}
+    return _document_hit(
+        ref=f"doc:{n:024x}",
+        source_uri=f"doc://{n}",
+        content=f"Passage {n}: " + "the disk alert fired and the runbook says rotate logs. " * 4,
+        source_class="asserted",
+        audience_label=label,
+        machine_authored=machine,
+        _meta={"ifc": ifc},
+    )
+
+
+def _item(hit: dict[str, Any]) -> dict[str, Any]:
+    """The result label's item for `hit`."""
+    return {"ref": hit["ref"], "namespace": hit["namespace"], **hit["_meta"]["ifc"]}
+
+
+def test_a_search_result_carries_the_label_of_every_served_item_in_meta(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a `loom_search` or by-name `knowledge.search` result leaves its labels in
+    the model's text, loses one, reorders them or does not count the memory hits it
+    serves with no label."""
+    hits = [_labelled_hit(1, "internal", machine=True), _labelled_hit(2, "members")]
+    arguments = {"org": "acme", "namespace": "team", "query": "disk"}
+    searched = {**copy.deepcopy(PAYLOAD), "knowledge": {"results": copy.deepcopy(hits)}}
+    search = _served(monkeypatch, "search.query", arguments, searched)
+    structured = search["structuredContent"]
+    other = sum(
+        len(v.get("results") or [])
+        for k, v in structured.items()
+        if k != "knowledge" and isinstance(v, dict)
+    )
+    assert len(structured["memory"]["results"]) > 0
+    assert search["_meta"] == {
+        "ifc": {
+            "source_classes": ["asserted"],
+            "audience_labels": ["internal", "members"],
+            "machine_authored": True,
+            "items": [_item(h) for h in hits],
+            "unlabelled": other,
+        }
+    }
+    assert "_meta" not in json.dumps(structured)
+    assert all("_meta" not in block["text"] for block in search["content"])
+    by_name = _served(
+        monkeypatch, "knowledge.search", arguments, {"results": hits, "embedding_model": "m"}
+    )
+    assert by_name["_meta"]["ifc"]["items"] == [_item(h) for h in hits]
+    assert by_name["_meta"]["ifc"]["unlabelled"] == 0
+    assert "_meta" not in json.dumps(by_name["structuredContent"])
+
+
+def test_a_search_counts_the_live_items_it_serves_as_unlabelled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a `knowledge.search` result does not count the hits of its `live`
+    section, which carry no label, or labels an answer that holds no document hit."""
+    live_hit = {
+        "id": "page-1",
+        "title": "Rota",
+        "url": "https://wiki.example.com/rota",
+        "content": "The rota changes on Monday.",
+        "source": {"namespace": "team", "name": "wiki"},
+    }
+    live = {"results": [live_hit, {**live_hit, "id": "page-2"}], "sources": []}
+    hits = [_labelled_hit(1, "internal")]
+    arguments = {"org": "acme", "namespace": "team", "query": "rota"}
+    answer = {"results": copy.deepcopy(hits), "embedding_model": "m", "live": live}
+    searched = _served(monkeypatch, "knowledge.search", arguments, copy.deepcopy(answer))
+    assert len(searched["structuredContent"]["live"]["results"]) == 2
+    assert searched["_meta"]["ifc"]["items"] == [_item(h) for h in hits]
+    assert searched["_meta"]["ifc"]["unlabelled"] == 2
+    only_live = _served(monkeypatch, "knowledge.search", arguments, {**answer, "results": []})
+    assert "_meta" not in only_live
+
+
+def test_a_hit_that_carries_no_label_is_listed_unknown() -> None:
+    """A hit of an answer a build that does not label stored has no `_meta`: the result
+    label lists it `unknown`, never a default audience."""
+    from server.transport import result_labels
+
+    hit = _document_hit()
+    unknown = {"source_class": "unknown", "audience_label": "unknown", "machine_authored": False}
+    meta = result_labels.op_meta("knowledge.search", {"results": [hit]}, {"results": [hit]})
+    assert meta == {
+        "ifc": {
+            "source_classes": ["unknown"],
+            "audience_labels": ["unknown"],
+            "machine_authored": False,
+            "items": [{"ref": hit["ref"], "namespace": hit["namespace"], **unknown}],
+            "unlabelled": 0,
+        }
+    }
+
+
+def test_a_fetch_result_carries_its_label(monkeypatch: pytest.MonkeyPatch) -> None:
+    ifc = {
+        "source_class": "unknown",
+        "audience_label": "restricted:vault",
+        "machine_authored": False,
+    }
+    fetch = {
+        "found": True,
+        "source_uri": "doc://a",
+        "namespace": "team",
+        "content": "Rotate the logs before the disk fills.",
+        "source_class": "",
+        "audience_label": "restricted:vault",
+        "machine_authored": False,
+        "_meta": {"ifc": ifc},
+    }
+    arguments = {"org": "acme", "namespace": "team", "source_uri": "doc://a"}
+    label = {
+        "source_classes": ["unknown"],
+        "audience_labels": ["restricted:vault"],
+        "machine_authored": False,
+        "items": [{"ref": "doc://a", "namespace": "team", **ifc}],
+        "unlabelled": 0,
+    }
+    got = _served(monkeypatch, "knowledge.get", arguments, copy.deepcopy(fetch))
+    assert got["_meta"] == {"ifc": label}
+    assert "_meta" not in got["structuredContent"]
+    assert got["structuredContent"]["audience_label"] == "restricted:vault"
+    missing = _served(monkeypatch, "knowledge.get", arguments, {"found": False, "source_uri": "x"})
+    assert "_meta" not in missing
+
+
+@pytest.mark.parametrize("assistant", [False, True])
+def test_an_explained_result_keeps_every_label_field_but_each_items_meta(
+    monkeypatch: pytest.MonkeyPatch, assistant: bool
+) -> None:
+    """Fails when an explained `knowledge.search` or `knowledge.get` result, or one served
+    to the assistant toolset, repeats an item's label in its `_meta` inside the model's
+    text, or loses the result label, which is read from the answer itself."""
+    monkeypatch.setattr(lean_results, "assistant_call", lambda: assistant)
+    hits = [_labelled_hit(1, "members"), _labelled_hit(2, "members")]
+    arguments = {"org": "acme", "namespace": "team", "query": "disk"}
+    if not assistant:
+        arguments["explain"] = True
+    answer = {"results": copy.deepcopy(hits), "embedding_model": "m"}
+    searched = _served(monkeypatch, "knowledge.search", arguments, answer)
+    served = searched["structuredContent"]["results"]
+    assert [h["audience_label"] for h in served] == ["members", "members"]
+    assert all(h["machine_authored"] is False and "_meta" not in h for h in served)
+    assert searched["_meta"]["ifc"]["items"] == [_item(h) for h in hits]
+    assert all('"_meta"' not in block["text"] for block in searched["content"])
+    fetch = {**_labelled_hit(3, "internal"), "found": True}
+    got = _served(monkeypatch, "knowledge.get", {**arguments, "source_uri": "doc://3"}, fetch)
+    assert "_meta" not in got["structuredContent"]
+    assert got["structuredContent"]["audience_label"] == "internal"
+    assert got["_meta"]["ifc"]["audience_labels"] == ["internal"]
+
+
+def test_a_cut_reply_lists_only_the_items_it_serves_and_measures_no_meta(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The result label is added after the fit: it lists the hits the cut kept, in their
+    order, and a reply fitted with it is the reply fitted without it."""
+    from server.core.read_envelope import ReplyBudget, bind_budget
+    from server.transport import result_labels
+
+    hits = [_labelled_hit(n, "internal" if n % 2 else "members") for n in range(1, 9)]
+    arguments = {"org": "acme", "namespace": "team", "query": "disk"}
+    with bind_budget(ReplyBudget(1_500, "call")):
+        cut = _served(
+            monkeypatch,
+            "knowledge.search",
+            arguments,
+            {"results": copy.deepcopy(hits), "embedding_model": "m"},
+        )
+        monkeypatch.setattr(result_labels, "op_meta", lambda *a: None)
+        unlabelled = _served(
+            monkeypatch,
+            "knowledge.search",
+            arguments,
+            {"results": copy.deepcopy(hits), "embedding_model": "m"},
+        )
+    served = cut["structuredContent"]["results"]
+    assert 0 < len(served) < len(hits)
+    assert [i["ref"] for i in cut["_meta"]["ifc"]["items"]] == [h["ref"] for h in served]
+    assert unlabelled["structuredContent"] == cut["structuredContent"]
+    assert unlabelled["content"] == cut["content"] and "_meta" not in unlabelled

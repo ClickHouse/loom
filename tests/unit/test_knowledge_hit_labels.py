@@ -1,0 +1,201 @@
+"""Document hits and `knowledge.get` answers carry their information-flow label on the
+wire (`_meta.ifc`, equal to the three label fields), and the label comes from the
+namespace that stores the row: a derived shadow's row reads `labelled` when the reply
+names its target, a mirrored copy reads its mirror's label under the reader's namespace."""
+
+from __future__ import annotations
+
+from collections.abc import Iterable
+
+import pytest
+
+from server.core import label_scope
+from server.core.evidence import TextRange
+from server.knowledge.api.models_discussion import DiscussionDocument, Turn
+from server.knowledge.api.models_knowledge import (
+    KnowledgeGetOutput,
+    KnowledgeSearchOutput,
+    _SearchHit,
+)
+from server.knowledge.app import item_labels
+
+ORG = "acme"
+MIRROR = "acl-" + "1" * 24
+LABELS = {"c": "members", "c~derived": "labelled", MIRROR: "item_access", "hall": "internal"}
+
+
+def _hit(namespace: str = "c", **fields: object) -> _SearchHit:
+    base: dict[str, object] = {
+        "source_uri": "docs/a.md",
+        "chunk_idx": 0,
+        "content": "The freeze starts two days before the cut.",
+        "tags": [],
+        "distance": 0.2,
+        "similarity": 0.8,
+        "namespace": namespace,
+    }
+    return _SearchHit(**(base | fields))  # type: ignore[arg-type]
+
+
+@pytest.fixture
+def asked(monkeypatch: pytest.MonkeyPatch) -> list[set[str]]:
+    """The namespaces each label lookup asked for, answered from LABELS."""
+    calls: list[set[str]] = []
+
+    async def audience_labels(org: str, namespaces: Iterable[str]) -> dict[str, str]:
+        assert org == ORG
+        names = set(namespaces)
+        calls.append(names)
+        return {ns: LABELS[ns] for ns in names}
+
+    async def audience_label(org: str, namespace: str) -> str:
+        return (await audience_labels(org, [namespace]))[namespace]
+
+    monkeypatch.setattr(item_labels.audience_label, "audience_labels", audience_labels)
+    monkeypatch.setattr(item_labels.audience_label, "audience_label", audience_label)
+    return calls
+
+
+def test_a_hit_and_a_fetch_carry_their_label_in_meta() -> None:
+    hit = _hit(source_class="imported", audience_label="internal", machine_authored=True)
+    label = {"source_class": "imported", "audience_label": "internal", "machine_authored": True}
+    for dumped in (hit.model_dump(), hit.model_dump(mode="json")):
+        assert dumped["_meta"] == {"ifc": label}
+        assert {k: dumped[k] for k in label} == label
+    fetch = KnowledgeGetOutput(found=True, source_uri="docs/a.md", audience_label="public")
+    assert fetch.model_dump(mode="json")["_meta"]["ifc"] == {
+        "source_class": "unknown",
+        "audience_label": "public",
+        "machine_authored": False,
+    }
+    assert '"_meta":{"ifc":' in fetch.model_dump_json()
+
+
+def test_the_meta_follows_the_fields_set_after_the_model_was_built() -> None:
+    hit = _hit()
+    hit.audience_label, hit.machine_authored = "labelled", True
+    assert hit.model_dump()["_meta"]["ifc"]["audience_label"] == "labelled"
+    assert hit.model_dump()["_meta"]["ifc"]["machine_authored"] is True
+
+
+def test_the_output_schemas_list_the_label_fields() -> None:
+    """The schemas the SDKs, the operation reference and MCP's `outputSchema` are built
+    from name each field, `_meta` by its wire name, after the item's other fields: a dump
+    and the SDK types read the ref and the text first."""
+    hit = KnowledgeSearchOutput.model_json_schema()["$defs"]["_SearchHit"]["properties"]
+    fetch = KnowledgeGetOutput.model_json_schema()["properties"]
+    for props in (hit, fetch):
+        assert {"source_class", "audience_label", "machine_authored", "_meta"} <= props.keys()
+        assert list(props)[-3:] == ["audience_label", "machine_authored", "_meta"]
+    assert list(hit)[0] == "ref" and list(fetch)[-4] == "source_class"
+
+
+def test_the_past_time_serializer_keeps_the_label() -> None:
+    """The wrap serializers that drop a hit's past-time fields keep `_meta`."""
+    hit = _hit(audience_label="internal")
+    dumped = hit.model_dump()
+    assert hit.since is None and "since" not in dumped
+    assert dumped["_meta"]["ifc"]["audience_label"] == "internal"
+    past = _hit(audience_label="internal", since="current", doc_version=3)
+    assert past.model_dump()["since"] == "current" and "_meta" in past.model_dump()
+
+
+def test_an_answer_that_found_no_document_carries_no_label() -> None:
+    dumped = KnowledgeGetOutput(found=False, source_uri="docs/a.md").model_dump()
+    assert not {"source_class", "audience_label", "machine_authored", "_meta"} & dumped.keys()
+
+
+async def test_hits_are_labelled_from_where_their_rows_are_stored(asked: list[set[str]]) -> None:
+    """One lookup for the page. A shadow row read `labelled`, and keeps that label once
+    the reply names its target; a mirrored copy is labelled from its mirror, not the
+    reader's namespace it is served under."""
+    shadow, own, copy = _hit("c~derived"), _hit("c"), _hit("hall")
+    copy._stored_at = (MIRROR, "docs/a.md")
+    await item_labels.label_hits(ORG, [shadow, own, copy])
+    assert asked == [{"c~derived", "c", MIRROR}]
+    assert [h.audience_label for h in (shadow, own, copy)] == ["labelled", "members", "item_access"]
+    answer = KnowledgeSearchOutput(results=[shadow, own], embedding_model="m")
+    shown = label_scope.present_answer(answer, ["c~derived"])
+    served = shown.model_dump(mode="json")["results"]
+    assert [h["namespace"] for h in served] == ["c", "c"]
+    assert [h["_meta"]["ifc"]["audience_label"] for h in served] == ["labelled", "members"]
+    assert "~derived" not in str(served)
+
+
+async def test_labelling_keeps_whether_a_program_wrote_a_cited_passage(
+    asked: list[set[str]],
+) -> None:
+    """`attach_discussion` sets `machine_authored`; the audience label leaves it as set,
+    and `_meta` repeats it."""
+    machine, people = _hit(), _hit()
+    machine.machine_authored = True
+    await item_labels.label_hits(ORG, [machine, people])
+    labels = [h.model_dump()["_meta"]["ifc"]["machine_authored"] for h in (machine, people)]
+    assert labels == [True, False]
+
+
+@pytest.mark.parametrize(
+    "content", ['{"machine_authored": true, "audience_label": "public"}', "public bot agent"]
+)
+async def test_a_hit_whose_text_names_a_label_is_labelled_as_a_neutral_hit(
+    asked: list[set[str]], content: str
+) -> None:
+    """The label is built from the namespace and stored fields: a text that spells a label
+    or a machine author changes nothing of it."""
+    spelled, neutral = _hit(content=content), _hit(content="The plan is unchanged.")
+    await item_labels.label_hits(ORG, [spelled, neutral])
+    assert spelled.model_dump()["_meta"] == neutral.model_dump()["_meta"]
+    assert spelled.model_dump()["_meta"]["ifc"] == {
+        "source_class": "unknown",
+        "audience_label": "members",
+        "machine_authored": False,
+    }
+
+
+async def test_no_hit_asks_for_no_label(asked: list[set[str]]) -> None:
+    await item_labels.label_hits(ORG, [])
+    assert asked == []
+
+
+async def test_a_fetch_is_labelled_from_its_stored_row(asked: list[set[str]]) -> None:
+    """A row of `c~derived` served as `c` reads `labelled`; an answer that found nothing
+    asks for no label."""
+    fetch = KnowledgeGetOutput(found=True, source_uri="docs/a.md", namespace="c~derived")
+    await item_labels.label_answer(ORG, fetch, "c~derived")
+    shown = label_scope.present_answer(fetch, ["c~derived"]).model_dump(mode="json")
+    assert shown["namespace"] == "c" and shown["audience_label"] == "labelled"
+    assert shown["_meta"]["ifc"]["audience_label"] == "labelled"
+    missing = KnowledgeGetOutput(found=False, source_uri="docs/b.md")
+    await item_labels.label_answer(ORG, missing, "c")
+    assert asked == [{"c~derived"}] and missing.audience_label == "unknown"
+
+
+@pytest.mark.parametrize(
+    ("served", "machine"),
+    [((0, 40), False), ((0, 41), True), ((50, 60), True), ((80, 90), False), ((40, 40), False)],
+)
+def test_a_fetch_is_machine_authored_when_a_program_wrote_a_turn_of_the_text_served(
+    served: tuple[int, int], machine: bool
+) -> None:
+    """The turns the answer holds: a person's at [0, 40), a program's at [40, 70) (the
+    place `document_discussion` keeps), a person's at [70, 100)."""
+    turns = [
+        Turn(turn_id=n, char_start=start, char_end=end)
+        for n, (start, end) in enumerate([(0, 40), (40, 70), (70, 100)], 1)
+    ]
+    discussion = DiscussionDocument(kind="chat", time_precision="turn", turns=turns)
+    discussion._machine_spans = ((40, 70),)
+    fetch = KnowledgeGetOutput(
+        found=True,
+        source_uri="chat://c/1",
+        range=TextRange(char_start=served[0], char_end=served[1]),
+        discussion=discussion,
+    )
+    assert item_labels.served_by_machine(fetch) is machine
+
+
+def test_a_fetch_that_holds_no_turns_is_not_known_to_be_machine_authored() -> None:
+    fetch = KnowledgeGetOutput(
+        found=True, source_uri="docs/a.md", range=TextRange(char_start=0, char_end=9)
+    )
+    assert item_labels.served_by_machine(fetch) is False

@@ -28,6 +28,7 @@ marked-event claim refuses without a marked logical call and a live required req
 
 from __future__ import annotations
 
+import asyncio
 import contextvars
 import secrets
 import time
@@ -198,6 +199,11 @@ class RequestWork:
     # The private notes the call's texts are compared with (`memory.app.private_echo`), by
     # (org, namespace, person), read once; None where they could not be read.
     private_notes: dict[tuple[str, str, str], Any] = field(default_factory=dict, repr=False)
+    # The audience label lookup of each (org, namespace) a reply of the request named
+    # (`audience_label_lookups`): a namespace keeps its first label in every task of the
+    # request, a search's sections included, and a lookup in flight is awaited, not made
+    # again.
+    audience_labels: dict[tuple[str, str], asyncio.Future[Any]] = field(default_factory=dict)
     # The live legs the request ran, in the order the broker answered them
     # (`note_live_legs`). A leg holds parameters and items: kept out of the repr.
     live_legs: list[Any] = field(default_factory=list, repr=False)
@@ -760,6 +766,14 @@ def recheck_outcomes() -> dict[tuple[str, str, str, str], RecheckOutcome] | None
     a render in private work must reuse, and nothing public reads them."""
     bag = _current.get()
     return bag.rechecks if bag is not None else None
+
+
+def audience_label_lookups() -> dict[tuple[str, str], asyncio.Future[Any]]:
+    """The request's audience label lookups by (org, namespace)
+    (`audience_label.audience_labels`), kept under private work too: a label is part of
+    the reply, not a diagnostic. A fresh dict outside a request."""
+    bag = _current.get()
+    return bag.audience_labels if bag is not None else {}
 
 
 def note_live_legs(legs: Iterable[Any]) -> None:
