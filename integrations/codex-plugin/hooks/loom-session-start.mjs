@@ -96,6 +96,7 @@ import { claudeEndpoint } from "../lib/mcp-endpoint.mjs";
 import { ensureCredential, renderFirstSessionNotice } from "../lib/first-session.mjs";
 import { duplicateNotice } from "../lib/mcp-duplicate.mjs";
 import { localFirstOn } from "../lib/code-shunt.mjs";
+import { blockItems } from "../lib/prompt-recall.mjs";
 import { promptHookWired, runLedgerEnabled, sessionRunId } from "../lib/run-hook.mjs";
 import { writeRunFlags } from "../lib/run-flags.mjs";
 import { presenceNotice } from "../lib/run-presence.mjs";
@@ -124,6 +125,7 @@ import {
   opensConversation,
   ownsMcpEntry,
   primerBundleBudget,
+  primerHolds,
   primerPackText,
   recallFollows,
   refusedStartOutput,
@@ -157,7 +159,7 @@ import {
 import { outOfDateItems, outOfDateShown } from "../lib/out-of-date.mjs";
 import { captureReviewItems, captureReviewShown, entryKey, interactive } from "../lib/capture-review.mjs";
 import { checkoutRepoIds, teamRulesLine, teamRulesNamespace } from "../lib/file-context.mjs";
-import { answeredCall, mayRecall, noteCall, noteStart, recallHeaders } from "../lib/recall-gate.mjs";
+import { answeredCall, likelyUsedLib, mayRecall, noteCall, noteStart, recallHeaders } from "../lib/recall-gate.mjs";
 import { holdoutLine, recallArm } from "../lib/recall-labels.mjs";
 import { userCorrectionsAttention, userCorrectionsReply } from "../lib/user-corrections.mjs";
 import {
@@ -539,6 +541,16 @@ async function main() {
   });
   const notice = [ownsMcpEntry() ? holdout : "", attention.notice].filter(Boolean).join("\n");
   process.stdout.write(sessionStartOutput(primer, notice));
+  const likely = result ? await likelyUsedLib() : null;
+  if (likely) {
+    // The primer's cut can leave out a row that the pack holds.
+    const records = (result.blocks || []).flatMap((b) =>
+      blockItems(b)
+        .items.filter(({ text }) => primerHolds(primer, text))
+        .map((item) => ({ ...item, section: b.section })),
+    );
+    likely.noteServed(payload.session_id, payload.agent_id, likely.packRecords(records, scope.namespace));
+  }
   scheduleExit(0);
 }
 

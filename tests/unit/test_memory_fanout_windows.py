@@ -21,6 +21,7 @@ from server.memory.app.search import (
     supplemental,
     vector_legs,
 )
+from server.memory.domain.fact_scope import ServeLine
 from server.memory.domain.search_types import Looked, SearchHit
 
 
@@ -231,14 +232,16 @@ async def test_side_leg_bounds_namespaces_and_keeps_scope_and_order(monkeypatch,
     assert calls.peak <= 4
 
 
+@pytest.mark.parametrize("pack", [False, True])
 @pytest.mark.parametrize("arm", ["anchor", "key", "digest"])
-async def test_additive_producer_bounds_reads_without_changing_rows(monkeypatch, arm) -> None:
+async def test_additive_producer_bounds_reads_without_changing_rows(monkeypatch, arm, pack) -> None:
     from server.core import ch
     from server.memory.api.models_search import _MemorySearchHit
     from server.settings import settings
 
     calls = _Calls()
     ctx = _ctx(key_match=True)
+    ctx.input._serve_line = ServeLine() if pack else None
 
     class Client:
         async def query_all(self, sql, *, params):
@@ -248,6 +251,8 @@ async def test_additive_producer_bounds_reads_without_changing_rows(monkeypatch,
             # The key arm's keys-only probe is still a separate, scoped query.
             if set(params) == {"org", "lk_n", "stems"}:
                 return [{"any_key": 1}]
+            # a pack reads the private notes of its own namespace alone
+            assert ("'private-to:'" in sql) == (pack and ns != "ns0")
             await calls.run(ns)
             return [
                 {

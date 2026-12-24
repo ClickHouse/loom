@@ -18,7 +18,14 @@ from typing import Any, Literal, NamedTuple, NotRequired, TypedDict, cast
 from pydantic import BaseModel, ConfigDict, Field
 
 from server.core import ch_params, label_scope
-from server.core.ch import decision_settings, own_write_reads, plain_reads, sequential_reads
+from server.core.ch import (
+    decision_reads,
+    decision_settings,
+    own_write_reads,
+    plain_reads,
+    query_step_tag,
+    sequential_reads,
+)
 from server.core.errors import (
     BackendUnavailableError,
     HoldsUnreadableError,
@@ -474,13 +481,15 @@ async def head_columns(
     columns: Sequence[str],
     *,
     deleted: bool,
+    own_write: bool = False,
     ch: _CHClient | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Each source's newest row as `get_many_by_uris` finds it: its address, version and
     `superseded_at`, then `columns`; a deleted head is left out unless `deleted`. Under the
-    Postgres authority the newer of the head and the ClickHouse row (`_newest`)."""
+    Postgres authority the newer of the head and the ClickHouse row (`_newest`).
+    `own_write` is as in `get_many_by_uris`."""
     selected = tuple(dict.fromkeys(("source_uri", "version", "superseded_at", *columns)))
-    newest = await _newest(org, namespace, source_uris, deleted, ch, selected)
+    newest = await _newest(org, namespace, source_uris, deleted, ch, selected, own_write)
     if deleted:
         return newest
     return {u: r for u, r in newest.items() if r.get("superseded_at") is None}
@@ -597,6 +606,22 @@ async def _by_label(
     newest = await _newest(org, namespace, source_uris, True, ch, columns, own_write)
     kept = _admitted(newest, namespace, scope).keys()
     return set(kept), set(newest.keys() - kept)
+
+
+# What a write's label reads of a document it cites: the head's namespace and label columns.
+_HEAD_REACH = ("namespace", "label_set_id", "input_namespaces", "reach_removed")
+
+
+async def head_reach(
+    org: str, namespace: str, source_uris: list[str], *, ch: _CHClient | None = None
+) -> dict[str, dict[str, Any]]:
+    """Each live source's newest row as `get_many_by_uris` finds it with `own_write`,
+    `_HEAD_REACH` only, no text (`head_columns`). A write's label reads the documents it
+    cites, so each statement is a decision statement."""
+    with query_step_tag("label_heads"), decision_reads():
+        return await head_columns(
+            org, namespace, source_uris, _HEAD_REACH, deleted=False, own_write=True, ch=ch
+        )
 
 
 _SOURCE_METADATA = (
@@ -1956,13 +1981,21 @@ async def directory_entries(
     """The folder `prefix` of `namespaces` ('' = the top): each entry in path order,
     at most `limit`, after `after`. A document whose address holds no '/' after `prefix`
     is a document entry; the others are counted under the prefix entry that ends at their
-    next '/'. Its filter terms are `list_with_chunk_counts`'s, so both keep the same
-    documents. Reads the key columns and the filtered ones, never a document's text or
-    listing columns.
+    next '/'. The '/' is looked for after the address's scheme and the slashes that
+    follow it (`list_order.SCHEME_START`) when `prefix` ends before them, so
+    `doc://kb/a.md` is under `doc://kb/` from the top. Its filter terms are
+    `list_with_chunk_counts`'s, so both keep the same documents. Reads the key columns
+    and the filtered ones, never a document's text or listing columns.
 
-    `substring` and `position` count bytes: `plen` is the prefix's UTF-8 length, and a
-    cut at '/' (ASCII, never inside a multi-byte sequence) is on a character boundary."""
-    params: dict[str, Any] = {"org": org, "plen": len(prefix.encode()), "lim": int(limit)}
+    `substring`, `position` and `length` count bytes: `plen` is the prefix's UTF-8
+    length, a scheme and its slashes are ASCII, and a cut at '/' (ASCII, never inside a
+    multi-byte sequence) is on a character boundary."""
+    params: dict[str, Any] = {
+        "org": org,
+        "plen": len(prefix.encode()),
+        "scheme": list_order.SCHEME_START,
+        "lim": int(limit),
+    }
     names = await label_scope.where(params, org=org, targets=namespaces)
     where = prefixes_sql(params, [prefix])
     where += path_after_sql(params, after)
@@ -1979,9 +2012,10 @@ async def directory_entries(
     # the LIMIT: key columns only, about 90 bytes a document.
     rows = await (ch or _default_client()).query_all(
         f"""
-        WITH position(substring(source_uri, {{plen:UInt64}} + 1), '/') AS cut
+        WITH greatest({{plen:UInt64}}, length(extract(source_uri, {{scheme:String}}))) AS skip,
+             position(substring(source_uri, skip + 1), '/') AS cut
         SELECT namespace,
-               if(cut = 0, source_uri, substring(source_uri, 1, {{plen:UInt64}} + cut)) AS entry,
+               if(cut = 0, source_uri, substring(source_uri, 1, skip + cut)) AS entry,
                cut > 0 AS is_prefix,
                count() AS documents
         FROM loom.documents FINAL

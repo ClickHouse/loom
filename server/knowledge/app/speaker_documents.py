@@ -720,6 +720,7 @@ async def retained_copies(
     rows, a row past RETAINED_ROW_BYTES, the rows past RETAINED_READ_BYTES for the page)
     is `partial`, which `speaker_match.gone` reads as a copy that may hold the passage."""
     floors = {u: (d.row.revision, d.row.version) if d else None for u, d in heads.items()}
+    # not served: only the run hashes a copy holds and whether any holds text leave
     found = await store.retained_text(
         org, ns, floors, per=RETAINED_ROWS, cap=RETAINED_ROW_BYTES, total=RETAINED_READ_BYTES
     )

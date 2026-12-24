@@ -417,7 +417,7 @@ BLOCK = [
     "  grade           pass by human:ann at 2030-01-02T08:00:00Z",
     "  grade reason    the fix held",
     f"  grade ref       {REF}",
-    f"  relied on       22: {', '.join(f'k{n}' for n in range(20))} and 2 more",
+    f"  used            22: {', '.join(f'k{n}' for n in range(20))} and 2 more",
     "  wrote           2: w1, w2",
     "  recalled        not recorded",
     "  observations    4",
@@ -464,7 +464,7 @@ def test_show_prints_the_run_with_its_figures_grade_and_metadata(
         f"  started         {AT}",
         *EMPTY_SECTIONS,
         "  grade           not graded",
-        "  relied on       0",
+        "  used            0",
         "  wrote           0",
         "  recalled        3",
         "  observations    0",
@@ -653,6 +653,9 @@ def test_retract_credit_is_a_dry_run_until_apply(
     code, out, _ = _run(capsys, "retract-credit", "r1")
     counted = "more credit is in scope than one call counts"
     assert code == 0 and out.split("\n") == [would, *counts, counted, cli_runs.DRY_RUN_HINT, ""]
+    server.retracted["private_retracted"] = 2
+    code, out, _ = _run(capsys, "retract-credit", "r1")
+    assert code == 0 and out.split("\n")[len(counts) + 1] == "  private notes   2"
     code, out, _ = _run(capsys, "retract-credit", "r1", "--apply")
     again = "more credit is in scope than one call covers: run the command again"
     assert code == 0 and out.split("\n")[-3:] == [written, again, ""]

@@ -1152,6 +1152,7 @@ class Scenario:
         self.search_filters_across()
         self.named_namespaces_across()
         self.recheck_across()
+        self.write_labels_across()
         self.agent_turn_prompts_across()
         self.newer_ledger_warns()
         self.analysis_across()
@@ -7359,6 +7360,53 @@ class Scenario:
                 all(asyncio.run(self.not_applied("recheck_permissions", send)) for send in sends),
                 "the Python SDK raises NotAppliedError for the recheck N-1 did not apply",
             )
+
+    def write_labels_across(self) -> None:
+        """`memory.set` with `labels: []`, content from outside Loom, on each build. N
+        computes the write's label and answers `label_checked: true`. A base build that
+        does not label writes stores the write, names `labels` in `ignored_args`, and the
+        Python SDK raises `NotAppliedError` saying the write was stored. A base build that
+        labels writes answers as N does."""
+        models = self.builds["N-1"].tree / "server" / "memory" / "api" / "models_labels.py"
+        base_knows = models.exists()
+        # Unrelated facts: a value close to another key's would be merged into it.
+        facts = {"N-1": "The loading dock opens at six.", "N": "Parcels wait at reception."}
+        for label in self.builds:
+            key = f"labelled/{label.lower()}"
+            body = {**self.ident, "memory_key": key, "value": facts[label], "labels": []}
+            out = self.call(label, "memory.set", body)
+            ignored = "labels" in (out.get("ignored_args") or [])
+            if label == "N" or base_knows:
+                self.check(
+                    out.get("label_checked") is True and not ignored,
+                    f"{label} computes the label of a memory.set that declares labels",
+                )
+            else:
+                self.check(
+                    ignored
+                    and "label_checked" not in out
+                    and self.get("N", key).get("value") == facts[label],
+                    "N-1 stores a memory.set without its labels and names them in ignored_args",
+                )
+        if not base_knows:
+            self.check(
+                asyncio.run(self.labels_not_applied()),
+                "the Python SDK raises NotAppliedError, stored, for the labels N-1 did not apply",
+            )
+
+    async def labels_not_applied(self) -> bool:
+        """Whether the Python SDK raises `NotAppliedError` with `stored` true for `labels`
+        sent to N-1."""
+        sys.path.insert(0, str(ROOT / "sdk" / "python"))
+        from loom import Agent, NotAppliedError
+
+        base = self.builds["N-1"].url
+        async with Agent(**self.ident, base_url=base, api_key=self.token) as agent:
+            try:
+                await agent.memory.set("labelled/sdk", "Visitors sign in at the gate.", labels=[])
+            except NotAppliedError as e:
+                return e.stored and "labels" in e.fields
+        return False
 
     def agent_turn_prompts_across(self) -> None:
         """A client turn's prompt id is N's: N-1 records a turn that names one without the

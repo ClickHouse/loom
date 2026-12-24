@@ -31,7 +31,7 @@ from typing import Any
 import pytest
 
 from server.auth.fanout import AudienceCut, Fanout
-from server.core.ch import current_query_tag
+from server.core.ch import current_query_tag, query_tag
 from server.knowledge.app import coverage_tally
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput
 from server.memory.app import retrieval
@@ -204,8 +204,10 @@ async def test_the_cut_reads_run_under_a_query_tag_of_their_own(
         return list(HITS[q.namespace])
 
     monkeypatch.setattr(retrieval, "vector_search", vector_search)
-    await _counted(_ctx(), AudienceCut(("s",)))
-    assert tags["s"] == "memory.search.audience_count" != tags["k"]
+    # the request's tag stays first, so the request's work counts the statements
+    with query_tag("memory.search req-1"):
+        await _counted(_ctx(), AudienceCut(("s",)))
+    assert (tags["k"], tags["s"]) == ("memory.search req-1", "memory.search req-1 audience_count")
 
 
 async def test_the_cut_reads_score_as_the_pool_does_under_rrf(

@@ -1422,7 +1422,7 @@ describe("ServedRevisions comparison", () => {
     await openComparison({ kind: "document", itemKey: "docs://runbook" });
     const shown = await panel();
     expect(asked(0)).toMatchObject({ kind: "document", key: "docs://runbook" });
-    expect(within(shown).queryByRole("rowheader", { name: "Reported as relied on" })).toBeNull();
+    expect(within(shown).queryByRole("rowheader", { name: "Reported as used" })).toBeNull();
     expect(within(shown).queryByRole("rowheader", { name: "Retrieved only" })).toBeNull();
     expect(within(shown).queryByRole("rowheader", { name: "Reliance unknown" })).toBeNull();
     expect(figure("Runs")).toEqual(["10", "5"]);
@@ -1432,7 +1432,7 @@ describe("ServedRevisions comparison", () => {
     compareRevisions.mockResolvedValue(comparison());
     await openComparison();
     await panel();
-    expect(figure("Reported as relied on")).toEqual(["4", "3"]);
+    expect(figure("Reported as used")).toEqual(["4", "3"]);
     expect(figure("Retrieved only")).toEqual(["5", "2"]);
     expect(figure("Reliance unknown")).toEqual(["1", "0"]);
   });

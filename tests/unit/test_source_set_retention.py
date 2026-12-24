@@ -444,6 +444,33 @@ def test_a_fleet_behind_refuses_a_write_but_not_a_dry_run(world: World) -> None:
     assert world.writes() == 0
 
 
+def test_github_retention_names_every_document_and_waits_for_the_build_that_applies_it(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.knowledge.domain.source_controls import GITHUB_RETENTION_MIGRATION
+
+    world.src = KnowledgeSource(org=ORG, namespace=NS, name=NAME, kind="github", source_id=SID)
+    with pytest.raises(BadConfigError) as e:
+        call(retention_days=365, dry_run=True)
+    assert e.value.extra["reason"] == "scope_required"
+    asked: list[int] = []
+    behind = {GITHUB_RETENTION_MIGRATION}
+
+    async def fleet_at(client: Any, migration: int) -> bool:
+        asked.append(migration)
+        return migration not in behind
+
+    monkeypatch.setattr(machines, "fleet_at", fleet_at)
+    # A preview needs no fleet; the write waits for every replica to apply it.
+    assert not call(retention_days=365, retention_scope="all", dry_run=True).changed
+    with pytest.raises(OverloadedError):
+        call(retention_days=365, retention_scope="all")
+    assert world.writes() == 0 and asked[-1] == GITHUB_RETENTION_MIGRATION
+    behind.clear()
+    out = call(retention_days=365, retention_scope="all")
+    assert out.changed and out.retention_days == 365 and world.writes() > 0
+
+
 def test_an_unreadable_held_set_refuses(world: World) -> None:
     world.held = None
     with pytest.raises(HoldsUnreadableError):

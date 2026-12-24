@@ -11,6 +11,7 @@ export { ApiError } from "./lib/errors";
 // The code-plane shape the shell reads; the plane itself lives in api/code.ts and rides with the Repositories view.
 import type { CodeRepoSummary } from "./api/code";
 import type { KindState } from "./api/kinds";
+import type { NamesReplaced } from "./api/namesReplaced";
 import type { UpstreamChange } from "./api/upstream";
 
 const PROXY_MODE: boolean = !!window.__LOOM_PROXY_AUTH;
@@ -235,6 +236,9 @@ export interface WhoAmI {
    *  grants: an org or platform admin's reach, or a `*` claim (`readsOrg`); absent from an
    *  older replica. */
   reads_org?: boolean;
+  /** Whether the caller can keep a note private to them (`setMemory`'s `private`), and if not,
+   *  why and what to do; `fix` holds commands in backticks. Absent from an older replica. */
+  private_notes?: { available: boolean; why: string; fix: string } | null;
   kid?: string;
   exp?: number;
   iat?: number;
@@ -283,8 +287,11 @@ export interface MemoryListEntry extends FactScopeFields {
   // Last write to this memory_key.
   updated_at?: string | null;
   expires_at: string | null;
-  // When set, this row is soft-deleted (in 14-day grace window).
+  // When set, the row is deleted: a restore brings it back within 14 days, unless its text
+  // is refused.
   tombstoned_at?: string | null;
+  /** Its expiry has passed and its deletion is not written yet: no read serves it. */
+  expired?: boolean;
   pinned: boolean;
   tags: string[];
   // Writer identity, so cross-agent list views can re-issue memory.get
@@ -293,8 +300,12 @@ export interface MemoryListEntry extends FactScopeFields {
   agent?: string;
   user_id?: string;
   session_id?: string;
-  // The namespace a ranked preview was read in, when it is not the page's.
+  // The namespace the row is in, when it is not the page's: a ranked preview's, a private
+  // note's.
   namespace?: string;
+  // The reader's own private note, and the namespace it is about.
+  private?: boolean;
+  private_to?: string;
   value?: unknown;
   // Provenance, e.g. "conversation:<thread_id>" for seeder-promoted facts.
   source_trace?: string;
@@ -402,6 +413,14 @@ export interface MemoryListResponse {
   unchanged?: boolean;
   // Inputs this server does not know (a release behind), named rather than refused.
   ignored_args?: string[];
+  // On a first page, `unchanged` ones included, for a reader who holds private notes about
+  // the namespace: their newest 50 and how many there are, which `entries` and `total` leave
+  // out, and the namespace that holds them.
+  private_entries?: MemoryListEntry[];
+  private_total?: number;
+  private_namespace?: string;
+  /** What the read left out, each `source: effect (kind)`. */
+  degraded?: string[];
   // Only on a list with `known_as_of` or `as_of`: what the page covers, and the cursor of
   // the next page while more keys follow. An answer to such a list without `coverage` is
   // not an answer for the time asked.
@@ -468,11 +487,11 @@ export interface MemoryApplyExpire {
 /** The block of a label, a lock or a lowered confidence: the one its action names. A lock
  *  with no `ttl_seconds` lasts until it is unlocked; a lowering multiplies the confidence
  *  by `confidence_factor` or adds the negative `confidence_delta`, and leaves no memory
- *  below `floor`. */
+ *  below `floor`, the server's own when none is sent. */
 export interface MemoryApplyChange {
   lock?: { mode: "read_only" | "no_delete"; ttl_seconds?: number };
   label?: { tags: string[]; mode: "add" | "replace" | "remove" };
-  demote?: { confidence_factor: number; floor: number } | { confidence_delta: number; floor: number };
+  demote?: { confidence_factor: number; floor?: number } | { confidence_delta: number; floor?: number };
 }
 
 /** The preview of a bulk expire of one agent's memories filed under no user and no
@@ -883,6 +902,11 @@ export interface MemoryDetail extends FactScopeFields, DecisionTrustFields {
   agent?: string;
   user_id?: string;
   session_id?: string;
+  /** The reader's own private note, and the namespace it is about. A read of that namespace
+   *  answers the note under a key it holds no row of, with the note's own `namespace`. */
+  private?: boolean;
+  private_to?: string;
+  namespace?: string;
   source_trace?: string;
   /** How the content entered memory: asserted | extracted | observed | derived |
    *  imported | external. */
@@ -946,6 +970,11 @@ export interface MemoryDetail extends FactScopeFields, DecisionTrustFields {
    *  confirmed, newest first (at most 10); absent when none changed. */
   upstream_changes?: UpstreamChange[];
   upstream_changes_more?: number;
+  /** What this memory names that a decision was about, when that decision was replaced or set
+   *  aside after the memory was written or last confirmed, newest first (at most 3), and how
+   *  many more there are; absent when there is none. */
+  names_replaced?: NamesReplaced[];
+  names_replaced_more?: number;
   /** What the read fell back on or left out, each `source: effect (kind)`. */
   degraded?: string[];
   /** The PRs and issues the memory's current text names, in repositories the caller may

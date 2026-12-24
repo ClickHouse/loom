@@ -42,7 +42,7 @@ from server.memory.api.models_loom_search import BODIES, SearchInput, SearchOutp
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.app.loom_search.answer_first import held_back_note
 from server.memory.app.loom_search.tracker_leg import tracker_text_lines
-from server.memory.domain import code_change, prompt_fence, served_label
+from server.memory.domain import code_change, prompt_fence, replaced_names, served_label
 from server.memory.domain.check_flags import check_lines
 from server.memory.domain.context_layout import (
     DISPUTE_UNSHOWN,
@@ -200,7 +200,7 @@ def _synthetic_tool_descriptors(
                 d["description"] = _CODING_TOOL_DESCRIPTIONS[d["name"]]
             elif d["name"] == _LOOM_SEARCH_TOOL_NAME:
                 d["description"] = coding_search_description(d["description"])
-    unlisted = frozenset().union(*(_UNLISTED_SEARCH_FIELDS.get(part, ()) for part in parts))
+    unlisted = _unlisted(_LOOM_SEARCH_TOOL_NAME, toolset)
     for d in out:
         if d["name"] == _LOOM_SEARCH_TOOL_NAME and unlisted:
             props = d["inputSchema"]["properties"]
@@ -319,17 +319,28 @@ _EXPAND_OPTION: dict[str, Any] = {
 }
 
 
-# The loom_search fields a tier's listing leaves out, since the listing sits at its
+# The fields a tier's listing leaves out, by tool or op name, since the listing sits at its
 # ceiling; a call that sends one is still served. The coding and tasks tiers both leave
-# out the tag, section and shaping options, the live deadline and the linked items; the
-# coding tier also leaves out the date window.
+# out loom_search's tag, section and shaping options, its live deadline and its linked
+# items, and the coding tier its date window and memory.set's `labels` too: there a bot's
+# write that declares nothing after reading nothing is stored unchecked, and the one
+# refusal that names `labels` answers a call that sent it.
 _UNLISTED_BY_BOTH_TIERS = frozenset(
     {*_TAG_OPTIONS, *_SECTION_OPTIONS, *_SHAPING_OPTIONS, *_EXPAND_OPTION, "live_deadline_ms"}
 )
-_UNLISTED_SEARCH_FIELDS: dict[str, frozenset[str]] = {
-    "coding": _UNLISTED_BY_BOTH_TIERS | {"since", "until"},
-    "tasks": _UNLISTED_BY_BOTH_TIERS,
+_UNLISTED_FIELDS: dict[str, dict[str, frozenset[str]]] = {
+    "coding": {
+        _LOOM_SEARCH_TOOL_NAME: _UNLISTED_BY_BOTH_TIERS | {"since", "until"},
+        "memory.set": frozenset({"labels"}),
+    },
+    "tasks": {_LOOM_SEARCH_TOOL_NAME: _UNLISTED_BY_BOTH_TIERS},
 }
+
+
+def _unlisted(name: str, toolset: str) -> frozenset[str]:
+    """The fields of tool or op `name` a listing on `toolset` leaves out."""
+    tiers = (_UNLISTED_FIELDS.get(part, {}) for part in toolset_parts(toolset))
+    return frozenset().union(*(tier.get(name, ()) for tier in tiers))
 
 
 # The body budget `bodies: "unit"` spends when the call sends none: memory.search's default.
@@ -628,7 +639,7 @@ def _with_identity(
     return out
 
 
-def _without(schema: dict[str, Any], names: set[str]) -> dict[str, Any]:
+def _without(schema: dict[str, Any], names: Set[str]) -> dict[str, Any]:
     """Omit optional properties from a tool listing."""
     if not isinstance(schema.get("properties"), dict):
         return schema
@@ -637,6 +648,11 @@ def _without(schema: dict[str, Any], names: set[str]) -> dict[str, Any]:
         **schema,
         "properties": {k: v for k, v in schema["properties"].items() if k not in names},
     }
+
+
+def without_private(tool: dict[str, Any]) -> dict[str, Any]:
+    """`tool` without `memory.set`'s `private` argument; no other tool has one of the name."""
+    return {**tool, "inputSchema": _without(tool["inputSchema"], {"private"})}
 
 
 def assistant_connection(requested: str | None) -> bool:
@@ -1076,6 +1092,7 @@ async def _tools_descriptor(
             # descriptions say to pass them: a compact profile keeps one sentence of each
             # and drops the tool description's ARGS line.
             input_schema = _with_identity(input_schema, op, _NEXT_IDENTITY_ARGS)
+        input_schema = _without(input_schema, _unlisted(op.name, toolset))
         if compact_shapes(profile) and op.name in _REPO_GROUP_TOOLS:
             input_schema = _without(input_schema, {"repo_group"})
         if compact_shapes(profile) and toolset == "coding" and op.name == "code.grep":
@@ -1317,7 +1334,8 @@ def _memory_section_lines(
     sentence on what was compared. A labelled hit's line (`served_label.line_label`: out
     of date, contradicted, refuted, set aside, upstream changed, undecided, an unconfirmed
     meeting or chat decision, or scoped) carries its label before its served text and no
-    `[use: …]`, under the legend of the labels printed (`served_label.legend`). An
+    `[use: …]`; a hit that names what a replaced decision was about says so after its label
+    (`replaced_names.lead`). Both stand under their legend (`served_label.legend`). An
     out-of-date or upstream-changed line prints no code note, and an out-of-date one names
     the writer of a row the caller did not write (`by=`, from its event's `writer`, set
     only on a server with sign-in). A meeting decision's words no person checked print one
@@ -1358,8 +1376,9 @@ def _memory_section_lines(
         )
         for h, event in zip(shown, events, strict=True)
     ]
+    names_leads = [replaced_names.lead(h) for h in shown]
     writers = [str(event.get("writer") or "") for event in events]
-    if legend := served_label.legend(labels, writer_shown=any(writers)):
+    if legend := served_label.legend(labels + names_leads, writer_shown=any(writers)):
         out.append(legend)
     disputes = [
         (
@@ -1372,8 +1391,16 @@ def _memory_section_lines(
     ]
     leads, under = place_dispute_items(disputes)
     read_named = False
-    for h, event, writer, lbl, lead, claims, noted in zip(
-        shown, events, writers, labels, leads, under, unshown_notes(disputes), strict=True
+    for h, event, writer, lbl, names_lead, lead, claims, noted in zip(
+        shown,
+        events,
+        writers,
+        labels,
+        names_leads,
+        leads,
+        under,
+        unshown_notes(disputes),
+        strict=True,
     ):
         excerpt = _memory_excerpt(h)
         ns_label = h.get("namespace") or "-"
@@ -1384,7 +1411,7 @@ def _memory_section_lines(
         by = author_label([writer]) if writer else ""
         why = why_note(h) if explain else ""
         rest = rest_mark(h)
-        said = served_label.lead(lbl) + (f"{lead} " if lead else "")
+        said = served_label.lead(lbl) + names_lead + (f"{lead} " if lead else "")
         note = ""
         if noted and not claims:
             # No item is printed under the hit: the note ends its own text.

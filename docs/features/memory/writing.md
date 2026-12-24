@@ -15,6 +15,7 @@ merge, duplicate, conflict or rejected. The verdicts and conflict policies are i
 | Save many facts in one call                           | `memory.bulk_set`               | Up to 1,000 `entries`; per-entry verdicts. Not an MCP tool.                     |
 | Let the server decide what a transcript taught        | `memory.set_from_messages`      | See [extraction](./extraction.md).                                              |
 | Save a standing fact that later writes cannot replace | `memory.set` with `pinned`      | `memory.pin` is the same write.                                                 |
+| Keep a note for yourself, not for the team            | `memory.set` with `private`     | For you alone: [private notes](../../architecture/security.md#private-notes).   |
 | Correct a fact you found through search or ask        | `memory.update`                 | Resolves the key namespace-wide; keeps a pin.                                   |
 | Correct one exact row by id                           | `memory.update_by_id`           | Addressed by `(org, memory_id)`.                                                |
 | Correct what a fact says about a past period          | `memory.amend`                  | Keeps the current text; see [amend or update](#amend-or-update).                |
@@ -1137,7 +1138,7 @@ they support the proposal. An accepted proposal keeps its grade and its referenc
 A proposal adds a fact under a key that holds none. A change to a fact that is already
 served goes through a [correction](../../architecture/corrections.md): a host
 investigates the doubtful fact and submits a change plan, each item a `revise` of one
-row at the version it read or an `add` under a free key, with the citations and reports
+row holding the content it read or an `add` under a free key, with the citations and reports
 it rests on. Nothing in a plan is served. An admin who did not prepare the plan
 [accepts it by its hash](../../architecture/corrections.md#accepting-a-plan), under the
 reviewer rule of a proposal, and each item is then published as that reviewer's own

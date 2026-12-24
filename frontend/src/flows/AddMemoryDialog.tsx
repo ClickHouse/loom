@@ -1,15 +1,20 @@
 import { useEffect, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Select } from "@clickhouse/click-ui/Select";
+import { Switch } from "@clickhouse/click-ui/Switch";
 import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import { TextField } from "@clickhouse/click-ui/TextField";
-import { setMemory, type Identity } from "../api";
+import { getMemory, setMemory, type Identity } from "../api";
 import { sharedTagVocabulary } from "../lib/tagVocabulary";
 import { DASHBOARD_AGENT } from "../lib/format";
-import { humanizeError, toastCommitted } from "../lib/errorWords";
-import { isPublicationPending } from "../lib/errors";
-import { toast } from "../components/Toast";
+import { humanizeError, isRolloutIncomplete, toastCommitted } from "../lib/errorWords";
+import { ApiError, isPublicationPending } from "../lib/errors";
+import { isOwnPlace } from "../lib/namespace";
+import { privateSwitch } from "../lib/privateNotes";
+import { useStore } from "../lib/state";
+import { toast, toastWithId } from "../components/Toast";
 import { Modal, ModalFooter } from "../components/ui/Modal";
+import { withCode } from "../components/ui/withCode";
 import { Alert, fieldError } from "../components/ui";
 
 interface Props {
@@ -33,11 +38,32 @@ const EXPIRY_OPTIONS: Array<{ label: string; ttlSeconds: number | null }> = [
   { label: "1 year", ttlSeconds: 365 * 24 * 60 * 60 },
 ];
 
+// What the server's refusal of a private save ends with: a step for an agent, not for the person.
+const FOR_AGENTS = " Do not save it to the team instead; tell the user.";
+
+const NOT_CONFIRMED = "Loom saved the note but did not confirm that it is private.";
+const UNCONFIRMED = `${NOT_CONFIRMED} Open it and check for the Private badge.`;
+const hiddenByTeam = (team: string, key: string) =>
+  `${NOT_CONFIRMED} ${team} holds another memory under ${key}: look on the Memories page for yours, with the Private badge. It can take a moment to appear there.`;
+
+/** The line for a failed save. A private note that was refused has the server's own words,
+ *  which name what is missing and the step (commands in backticks). */
+function failureLine(e: unknown): string {
+  const said = e instanceof ApiError && !isRolloutIncomplete(e) ? e.serverMessage : "";
+  return said.endsWith(FOR_AGENTS) ? said.slice(0, -FOR_AGENTS.length) : humanizeError(e);
+}
+
 export function AddMemoryDialog({ open, onOpenChange, identity, onAdded, reason = null }: Props) {
   const [memoryKey, setMemoryKey] = useState("");
   const [value, setValue] = useState("");
   const [tagsInput, setTagsInput] = useState("");
   const [expiryIdx, setExpiryIdx] = useState(0);
+  const [isPrivate, setIsPrivate] = useState(false);
+  const whoami = useStore((s) => s.whoami);
+  const canBePrivate = privateSwitch(whoami, identity.namespace);
+  const inspect = useStore((s) => s.inspect);
+  // Where a note saved as private is when the server did not keep it private.
+  const [exposedIn, setExposedIn] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // Namespace tags, surfaced as datalist suggestions on the tag input.
@@ -54,6 +80,8 @@ export function AddMemoryDialog({ open, onOpenChange, identity, onAdded, reason 
     setValue("");
     setTagsInput("");
     setExpiryIdx(0);
+    setIsPrivate(false);
+    setExposedIn(null);
     setError(null);
     setBusy(false);
   };
@@ -70,39 +98,98 @@ export function AddMemoryDialog({ open, onOpenChange, identity, onAdded, reason 
         ? "Must be lower_snake_case, start with a letter, ≤80 chars"
         : null;
 
-  const canSubmit = memoryKey.trim() !== "" && value.trim() !== "" && !keyError && !busy;
+  // A switch that turned unavailable while it was on sends nothing: the note would be the team's.
+  const canSubmit =
+    memoryKey.trim() !== "" && value.trim() !== "" && !keyError && !busy && (!isPrivate || canBePrivate.available);
 
   const onSubmit = async () => {
     if (!canSubmit || reason) return;
     setBusy(true);
     setError(null);
+    const key = memoryKey.trim();
+    const text = value.trim();
+    // Attribute to `loom-ui`, not the picker (which is "view as", not the
+    // writer) — Conflicts/Audit/Spending key off `agent`.
+    const writer = { ...identity, agent: DASHBOARD_AGENT };
+    const showExposed = (namespace?: string) => {
+      setExposedIn(namespace || identity.namespace);
+      setBusy(false);
+      onAdded();
+    };
     const tags = tagsInput
       .split(",")
       .map((t) => t.trim())
       .filter((t) => t.length > 0);
     try {
-      // Attribute to `loom-ui`, not the picker (which is "view as", not the
-      // writer) — Conflicts/Audit/Spending key off `agent`.
-      await setMemory({ ...identity, agent: DASHBOARD_AGENT }, memoryKey.trim(), value.trim(), {
+      const saved = await setMemory(writer, key, text, {
         memoryType: "semantic",
         tags,
         ttlSeconds: EXPIRY_OPTIONS[expiryIdx].ttlSeconds,
+        private: isPrivate,
       });
-      toast("Memory added", "ok");
+      if (isPrivate && saved.private !== true) return showExposed(saved.namespace);
+      // The answer says who reads the note: two sentences or three, with the time to read them.
+      if (isPrivate) toastWithId([saved.next, saved.recorded_conversation_note].filter(Boolean).join(" "), "ok", null);
+      else toast("Memory added", "ok");
     } catch (e) {
       // Added, with only lists and search behind: the dialog closes as after a success, so
       // it is not sent again.
       if (!isPublicationPending(e)) {
-        setError(humanizeError(e));
+        setError(failureLine(e));
         setBusy(false);
         return;
       }
-      toastCommitted(e);
+      if (!isPrivate || isOwnPlace(identity.namespace, whoami?.subject)) toastCommitted(e);
+      else {
+        // This error does not say where the note is, and a server a release behind saves it to
+        // the team. Another text under the key is another memory, and one of the team's hides
+        // the note from a read by key.
+        const row = await getMemory(writer, key).catch(() => null);
+        const ofTeam = row?.found && !row.private;
+        const same = row?.found && row.value === text;
+        if (ofTeam && same) return showExposed(row.namespace);
+        if (same) toastCommitted(e);
+        else if (ofTeam) toastCommitted(e, hiddenByTeam(identity.namespace, key));
+        else {
+          const run = () => inspect(key, { agent: DASHBOARD_AGENT, namespace: identity.namespace });
+          toastCommitted(e, UNCONFIRMED, { action: { label: "Open", run } });
+        }
+      }
     }
     onAdded();
     reset();
     onOpenChange(false);
   };
+
+  if (exposedIn !== null) {
+    return (
+      <Modal
+        open={open}
+        onOpenChange={close}
+        title="Add memory"
+        className="w-full max-w-[560px]"
+        onPointerDownOutside={(e) => e.preventDefault()}
+      >
+        <Alert
+          role="alert"
+          state="danger"
+          text={`This note was not kept private. It is in ${exposedIn}, and everyone who can read ${exposedIn} can read it. Open it to delete it.`}
+        />
+        <ModalFooter>
+          <Button
+            type="primary"
+            htmlType="button"
+            onClick={() => {
+              close(false);
+              inspect(memoryKey.trim(), { agent: DASHBOARD_AGENT, namespace: exposedIn });
+            }}
+          >
+            Open
+          </Button>
+        </ModalFooter>
+      </Modal>
+    );
+  }
 
   return (
     <Modal open={open} onOpenChange={close} title="Add memory" className="w-full max-w-[560px]">
@@ -130,6 +217,19 @@ export function AddMemoryDialog({ open, onOpenChange, identity, onAdded, reason 
             placeholder="User takes coffee black, no sugar."
             rows={4}
           />
+          <div>
+            <Switch
+              label="Private"
+              checked={isPrivate}
+              onCheckedChange={(on) => setIsPrivate(on === true)}
+              // One that is on can be turned off, which saves the memory to the team.
+              disabled={!canBePrivate.available && !isPrivate}
+              aria-describedby="add-memory-private-help"
+            />
+            <p id="add-memory-private-help" className="mt-1 mb-0 text-xs text-text-muted">
+              {withCode(canBePrivate.line)}
+            </p>
+          </div>
           <TextField
             id="add-memory-tags"
             label="Tags (comma-separated, optional)"
@@ -157,7 +257,7 @@ export function AddMemoryDialog({ open, onOpenChange, identity, onAdded, reason 
               </Select.Item>
             ))}
           </Select>
-          {error && <Alert role="alert" state="danger" text={error} />}
+          {error && <Alert role="alert" state="danger" text={withCode(error)} />}
         </div>
         <ModalFooter>
           <Button type="secondary" htmlType="button" onClick={() => close(false)}>

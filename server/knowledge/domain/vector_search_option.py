@@ -36,7 +36,7 @@ from server.settings import (
 )
 
 RequestedMethod = Literal["exact", "codes_first", "hnsw", "ivf", "brute_force", "default"]
-# The warnings a dry run gives; a change that adds one widens this.
+# The warnings a dry run or a scope's status gives; a change that adds one widens this.
 WarningCode = Literal[
     "below_min_size",
     "budget_share",

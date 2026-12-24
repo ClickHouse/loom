@@ -617,6 +617,13 @@ async def _step_scrub_entity_decisions_by_user(org: str, user_id: str) -> int:
     )
 
 
+async def _step_erase_entity_person_by_user(org: str, user_id: str) -> int:
+    """The user as the principal that wrote or revoked an entity pair row, a suggestion or
+    a decision on entity addresses, under every spelling the directory ties to them. The
+    decisions stay, in force or revoked as they were."""
+    return await ledger_steps.scrub_entity_pairs_by_user(org, await folded_spellings(org, user_id))
+
+
 async def _step_revoke_grants_by_user(org: str, user_id: str) -> int:
     """Every grant naming the user as a principal, `user:<user_id>`, revoked (which moves
     the watermark) and then deleted; then the user's id off the grants they gave others and
@@ -2194,6 +2201,7 @@ USER_STEPS: tuple[UserStep, ...] = (
     # An identity decision made after the step can name the user again: the census counts
     # that row, and a resumed saga runs the step again.
     ("entity_decisions.scrub", _step_scrub_entity_decisions_by_user),
+    ("entity.erase_person", _step_erase_entity_person_by_user),
     # The reminder and question tasks that name the user. A transition a person makes
     # after the step can write a row version that still holds the brief: the census
     # counts it, and a resumed saga runs the step again.
@@ -2279,6 +2287,7 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     ("entity_name_keys.delete", memory_steps.delete_entity_name_keys_by_namespace),
     ("entity_decisions.delete", memory_steps.delete_entity_decisions_by_namespace),
     ("entity_records.delete", memory_steps.delete_entity_records_by_namespace),
+    ("entity_pairs.delete", memory_steps.delete_entity_pairs_by_namespace),
     ("derived_facts.delete", memory_steps.delete_derived_facts_by_namespace),
     ("memory_reinforcement.delete", memory_steps.delete_memory_reinforcement_by_namespace),
     ("raw_evidence.delete", memory_steps.delete_raw_evidence_by_namespace),
