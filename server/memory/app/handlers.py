@@ -517,7 +517,7 @@ async def _point_lookup(identity: Any, input: MemoryGetInput, *, wide: bool = Tr
 
     strong = bool(getattr(input, "_strong_read", False))  # procedure RMW: latest version
 
-    async def read(lookup: Any, scope: ReadFilters, op: str) -> Any:
+    async def read(lookup: Any, scope: ReadFilters, op: str) -> MemoryRow | None:
         with traced("ch.query.memory", op=op, memory_key=input.memory_key):
             return await memory_repo.get_by_key(
                 lookup,
@@ -539,6 +539,8 @@ async def _point_lookup(identity: Any, input: MemoryGetInput, *, wide: bool = Tr
             user_id=identity.user_id,
             session_id="*",
         )
+        own: MemoryRow | None | BaseException
+        any_agent: MemoryRow | None | BaseException
         own, any_agent = await asyncio.gather(
             read(identity, request_scope(), "point_lookup"),
             read(namespace_wide, scope, "point_lookup_wide"),

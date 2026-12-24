@@ -211,7 +211,7 @@ async def test_a_clickhouse_followed_duplicate_reads_the_canonical_s_totals_alon
     canonical = {**HEAD, "memory_id": CANONICAL_ID, "memory_key": "c"}
 
     async def by_id(*_: Any, include_usage_totals: bool = False, **__: Any) -> Any:
-        row = memory_repo.MemoryRow(**canonical, expires_at=None)
+        row = memory_repo.MemoryRow.model_validate({**canonical, "expires_at": None})
         if include_usage_totals:
             [row] = await memory_repo.overlay_usage_totals_many([row])
         return row
