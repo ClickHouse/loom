@@ -80,6 +80,7 @@ _PROG = "a parser's `prog`: the words its usage line opens with"
 _NO_OPTIONS = {
     "_client.<module>": _SENTENCE,
     "code_backfill._record_manual_pass": _LABEL,
+    "code_run._repo_cfg": _SENTENCE,
     "compliance_chain.main": _PROG,
     "demo._cmd_demo": _SENTENCE,
     "evaluate._erased": "the requester stored with an erasure",
