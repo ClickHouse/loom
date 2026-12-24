@@ -1927,7 +1927,7 @@ async def test_the_left_behind_counts_take_each_namespaces_live_rows() -> None:
         "entity_types": ("memory_id", held, gone),
         "dataset_approvals": ("approved_at", "now64(3)", "NULL"),
         "entity_records": ("state", "'live'", "'retired'"),
-        "entity_pairs": ("state", "'open'", "'dropped'"),
+        "entity_suggestions": ("state", "'open'", "'dropped'"),
     }
 
     setup = _left_behind_tables()
@@ -1970,12 +1970,12 @@ async def test_the_left_behind_counts_take_each_namespaces_live_rows() -> None:
     assert got({"o": ["n"]}) == sorted(own + [(k, "n", 1) for k, _, _ in counted])
 
 
-def _left_behind_tables(*more: str) -> list[str]:
-    """The `CREATE TABLE` of each table `_left_behind` reads and of `more`, as schema.sql
-    has them, with no Quantized codec: an empty embedding fits no such column's size."""
+def _left_behind_tables() -> list[str]:
+    """The `CREATE TABLE` of each table `_left_behind` reads, as schema.sql has them, with
+    no Quantized codec: an empty embedding fits no such column's size."""
     from server.cli import instance_export as exp
 
-    names = {"code_repos", "knowledge_sources", "memory", *more}
+    names = {"code_repos", "knowledge_sources", "memory"}
     names |= {t.removesuffix(" FINAL").removeprefix("loom.") for _, t, _ in exp._LEFT_BEHIND}
     return [re.sub(r" CODEC\(Quantized\([^)]*\)\)", "", ddl(n)) for n in sorted(names)]
 
@@ -1994,36 +1994,32 @@ class _Counting:
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
-async def test_the_export_counts_the_entity_pairs_it_leaves_behind() -> None:
+async def test_the_export_counts_the_entity_suggestions_it_leaves_behind() -> None:
     """No bundle section carries `loom.entity_pairs`, so the manifest counts each exported
-    namespace's open suggestions and decisions in force among what the export leaves
-    behind; a closed suggestion and a revoked decision are not counted."""
+    namespace's open suggestions among what the export leaves behind, by each pair's
+    newest version: a suggestion dropped or decided since is not counted."""
     from server.cli import instance_export as exp
 
-    setup = _left_behind_tables("entity_pairs")
-    # (left end, decision id, state, revoked_at): a pair's suggestion row has decision id
-    # '', each of its decisions its own id.
-    pairs = [
-        ("a", "", "open", "NULL"),
-        ("b", "", "decided", "NULL"),
-        ("b", "d1", "same", "NULL"),
-        ("c", "", "dropped", "NULL"),
-        ("d", "d2", "different", "now64(3)"),
-    ]
-    values = ", ".join(
-        f"('o', '{ns}', 'person', 'entity:person/{end}', 'entity:person/z', '{d}', "
-        f"'record_record', '{state}', {revoked})"
-        for ns in ("n", "other")
-        for end, d, state, revoked in pairs
-    )
-    setup.append(
-        "INSERT INTO loom.entity_pairs (org, namespace, kind, left_address, right_address, "
-        f"decision_id, pair_kind, state, revoked_at) VALUES {values}"
-    )
+    def insert(rows: list[tuple[str, str]], version: int) -> str:
+        values = ", ".join(
+            f"('o', '{ns}', 'person', 'entity:person/{end}', 'entity:person/z', "
+            f"'record_record', '{state}', {version})"
+            for ns in ("n", "other")
+            for end, state in rows
+        )
+        return (
+            "INSERT INTO loom.entity_pairs (org, namespace, kind, left_address, "
+            f"right_address, pair_kind, state, version) VALUES {values}"
+        )
+
+    # Two parts, unmerged: a pair's older version is still stored beside its newest.
+    setup = _left_behind_tables() + ["SYSTEM STOP MERGES loom.entity_pairs"]
+    setup.append(insert([("a", "open"), ("b", "open"), ("c", "open"), ("d", "decided")], 1))
+    setup.append(insert([("b", "open"), ("c", "dropped")], 2))
 
     async def counted(only: dict[str, list[str]] | None) -> list[tuple[str, int]]:
         left = await exp._left_behind(_Counting(setup), ["o"], only)
-        return [(r["namespace"], r["n"]) for r in left["rows"] if r["kind"] == "entity_pairs"]
+        return [(r["namespace"], r["n"]) for r in left["rows"] if r["kind"] == "entity_suggestions"]
 
     assert await counted(None) == [("n", 2), ("other", 2)]
     assert await counted({"o": ["n"]}) == [("n", 2)]
