@@ -259,14 +259,9 @@ def _answer(
         "copy_rule": "",
         # No row of the fixture cites a document.
         "citation_check": None,
-        # No row of the fixture carries a trace or a stamped class: the fence reads a row
-        # that names no class as copied, and the stated source names the same class.
-        "source": {
-            "source_class": "imported",
-            "kind": "manual",
-            "refs": [],
-            "state": "not_recorded",
-        },
+        # No row of the fixture carries a trace or a stamped class: the stated source
+        # names none, and the proposal names `imported`, which the fence reads as copied.
+        "source": {"source_class": "", "kind": "manual", "refs": [], "state": "not_recorded"},
         # No two rows of the fixture hold one text.
         "same_text_keys": [],
         "same_text_total": 0,
