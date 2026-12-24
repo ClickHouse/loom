@@ -679,6 +679,46 @@ describe("SourceDetailsDialog", () => {
     expect(await axeViolations(baseElement)).toEqual([]);
   });
 
+  // Fails when a repository's line leaves out its pull requests or how their reading stands.
+  it("counts a repository's pull requests and says how their reading stands", async () => {
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
+      ...DETAIL,
+      kind: "github",
+      config: {},
+      sync: {
+        ...DETAIL.sync,
+        repositories: [
+          {
+            repository: "acme/api",
+            status: "ok",
+            reason: "",
+            reset_at: "",
+            documents: 12,
+            pull_documents: 5,
+            pulls_status: "backfilling",
+            backfill_stamp: "2026-03-01T10:00:00Z",
+          },
+        ],
+      },
+    });
+    render(
+      <SourceDetailsDialog
+        org="acme"
+        namespace="code-x"
+        name="issues"
+        noun="repository"
+        caller={READER}
+        onChanged={() => {}}
+        onClose={() => {}}
+      />,
+    );
+    const row = (await screen.findByText("acme/api")).closest("li") as HTMLElement;
+    expect(row).toHaveTextContent("acme/api: Read; 12 copies, 5 of them pull requests");
+    expect(
+      within(row).getByText("Reading the earlier pull requests over the next passes (listed from 2026-03-01 on)."),
+    ).toBeInTheDocument();
+  });
+
   it("shows a recording source's config, which answers no items", async () => {
     vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
       ...DETAIL,

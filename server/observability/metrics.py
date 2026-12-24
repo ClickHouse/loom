@@ -122,6 +122,7 @@ _source_fields_dropped: Any = None
 _source_redactions: Any = None
 _source_profile_refused: Any = None
 _revalidation: Any = None
+_change_requests_written: Any = None
 _decision_cascade: Any = None
 _turn_map_writes: Any = None
 _enumeration_shaped: Any = None
@@ -809,12 +810,18 @@ def record_facet_query(kind: str, ms: float) -> None:
 
 
 def _init_revalidation_instruments(meter: Any) -> None:
-    """The instrument of the revalidation pass at the end of a source's sync turn."""
-    global _revalidation
+    """The instruments of the revalidation pass at the end of a source's sync turn and of
+    the change requests a sync writes, which that pass reads again while they are open."""
+    global _revalidation, _change_requests_written
     _revalidation = meter.create_counter(
         name="loom.knowledge.revalidation",
         description="Revalidation pass outcomes by kind: checked, changed, gone, moved, "
         "skipped, partial, error",
+        unit="1",
+    )
+    _change_requests_written = meter.create_counter(
+        name="loom.knowledge.change_requests_written",
+        description="Change request documents a source's sync wrote",
         unit="1",
     )
 
@@ -3263,6 +3270,16 @@ def record_revalidation(kind: str, outcomes: Mapping[str, int]) -> None:
         for outcome, n in outcomes.items():
             if n > 0:
                 _revalidation.add(n, attributes={"kind": kind[:32], "outcome": outcome})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_change_request_written() -> None:
+    """Add one change request document a source's sync wrote. No attribute. Never raises."""
+    try:
+        if _change_requests_written is not None:
+            _change_requests_written.add(1)
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

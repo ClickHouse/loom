@@ -10883,7 +10883,7 @@ in ClickHouse as before.
      `tests/unit/test_knowledge_source_sync_slack.py` check N's side; the mixed-version
      gate does not check this rule.
 516. **A sync turn ends with its kind's revalidation pass** (no migration): N ends each
-     turn of a kind with a registered revalidator with a pass that hands it the source's
+     turn of a kind that has a revalidator with a pass that hands it the source's
      oldest-checked copies, and keeps the pass's rotation in the source's sync state
      under `revalidate`, with `LOOM_KNOWLEDGE_REVALIDATE_ITEMS_PER_PASS` and
      `LOOM_KNOWLEDGE_REVALIDATE_AGE_DAYS` as live settings
@@ -17692,7 +17692,80 @@ in ClickHouse as before.
      search as on N-1. Rollback: nothing stored. The mixed-version gate does not check this
      rule.
 
-754. **The top-level Terraform module is named `/`** (no migration; the HCL lane is
+754. **Composite reads** (`383_knowledge_composites.sql`: the table
+     `loom.knowledge_composites`; `composites.COMPOSITES_MIGRATION`): N serves
+     `knowledge.composite.set`, `.list`, `.approve` and `.remove`, and a catalogue provider
+     of each namespace's approved composite reads. N-1 serves none of the four ops and
+     answers one routed to it as an unknown operation, so while it serves, the dashboard's
+     Composite reads list and its approve can fail on an N-1 replica and succeed on a
+     retry that reaches N. N writes no row until `machines.fleet_at` says every live
+     replica runs migration 383: until then `knowledge.composite.set` answers 503
+     `OVERLOADED` (`reason: "rollout_incomplete"`, `retry_after_s` 30), a dry run excepted,
+     which writes nothing, and approve and remove find no row. The provider adds a
+     `composite` line to `loom.knowledge_catalog_index` only once
+     `machines.fleet_state_cached` says every live process runs migration 383, and a
+     refresh that cannot read the fleet keeps the lines it has, since an index refresh N-1
+     runs turns each line its build did not produce into a tombstone (rule 640). N answers
+     `knowledge.get` of `catalog://<namespace>/composite/<name>` with the card when the
+     reader is shown it; N-1 reads that address as a document's and answers
+     `found: false`, and its `knowledge.catalog` lists no composite card. The rows name no
+     person and hold no memory content, so no erasure step reads them; an org deletion
+     N-1 runs reaches the table through its `org` column (`org_scope.org_tables`). A
+     rollback below 383 leaves the rows unread and N-1's next index refresh turns the
+     composite lines into tombstones; once N serves again, the next approve or remove in a
+     namespace writes them back, as does the namespace's next refresh.
+     `tests/unit/test_composite_ops.py` and `tests/unit/test_composite_cards.py` check the
+     gates; the mixed-version gate does not check this rule.
+
+755. **GitHub pull requests are opt-in documents, and open ones are read again** (no
+     migration; wire change: the `repository` item field `pulls`, and the
+     `KnowledgeSourceRepositoryState` fields `pulls_status`, `pull_documents`,
+     `ids_status` and `backfill_stamp`, which an older SDK or dashboard ignores). N-1's
+     repository item has no `pulls`: it refuses an add or update whose item sets it with
+     a 422 `BAD_CONFIG` naming the field, before it asks the installation anything, so
+     `pulls` is set once every replica runs N. While both builds serve:
+     - An N-1 turn passes over the listing's pull requests and writes no node id. It
+       moves the repository's `stamp`, `full_since` and `full_listed_at`, takes up a
+       change of its ignore lists (`ignore_digest`) and keeps the keys it does not know,
+       N's `cursors_left` among them. N's next turn that finds those four values changed
+       lists the changes since its own stamp again, and the repository whole again when
+       N-1 took up a change of the ignore lists, or moved a full listing while the
+       repository reads pull requests or runs a backfill. The cost is those pages read
+       again; while turns of both builds share a full listing, each N turn that finds it
+       moved starts it again.
+     - N-1's sweep asks GitHub about each stored pull request as an issue. GraphQL
+       answers it missing and its own REST lookup present, so N-1 retires none; the cost
+       is one lookup per stored pull request a sweep.
+     - N-1 has no `github` revalidator: its turns of the source run no revalidation pass
+       and keep `revalidate` as stored (rule 516).
+     - N-1 reads a pull request's address as no `github` item: a fresh read answers
+       `no_access` with nothing sent, where N answers `unknown`, and its `synced_from`
+       has no `synced_at`. N reads a pull request's `synced_at` from the repository's
+       `pulls_listed_at`, which only N's turns move, so an N-1 turn that passed over the
+       pull requests does not date their copies.
+     - The two builds compute different `facets` digests for every `github` source,
+       since N's hold the kind's default facet rules, under the same class key, so
+       neither holds back a derivation lap the other started (`item_derive.due`). Each
+       build that finds a source's derivation idle at the other's target starts a
+       catch-up lap, and walks a lap the other started under its own rules: laps over
+       every copy of the source, its issues included, alternate for as long as derive
+       passes of both builds run. Each copy N-1 derives again loses the default facets'
+       values, so a pull request's `state`, `merged_at`, `base_ref`, `head_ref` and
+       `merge_commit` come and go until the roll ends, and N's first lap after it
+       derives them back. The cost is that derive work, and a filter or count over those
+       fields that misses the pull requests N-1 derived last.
+
+     Rolled back to N-1: the stored pull request documents and their metadata keys stay,
+     and N-1 neither updates nor retires them, since its sweep's lookup answers them
+     present; turning `pulls` off on N before the rollback retires them. N-1's next
+     derivation lap removes their default facets' values. The extra repository state
+     keys are kept and ignored
+     ([a GitHub source](document-sources.md#a-github-source)). The mixed-version gate
+     checks N-1's refusal of `pulls` (`github_pulls_across`); it runs no turn, since its
+     servers reach no GitHub. `tests/unit/test_github_pulls_turn.py` checks N's side of
+     an N-1 turn's listing and ignore lists.
+
+756. **The top-level Terraform module is named `/`** (no migration; the HCL lane is
      outside the extractor stamp). N names the definitions of a `.tf` or `.hcl` file at
      the top of a repository `/::<name>`, and N-1 names them `root::<name>`, the scope a
      `root/` directory's files have on both builds, so such a definition has another
@@ -18005,6 +18078,14 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   stops, this build stores the schemes, and the base build, started again, reads the
   source (`link_target_checks_across`, rule 751; skipped where the base build has the
   table or applies no profile);
+- `knowledge.source.list` with `unresolved` answers this build's namespace admin each
+  source's unresolved-reference report with an empty `applied`, and a writer no report
+  with the field named in `applied`; a base build without the field answers the plain
+  list and names `unresolved` in `ignored_args`, which the Python SDK raises as
+  `NotAppliedError` (`unresolved_report_across`);
+- a base build whose `github` repository item has no `pulls` refuses an update that sets
+  it with a 422 `BAD_CONFIG` naming the field (`github_pulls_across`, rule 755; skipped
+  where the base build has no `github` kind, or one whose item takes `pulls`);
 - a build on a ledger newer than itself logs the WARNING;
 - every asset each dashboard page names loads from a replica of the other build
   (rule 9);

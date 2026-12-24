@@ -247,6 +247,8 @@ BOM = "\ufeff---\na: 1\n---\nbody"
         (FRONT, [(4, 8)], "---\n    \n---\n"),  # a blanked line declares nothing
         (FRONT, [(60, 70)], "---\na: 1\n---\n"),  # a range past the block is not blanked
         (FRONT, [(9, 12)], "---\na: 1\n   \nbody\n---\n"),  # its closing line cut
+        (FRONT, [(4, 9)], "---\n    \n---\n"),  # a range ending where the closing line starts
+        (FRONT, [(12, 13)], "---\na: 1\n---\n"),  # a range from the newline after it
         (FRONT, [(7, 11)], "---\na:  \n  -\nbody\n---\n"),  # a range across it
         (FRONT, [(0, 2)], ""),  # its opening line cut: no frontmatter
         (FRONT, [(9, 12), (18, 21), (27, 30)], ""),  # every later `---` line cut: none
@@ -268,33 +270,63 @@ def test_frontmatter_text_is_the_start_a_frontmatter_is_read_from(
     assert read_frontmatter(seen) == whole
 
 
-class _Counted(Sequence[tuple[int, int]]):
+class _Edge(int):
+    """A range offset that counts each order comparison it takes part in, on either side:
+    a plain int compared with one defers to this subclass's reflected method."""
+
+    compared = 0  # by every edge; a test sets it to 0 before it counts
+
+    def _counted(self, result: bool) -> bool:
+        _Edge.compared += 1
+        return result
+
+    def __lt__(self, other: int) -> bool:
+        return self._counted(int.__lt__(self, other))
+
+    def __gt__(self, other: int) -> bool:
+        return self._counted(int.__gt__(self, other))
+
+    def __le__(self, other: int) -> bool:
+        return self._counted(int.__le__(self, other))
+
+    def __ge__(self, other: int) -> bool:
+        return self._counted(int.__ge__(self, other))
+
+
+class _Counted(Sequence[tuple[_Edge, _Edge]]):
     """Ranges that count each read of one."""
 
-    def __init__(self, ranges: list[tuple[int, int]]) -> None:
+    def __init__(self, ranges: list[tuple[_Edge, _Edge]]) -> None:
         self.ranges, self.reads = ranges, 0
 
     def __len__(self) -> int:
         return len(self.ranges)
 
     @overload
-    def __getitem__(self, i: int) -> tuple[int, int]: ...
+    def __getitem__(self, i: int) -> tuple[_Edge, _Edge]: ...
     @overload
-    def __getitem__(self, i: slice) -> list[tuple[int, int]]: ...
-    def __getitem__(self, i: int | slice) -> tuple[int, int] | list[tuple[int, int]]:
+    def __getitem__(self, i: slice) -> list[tuple[_Edge, _Edge]]: ...
+    def __getitem__(self, i: int | slice) -> tuple[_Edge, _Edge] | list[tuple[_Edge, _Edge]]:
         self.reads += 1
         return self.ranges[i]
 
 
-def test_frontmatter_text_reads_each_range_a_bounded_number_of_times() -> None:
+def test_frontmatter_text_checks_each_line_by_bisection() -> None:
     """A frontmatter whose closing line and every later `---` line sit in a hidden
-    comment: each line is checked by bisection, so the ranges are read a few times each,
-    not once per line (quadratic, on every parse and every default read)."""
+    comment: each line is checked by bisection over the range ends, so the ranges are
+    read a few times each and compared O(n log n) times, not scanned or copied once per
+    line (quadratic, on every parse and every default read)."""
     lines = 4000
     text = "---\n" + "<!--\n---\n-->\n" * lines
-    ranges = _Counted([(4 + 13 * n, 4 + 13 * n + 12) for n in range(lines)])
+    ranges = _Counted([(_Edge(4 + 13 * n), _Edge(4 + 13 * n + 12)) for n in range(lines)])
+    _Edge.compared = 0
     assert hidden_text.frontmatter_text(text, ranges) == ""
     assert ranges.reads <= 3 * lines
+    # The opening line and each `---` line: a bisection of the `lines` ends, at most
+    # `lines.bit_length()` comparisons, then one start. More than the starts alone: the
+    # bisection's comparisons, a plain int's on the left, count. At most twice the most,
+    # so a check that bisects the starts too passes, and a scan of the ranges does not.
+    assert 2 * (lines + 1) < _Edge.compared <= 2 * (lines + 1) * (lines.bit_length() + 1)
 
 
 def test_chunk_marks_by_overlap() -> None:

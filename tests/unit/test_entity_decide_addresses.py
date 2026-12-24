@@ -13,7 +13,9 @@ revoke that leaves the suggestion another decision settled; a record of another
 namespace the caller holds, read as no record; a `same` on two records that joins those
 two only, never through a third, and only while the record read serves the partner, and
 a `different` that keeps apart two records a verified key joins; and the history of an
-address, newest first, with the suggestions naming it shown to a namespace admin only."""
+address, newest first, with the suggestions naming it shown on the first page to a
+namespace admin only, left out, named in `degraded` and marked the server's when the admin
+check cannot be read, and a later page that asks no admin check."""
 
 from __future__ import annotations
 
@@ -24,7 +26,8 @@ from typing import Any
 
 import pytest
 
-from server.core import namespace_write_marks
+from server.auth.fail_closed import answered_unverified
+from server.core import namespace_write_marks, request_work
 from server.core.datetimes import as_aware_utc
 from server.core.errors import (
     BackendUnavailableError,
@@ -43,7 +46,7 @@ from server.memory.domain.entity_identity import decision_id
 from server.memory.domain.entity_kinds import pair_ends
 from server.memory.domain.entity_suggest import PairRow
 from server.memory.store import entity_pairs
-from server.observability import audit
+from server.observability import audit, degradations
 from tests.unit.principals import acting_as, principal
 from tests.unit.test_entity_read import SERVICE, T0, World, _mk, _record
 
@@ -74,7 +77,8 @@ class _Scope:
 class Desk:
     """The pairs table (newest version per key), the commit steps taken, a step a test
     fails, the mention links, the items the caller may not read, the aliases each record
-    owns, and the reads made."""
+    owns, whether the caller administers the namespace (None: the check cannot be read),
+    and the reads made."""
 
     def __init__(self, world: World, monkeypatch: pytest.MonkeyPatch) -> None:
         self.world = world
@@ -88,12 +92,13 @@ class Desk:
         self.tags: dict[str, list[str]] = {}
         self.owned: dict[str, list[str]] = {}
         self.window = False
-        self.admin = True
+        self.admin: bool | None = True
         self.audits: list[dict[str, Any]] = []
         self.alias_writes: list[tuple[dict[str, list[Any]], Any, frozenset[str]]] = []
         self.inserted: list[dict[str, Any]] = []
         self.pair_reads = 0
         self.gate_reads = 0
+        self.reach_reads = 0
         self.mention_reads: list[tuple[list[str], int]] = []
         self.example_reads = 0
         self.counted: list[tuple[str, int]] = []
@@ -266,7 +271,8 @@ class Desk:
         async def decisions_in_window(org: str, ns: str) -> bool:
             return self.window
 
-        async def row_reach(org: str, ns: str, role: Any) -> bool:
+        async def row_reach(org: str, ns: str, role: Any) -> bool | None:
+            self.reach_reads += 1
             return self.admin
 
         monkeypatch.setattr(entity_address_decide, "fleet_at_cached", fleet_at_cached)
@@ -850,3 +856,43 @@ async def test_the_history_of_an_address_lists_its_decisions_newest_first(desk: 
     with pytest.raises(ValidationError) as e:
         await history(only="decisions")
     assert _reason(e) == ("field_not_allowed", "only")
+
+
+async def test_an_unread_admin_check_leaves_the_suggestions_out_and_marks_the_request(
+    desk: Desk,
+) -> None:
+    row = _decided("entity:service/n1", day=1)
+    desk.rows[(NS, "service", row.left, row.right, row.decision_id)] = row
+    desk.suggest("entity:service/n9", BILLING)
+    desk.admin = None
+    with request_work.bind(request_work.RequestWork()), degradations.scoped():
+        got = await entity_history.handle_entity_history(
+            EntityHistoryInput(org=ORG, namespace=NS, entity=BILLING, limit=5)
+        )
+        assert answered_unverified()
+        assert degradations.current() == ["identity: address_suggestions_unverified"]
+    assert [d.decision_id for d in got.address_decisions or []] == [_id(1)]
+    assert got.address_suggestions is None
+
+
+async def test_a_later_page_asks_no_admin_check_and_marks_nothing(desk: Desk) -> None:
+    for day in (1, 2):
+        row = _decided(f"entity:service/n{day}", day=day)
+        desk.rows[(NS, "service", row.left, row.right, row.decision_id)] = row
+    desk.suggest("entity:service/n9", BILLING)
+    first = await entity_history.handle_entity_history(
+        EntityHistoryInput(org=ORG, namespace=NS, entity=BILLING, limit=1)
+    )
+    assert first.next_cursor and desk.reach_reads == 1
+    desk.admin = None  # a check asked now would mark the request
+    with request_work.bind(request_work.RequestWork()), degradations.scoped():
+        second = await entity_history.handle_entity_history(
+            EntityHistoryInput(
+                org=ORG, namespace=NS, entity=BILLING, limit=1, cursor=first.next_cursor
+            )
+        )
+        assert not answered_unverified()
+        assert degradations.current() == []
+    assert desk.reach_reads == 1
+    assert [d.decision_id for d in second.address_decisions or []] == [_id(1)]
+    assert second.address_suggestions is None

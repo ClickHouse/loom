@@ -13,7 +13,7 @@ that already state a rule to mark. The op writes nothing. The client applies the
 own copy of the file, and a person reviews it like any other change.
 
 A rule in the file reaches every agent and every person who opens the repository, with or
-without Loom. A memory reaches only the sessions that recall it. Once the default branch
+without Loom. A memory reaches only the sessions it is served to. Once the default branch
 holds a rule, a request that names the repository and its client (`X-Loom-Repo`,
 `X-Loom-Client`) no longer receives that memory: the session already reads it from the file.
 The Claude Code and Codex plugins do both: [they edit the file and sync the default

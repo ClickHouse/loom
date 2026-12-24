@@ -312,6 +312,17 @@ export interface LiveCardView {
   ad_hoc_sql: boolean;
 }
 
+/** What an approved composite read's card adds: its parameters, its parts in order and a
+ *  call `live.query` takes as one of its `calls`. */
+export interface CompositeCardView {
+  /** The approved version's digest. */
+  digest: string;
+  /** The JSON Schema of a call's `params`. */
+  params: Record<string, unknown>;
+  example: Record<string, unknown>;
+  parts: { id: string; kind: string }[];
+}
+
 /** A source's card as `knowledge.source.list`, `.inspect` and a card write answer it. The
  *  item maps are inspect's and a write's, to a namespace admin; `card_lint` a namespace
  *  admin's. */
@@ -328,7 +339,7 @@ export interface SourceCardSummary {
 }
 
 export interface CatalogCard {
-  /** `source`, `repository_set` or `registration`. */
+  /** `source`, `repository_set`, `registration` or `composite`. */
   type: string;
   name: string;
   namespace: string;
@@ -370,6 +381,9 @@ export interface CatalogCard {
   contract: ContractView | null;
   /** A live source's operations and schema cards; null on every other card. */
   live: LiveCardView | null;
+  /** An approved composite read's parameters, parts and call; null on every other card,
+   *  absent from an older server's card. */
+  composite?: CompositeCardView | null;
   /** The header of a card an earlier page served, carrying this page's items of it. */
   continued?: boolean;
 }

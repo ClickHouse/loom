@@ -233,6 +233,13 @@ class PrOverlay:
     def added(self) -> list[OverlaySymbol]:
         return [s for s in self.symbols if s.status == "added"]
 
+    @property
+    def registrations_unread(self) -> frozenset[str]:
+        """The replaced paths whose text's registrations could not be read, which an
+        answer that lists registrations notes: their `code_registrations` rows describe
+        the indexed text."""
+        return self.replaced.difference(self.registrations)
+
     def symbols_named(self, name: str) -> list[OverlaySymbol]:
         """The definitions of the PR's post-image that `name` names (`symbols_named`)."""
         return symbols_named([*self.symbols, *self.types], name)

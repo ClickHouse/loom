@@ -60,6 +60,7 @@ from server.knowledge.domain import (
     extraction,
     facets,
     hidden_text,
+    kinds,
     link_checks,
     machine_blocks,
     reference_rules,
@@ -270,6 +271,14 @@ async def for_sources(
         if memo is not None:
             memo[(org, *k)] = found[k]
     return found
+
+
+def with_kind_defaults(stored: StoredProfile, kind: str) -> StoredProfile:
+    """`stored` with the default facet rules of the source kind `kind`
+    (`KindSpec.default_profile`, `source_profile.with_defaults`): the profile a derive
+    applies and its records' digests are compared with."""
+    spec = kinds.spec(kind)
+    return profiles.with_defaults(stored, spec.default_profile if spec is not None else None)
 
 
 async def read(src: KnowledgeSource) -> StoredProfile:
@@ -1413,7 +1422,12 @@ async def preview(src: KnowledgeSource, sent: SourceProfile) -> ProfilePreview:
         )
         await check_versions(src, before.profile, candidate)
         rules = profiles.rule_changes(before.profile, candidate)
-        stored = StoredProfile(candidate, before.version + 1, unread_facets=before.unread_facets)
+        # As a derive would apply it, the kind's default facet rules with its own.
+        stored = with_kind_defaults(
+            StoredProfile(candidate, before.version + 1, unread_facets=before.unread_facets),
+            src.kind,
+        )
+        applied = with_kind_defaults(before, src.kind).profile
         # Compiled in a worker thread, as the derive compiles them, while `link_edges` is
         # on or an extractor has a key output, which keys a write either way. A stored
         # extractor this build does not run, left as it is by the change, holds its links
@@ -1427,7 +1441,7 @@ async def preview(src: KnowledgeSource, sent: SourceProfile) -> ProfilePreview:
         extractors = loaded.compiled
         linking = candidate.link_edges and any(e.asserts for e in extractors)
         keying = any(e.emits_keys for e in extractors)
-        faceting = bool(candidate.facets or before.profile.facets)
+        faceting = bool(stored.profile.facets or applied.facets)
         sample = _Sample(
             extracting=linking,
             keying=keying,
@@ -1485,7 +1499,7 @@ async def preview(src: KnowledgeSource, sent: SourceProfile) -> ProfilePreview:
                         )
         answer = sample.answer(rules)
         if namespace and domain.governed(src):
-            answer.backfill = await _backfill(src, namespace, before.profile, candidate)
+            answer.backfill = await _backfill(src, namespace, applied, stored.profile)
     return answer
 
 

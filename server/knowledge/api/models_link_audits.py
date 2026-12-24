@@ -8,6 +8,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from server.core.content_tag import CONTENT
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.knowledge.domain.reference_rules import RULE_ID
 from server.operations.arguments import PerItemInput
 
@@ -15,13 +16,14 @@ AuditAction = Literal["status", "sample", "label"]
 AuditLabel = Literal["correct", "incorrect"]
 
 
-class KnowledgeLinksAuditInput(PerItemInput):
+class KnowledgeLinksAuditInput(PerItemInput, AudienceInput):
     """Audit one extractor version of a source: read its label counts and Wilson interval
     (status), draw samples of its live links with their source span and both ends (sample),
     or label one sample (label). A namespace admin's, on the namespace the source is
     registered in; sample and label, which show item text, a person's over HTTP alone.
     `include_per_item` false or "own" leaves a mirrored source's samples out: none is
-    drawn or shown, and a label of one answers as a missing sample."""
+    drawn or shown, and a label of one answers as a missing sample. So does an
+    `audience`, which is shown only the samples whose owner and ends it reads too."""
 
     org: str
     namespace: str
@@ -93,7 +95,7 @@ class LinkAuditSample(BaseModel):
     label: Literal["unlabelled", "correct", "incorrect"]
 
 
-class KnowledgeLinksAuditOutput(BaseModel):
+class KnowledgeLinksAuditOutput(AudienceEcho):
     """The extractor version's labels, their Wilson 95% interval, the verdict against the
     precision floor and the authority its links serve at; with sample, the samples drawn."""
 

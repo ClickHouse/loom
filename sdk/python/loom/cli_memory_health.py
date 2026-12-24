@@ -10,14 +10,15 @@ extraction batches.
   loom memory extractions --namespace team queue_id=<id>
 
 `health` prints the report of `memory.health`, which covers every agent and user of the
-namespace. Its rows count the live memories: `recalled`, the ones with a recall credit
+namespace. Its rows count the live memories: `served`, the ones with a recall credit
 or an agent's read in the window; `used`, the ones a run reported as used; `harmed`, the
-ones reported as used when it ended badly; `silent`, the ones not recalled in the window, and
+ones reported as used when it ended badly; `silent`, the ones not served in the window, and
 `silent whole window`, the silent ones older than it; the ones that expire within 7
 days; `conflicted`, the ones in a conflict; `out of date`; and `saved outside Loom`, the
 share of the coding agents' saves that went to the agent's own memory and not to Loom,
-over the sessions closed in the window. Then come the live and recalled counts of each
-memory type and the most recalled keys. A row the server did not count is left out.
+over the sessions closed in the window. Then come the live and served counts of each
+memory type and the keys with the most recall credit. A row the server did not count is
+left out.
 `--json` carries the rest of the answer: the age buckets, the stored size and the user
 corrections of each week, which `loom memory user-corrections list` prints as one total.
 
@@ -118,7 +119,7 @@ def add_parsers(commands: Any) -> None:
         "--window-days",
         type=int,
         metavar="N",
-        help="count a memory as silent when it was not recalled in N days (1 to 3650; default 30)",
+        help="count a memory as silent when it was not served in N days (1 to 3650; default 30)",
     )
     health.add_argument(
         "--out-of-date",
@@ -191,7 +192,7 @@ def _type_lines(types: list[Mapping[str, Any]]) -> list[str]:
         "by type",
         *(
             f"  {name.ljust(width)}  {_count(row.get('live'))} live, "
-            f"{_count(row.get('recalled'))} recalled"
+            f"{_count(row.get('recalled'))} served"
             for name, row in zip(names, types, strict=True)
         ),
     ]
@@ -201,11 +202,11 @@ def _top_lines(top: list[Mapping[str, Any]]) -> list[str]:
     if not top:
         return []
     return [
-        "most recalled",
+        "most recall credit",
         *(
             f"  {_line(row.get('memory_key', ''))}  {_line(row.get('memory_type', ''))}  "
-            f"recalled {_count(row.get('recall_count'))}, used {_count(row.get('used_count'))}, "
-            f"harmed {_count(row.get('harm_count'))}, "
+            f"recall credit {_count(row.get('recall_count'))}, "
+            f"used {_count(row.get('used_count'))}, harmed {_count(row.get('harm_count'))}, "
             f"last {_line(row.get('last_recalled_at') or '-')}"
             for row in top
         ),
@@ -213,24 +214,25 @@ def _top_lines(top: list[Mapping[str, Any]]) -> list[str]:
 
 
 def render_health(answer: Mapping[str, Any], namespace: str) -> list[str]:
-    """The report as lines: the counts, then each memory type and the most recalled
-    keys. A row whose count the answer does not hold is left out, not printed as 0."""
+    """The report as lines: the counts, then each memory type and the keys with
+    the most recall credit. A row whose count the answer does not hold is left out, not
+    printed as 0."""
     live = _count(answer.get("live"))
     window = _plural(_count(answer.get("silent_after_days")), "day")
     staleness = _part(answer, "staleness")
-    recalled, older = _count(answer.get("recalled_ever")), _count(answer.get("silent_older"))
+    served, older = _count(answer.get("recalled_ever")), _count(answer.get("silent_older"))
     rows = [
-        ("recalled", f"{recalled} ({_percent(recalled, live)})"),
+        ("served", f"{served} ({_percent(served, live)})"),
         ("used", str(_count(answer.get("used_ever")))),
         ("harmed", str(_count(answer.get("harmed_ever")))),
         (
             "silent",
             f"{_count(answer.get('silent'))} ({_percent(answer.get('silent_share'))})  "
-            f"not recalled in {window}",
+            f"not served in {window}",
         ),
         (
             "silent whole window",
-            f"{older} ({_percent(older, live)})  older than {window} and not recalled in them",
+            f"{older} ({_percent(older, live)})  older than {window} and not served in them",
         ),
         ("expiring in 7 days", str(_count(staleness.get("expiring_7d")))),
     ]
