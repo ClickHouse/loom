@@ -412,6 +412,17 @@ def test_measure_pairs_each_request_across_the_servers(monkeypatch: pytest.Monke
         assert len(t.walls) == 3 and not t.statements
 
 
+def test_measure_refuses_a_base_url_named_twice(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[tuple[str, str]] = []
+    _serve(monkeypatch, seen)
+    args = _measure_args(env="")
+    args.base_url = ["http://a", "http://a"]
+
+    with pytest.raises(SystemExit, match="once"):
+        search_speed._measure(args)
+    assert seen == []
+
+
 def test_a_refused_request_stops_the_run_with_the_server_s_reason(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

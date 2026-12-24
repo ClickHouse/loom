@@ -258,6 +258,9 @@ def statements(
 
 
 def _measure(args: argparse.Namespace) -> dict[str, Timings]:
+    # Answers are kept by URL, so a URL named twice would count as one server.
+    if len(set(args.base_url)) < len(args.base_url):
+        raise SystemExit("name each --base-url once; an A/A run needs two servers of one build")
     # A query log that cannot be flushed or read fails before the first request, not after
     # the last.
     env: dict[str, str] = {}
