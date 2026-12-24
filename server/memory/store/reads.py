@@ -44,6 +44,7 @@ from server.memory.domain.fact_scope import ServeLine
 from server.memory.domain.identity_columns import IdentityColumn
 from server.memory.domain.lock import locked_predicate
 from server.memory.domain.memory_types import NON_SEARCHABLE_TYPES
+from server.memory.domain.session_memory import Head
 from server.memory.domain.temporal_sql import (
     LIVE_STATUSES,
     SERVED_STATUSES,
@@ -1463,6 +1464,54 @@ async def rows_at_keys(
     for r in rows:
         r["content_sha256"] = hash_text(r.get("content_sha256"))
     return rows
+
+
+# The heads read for one slice of keys: every session can write one at a shared key. More
+# than these raise, since a head left out would read as a deleted memory.
+_HEADS_MAX = 20_000  # not a setting: a scale bound
+# Each writer's newest row at some keys, whatever its status, in one namespace or more.
+_HEADS_AT_KEYS_SQL = f"""
+        SELECT namespace, memory_key,
+               argMax(toString(memory_id), version) AS mid,
+               max(version) AS head_version,
+               argMax(toString(status), version) AS head_status,
+               argMax(content_sha256, version) AS head_sha,
+               -- argMax skips NULLs: take it over the flag, or a restored row reads deleted.
+               argMax(tombstoned_at IS NOT NULL OR ifNull(expires_at <= now(), 0), version)
+                   AS gone,
+               argMax(pinned, version) AS head_pinned,
+               argMax({attested_sql()}, version) AS head_verified/*newest_label*/
+        FROM loom.memory
+        WHERE org = {{org:String}} AND /*key*/ AND memory_key IN {{keys:Array(String)}}
+        GROUP BY namespace, memory_key, agent, user_id, session_id
+        HAVING /*label*/
+        LIMIT {{lim:UInt32}}
+        """
+
+
+async def heads_at_keys(
+    org: str, namespaces: Sequence[str], keys: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[tuple[str, str], list[Head]]:
+    """{(namespace, key): every writer's head} of `keys` in `namespaces`. ClickHouse's rows
+    under either authority: under the Postgres authority the caller reads inside
+    `pg_validation.published_reads`. Raises past `_HEADS_MAX`."""
+    params: dict[str, Any] = {"org": org, "keys": sorted(set(keys))}
+    sql = await label_scope.filled(_HEADS_AT_KEYS_SQL, params, org=org, targets=namespaces)
+    heads: dict[tuple[str, str], list[Head]] = {}
+    rows = await query_all_sliced(ch or _default_client(), sql, params, "keys", ceiling=_HEADS_MAX)
+    for r in rows:
+        heads.setdefault((str(r["namespace"]), str(r["memory_key"])), []).append(
+            Head(
+                memory_id=str(r["mid"]),
+                version=int(r["head_version"]),
+                status=str(r["head_status"]),
+                content_sha256=hash_text(r["head_sha"]),
+                gone=bool(r["gone"]),
+                pinned=bool(r["head_pinned"]),
+                verified=bool(r["head_verified"]),
+            )
+        )
+    return heads
 
 
 async def served_heads_holding(

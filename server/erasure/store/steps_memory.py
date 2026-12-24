@@ -760,6 +760,19 @@ async def delete_entity_records_by_namespace(
     )
 
 
+async def delete_entity_pairs_by_namespace(
+    org: str,
+    namespace: str | Sequence[str],
+    *,
+    ch: _CHClient | None = None,
+) -> int:
+    """Every entity pair row of the namespace, every version: the suggestions the pass
+    wrote and the decisions its admins made on entity addresses."""
+    return await delete_scoped(
+        "loom.entity_pairs", org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch
+    )
+
+
 async def delete_entity_name_keys_by_namespace(
     org: str,
     namespace: str | Sequence[str],

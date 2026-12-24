@@ -371,13 +371,13 @@ class NotionReader(_ListedItems):
         listed_at = datetime.now(UTC)
         try:
             await self._call(lambda: source_sync_notion._list(t, since))
-        except source_sync_notion._TurnStop as stop:
+        except source_sync_notion.TurnStop as stop:
             raise self._error(stop.error) from None
         if t.result.status != "ok":
             raise ReaderError("upstream_unavailable")  # a container could not be read
         # The stamp the turn keeps (`source_sync_notion.turn`): settled, never ahead.
         newest = max((f["modifiedTime"] for f in t.items), default="")
-        settled = listed_at - timedelta(seconds=source_sync_notion._SETTLE_S)
+        settled = listed_at - timedelta(seconds=source_sync_notion.SETTLE_S)
         for page in self._pages(t.items, since, at, newest=source_sync.capped(newest, settled)):
             yield page
 

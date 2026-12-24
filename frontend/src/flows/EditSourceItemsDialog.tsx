@@ -26,12 +26,14 @@ import {
   backfillDaysValid,
   CHANNEL_SHORT,
   commentsChoice,
+  databaseNotDataSource,
   followItem,
   followPatternProblems,
   channelLabel,
   channelName,
   detailsHidden,
   hasMiningSwitch,
+  isNotionExclusion,
   isRolling,
   isTrackerItem,
   LINEAR_DATA_SETS,
@@ -40,10 +42,13 @@ import {
   MINE_DECISIONS_LABEL,
   miningPending,
   miningWaitLine,
+  notionExclusionProblems,
+  notionExclusions,
   okChannelNames,
   patternItemChanged,
   proposeItem,
   proposePatternProblems,
+  replaceDatabaseRow,
   rollingChoice,
   rollingDaysValid,
   ROLLING_DAYS_HELP,
@@ -76,7 +81,13 @@ import { useStore } from "../lib/state";
 import { Alert } from "../components/ui/Alert";
 import { CancelButton, DialogFrame, ErrorNote } from "./TaskDialogFrame";
 import { FollowPatterns } from "./FollowPatterns";
-import { FOLLOW_CHANNELS_LABEL, FOLLOW_NOTHING_READ, ProposeSwitch } from "./SourceRegistrationFields";
+import {
+  DatabaseRefusal,
+  FOLLOW_CHANNELS_LABEL,
+  FOLLOW_NOTHING_READ,
+  NotionExclusionFields,
+  ProposeSwitch,
+} from "./SourceRegistrationFields";
 import { SourceAuthorTags } from "./SourceAuthorTags";
 import { SourceComments } from "./SourceComments";
 import { SourceLinkPreview, validateSourceLinkPreview } from "./SourceLinkPreview";
@@ -214,6 +225,15 @@ function EditSourceItems({
   const restricted = classification === "restricted";
   const setChanges = tracker ? trackerSetChanges(items, sets, removed, classification === "standard") : [];
   const setsChanged = setChanges.length > 0;
+  // A page store source that reads its workspace takes exclusions to add; the held ones are
+  // rows, removed as any item is.
+  const workspace = source.kind === "notion" && items.some((item) => item.type === "workspace");
+  const [excludedSourcesText, setExcludedSourcesText] = useState("");
+  const [excludedCreatorsText, setExcludedCreatorsText] = useState("");
+  const addedExclusions = workspace ? notionExclusions(excludedSourcesText, excludedCreatorsText) : [];
+  const heldExclusions = items.filter((item, index) => isNotionExclusion(item) && !removed.includes(index)).length;
+  // A database's id pasted as an excluded data source: its data sources, to put in its place.
+  const [database, setDatabase] = useState<{ database: string; dataSources: string[] } | null>(null);
   // A slack source's backfill window as the server holds it, and as the form has it; null:
   // the source answered none.
   const [storedDays, setStoredDays] = useState(slack ? (source.backfill_days ?? null) : null);
@@ -279,6 +299,8 @@ function EditSourceItems({
     rollingDays,
     rederive,
     sets,
+    excludedSourcesText,
+    excludedCreatorsText,
   ]);
   const rows = slack ? channels.length : items.length;
   const selected = items.filter((_, index) => !slack && removed.includes(index));
@@ -295,7 +317,8 @@ function EditSourceItems({
     proposeChanged ||
     rollingDaysChanged ||
     rederiveChanged ||
-    setsChanged;
+    setsChanged ||
+    addedExclusions.length > 0;
   // A slack source's added channels and a wider window need the check's notice and the
   // person's statement; a removal, a narrower window or a switch alone needs neither.
   const needsNotice = slack && (links.length > 0 || widens);
@@ -319,6 +342,7 @@ function EditSourceItems({
   if (!rollingValid) problems.push(ROLLING_DAYS_PROBLEM);
   if (setChanges.some((item) => !(item.include as string[]).length))
     problems.push("Each team or workspace reads at least one data set.");
+  if (workspace) problems.push(...notionExclusionProblems(excludedSourcesText, excludedCreatorsText, heldExclusions));
 
   const run = async (save: boolean) => {
     if (!current() || !allowed || needsReload || running.current || !changed || problems.length || (save && !reviewed))
@@ -328,6 +352,7 @@ function EditSourceItems({
     setError(null);
     setSaveNote(null);
     setRefusal(null);
+    setDatabase(null);
     try {
       if (!save) {
         const controller = new AbortController();
@@ -357,6 +382,7 @@ function EditSourceItems({
           ...(followChanged && followSent ? [followSent] : []),
           ...(proposeChanged && proposeSent ? [proposeSent] : []),
           ...setChanges,
+          ...addedExclusions,
         ];
         const body: KnowledgeSourceUpdateChanges = {
           ...(links.length ? { add_links: links } : {}),
@@ -395,7 +421,11 @@ function EditSourceItems({
     } catch (e) {
       if (!current()) return;
       const lines = slack ? slackRefusalLines(e) : null;
-      if (save && refused(e)) {
+      const pasted = workspace ? databaseNotDataSource(e) : null;
+      if (pasted) {
+        // Nothing was written: the row is replaced by the database's data sources.
+        setDatabase(pasted);
+      } else if (save && refused(e)) {
         // A refusal wrote nothing: the review stands and the error says what to change.
         if (lines) setRefusal(lines);
         else setError(humanizeError(e));
@@ -436,7 +466,11 @@ function EditSourceItems({
       setStoredFollow(storedFollowItem(out.items));
       setStoredPropose(storedPatternItem(out.items, "propose"));
     }
-    if (!missed.includes("add_items")) setSets({});
+    if (!missed.includes("add_items")) {
+      setSets({});
+      setExcludedSourcesText("");
+      setExcludedCreatorsText("");
+    }
     setReview(null);
   };
 
@@ -725,6 +759,16 @@ function EditSourceItems({
             autoFocus
           />
         </div>
+        {workspace && (
+          <NotionExclusionFields
+            idPrefix="source"
+            dataSources={excludedSourcesText}
+            creators={excludedCreatorsText}
+            onDataSources={setExcludedSourcesText}
+            onCreators={setExcludedCreatorsText}
+            held={heldExclusions}
+          />
+        )}
         {slack && (
           <div className="space-y-2">
             <div>
@@ -852,6 +896,8 @@ function EditSourceItems({
             <p role="status" className="text-sm">
               {[
                 links.length > 0 && `${links.length} ${links.length === 1 ? "link" : "links"} to add`,
+                addedExclusions.length > 0 &&
+                  `${addedExclusions.length} ${addedExclusions.length === 1 ? "exclusion" : "exclusions"} to add`,
                 removals > 0 &&
                   `${removals} ${slack ? (removals === 1 ? "channel" : "channels") : removals === 1 ? "item" : "items"} to remove`,
                 ...switchedWords,
@@ -874,6 +920,15 @@ function EditSourceItems({
         />
       )}
       {refusal && <SlackRefusal lines={refusal} />}
+      {database && (
+        <DatabaseRefusal
+          refusal={database}
+          onReplace={() => {
+            setExcludedSourcesText(replaceDatabaseRow(excludedSourcesText, database.database, database.dataSources));
+            setDatabase(null);
+          }}
+        />
+      )}
       {saveNote && <Alert role="status" state="warning" text={saveNote} />}
       {error && <ErrorNote>{error}</ErrorNote>}
     </DialogFrame>
