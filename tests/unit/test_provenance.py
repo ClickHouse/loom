@@ -300,7 +300,7 @@ def test_text_from_several_records_is_served_under_their_strictest_copied_class(
     assert prov.copied_of(*stored) == served
 
 
-_CANDIDATE ="0b7e4a52-6a39-4d0c-9c1e-3f1f5a8d2e11"
+_CANDIDATE = "0b7e4a52-6a39-4d0c-9c1e-3f1f5a8d2e11"
 
 
 @pytest.mark.parametrize(
