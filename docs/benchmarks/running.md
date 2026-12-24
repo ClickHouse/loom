@@ -1362,17 +1362,19 @@ region), and `measure` sends the same requests to each server as the measurement
 maximum for a row of fewer than 563 values), the wall's paired difference from the first
 server with the 95% interval of its median, the hits of each answer and how many answers
 named a `degraded` reason, and the statements a request sent with how many of them ran one
-after another. With the harness ClickHouse on port 18471, load it once:
+after another. Start the harness's ClickHouse on port 18471 and load it once:
 
 ```bash
-# migrate, load and measure read the harness ClickHouse; load writes its loom database,
-# which the export pins; where a checkout's .env names another ClickHouse, export the
-# harness's LOOM_CH_USER and LOOM_CH_PASSWORD too
-export LOOM_CH_HOST=127.0.0.1 LOOM_CH_PORT=18471 LOOM_CH_SECURE=false LOOM_CH_DATABASE=loom
+# a ClickHouse of the harness's own, removed once every pair is measured
+export LOOM_CH_CONTAINER=ch-search-speed LOOM_CH_HOST_PORT=18471 LOOM_CH_NATIVE_HOST_PORT=19471
+bash dev/ci_start_clickhouse.sh
+# migrate, load and measure read it; load writes its loom database, which the export pins
+export LOOM_CH_HOST=127.0.0.1 LOOM_CH_PORT=18471 LOOM_CH_SECURE=false LOOM_CH_DATABASE=loom \
+    LOOM_CH_USER=loom LOOM_CH_PASSWORD=loomdev
 # both servers read this checkout's .env, so they run on the same settings
 export LOOM_ENV_FILE="$PWD/.env"
-# the schema and both servers take the loaded vectors' width
-export LOOM_EMBEDDING_MODEL=fake-ngram-3072 LOOM_EMBEDDING_DIM=3072
+# the schema and both servers take the fake embedder and the loaded vectors' width
+export LOOM_EMBEDDING_PROVIDER=fake LOOM_EMBEDDING_MODEL=fake-ngram-3072 LOOM_EMBEDDING_DIM=3072
 make migrate
 # load returns once no merge has run on the loom tables for 5 seconds; after 10 minutes of
 # merges it fails: then run measure only once system.merges is empty
@@ -1387,7 +1389,7 @@ pids=$(mktemp)
 PYTHONPATH=$PWD .venv/bin/python bench/search_speed.py proxy --listen 18472 \
     --target 127.0.0.1:18471 &
 echo $! >> "$pids"
-# no background work and no model call, so the clocks measure Loom's own time
+# no background work and a fake model, so no stage waits on a provider
 serve() {   # serve <checkout> <port>
     (cd "$1" && LOOM_CH_PORT=18472 LOOM_BUILD_COMMIT=$(git describe --always --dirty) \
         LOOM_INSTANCE_LABEL="iso:search-speed:$2" LOOM_AUTH_REQUIRED=false \
@@ -1412,6 +1414,9 @@ PYTHONPATH=$PWD .venv/bin/python bench/search_speed.py measure --op memory.searc
     --base-url http://127.0.0.1:7871
 kill $(cat "$pids"); rm "$pids"
 ```
+
+Once every pair is measured, remove the harness ClickHouse and its data:
+`docker rm -f -v "$LOOM_CH_CONTAINER"`.
 
 ### Documents load mix
 
