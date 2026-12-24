@@ -605,6 +605,15 @@ asyncio.run(main())
 """
 
 
+def stored_event_columns(table: boundary.Table) -> str:
+    """Event view `table`'s columns, each as text, read from `loom.agent_events`: what the
+    view answers for an unmarked (ordinary) row, whose `args` and `success` the view does
+    not mask. A column the view computes from the row is read through the view's own
+    expression, since the table does not store it."""
+    derived = boundary.DERIVED_EVENT_COLUMNS
+    return ", ".join(f"toString({derived.get(c.name, c.name)})" for c in table.columns)
+
+
 _PORTS: list[int] = []
 
 
@@ -7239,6 +7248,7 @@ class Scenario:
         """Actual requests from each build retain every ordinary catalog value."""
         table = next(t for t in boundary.TABLES if t.name == boundary.ORDINARY_EVENTS_VIEW)
         columns = ", ".join(f"toString({c.name})" for c in table.columns)
+        stored = stored_event_columns(table)
         for writer in self.builds:
             agent = "event_" + uuid.uuid4().hex
             key = "events/" + writer
@@ -7257,7 +7267,7 @@ class Scenario:
                 f"AND agent = {sql_string(agent)} AND operation = 'memory.set' "
                 f"AND memory_key = {sql_string(key)}"
             )
-            physical = f"SELECT {columns} FROM loom.agent_events WHERE {where}"
+            physical = f"SELECT {stored} FROM loom.agent_events WHERE {where}"
             statement = f"SELECT {columns} FROM loom.{table.name} WHERE {where}"
             deadline = time.monotonic() + SETTLE_S
             while True:
@@ -7304,6 +7314,22 @@ class Scenario:
                 self.check(
                     result["rows"] == [wanted],
                     f"{reader} aggregates {writer}'s ordinary event exactly",
+                )
+                result = self.call(
+                    reader,
+                    "insights.query",
+                    {
+                        "org": self.org,
+                        "namespace": "mixed",
+                        "sql": "SELECT toString(isNull(returned_items)), error_class "
+                        f"FROM loom.{table.name} WHERE {where}",
+                    },
+                )
+                # A write returns no items and a served call has no error class.
+                self.check(
+                    result["rows"] == [["1", ""]],
+                    f"{reader} answers no returned items and no error class "
+                    f"for {writer}'s memory.set",
                 )
         self.event_access_across()
 
