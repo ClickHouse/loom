@@ -554,37 +554,41 @@ async def test_another_persons_session_is_not_filtered(team: _Team) -> None:
     assert out["written"] and SECRET in await _values(team)
 
 
-async def test_whoami_says_whether_a_note_can_be_private(
-    team: _Team, monkeypatch: pytest.MonkeyPatch, mint_test_token: Callable[..., str]
-) -> None:
+YES = {"available": True, "why": "", "fix": ""}
+
+
+async def _told(team: _Team, who: str) -> Any:
+    """What `whoami` says of private notes to `who`."""
     app = FastAPI()
     routes.attach(app)
     http = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
+    headers = {"Authorization": f"Bearer {team.tokens[who]}"}
+    body = (await http.get("/v1/whoami", headers=headers)).json()
+    assert body["authenticated"], body
+    return body["private_notes"]
 
-    async def told(who: str) -> Any:
-        headers = {"Authorization": f"Bearer {team.tokens[who]}"}
-        body = (await http.get("/v1/whoami", headers=headers)).json()
-        assert body["authenticated"], body
-        return body["private_notes"]
 
-    yes = {"available": True, "why": "", "fix": ""}
-    team.tokens["new"] = mint_test_token(
-        org=team.org, subject="new@loom.test", is_service_account=False
-    )
-    # Her first note makes the namespace of a person who has none.
-    assert await told("ann") == await told("new") == yes
-    await _noted(team)
-    assert await told("ann") == yes
-    team.tokens["wide"] = mint_token(
-        "pat:wide",
+def _personal_token(team: _Team, creator: str, *namespaces: str) -> str:
+    return mint_token(
+        f"pat:{'-'.join(namespaces)}",
         team.org,
-        [TEAM, HOME],
+        list(namespaces),
         ["writer"],
-        creator=ANN,
+        creator=creator,
         reads_as_creator=True,
         ttl_seconds=600,
     )
-    assert await told("wide") == yes
+
+
+async def test_whoami_says_whether_a_note_can_be_private(
+    team: _Team, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    told = partial(_told, team)
+    assert await told("ann") == YES
+    await _noted(team)
+    assert await told("ann") == YES
+    team.tokens["wide"] = _personal_token(team, ANN, TEAM, HOME)
+    assert await told("wide") == YES
     refused = await told("bot")
     assert (refused["available"], refused["why"]) == (False, "no_person")
     assert "loom login" in refused["fix"] and "Not saved" not in refused["fix"]
@@ -595,6 +599,37 @@ async def test_whoami_says_whether_a_note_can_be_private(
         assert (await told("ann"))["why"] == "no_sign_in"
     an_older_server_answers(monkeypatch)
     assert (await told("ann"))["why"] == "rollout"
+
+
+async def test_whoami_judges_the_token_of_a_person_with_no_namespace_as_the_save_does(
+    team: _Team, mint_test_token: Callable[..., str]
+) -> None:
+    """Her first note makes her namespace, so what `whoami` answers before there is one must
+    be what that save answers."""
+    new = "new@loom.test"
+    await team.ok("bob", "grants.create", subject=new, role="writer")
+    login = partial(mint_test_token, org=team.org, subject=new, is_service_account=False)
+    team.tokens |= {
+        "login": login(),
+        "viewer": login(roles=["viewer"]),  # her own grant admits it, whatever its role
+        "all": _personal_token(team, new, "*"),
+        "team": _personal_token(team, new, TEAM),
+        # Another person's, or she would have one: hers gets the next name.
+        "other": _personal_token(team, new, TEAM, "personal-new"),
+    }
+    for who in ("login", "viewer", "all"):
+        assert await _told(team, who) == YES, who
+    for who in ("team", "other"):
+        refused = await _told(team, who)
+        assert (refused["available"], refused["why"]) == (False, "no_reach"), who
+        # No token can be made for a namespace that is not there, so the step names none.
+        assert refused["fix"].endswith("`loom token create --personal`.")
+    note = {"memory_key": KEY, "value": NOTE, "agent": "helper", "private": True}
+    saved = await team.refused("team", "memory.set", 403, "PRIVATE_UNAVAILABLE", **note)
+    assert saved["why"] == "no_reach"
+    assert "--namespace personal-new " in (await _told(team, "team"))["fix"]
+    for who in ("viewer", "all"):
+        assert (await team.ok(who, "memory.set", **note))["private"], who
 
 
 async def test_the_argument_is_listed_once_every_server_keeps_notes(

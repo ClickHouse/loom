@@ -26,15 +26,15 @@ from pydantic import ValidationError as InvalidValue
 from server.auth import reach as audience
 from server.auth.authz import Role, check_authorized
 from server.auth.context import current_auth
-from server.auth.delegation import ceiling_role
+from server.auth.delegation import ceiling_role, is_primary
 from server.auth.jwt import AuthInfo
 from server.auth.machines import fleet_at_cached
 from server.auth.own_namespace import person_behind, person_owns
 from server.auth.personal_namespace import (
     OWN_PREFIXES,
     PersonalNamespaceBusy,
-    derive_personal_slug,
     ensure_personal_namespace,
+    personal_candidates,
 )
 from server.auth.sharing import PERSONAL_ALIAS
 from server.core import request_work
@@ -93,6 +93,11 @@ _REFUSED: Final = {
         "`loom token create --personal --namespace {home} --namespace {team}`."
     ),
     "no_home": "Sign in to the dashboard once, which creates your own namespace.",
+    # Names no namespace: a token cannot be made for one that is not there yet.
+    "no_reach_yet": (
+        "This token does not reach your own namespace, which your first private note creates. "
+        "Create one that does: `loom token create --personal`."
+    ),
     "no_sign_in": (
         "Everyone who can reach this server reads everything on it, so a note here cannot be "
         "private."
@@ -104,6 +109,8 @@ _REFUSED: Final = {
     "rollout": "This server is being updated and cannot keep a private note yet.",
     "busy": "Your own namespace is being created: try again in a second.",
 }
+# The `why` a caller is told, for a reason that only has another step.
+_TOLD: Final = {"no_home": "no_reach", "no_reach_yet": "no_reach"}
 _BOOL: Final = TypeAdapter(bool)
 
 
@@ -203,6 +210,16 @@ async def allowed(auth: AuthInfo | None, role: Role, org: str, namespace: str) -
     return True
 
 
+def _reaches_new_home(auth: AuthInfo, role: Role, org: str, person: str) -> bool:
+    """Whether `auth` would hold `role` in the home `person`, who has none, would be given,
+    whichever of its names is free. A primary token would by the person's grant there alone."""
+    if is_primary(auth):
+        return True
+    write = role >= Role.WRITER
+    held = [ceiling_role(auth, org, name, write=write) for name in personal_candidates(person)]
+    return all(r is not None and r >= role for r in held)
+
+
 async def _asker(org: str, team: str, *, if_room: bool = False) -> tuple[str, str | None] | None:
     """The person whose private notes about `team` the current caller may be shown, and
     their home, None while they have none. None for a token that is not a person's, or that
@@ -216,9 +233,8 @@ async def _asker(org: str, team: str, *, if_room: bool = False) -> tuple[str, st
         return None
     home = await home_of(org, person, if_room=if_room)
     if home is None:
-        # Judged on the home they would be given: a token that does not reach it reads the
-        # same before and after there is one.
-        reached = ceiling_role(auth, org, derive_personal_slug(person)) is not None
+        # A token that does not reach the home reads the same before and after there is one.
+        reached = _reaches_new_home(auth, Role.VIEWER, org, person)
     else:
         reached = home != team and await allowed(auth, Role.VIEWER, org, home)
     return (person, home) if reached else None
@@ -380,15 +396,18 @@ def _asks_private(arguments: dict[str, Any]) -> bool | None:
 async def why_not(auth: AuthInfo | None, org: str, *, provision: bool = False) -> tuple[str, str]:
     """Why the caller `auth` can keep no private note in `org` (a key of `_REFUSED`) though
     every server is `ready`, '' when it can, and the person's home, '' where none is known. A
-    person who has none gets one with their first note: `provision` makes it."""
+    person who has none gets one with their first note: `provision` makes it, and without it
+    the token is judged on the home they would be given."""
     if not settings.auth_actually_required():
         return "no_sign_in", ""
     person = person_behind(auth)
-    if not person:
+    if auth is None or not person:
         return "no_person", ""
     home = await (_home_or_new(org, person) if provision else home_of(org, person, fresh=True))
     if home is None:
-        return ("no_home" if provision else ""), ""
+        if provision:
+            return "no_home", ""
+        return ("" if _reaches_new_home(auth, Role.WRITER, org, person) else "no_reach_yet"), ""
     return ("" if await allowed(auth, Role.WRITER, org, home) else "no_reach"), home
 
 
@@ -397,7 +416,7 @@ async def availability(auth: AuthInfo | None, org: str) -> dict[str, object]:
     in `fix` what is missing and the step."""
     why, home = await why_not(auth, org) if await ready() else ("rollout", "")
     fix = _REFUSED[why].format(home=home, team="<team>") if why else ""
-    return {"available": not why, "why": why, "fix": fix}
+    return {"available": not why, "why": _TOLD.get(why, why), "fix": fix}
 
 
 def file_apart(op_name: str, arguments: dict[str, Any], auth: AuthInfo | None) -> bool:
@@ -439,8 +458,8 @@ async def address(op_name: str, arguments: dict[str, Any], auth: AuthInfo | None
     if home:
         request_work.file_in(org, home)
     if why:
-        told = "no_reach" if why == "no_home" else why
-        raise PrivateUnavailableError(refusal(why, home=home, team=team), why=told)
+        said = refusal(why, home=home, team=team)
+        raise PrivateUnavailableError(said, why=_TOLD.get(why, why))
     person = person_behind(auth)
     session = named(present(arguments.get("session_id"))) or ""
     _ADDRESSED.set(Addressed(home, team, person, org, session))

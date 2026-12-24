@@ -1895,7 +1895,8 @@ and the organisation's admins. The team's namespace never holds it
   `reason: "rollout_incomplete"`, until every live server runs migration
   `377_private_notes_gate.sql` (`PRIVATE_NOTES_MIGRATION`), and until then the MCP listing
   leaves the field out. `GET /v1/whoami` says in `private_notes` whether the caller can keep
-  a note private, and if not, why and what to do.
+  a note private, and if not, why and what to do. It makes no namespace: the token of a
+  person who has none is judged on the one their first note would create.
 - **Addressed before the gate.** `private_notes.address` runs in both transports before
   validation and authorization and rewrites the call: `namespace` becomes the person's own,
   `user_id` and `session_id` become `-`. Authorization, the read scope, policy, quotas,
