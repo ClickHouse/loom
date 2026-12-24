@@ -121,6 +121,27 @@ async def test_a_pull_requests_block_reads_the_repository_named(
     assert read == ["code-app-lite"]
 
 
+@pytest.mark.parametrize(
+    "repo", ["https://git.example/acme/app.git", "git@git.example:acme/app.git", "0123456789"]
+)
+async def test_a_block_of_a_remote_not_indexed_reads_no_configured_switch(
+    reads: set[str], monkeypatch: pytest.MonkeyPatch, repo: str
+) -> None:
+    """Fails when a reference that states the id of a remote no entry has is answered by
+    its owner and name: a configured repository of that name on another host then turns
+    the offers off, or lends the block its namespace."""
+    reads |= {"code-app", "code-app-lite"}
+
+    async def switch(_org: str, _namespace: str) -> object:
+        return SimpleNamespace(offers=False)
+
+    monkeypatch.setattr(pr_block.pr_decisions_state, "read_state", switch)
+    inp = DecisionPrBlockInput(org=ORG, namespace="team", repo=repo, pr_number=1)
+    found = await pr_block._repository(ORG, inp, [])
+    assert found.ref.repo_id not in ("", RID)
+    assert found.readable is None and not found.offers_off
+
+
 async def test_what_is_stored_by_id_is_read_where_the_id_keeps_it(reads: set[str]) -> None:
     """Fails when documents or stored code refs, which name a repository by its id, are
     looked up in the second name's namespace, where none of that id's are kept, or are
