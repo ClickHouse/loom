@@ -31,7 +31,8 @@ A table or push source's owner webhook and `derived` flag live on its card
 (`source_push_turns.card_fields`): the assignment writes the columns that change in one
 card row under the same lease, after the registry row, and a call that leaves a field out
 keeps the card's. A `push` source is assigned with the push contract
-(`source_push_turns.validate_push_registration`).
+(`source_push_turns.validate_push_registration`), once every live process runs
+`OWNER_WEBHOOK_MIGRATION`.
 
 knowledge.source.worker_assign_preview takes the assignment's input, makes the same
 checks through the same functions (`_request`, `_planned`, `card_fields`) and answers
@@ -84,6 +85,7 @@ from server.knowledge.domain.access_list import DISCOVERABILITY_MIGRATION
 from server.knowledge.domain.assigned_source import (
     MAX_ASSIGNED_DOCUMENTS,
     MAX_ITEM_ID_BYTES,
+    OWNER_WEBHOOK_MIGRATION,
     PUSH_READER,
     AssignedItem,
     AssignedSourceConfig,
@@ -415,6 +417,10 @@ async def _planned(request: _Request) -> _Plan:
         await machines.require_fleet(ch.get_client(), domain.ACCESS_LISTS_MIGRATION)
     if row.discover_org_wide and not (assigned is not None and assigned.discover_org_wide):
         await machines.require_fleet(ch.get_client(), DISCOVERABILITY_MIGRATION)
+    if request.config.reader == PUSH_READER:
+        # An older build makes a push turn full by the age of the source's last full
+        # listing, and would record an incremental session as its whole set.
+        await machines.require_fleet(ch.get_client(), OWNER_WEBHOOK_MIGRATION)
     if assigned is None:
         with sequential_reads():
             await source_ops._require_no_erasure(row.org, row.namespace)

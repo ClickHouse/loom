@@ -65,8 +65,9 @@ OWNER_READERS: Final = (TABLE_READER, PUSH_READER)
 # file, so its version stands for one. A worker that claims push turns lists it.
 PUSH_PROFILE_DIGEST: Final = hashlib.sha256(b"loom push contract 1").hexdigest()
 # The migration that adds a card's `owner_webhook` and `derived`, and before which no
-# webhook takes `source.erasure_notice`: an older build would drop both columns on a card
-# write and could not list such a webhook.
+# webhook takes `source.erasure_notice` and no push source is assigned: an older build
+# would drop both columns on a card write, could not list such a webhook, and would read a
+# push source's incremental turn as a full listing once its last one is old.
 OWNER_WEBHOOK_MIGRATION: Final = 377
 
 

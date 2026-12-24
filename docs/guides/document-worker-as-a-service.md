@@ -1062,8 +1062,8 @@ the SDKs' `PushSession` runs one turn of the worker protocol from the service: a
 
 ### Register a push source
 
-Every push source is assigned with the one push profile digest, SHA-256 of
-`loom push contract 1` (`PUSH_PROFILE_DIGEST` in both SDKs), selection `listed` and the
+Every push source is assigned with the one push profile digest, the SHA-256 of the text
+"loom push contract 1" (`PUSH_PROFILE_DIGEST` in both SDKs), selection `listed` and the
 one item `*`:
 
 ```bash
@@ -1073,11 +1073,14 @@ loom knowledge source assign --namespace handbook --name pages \
   --selection listed --item '*'
 ```
 
-Another digest, selection or item is refused `BAD_CONFIG` naming the field. The service
-account needs the writer role on the namespace: a claim offers a turn only in a
-namespace its token writes. Add `--access mirrored` when each document carries the list
-of people who may read it (its `access`): a document without one is then not stored and
-is counted `access_missing`. Search trusts a stored list for the source's
+Another digest, selection or item is refused `BAD_CONFIG` naming the field. A push
+source is assigned only once every live replica runs the build that serves the push
+contract: until then the assignment answers `OVERLOADED` with
+`reason: "rollout_incomplete"`, since an older build would read an incremental session's
+turn as the source's whole set. The service account needs the writer role on the
+namespace: a claim offers a turn only in a namespace its token writes. Add
+`--access mirrored` when each document carries the list of people who may read it (its
+`access`): a document without one is then not stored and is counted `access_missing`. Search trusts a stored list for the source's
 `permission_lag_bound_s` after its `checked_at`, so a session sends a document again,
 with its current list, once the list its copy holds is older than half that bound, even
 at the same revision.
@@ -1115,16 +1118,21 @@ const result = await PushSession.run(
 A session first asks for its turn (`knowledge.source.sync_now`), then claims it by the
 source's name, so the service never takes the turn of another source assigned to the
 same account. A claim the source is not due for is sent again after the answer's wait,
-four claims at most, and then the session raises `PushNotDue`; `knowledge.source.inspect`
-names why, such as another turn of the source still running. A document's `revision`
-changes whenever anything the document holds changes: one stored and searchable at its
-revision is not sent again and counts `unchanged`. A text over 64 KiB is sent as gzip, and
-a batch carries at most 500 documents.
+four claims and `max_wait_s` of waiting at most (60 seconds by default); past them, the
+session raises `PushNotDue` with the answer's `retry_after_s`. A source that waits for a
+person (the claim answer's `attention`) raises `PushNotDue` at once, with no wait.
+`knowledge.source.inspect` names why, such as another turn of the source still running.
+A document's `revision` changes whenever anything the document holds changes: one stored
+and searchable at its revision is not sent again and counts `unchanged`. A text over
+64 KiB is sent as gzip, and a batch carries at most 500 documents.
 
 A document the server refuses alone is counted in `result.refused` by its reason
 (`access_missing`, `too_large`, `over_cap`, `derivation_required`, …) and the session
-goes on. A dependency the server reports down ends the turn: the session raises
-`PushError` with the server's code and `retry_after_s`, and never waits inside a turn.
+goes on. `put()` raises `ValueError` for a document the wire would refuse whole, such as
+one with more than 32 tags; one with a valid id is still named and counts
+`validation_failed`, so a full session keeps its stored copy. A dependency the server
+reports down ends the turn: the session raises `PushError` with the server's code and
+`retry_after_s`, and never waits inside a turn.
 Run the session again after the wait; the documents it already sent are found stored.
 An exception in the service's own code ends the turn as failed, and leaving the session
 without `finish()` ends it partial. A server that does not serve the push contract
@@ -1204,7 +1212,10 @@ than the bound. On any other source `keep()` returns no id.
 ### Owner webhook and derived documents
 
 A table or push source can name an owner webhook and say its documents are derived. Both
-are kept on the source's card, and an assignment that leaves one out keeps the card's:
+are kept on the source's card and set by the assignment, which only the subject that
+assigned the source sends again; an assignment that leaves one out keeps the card's.
+`knowledge.source.update` does not set them, since any namespace admin edits a card's
+description and tags:
 
 ```bash
 loom call webhook.register --org acme --namespace handbook url=https://owner.example.com/loom \

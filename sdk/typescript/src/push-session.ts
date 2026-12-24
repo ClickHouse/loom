@@ -54,6 +54,8 @@ export const OBSERVATIONS_PER_COMMIT = 40;
 export const DEADLINE_MARGIN_S = 30;
 /** Claims a session sends while the source is not due, the first one included. */
 export const CLAIM_TRIES = 4;
+/** Seconds a session waits in all, by default, for a turn the source is not due for. */
+export const MAX_WAIT_S = 60;
 /** Bytes of text above which an entry's payload is sent as base64 of gzip. */
 export const GZIP_ABOVE_BYTES = 64 * 1024;
 // The longest document id, in bytes, and the longest title the wire takes, in characters.
@@ -63,13 +65,7 @@ const TAGS = 32;
 const TAG_CHARS = 64;
 // Codes of a put_batch entry that refused that entry alone: the entries after it are sent
 // again whole.
-const ONE_ENTRY = new Set([
-  "DERIVATION_REQUIRED",
-  "SECRET_REFUSED",
-  "VALIDATION_FAILED",
-  "SOURCE_ADDRESS_TAKEN",
-  "CHECKS_REQUIRED",
-]);
+const ONE_ENTRY = new Set(["SECRET_REFUSED", "VALIDATION_FAILED", "SOURCE_ADDRESS_TAKEN", "CHECKS_REQUIRED"]);
 // Entry statuses the commit's counts name; any other refusal counts `failed`.
 const COUNTED = new Set(["too_large", "over_cap", "over_budget", "access_missing"]);
 
@@ -107,8 +103,9 @@ export interface PushDocument {
 /**
  * What a session did. `status`: `ok`; `held` when the share guard held the retirement of
  * the copies a full session did not name (`absentHeld` of them); `partial` for a session
- * finished with `complete: false`. `refused` counts the entries the server refused by
- * status or code, such as `access_missing`, `too_large` or `derivation_required`.
+ * finished with `complete: false`. `refused` counts the refused entries by status or
+ * reason, such as `access_missing`, `too_large`, `derivation_required` or
+ * `validation_failed`, which also counts a document `put()` refused itself.
  */
 export interface PushResult {
   status: "ok" | "held" | "partial";
@@ -128,6 +125,12 @@ export interface PushSessionOptions {
   full?: boolean;
   /** Default the Agent's. */
   org?: string;
+  /**
+   * Seconds the session waits in all for a turn the source is not due for; default
+   * `MAX_WAIT_S`. A claim answer that asks for more throws `PushNotDue` at once, as one
+   * whose source waits for a person does.
+   */
+  maxWaitS?: number;
   /** The wait between claims while the source is not due; default a timer. */
   sleep?: (ms: number) => Promise<void>;
 }
@@ -158,7 +161,10 @@ export class PushError extends LoomError {
   }
 }
 
-/** The source took no turn: another turn of it runs, or it waits for a person. */
+/**
+ * The source took no turn: another turn of it runs, it waits for a person, or it is not a
+ * push source assigned to the caller.
+ */
 export class PushNotDue extends PushError {
   constructor(message: string, opts: PushErrorOptions = {}) {
     super(message, opts, "PUSH_NOT_DUE");
@@ -197,6 +203,7 @@ export class PushSession {
   readonly source: string;
   readonly full: boolean;
   readonly org: string;
+  readonly maxWaitS: number;
   private readonly sleep: (ms: number) => Promise<void>;
   // The source the claim names: another one only from an older server.
   private turn: [string, string];
@@ -233,6 +240,7 @@ export class PushSession {
     this.source = opts.source;
     this.full = opts.full ?? false;
     this.org = opts.org ?? agent.org;
+    this.maxWaitS = opts.maxWaitS ?? MAX_WAIT_S;
     this.sleep = opts.sleep ?? timer;
     this.turn = [opts.namespace, opts.source];
   }
@@ -285,9 +293,9 @@ export class PushSession {
       name: this.source,
       full: this.full,
     });
-    let answer: Json = {};
+    let waited = 0;
     for (let attempt = 0; attempt < CLAIM_TRIES; attempt++) {
-      answer = await this.call("knowledge.source.worker.claim", {
+      const answer = await this.call("knowledge.source.worker.claim", {
         readers: [PUSH_READER],
         profile_digests: [PUSH_PROFILE_DIGEST],
         namespace: this.namespace,
@@ -306,13 +314,22 @@ export class PushSession {
         );
       }
       if (claimed) break;
-      const wait = Number(answer.retry_after_s ?? 0);
-      if (attempt === CLAIM_TRIES - 1) {
+      // The claim names the source, so the attention it answers is that source's.
+      const [waiting] = Array.isArray(answer.attention) ? (answer.attention as Json[]) : [];
+      if (waiting !== undefined) {
+        const reason = waiting.reason ? ` (${String(waiting.reason)})` : "";
         throw new PushNotDue(
-          `source "${this.source}" took no turn: another turn of it runs, or it waits for a person (knowledge.source.inspect names why)`,
+          `source "${this.source}" waits for a person: ${String(waiting.status)}${reason}; knowledge.source.inspect names what to do`,
+        );
+      }
+      const wait = Number(answer.retry_after_s ?? 0);
+      if (attempt === CLAIM_TRIES - 1 || waited + wait > this.maxWaitS) {
+        throw new PushNotDue(
+          `source "${this.source}" took no turn: another turn of it runs, or it is not a push source assigned to this caller; run the session again after ${wait} s`,
           { retryAfterS: wait },
         );
       }
+      waited += wait;
       await this.sleep(wait * 1000);
     }
     if (this.full && !this.turnFull) {
@@ -346,18 +363,30 @@ export class PushSession {
 
   // ---- documents ---------------------------------------------------------------
 
-  /** Send `doc` with this session; the session sends documents in batches. */
+  /**
+   * Send `doc` with this session; the session sends documents in batches. Throws for a
+   * document the wire refuses whole. One with a valid id is named first and counted
+   * `refused.validation_failed`, so a full session keeps its copy, as it keeps that of a
+   * document the server refuses.
+   */
   async put(doc: PushDocument): Promise<void> {
     this.requireOpen();
-    const entry = await toEntry(doc);
-    if (this.staleKept.has(entry.document_id)) {
-      this.staleKept.delete(entry.document_id); // keep() named it
-    } else if (this.named.has(entry.document_id)) {
-      throw invalid(`document "${entry.document_id}" is put once a session`);
+    const id = documentId(doc);
+    if (this.staleKept.has(id)) {
+      this.staleKept.delete(id); // keep() named it
+    } else if (this.named.has(id)) {
+      throw invalid(`document "${id}" is put once a session`);
     } else {
-      this.named.add(entry.document_id);
+      this.named.add(id);
       this.count("listed");
     }
+    try {
+      checkDocument(doc);
+    } catch (e) {
+      this.refuse("validation_failed");
+      throw e;
+    }
+    const entry = await toEntry(doc);
     const chars = entry.payload.length;
     if (chars > BATCH_PAYLOAD_CHARS) {
       // The server would refuse the whole call: the document alone is refused.
@@ -650,27 +679,35 @@ function invalid(message: string): LoomError {
   return classed(new LoomError(message), "input", false);
 }
 
+/** The id of `doc`. Throws for none, or one over 2,048 bytes. */
+function documentId(doc: PushDocument): string {
+  if (typeof doc.id !== "string" || !doc.id) throw invalid("a push document names its id as text");
+  if (new TextEncoder().encode(doc.id).length > ID_BYTES) throw invalid(`a document id is at most ${ID_BYTES} bytes`);
+  return doc.id;
+}
+
 /**
- * The put_batch entry of `doc`. Throws for a document the wire refuses whole: one without
- * an id, title, text or revision, with an id over 2,048 bytes, an unknown media type or
- * more than 32 tags of 64 characters.
+ * Throws for a document with a valid id that the wire refuses whole: one without a title,
+ * text or revision, with an unknown media type or more than 32 tags of 64 characters.
  */
-async function toEntry(doc: PushDocument): Promise<Entry> {
-  const missing = (["id", "title", "text", "revision"] as const).filter((f) => typeof doc[f] !== "string");
-  if (missing.length || !doc.id) {
-    throw invalid(`a push document names id, title, text and revision as text: ${missing.join(", ")}`);
+function checkDocument(doc: PushDocument): void {
+  const missing = (["title", "text", "revision"] as const).filter((f) => typeof doc[f] !== "string");
+  if (missing.length) {
+    throw invalid(`a push document names title, text and revision as text: ${missing.join(", ")}`);
   }
-  const encoder = new TextEncoder();
-  if (encoder.encode(doc.id).length > ID_BYTES) throw invalid(`a document id is at most ${ID_BYTES} bytes`);
   const mimeType = doc.mimeType ?? "text/plain";
   if (mimeType !== "text/plain" && mimeType !== "text/markdown") {
     throw invalid("mimeType is text/plain or text/markdown");
   }
-  const tags = [...(doc.tags ?? [])];
+  const tags = doc.tags ?? [];
   if (tags.length > TAGS || tags.some((t) => !t || [...t].length > TAG_CHARS)) {
     throw invalid(`tags: at most ${TAGS}, each 1-${TAG_CHARS} characters`);
   }
-  const raw = encoder.encode(doc.text);
+}
+
+/** The put_batch entry of `doc`, which `checkDocument` passed. */
+async function toEntry(doc: PushDocument): Promise<Entry> {
+  const raw = new TextEncoder().encode(doc.text);
   const digest = await sha256Hex(raw);
   if (digest === undefined) throw invalid("a push session needs Web Crypto (globalThis.crypto.subtle)");
   let payload = doc.text;
@@ -685,8 +722,8 @@ async function toEntry(doc: PushDocument): Promise<Entry> {
     revision: doc.revision,
     text_sha256: digest,
     title,
-    mime_type: mimeType,
-    tags,
+    mime_type: doc.mimeType ?? "text/plain",
+    tags: [...(doc.tags ?? [])],
     payload,
     payload_encoding: encoding,
   };
