@@ -770,9 +770,10 @@ async def _retire_personal(
 
 
 async def _step_retire_knowledge_sources_by_ns(org: str, namespace: _NS) -> int:
-    """First of all, so no source writes back what the later steps erase. Under the
-    Postgres authority `pg_knowledge_sources.retire` has retired the sources just before,
-    and this step retires the rows the first boot left in ClickHouse."""
+    """Before every step that deletes a document or a job, so no source writes back what
+    the later steps erase. Under the Postgres authority `pg_knowledge_sources.retire` has
+    retired the sources just before, and this step retires the rows the first boot left in
+    ClickHouse."""
     from server.core import pg
 
     if pg.enabled():
@@ -793,10 +794,11 @@ async def _step_delete_catalog_index_by_ns(org: str, namespace: _NS) -> int:
 
 
 async def _step_retire_pg_knowledge_sources_by_ns(org: str, namespace: _NS) -> int:
-    """Under the Postgres authority, first of all: the sources retired as
-    `knowledge_sources.retire` retires them on ClickHouse alone, under each namespace's
-    lease, then any registry row still active or holding a credential retired in the
-    statement that marks the step (a Postgres restore's replay finds those)."""
+    """Under the Postgres authority, before every step that deletes a document or a job:
+    the sources retired as `knowledge_sources.retire` retires them on ClickHouse alone,
+    under each namespace's lease, then any registry row still active or holding a
+    credential retired in the statement that marks the step (a Postgres restore's replay
+    finds those)."""
     names = namespaces_of(namespace)
     retired = await retire_sources_of(org, names, wait_s=_SOURCE_RETIRE_WAIT_S)
     return retired + await pg_steps.retire_pg_sources_by_namespace(org, names)

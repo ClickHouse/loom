@@ -649,7 +649,9 @@ flowchart TD
 - **Document sources stop before the documents go.** A namespace erasure retires the
   namespace's [document sources](../knowledge.md#document-sources) in
   `knowledge_sources.retire` (`pg_knowledge_sources.retire` under the Postgres authority),
-  its first step, clearing their credentials, then waits for
+  before any step that deletes a document or a job
+  ([step order](../../architecture/storage-authority.md#erasure)), clearing their
+  credentials, then waits for
   each source's sync turn still running (up to 30 seconds in all; a turn still running
   fails the step with `OVERLOADED`, and `erasure_recovery` retries the saga), so no sync
   writes back a document or a mined decision after the later steps erase them.

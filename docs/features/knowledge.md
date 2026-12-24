@@ -1006,7 +1006,8 @@ rows. An `add` that probed while the repository was being removed answers
 it.
 
 A source ends with its namespace: `namespace.delete`, `collection.delete` and a
-namespace erasure (`knowledge_sources.retire`, its first step) retire its sources the
+namespace erasure (`knowledge_sources.retire`, before any step that deletes a document;
+[step order](../architecture/storage-authority.md#erasure)) retire its sources the
 same way, under the same lease, so no source keeps a credential for a namespace that is
 gone. A deleted namespace's source documents stay, as a `remove` without
 `delete_documents` leaves them; `knowledge.source.remove` with `delete_documents=true`
