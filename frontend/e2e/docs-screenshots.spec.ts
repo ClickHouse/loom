@@ -1316,7 +1316,11 @@ test.describe("docs screenshots", () => {
     await drawer.getByRole("button", { name: /Provenance/ }).click();
     const older = drawer.locator("[data-history-row]").last();
     await older.click();
-    await older.evaluate((el) => el.scrollIntoView({ block: "center" }));
+    // Provenance at the top, the version comparison under it: the page's two subjects.
+    await drawer.getByRole("button", { name: /Provenance/ }).evaluate((el) => {
+      (el as HTMLElement).style.scrollMarginTop = "14px";
+      el.scrollIntoView({ block: "start" });
+    });
     await capture(page, "dashboard-memory-detail");
   });
 
