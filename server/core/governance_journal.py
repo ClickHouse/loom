@@ -581,12 +581,15 @@ _PATHS: dict[str, PathRule] = {
                 "loom.memory_spelling_freq",
                 "loom.chunk_term_freq",
                 "loom.session_term_freq",
+                # A decision's lineage links its rebuilt set does not keep.
+                "loom.item_links",
+                "loom.item_link_ends",
             }
         ),
         "worker",
         reason=(
             "derived rows and term statistics rebuilt from the memories and documents they "
-            "come from"
+            "come from, and a decision's lineage links rebuilt from the decision"
         ),
     ),
     "authority.move": PathRule(

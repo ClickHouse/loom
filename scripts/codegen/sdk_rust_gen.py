@@ -690,6 +690,8 @@ class Emitter:
         # Serde's untagged buffer loses arbitrary-precision decimal JSON tokens.
         return (
             "#[derive(Debug, Clone, PartialEq, Serialize)]\n"
+            # Boxing a large variant to quiet clippy would change its public type.
+            "#[allow(clippy::large_enum_variant)]\n"
             f"#[serde(untagged)]\npub enum {hint} {{\n{variants}\n}}\n"
             f"impl<'de> Deserialize<'de> for {hint} {{\n"
             "fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) "

@@ -1,8 +1,8 @@
 """`item_links_write.assert_lineage_links`, the one writer of the decision relations: a
 decision's whole set of lineage links replaces its live set, each row strong and declared
 under the lineage asserter, with the writer's identity tuple; `erase` deletes every
-version of each lineage key the decision holds outside the set, ends first, whether this
-call or an earlier one tombstoned it; the item cap holds; a set that does not fit its
+version of each lineage key the write does not keep, ends first, whether this call or an
+earlier one tombstoned it; the item cap holds; a set that does not fit its
 decision raises; the gate refuses before any read; a mirror owner reads the collection's
 registry. The flows run over the in-memory store of the link writer's tests; the delete
 statements run on clickhouse-local too.
@@ -16,13 +16,16 @@ limit or logs nothing."""
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from server.auth.machines import ROLLOUT_INCOMPLETE
+from server.core import governance_journal
 from server.core.errors import OverloadedError
+from server.core.governance_journal import GovernanceBypass
 from server.knowledge.app import item_links_write
 from server.knowledge.app.item_links_write import assert_lineage_links
 from server.knowledge.domain.addresses import decision_address, key
@@ -328,7 +331,11 @@ async def test_a_declaration_under_a_decision_relation_is_refused(lineage: Delet
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
-async def test_the_erase_deletes_every_version_of_its_keys_ends_first(tmp_path: Path) -> None:
+async def test_the_erase_deletes_every_version_of_its_keys_ends_first(
+    tmp_path: Path, census_guard: Callable[[Any], None]
+) -> None:
+    """The deletes run inside `store.derived` under the strict guard, whatever path the
+    caller holds, and the same statements outside it raise."""
     ch = item_link_rows.kept(tmp_path)
     removed = item_link_rows.link(DECISION, A, asserter=LINEAGE_ASSERTER, relation="decided_in")
     rows = [
@@ -344,16 +351,25 @@ async def test_the_erase_deletes_every_version_of_its_keys_ends_first(tmp_path: 
     ]
     await item_link_rows.insert(ch, "loom.item_links", rows)
     statements: list[str] = []
+    census_guard(ch)
     execute = ch.execute
 
     async def recorded(sql: str, params: dict[str, Any] | None = None, **kw: Any) -> int:
-        statements.append(sql.split(" WHERE ")[0])
+        statements.append(sql)
         return await execute(sql, params, **kw)
 
     ch.execute = recorded  # type: ignore[method-assign]
     gone = OwnedKey(LINEAGE_ASSERTER, "decided_in", removed["to_key"], removed["from_key"])
-    await store.delete_owned_keys(ORG, NS, DECISION, [gone], ch=ch)
-    assert statements == ["DELETE FROM loom.item_link_ends", "DELETE FROM loom.item_links"]
+    # a caller's path that holds no link table
+    with governance_journal.not_journalled("decision.purge"):
+        await store.delete_owned_keys(ORG, NS, DECISION, [gone], ch=ch)
+    assert [s.split(" WHERE ")[0] for s in statements] == [
+        "DELETE FROM loom.item_link_ends",
+        "DELETE FROM loom.item_links",
+    ]
+    for sql in statements:
+        with pytest.raises(GovernanceBypass):
+            governance_journal.observe_statement(sql)
 
     left = await ch.query_all(
         "SELECT namespace, owner_uri, asserter, to_address FROM loom.item_links "
