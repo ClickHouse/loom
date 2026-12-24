@@ -4,17 +4,21 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import math
+from typing import Any
 
 import pytest
 
 from server.core import polled_copy
-from server.core.ch import statement_timeout, statement_timeout_var
+from server.core.ch import current_query_tag, query_tag, statement_timeout, statement_timeout_var
+from server.core.diagnostics import private_work, public_diagnostics
 from server.core.errors import BackendTimeoutError
-from server.core.polled_copy import PolledCopy
-from tests.unit.clock_fake import ManualClock
+from server.core.polled_copy import STAND_IN_WAIT_S, PolledCopy
+from tests.unit.clock_fake import ManualClock, idle_time
 
 _LOG = logging.getLogger(__name__)
+# What the timed cases pass `get`: a read due 10 s after the last one ended, and a copy
+# served until it is 60 s old.
+_BOUNDS = {"refresh_s": 10.0, "max_stale_s": 60.0}
 
 
 @pytest.fixture
@@ -22,6 +26,13 @@ def clock(monkeypatch: pytest.MonkeyPatch) -> ManualClock:
     c = ManualClock(t=1000.0)
     monkeypatch.setattr(polled_copy.time, "monotonic", c.monotonic)
     return c
+
+
+async def _served(copy: PolledCopy[str], clock: ManualClock) -> tuple[str | None, float]:
+    """What a call is served, and how long it waited on `clock`. Inside `idle_time` the
+    clock moves only while every task waits, so a call served at once waited 0 s."""
+    began = clock.t
+    return await copy.get(**_BOUNDS), clock.t - began
 
 
 async def test_a_read_slower_than_the_refresh_is_not_repeated_by_each_waiter(
@@ -98,18 +109,19 @@ async def test_a_failed_read_logs_on_the_callers_logger(caplog, clock: ManualClo
     assert caplog.records[0].getMessage() == "model-call switch: read failed (clickhouse away)"
 
 
-async def test_a_cancelled_read_hands_over_to_the_first_queued_call(clock: ManualClock) -> None:
-    """The call that was reading is cancelled; the first queued call reads, and
-    the next is served that read."""
-    reading = asyncio.Event()
+async def test_a_cancelled_call_leaves_its_read_to_the_calls_queued_behind_it(
+    clock: ManualClock,
+) -> None:
+    """The call that started the read is cancelled. The read is every call's, so it goes
+    on: the queued calls are served it, and none starts a second one."""
+    reading, release = asyncio.Event(), asyncio.Event()
     reads = 0
 
     async def read() -> str:
         nonlocal reads
         reads += 1
-        if reads == 1:
-            reading.set()
-            await asyncio.Event().wait()  # until cancelled
+        reading.set()
+        await release.wait()
         return "fresh"
 
     copy = PolledCopy("t", read, _LOG)
@@ -118,8 +130,11 @@ async def test_a_cancelled_read_hands_over_to_the_first_queued_call(clock: Manua
     queued = [asyncio.create_task(copy.get(refresh_s=10, max_stale_s=60)) for _ in range(2)]
     await asyncio.sleep(0)
     first.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    release.set()
     assert await asyncio.gather(*queued) == ["fresh", "fresh"]
-    assert reads == 2
+    assert reads == 1
 
 
 @pytest.mark.parametrize("had_copy", [False, True], ids=["cold", "stale"])
@@ -162,11 +177,13 @@ async def test_slow_refresh_waits_a_full_interval_before_reading_again(
     assert reads == 2
 
 
-async def test_a_suppressed_failure_warning_retries_once_on_the_next_public_read(
-    clock: ManualClock,
+async def test_a_read_that_fails_for_a_call_under_private_work_is_logged_and_waits_its_interval(
+    caplog: pytest.LogCaptureFixture, clock: ManualClock
 ) -> None:
-    from server.core.diagnostics import private_work
-
+    """The read runs in no call's context, so its warning is logged when the call that
+    started it is under private work, which drops that call's own records. No later call
+    has a warning to bring back: the next read is due `refresh_s` later, as after any
+    failed read."""
     reads = 0
 
     async def failing() -> str:
@@ -176,169 +193,267 @@ async def test_a_suppressed_failure_warning_retries_once_on_the_next_public_read
 
     copy = PolledCopy("t", failing, _LOG)
     copy._reset_for_tests("last", read_age_s=61.0, due_in_s=0.0)
-    with private_work():
+    with caplog.at_level(logging.WARNING, logger=_LOG.name), private_work():
+        _LOG.warning("the call's own record")
         assert await copy.get(refresh_s=10, max_stale_s=120) == "last"
+    assert [r.getMessage() for r in caplog.records] == ["t: read failed (clickhouse away)"]
+    assert await copy.get(refresh_s=10, max_stale_s=120) == "last"
     assert reads == 1
-    assert await copy.get(refresh_s=10, max_stale_s=120) == "last"
-    assert reads == 2
-    assert await copy.get(refresh_s=10, max_stale_s=120) == "last"
-    assert reads == 2
 
 
-def _cut(limit: float) -> BackendTimeoutError:
-    """What the client raises for a read statement that ran past `limit`."""
-    return BackendTimeoutError(
-        f"ClickHouse read statement exceeded {limit:g} s", statement_class="read", timeout_s=limit
-    )
+async def test_the_read_takes_nothing_from_the_call_that_starts_it(clock: ManualClock) -> None:
+    """The read is every call's, so it runs in an empty context: the statement deadline,
+    the query tag and the private work of the call that found it due do not reach it, and
+    its statements carry the copy's own tag."""
+    seen: dict[str, Any] = {}
+
+    async def read() -> str:
+        seen.update(
+            deadline=statement_timeout_var.get(),
+            tag=current_query_tag(),
+            public=public_diagnostics(),
+        )
+        return "new"
+
+    copy = PolledCopy("model-call switch", read, _LOG)
+    with statement_timeout(0.5), query_tag("memory.set req-1"), private_work():
+        assert await copy.get(**_BOUNDS) == "new"
+        assert current_query_tag() == "memory.set req-1"
+    assert seen == {"deadline": 0.0, "tag": "polled_copy.model_call_switch", "public": True}
 
 
-async def test_a_refresh_the_copy_in_hand_may_stand_in_for_has_the_short_deadline(
+async def test_a_slow_read_costs_the_call_that_starts_it_the_wait_bound_and_no_other_call(
     clock: ManualClock,
 ) -> None:
-    """The copy in hand is inside `max_stale_s` and no change made here waits, so the call is
-    served it if the read fails: the read's statements get `STAND_IN_READ_S`, and a read cut
-    at that deadline is a failed read."""
-    scopes: list[float] = []
+    """A read takes 12 s under a copy that can answer. The call that starts it is served
+    the copy in hand after `STAND_IN_WAIT_S`, the calls made meanwhile at once, and a call
+    made after the read landed what it brought. The next read is due `refresh_s` after
+    that read ended, not after it began."""
+    begun: list[float] = []
 
-    async def stalled() -> str:
-        scopes.append(statement_timeout_var.get())
-        raise _cut(scopes[-1])
+    async def read() -> str:
+        begun.append(clock.t)
+        nth = len(begun)
+        await asyncio.sleep(12 if nth == 1 else 0)
+        return f"read {nth}"
 
-    copy = PolledCopy("t", stalled, _LOG)
-    copy._reset_for_tests("last", read_age_s=30.0, due_in_s=0.0)
-    assert await copy.get(refresh_s=10, max_stale_s=60) == "last"
-    assert scopes == [polled_copy.STAND_IN_READ_S]
-    assert statement_timeout_var.get() == 0.0  # the scope ends with the read
+    copy = PolledCopy("t", read, _LOG)
+    copy._reset_for_tests("last", read_age_s=20.0, due_in_s=0.0)
+    with idle_time(asyncio.get_running_loop(), clock):
+        starter = asyncio.create_task(_served(copy, clock))
+        await asyncio.sleep(2)
+        assert await _served(copy, clock) == ("last", 0.0)  # inside the starter's wait
+        assert await starter == ("last", STAND_IN_WAIT_S)
+        assert await _served(copy, clock) == ("last", 0.0)  # after it, the read still running
+        await asyncio.sleep(8)  # 13 s: the read landed at 12 s
+        assert await _served(copy, clock) == ("read 1", 0.0)
+        assert begun == [1000.0]
+        await asyncio.sleep(8.5)  # 21.5 s: the next read is due at 22 s
+        assert await _served(copy, clock) == ("read 1", 0.0)
+        assert begun == [1000.0]
+        await asyncio.sleep(1)
+        assert await _served(copy, clock) == ("read 2", 0.0)
+        assert begun == [1000.0, 1022.5]
+
+
+async def test_a_store_that_does_not_answer_costs_one_call_per_read_the_wait_bound(
+    clock: ManualClock,
+) -> None:
+    """No read is answered: each ends at its statements' deadline, 30 s here. While the
+    copy in hand can answer, one call per read waits `STAND_IN_WAIT_S` and every other call
+    is served at once. Once the copy is older than `max_stale_s`, a call waits for the
+    read under way and is answered None, and after that read failed every call is
+    answered None, with no read, until the next one is due."""
+    begun: list[float] = []
+
+    async def read() -> str:
+        begun.append(clock.t)
+        await asyncio.sleep(30)
+        raise BackendTimeoutError(
+            "ClickHouse read statement exceeded 30 s", statement_class="read", timeout_s=30.0
+        )
+
+    copy = PolledCopy("t", read, _LOG)
+    copy._reset_for_tests("last", read_age_s=0.0, due_in_s=0.0)
+    served: dict[int, tuple[str | None, float]] = {}
+
+    async def call(at: int) -> None:
+        await asyncio.sleep(at)
+        served[at] = await _served(copy, clock)
+
+    with idle_time(asyncio.get_running_loop(), clock):
+        await asyncio.gather(*(call(at) for at in (0, 1, 20, 35, 40, 50, 60, 61, 75, 80)))
+    assert served == {
+        0: ("last", STAND_IN_WAIT_S),  # starts the first read
+        1: ("last", 0.0),
+        20: ("last", 0.0),
+        35: ("last", 0.0),  # the first read failed at 30 s, so the next is due at 40 s
+        40: ("last", STAND_IN_WAIT_S),  # starts the second read
+        50: ("last", 0.0),
+        60: ("last", 0.0),  # the copy is 60 s old
+        61: (None, 9.0),  # too old: waits for the second read, which fails at 70 s
+        75: (None, 0.0),  # no read is due before 80 s
+        80: (None, 30.0),  # starts the third read and waits for it
+    }
+    assert begun == [1000.0, 1040.0, 1080.0]
 
 
 @pytest.mark.parametrize(
-    ("in_hand", "read_age_s", "changed", "max_stale_s"),
+    ("in_hand", "read_age_s", "changed", "after_a_failed_read"),
     [
-        (None, None, False, 60.0),
-        ("last", 61.0, False, 60.0),
-        ("last", 30.0, True, 60.0),
-        ("last", 30.0, False, math.inf),
+        (None, None, False, None),
+        ("last", 61.0, False, None),
+        ("last", 58.0, False, None),
+        ("last", 0.0, True, "last"),
     ],
-    ids=["never read", "past max_stale_s", "a change made here waits", "no stale bound"],
+    ids=[
+        "never read",
+        "past max_stale_s",
+        "past max_stale_s 2 s into the wait",
+        "a change made here waits",
+    ],
 )
-async def test_a_refresh_no_copy_may_stand_in_for_keeps_the_reads_own_deadline(
+@pytest.mark.parametrize("failed", [False, True], ids=["success", "failure"])
+async def test_a_call_the_copy_in_hand_cannot_answer_waits_for_the_read_past_the_wait_bound(
     clock: ManualClock,
     in_hand: str | None,
     read_age_s: float | None,
     changed: bool,
-    max_stale_s: float,
+    after_a_failed_read: str | None,
+    failed: bool,
 ) -> None:
-    """With no copy, one older than `max_stale_s`, or a change made here that the copy does
-    not hold, the call has nothing to be served but the read: no scope is set, so each
-    statement keeps its class's deadline. A copy with no stale bound keeps it too: none of
-    its reads is the last before it lapses, so under the short deadline a store that
-    answers after it would never refresh the copy."""
-    scopes: list[float] = []
+    """A call is served the copy in hand before the read ends only while that copy is
+    within `max_stale_s` and no change made here waits. With no copy, one past
+    `max_stale_s`, one that passes it while the call waits, or a change made here that
+    waits, the call waits for the whole read, 12 s here. A read that fails leaves the copy
+    as it was: None once it is past `max_stale_s`."""
 
     async def read() -> str:
-        scopes.append(statement_timeout_var.get())
+        await asyncio.sleep(12)
+        if failed:
+            raise ConnectionError("clickhouse away")
         return "new"
 
     copy = PolledCopy("t", read, _LOG)
     copy._reset_for_tests(in_hand, read_age_s=read_age_s, due_in_s=0.0)
     if changed:
         copy.note_change()
-    assert await copy.get(refresh_s=10, max_stale_s=max_stale_s) == "new"
-    assert scopes == [0.0]
+    with idle_time(asyncio.get_running_loop(), clock):
+        assert await _served(copy, clock) == (after_a_failed_read if failed else "new", 12.0)
 
 
-async def test_a_copy_from_before_a_change_made_here_does_not_stand_in(
-    clock: ManualClock,
+@pytest.mark.parametrize("changed_at", [2.0, 6.0], ids=["inside the wait bound", "after it"])
+async def test_a_change_made_here_during_a_read_is_served_from_a_read_begun_after_it(
+    clock: ManualClock, changed_at: float
 ) -> None:
-    """The read a change made here asked for fails. No change waits after it, but the copy
-    in hand is from before the change, so the next read keeps its own deadline. The read
-    that lands brings a copy that holds the change, and that copy stands in again."""
-    scopes: list[float] = []
-    away = True
+    """A read of 12 s is under way when a change is made here, so it may not hold the
+    change. A call made after the change waits for that read and for the next one, which
+    began after the change. So does the call that started the first read when its
+    `STAND_IN_WAIT_S` had not ended at the change; one already served kept the copy it was
+    given before the change."""
+    store = ["old"]
+    begun: list[float] = []
 
     async def read() -> str:
-        scopes.append(statement_timeout_var.get())
-        if away:
-            raise ConnectionError("clickhouse away")
-        return "new"
+        begun.append(clock.t)
+        value = store[0]
+        await asyncio.sleep(12 if len(begun) == 1 else 3)
+        return value
 
     copy = PolledCopy("t", read, _LOG)
-    copy._reset_for_tests("last", read_age_s=1.0, due_in_s=10)
-    copy.note_change()
-    assert await copy.get(refresh_s=10, max_stale_s=60) == "last"
-    clock.advance(10)
-    away = False
-    assert await copy.get(refresh_s=10, max_stale_s=60) == "new"
-    clock.advance(10)
-    assert await copy.get(refresh_s=10, max_stale_s=60) == "new"
-    assert scopes == [0.0, 0.0, polled_copy.STAND_IN_READ_S]
+    copy._reset_for_tests("old", read_age_s=20.0, due_in_s=0.0)
+    with idle_time(asyncio.get_running_loop(), clock):
+        starter = asyncio.create_task(_served(copy, clock))
+        await asyncio.sleep(changed_at)
+        store[0] = "changed"
+        copy.note_change()
+        assert await _served(copy, clock) == ("changed", 15.0 - changed_at)
+        waited_out = changed_at < STAND_IN_WAIT_S
+        assert await starter == (("changed", 15.0) if waited_out else ("old", STAND_IN_WAIT_S))
+    assert begun == [1000.0, 1012.0]
 
 
-async def test_the_last_read_before_the_copy_lapses_has_the_full_deadline(
+async def test_a_call_cancelled_inside_its_wait_bound_leaves_the_read_running(
     clock: ManualClock,
 ) -> None:
-    """A store that answers no read within `STAND_IN_READ_S`, and every read within its
-    class's deadline: each read cut short leaves a copy that is served until the next one
-    is due, and the read after which the copy would be older than `max_stale_s` runs with
-    the full deadline while the copy still answers. No call is refused."""
-    short = polled_copy.STAND_IN_READ_S
-    scopes: list[float] = []
-
-    async def slow() -> str:
-        scopes.append(statement_timeout_var.get())
-        if scopes[-1]:
-            clock.advance(scopes[-1])
-            raise _cut(scopes[-1])
-        return "new"
-
-    copy = PolledCopy("t", slow, _LOG)
-    copy._reset_for_tests("last", read_age_s=0.0, due_in_s=0.0)
-    served = []
-    for _ in range(5):  # a read at the copy's ages 0, 15, 30, 45 and 60
-        served.append(await copy.get(refresh_s=10, max_stale_s=60))
-        clock.advance(10)
-    assert served == ["last"] * 4 + ["new"]
-    assert scopes == [short] * 4 + [0.0]
-
-
-async def test_a_cut_read_that_ends_late_leaves_the_next_read_due_when_the_copy_lapses(
-    clock: ManualClock,
-) -> None:
-    """A read under the short deadline can end later than that deadline after it began: it
-    waited for a slot, or made a second attempt. The next read is then due when the copy
-    lapses, not `refresh_s` after the cut, and has the full deadline: a call that comes
-    between the two is served that read instead of being refused."""
-    scopes: list[float] = []
-
-    async def slow() -> str:
-        scopes.append(statement_timeout_var.get())
-        if scopes[-1]:
-            clock.advance(scopes[-1] + 7)  # the wait and the second attempt
-            raise _cut(scopes[-1])
-        return "new"
-
-    copy = PolledCopy("t", slow, _LOG)
-    copy._reset_for_tests("last", read_age_s=45.0, due_in_s=0.0)
-    assert await copy.get(refresh_s=10, max_stale_s=60) == "last"  # ends at the copy's age 57
-    clock.advance(4)  # the copy's age 61: lapsed, 6 s before `refresh_s` after the cut
-    assert await copy.get(refresh_s=10, max_stale_s=60) == "new"
-    assert scopes == [polled_copy.STAND_IN_READ_S, 0.0]
-
-
-@pytest.mark.parametrize("callers", [0.5, 300.0], ids=["shorter", "longer"])
-async def test_the_short_deadline_lowers_a_callers_scope_and_never_raises_it(
-    clock: ManualClock, callers: float
-) -> None:
-    """A call already inside a statement deadline scope: the read gets the shorter of that
-    scope and `STAND_IN_READ_S`."""
-    scopes: list[float] = []
+    """The call that started a read of 12 s is cancelled 1 s later. The read goes on: the
+    next call is served the copy in hand at once and starts no second read, and a call
+    made after the read landed is served what it brought."""
+    begun: list[float] = []
 
     async def read() -> str:
-        scopes.append(statement_timeout_var.get())
-        return "new"
+        begun.append(clock.t)
+        await asyncio.sleep(12)
+        return "fresh"
 
     copy = PolledCopy("t", read, _LOG)
-    copy._reset_for_tests("last", read_age_s=30.0, due_in_s=0.0)
-    with statement_timeout(callers):
-        assert await copy.get(refresh_s=10, max_stale_s=60) == "new"
-    assert scopes == [min(callers, polled_copy.STAND_IN_READ_S)]
+    copy._reset_for_tests("last", read_age_s=20.0, due_in_s=0.0)
+    with idle_time(asyncio.get_running_loop(), clock):
+        starter = asyncio.create_task(copy.get(**_BOUNDS))
+        await asyncio.sleep(1)
+        starter.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await starter
+        assert await _served(copy, clock) == ("last", 0.0)
+        await asyncio.sleep(12)
+        assert await _served(copy, clock) == ("fresh", 0.0)
+    assert begun == [1000.0]
+
+
+async def test_a_reset_forgets_the_read_under_way(clock: ManualClock) -> None:
+    """`_reset_for_tests` during a read of 12 s: the read is cancelled and writes nothing,
+    the call that waited for it is served the copy the reset set, and the next read starts
+    when the reset said one is due."""
+    begun: list[float] = []
+
+    async def read() -> str:
+        begun.append(clock.t)
+        nth = len(begun)
+        await asyncio.sleep(12 if nth == 1 else 0)
+        return f"read {nth}"
+
+    copy = PolledCopy("t", read, _LOG)
+    with idle_time(asyncio.get_running_loop(), clock):
+        waiting = asyncio.create_task(_served(copy, clock))  # never read: waits for the read
+        await asyncio.sleep(1)
+        copy._reset_for_tests("set", read_age_s=0.0, due_in_s=30.0)
+        assert await waiting == ("set", 1.0)
+        await asyncio.sleep(12)  # 13 s: past the time the forgotten read would have landed
+        assert await _served(copy, clock) == ("set", 0.0)
+        assert begun == [1000.0]
+        await asyncio.sleep(18)  # 31 s: the read the reset set is due
+        assert await _served(copy, clock) == ("read 2", 0.0)
+    assert begun == [1000.0, 1031.0]
+
+
+def test_a_reset_forgets_a_read_left_on_a_closed_event_loop() -> None:
+    """A test's event loop is not the last one's. A read still running when its loop
+    closed cannot be cancelled there: the reset forgets it, and a call on the next loop
+    starts a read of its own."""
+    reading = asyncio.Event()
+    reads = 0
+
+    async def read() -> str:
+        nonlocal reads
+        reads += 1
+        if reads == 1:
+            reading.set()
+            await asyncio.Event().wait()  # never answered
+        return "fresh"
+
+    copy = PolledCopy("t", read, _LOG)
+    loop = asyncio.new_event_loop()
+    try:
+        call = loop.create_task(copy.get(**_BOUNDS))
+        loop.run_until_complete(reading.wait())
+        call.cancel()
+        loop.run_until_complete(asyncio.gather(call, return_exceptions=True))
+        [left] = asyncio.all_tasks(loop)
+        assert left.get_name() == "polled-copy:t" and not left.done()
+        # asyncio logs a pending task when it is collected, which would be inside a later test.
+        left._log_destroy_pending = False
+    finally:
+        loop.close()
+    copy._reset_for_tests(None, read_age_s=None, due_in_s=0.0)
+    assert asyncio.run(copy.get(**_BOUNDS)) == "fresh"
+    assert reads == 2
