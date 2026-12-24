@@ -33,7 +33,7 @@ import subprocess
 import sys
 import time
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from operator import itemgetter
 from pathlib import Path
 from typing import Any
@@ -1250,12 +1250,23 @@ def test_the_items_a_call_leaves_out_are_those_that_quote_a_text_their_own_user_
     )
 
 
-def _concept(key: str, **over: Any) -> dict[str, Any]:
+# Texts with few words in common: a memory.set judges a new text against the stored ones,
+# and a batch does not compare its entries with each other.
+_LESSONS = (
+    "Backups of the billing cluster start at night and take forty minutes.",
+    "A schema change waits until every replica confirms its new columns.",
+    "Dashboards show stale counts while their cache is warm.",
+    "Rotating a token needs the proxy to load its key file again.",
+    "Slow queries are logged with whoever ran them.",
+)
+
+
+def _concept(key: str, value: Any, **over: Any) -> dict[str, Any]:
     """A row as an export reads it, for a bundle written without a source."""
     row: dict[str, Any] = {
         "memory_key": key,
         "memory_type": "semantic",
-        "value": f"{key}: the nightly job fails when the part count passes {len(key) * 100}.",
+        "value": value,
         "tags": ["lesson"],
         "agent": "writer-a",
         "namespace": "src",
@@ -1342,27 +1353,29 @@ def test_new_concepts_written_in_a_batch_are_the_rows_a_memory_set_of_each_store
     tag = uuid.uuid4().hex[:6]
     batched, single = f"okf-batch-{tag}", f"okf-single-{tag}"
     writer = mint_test_token(org=DST_ORG, namespaces=[batched, single], subject="okf-sync-writer")
+    later = (datetime.now(UTC) + timedelta(days=400)).strftime("%Y-%m-%dT00:00:00")
     entries = [
-        *[_concept(f"lesson-{i}") for i in range(3)],
+        *[_concept(f"lesson-{i}", _LESSONS[i]) for i in range(3)],
         # No `loom.files`: the file is one the text names.
-        _concept("names-a-file", value="The retry loop in src/retry.py gives up after 3 tries."),
+        _concept("names-a-file", "The retry loop in src/retry.py gives up after 3 tries."),
         _concept(
             "declared",
+            "Replicated tables keep their log under a path per shard.",
             source_class="derived",
-            valid_to="2030-01-01T00:00:00",
+            valid_to=later,
             confidence=0.7,
             tags=["lesson", "storage"],
             entities=["ReplicatedMergeTree", "ZooKeeper"],
         ),
         # Stored as `semantic` with the tag that says where it came from. Their files sort
         # first, so one is the run's first write and the other goes into the batch.
-        _concept("retyped-a", memory_type="procedural", value="Rotate the key, then reload it."),
-        _concept("retyped-b", memory_type="procedural", value="Drain the queue, then restart it."),
-        _concept("object", value={"service": "billing", "replicas": 3, "zone": "eu-west"}),
-        _concept("contact", value="Page the on-call at oncall@example.com for a stuck merge."),
+        _concept("retyped-a", "Swap the signing key before it lapses.", memory_type="procedural"),
+        _concept("retyped-b", "Drain each worker ahead of a restart.", memory_type="procedural"),
+        _concept("object", {"service": "billing", "replicas": 3, "zone": "eu-west"}),
+        _concept("contact", "Page oncall@example.com about a stuck merge."),
         # Written one at a time by both runs: a pin, and a value long enough to be chunked.
-        _concept("pin", pinned=True),
-        _concept("long", value="The merge queue stalls when a part is detached. " * 40),
+        _concept("pin", "Never raise the attempts above 3.", pinned=True),
+        _concept("long", "The merge queue stalls when a part is detached. " * 40),
     ]
     keys = [e["memory_key"] for e in entries]
     bundle = _written_bundle(tmp_path / "bundle", entries)
@@ -1415,7 +1428,8 @@ def test_a_batch_under_a_review_rule_lands_as_proposals_and_a_blacklisted_concep
         return _loom(url, writer, "import", str(bundle), *to, rc=rc)
 
     require_independent_review(ch_client, DST_ORG, reviewed)
-    plain = _written_bundle(tmp_path / "plain", [_concept(k) for k in keys])
+    lessons = [_concept(k, text) for k, text in zip(keys, _LESSONS, strict=True)]
+    plain = _written_bundle(tmp_path / "plain", lessons)
     out = sync(reviewed, plain)
     assert "0 written, 5 stored as proposals, 0 unchanged, 0 failed" in out
     assert "5 writes are stored as proposals" in out
@@ -1428,9 +1442,8 @@ def test_a_batch_under_a_review_rule_lands_as_proposals_and_a_blacklisted_concep
     banned = {"pattern": "zq-banned-phrase", "pattern_type": "substring", "scope": "namespace"}
     _op(url, admin, DST_ORG, "blacklist.add", {"namespace": guarded, **banned, "reason": "consent"})
     time.sleep(settings.blacklist_version_check_interval_seconds + 0.5)
-    entries = [_concept(k) for k in keys]
-    entries[2]["value"] = "lesson-2: the zq-banned-phrase must not be stored here."
-    out = sync(guarded, _written_bundle(tmp_path / "banned", entries), rc=1)
+    lessons[2] = _concept("lesson-2", "Nobody stores the zq-banned-phrase in this namespace.")
+    out = sync(guarded, _written_bundle(tmp_path / "banned", lessons), rc=1)
     assert "4 written, 0 unchanged, 1 failed" in out
     assert "✗ semantic/lesson-2.md: memory.set → HTTP 422 BLACKLISTED" in out
     assert sorted(_copies(url, writer, guarded, keys)) == [k for k in keys if k != "lesson-2"]

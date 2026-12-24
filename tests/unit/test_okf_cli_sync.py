@@ -607,6 +607,19 @@ def _run(
     return int(args.func(args))
 
 
+def _sent(loom: _FakeLoom) -> list[dict[str, Any]]:
+    """Each concept sent to be written, in the order sent: the body of a memory.set, or an
+    entry of a memory.bulk_set under the identity of its batch."""
+    out: list[dict[str, Any]] = []
+    for op, body in loom.calls:
+        if op == "memory.set":
+            out.append(body)
+        elif op == "memory.bulk_set":
+            shared = {k: v for k, v in body.items() if k != "entries"}
+            out.extend({**shared, **entry} for entry in body["entries"])
+    return out
+
+
 @pytest.mark.parametrize("flags", [(), ("--dry-run",)])
 def test_import_routes_by_token_org_and_prints_only_the_namespace(
     tmp_path: Path, loom: _FakeLoom, capsys: pytest.CaptureFixture[str], flags: tuple[str, ...]
@@ -623,7 +636,8 @@ def test_a_second_import_of_the_same_bundle_writes_nothing(tmp_path: Path, loom:
     edge = {"from_key": "a", "to_key": "b", "relation": "supports", "author": "x"}
     root = _bundle(tmp_path, [_entry("a"), _entry("b")], edges=[edge])
     assert _run(root) == 0
-    assert loom.writes() == ["memory.set", "memory.set", "memory.link"]
+    # The first new concept goes alone, and the ones after it in a batch.
+    assert loom.writes() == ["memory.set", "memory.bulk_set", "memory.link"]
     loom.calls.clear()
     assert _run(root) == 0
     assert loom.writes() == []
@@ -751,8 +765,8 @@ def test_a_bundle_moved_to_another_directory_is_unchanged(
     first = _bundle(tmp_path / "run-1", [_entry("a"), _entry("c")], edges=[edge])
     monkeypatch.chdir(first)
     assert _run(Path(".")) == 0
-    traces = {b["source_trace"] for op, b in loom.calls if op == "memory.set"}
-    assert traces == {"okf:semantic/a.md", "okf:semantic/c.md"}
+    traces = [b["source_trace"] for b in _sent(loom)]
+    assert traces == ["okf:semantic/a.md", "okf:semantic/c.md"]
     link = next(b for op, b in loom.calls if op == "memory.link")
     assert link["explanation"] == "okf bundle: semantic/a.md"
     loom.calls.clear()
@@ -868,8 +882,8 @@ def test_a_changed_concept_over_a_pending_proposal_stays_a_proposal_for_every_ca
     text = "b fails when the part count passes 500."
     changed = [_entry("a"), _entry("b", value=text), _entry("c")]
     assert _run(_bundle(tmp_path / "2", changed)) == 0
-    sent = [b for op, b in loom.calls if op == "memory.set"]
-    assert [(b["memory_key"], b.get("proposed")) for b in sent] == [("b", True), ("c", None)]
+    # The new concept goes before the changed one: the target holds no row of it.
+    assert _sets(loom) == [("c", None), ("b", True)]
     held = {key: (row["status"], row["value"]) for (_a, _s, key), row in loom.rows.items()}
     assert held["a"][0] == "proposed" and held["b"] == ("proposed", text)
     assert held["c"][0] == "active"
@@ -1891,6 +1905,9 @@ def test_a_concept_stored_as_a_proposal_is_counted_apart_and_named(
         answer = await serve(op, body)
         if op == "memory.set" and body["memory_key"] != "b":
             return {**answer, "status": "proposed", "advisories": [SET_ADVISORY]}
+        if op == "memory.bulk_set":
+            waits = [e["memory_key"] for e in body["entries"] if e["memory_key"] != "b"]
+            return {**answer, "proposed": waits}
         return answer
 
     monkeypatch.setattr(loom, "post", reviewed)
@@ -2754,7 +2771,7 @@ def test_pins_are_written_after_other_rows_and_before_duplicates(
         _entry("c"),
     ]
     assert _run(_bundle(tmp_path / "b", rows), agent=None) == 0
-    sent = [(b["memory_key"], b["agent"]) for op, b in loom.calls if op == "memory.set"]
+    sent = [(b["memory_key"], b["agent"]) for b in _sent(loom)]
     assert sent == [("b", "second"), ("c", "writer-a"), ("b", "first"), ("a", "writer-a")]
 
 
@@ -3383,6 +3400,10 @@ def test_conflicts_found_inline_and_by_the_judge_are_counted(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
+    # Each concept changes a row the target holds, so each is a memory.set: only that op
+    # answers `pending`.
+    assert _run(_bundle(tmp_path / "1", [_entry("a"), _entry("c"), _entry("d")])) == 0
+    capsys.readouterr()
     serve = loom.post
     verdicts = {"a": "conflict", "c": "pending"}
 
@@ -3393,7 +3414,9 @@ def test_conflicts_found_inline_and_by_the_judge_are_counted(
         return out
 
     monkeypatch.setattr(loom, "post", judged)
-    assert _run(_bundle(tmp_path / "b", [_entry("a"), _entry("c"), _entry("d")])) == 0
+    changed = [_entry(key, value=f"{key} is slow when the disk is full.") for key in "acd"]
+    assert _run(_bundle(tmp_path / "2", changed)) == 0
+    assert _sets(loom)[-3:] == [("a", None), ("c", None), ("d", None)]
     out = capsys.readouterr().out
     assert "3 written" in out
     assert "1 flagged conflicted, 1 awaiting a conflict verdict" in out

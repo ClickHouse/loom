@@ -48,10 +48,13 @@ def _planned(
 
 
 async def _imported(handler: Any, *planned: tuple[okf_bundle.Concept, dict[str, Any]]) -> Any:
-    """The counts of an import of `planned` into a target that answers through `handler`."""
+    """The counts of an import of `planned` into a target that answers through `handler`.
+    The target holds an expired row of each concept, so each one is a memory.set."""
     c = _client(handler)
+    held = {okf._row_of(payload) for _, payload in planned}
     try:
-        return await okf._import_concepts(c, "o", _ARGS, list(planned), {}, {}, [])
+        run = okf._Writes(c, "o", _ARGS, {}, {}, held, [])
+        return await okf._import_concepts(run, list(planned))
     finally:
         await c.close()
 
