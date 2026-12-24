@@ -7,7 +7,8 @@ before and never below the claim's floor (`PageStep.floor`), with a growing paus
 between tries. A page still failing raises the last error as it came, so the turn ends
 the listing there as it does for any failed page. Any other failure, such as a refusal
 or a rate limit, raises at once: a smaller page does not answer it. No try starts at or
-past the step's deadline.
+past the step's deadline. A page read in parts goes on from the tries its earlier parts
+spent (`tries`), so the retries and the pauses bound the whole page.
 
 Every try is the caller's own call, so it draws from the turn's upstream budget as any
 call does; a budget that refuses one raises `rate_limited`, which is never stepped.
@@ -86,17 +87,19 @@ async def call_stepping[T](
     clock: Callable[[], float],
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     resizable: bool = True,
-) -> tuple[T, int]:
-    """`call(size)`'s answer and the size it answered at. A `ReaderError` whose code is
-    in STEP_CODES is asked again `step.retries` times at most, each at the next smaller
-    size, after the pause `pause_s` gives; a page whose position fixes its size (not
-    `resizable`) is asked again at the same size. The last error raises when the tries
-    are spent or the next try would start at or past `deadline` (on `clock`). Any other
-    failure raises as it is."""
-    tries, current = 0, size
+    tries: int = 0,
+) -> tuple[T, int, int]:
+    """`call(size)`'s answer, the size it answered at and the page's retries so far: the
+    `tries` its earlier parts spent and this call's. A `ReaderError` whose code is in
+    STEP_CODES is asked again while the page has retries left of `step.retries`, each at
+    the next smaller size, after the pause `pause_s` gives; a page whose position fixes
+    its size (not `resizable`) is asked again at the same size. The last error raises
+    when the retries are spent or the next try would start at or past `deadline` (on
+    `clock`). Any other failure raises as it is."""
+    current = size
     while True:
         try:
-            return await call(current), current
+            return await call(current), current, tries
         except ReaderError as e:
             wait = pause_s(tries)
             if e.code not in STEP_CODES:

@@ -448,11 +448,12 @@ A position holds at any size: an offset or a cursor is sent as it was, with the 
 size. A page number names a page of the size asked, so a page number listing reads a
 page asked smaller whole, in parts: each part is the page at the smaller size that holds
 the next item, less the items before it and past the page's end. The parts count as the
-one page, and the checkpoint after it names the next page at the declared size, so each
-page read moves the listing on. A `Link` header or a `next_url` names its own size: the
-first page is asked again smaller, and a later one again at its link. The step is the
-worker's copy of the server's own (`server/clients/page_step.py`), and
-`tests/unit/test_page_step_copies.py` holds the two to the same sizes and pauses.
+one page and share its retries and pauses, and the checkpoint after it names the next
+page at the declared size, so each page read moves the listing on. A `Link` header or a
+`next_url` names its own size: the first page is asked again smaller, and a later one
+again at its link. The step is the worker's copy of the server's own
+(`server/clients/page_step.py`), and `tests/unit/test_page_step_copies.py` holds the two
+to the same sizes and pauses.
 
 ## Fetch
 

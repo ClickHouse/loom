@@ -60,7 +60,8 @@ async def _step(
     step: PageStep = _STEP,
     deadline: float = 1_000.0,
     resizable: bool = True,
-) -> tuple[str, int]:
+    tries: int = 0,
+) -> tuple[str, int, int]:
     return await call_stepping(
         upstream,
         size=size,
@@ -69,6 +70,7 @@ async def _step(
         clock=time.clock,
         sleep=time.sleep,
         resizable=resizable,
+        tries=tries,
     )
 
 
@@ -87,14 +89,14 @@ def test_the_pauses_double_up_to_their_bound() -> None:
 
 async def test_a_page_that_answers_is_asked_once() -> None:
     upstream, time = _Upstream(), _Time()
-    assert await _step(upstream, time) == ("page of 8", 8)
+    assert await _step(upstream, time) == ("page of 8", 8, 0)
     assert upstream.sizes == [8] and time.waits == []
 
 
 @pytest.mark.parametrize("code", sorted(STEP_CODES))
 async def test_a_failing_page_is_asked_again_smaller_after_a_pause(code: str) -> None:
     upstream, time = _Upstream(code, code), _Time()
-    assert await _step(upstream, time) == ("page of 2", 2)
+    assert await _step(upstream, time) == ("page of 2", 2, 2)
     assert upstream.sizes == [8, 4, 2] and time.waits == [1, 2]
 
 
@@ -154,8 +156,25 @@ async def test_no_try_starts_at_or_past_the_deadline(
 
 async def test_a_page_its_position_sizes_is_asked_again_at_that_size() -> None:
     upstream, time = _Upstream("upstream_unavailable", "timeout"), _Time()
-    assert await _step(upstream, time, resizable=False) == ("page of 8", 8)
+    assert await _step(upstream, time, resizable=False) == ("page of 8", 8, 2)
     assert upstream.sizes == [8, 8, 8] and time.waits == [1, 2]
+
+
+async def test_a_page_goes_on_from_the_tries_its_earlier_parts_spent(caplog: Any) -> None:
+    """Fails when a part of a page starts its retries or its pauses again: the page's
+    retries and pauses bound it whole, so a part after two retries has one left, waited
+    after the third pause, and the next has none."""
+    upstream, time = _Upstream("timeout"), _Time()
+    assert await _step(upstream, time, tries=2) == ("page of 4", 4, 3)
+    assert upstream.sizes == [8, 4] and time.waits == [4]
+    upstream = _Upstream("timeout")
+    with caplog.at_level(logging.WARNING, logger="loom_source_worker.page_step"):
+        with pytest.raises(ReaderError, match="^timeout$"):
+            await _step(upstream, time, tries=3)
+    assert upstream.sizes == [8] and time.waits == [4]
+    assert [record.getMessage() for record in caplog.records] == [
+        "listing page stuck: code=timeout size=8 tries=4"
+    ]
 
 
 async def test_the_default_step_asks_a_failing_page_once(caplog: Any) -> None:

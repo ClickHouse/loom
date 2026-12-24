@@ -226,6 +226,33 @@ async def test_a_page_still_failing_ends_the_listing_with_its_error() -> None:
     assert _paused(site) == [1, 2, 4]
 
 
+async def test_the_parts_of_a_page_share_its_retries() -> None:
+    """Fails when each part of a page read smaller is asked again as often as the whole
+    page may be, or waits its pauses from the first again: the three retries of page 1
+    are spent before its first part answers, so its second part fails the listing."""
+    api = _Api()
+    asked: set[tuple[str, str]] = set()
+
+    def first_time(params: dict[str, str]) -> bool:
+        key = (params["page"], params["per_page"])
+        new = key not in asked
+        asked.add(key)
+        return new
+
+    api.failing = first_time
+    site = Origin(api)
+    with pytest.raises(ReaderError, match="^upstream_unavailable$"):
+        await _pages(_reader(site, _listing("page_number")))
+    assert site.targets() == [
+        "/v1/pages?page=1&per_page=4",
+        "/v1/pages?page=1&per_page=2",
+        "/v1/pages?page=1&per_page=1",
+        "/v1/pages?page=1&per_page=1",
+        "/v1/pages?page=2&per_page=1",
+    ]
+    assert _paused(site) == [1, 2, 4]
+
+
 @pytest.mark.parametrize(("status", "code"), [(429, "rate_limited"), (403, "denied")])
 async def test_a_failure_a_smaller_page_does_not_answer_is_not_asked_again(
     status: int, code: str
