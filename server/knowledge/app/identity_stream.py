@@ -253,17 +253,21 @@ async def retire_groups(src: KnowledgeSource, *, before: datetime) -> int:
     over-cap row. How many were retired."""
     if not mirrored(src):
         return 0
-    return await retire_keyed(src, before=before)
+    return await retire_keyed(src, before=before, bound=IDENTITY_GROUPS_PER_SOURCE)
 
 
 async def retire_keyed(
-    key: store.Keyed, *, before: datetime, spent: Callable[[], bool] = never_spent
+    key: store.Keyed,
+    *,
+    before: datetime,
+    bound: int | None,
+    spent: Callable[[], bool] = never_spent,
 ) -> int:
-    """`retire_groups` of the rows under `key`, whatever source owns them, stopping after
-    the page that `spent` answers true for."""
+    """`retire_groups` of the rows under `key`, whatever source owns them, at most `bound`
+    (None: every one), stopping after the page that `spent` answers true for."""
     retired = 0
-    while retired < IDENTITY_GROUPS_PER_SOURCE:
-        limit = min(RETIRE_PAGE, IDENTITY_GROUPS_PER_SOURCE - retired)
+    while bound is None or retired < bound:
+        limit = RETIRE_PAGE if bound is None else min(RETIRE_PAGE, bound - retired)
         names = await store.older_than(key.org, key.mirror, key.source_id, before, limit=limit)
         if not names:
             break

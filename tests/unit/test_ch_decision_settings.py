@@ -2402,6 +2402,8 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "org memberships naming an erased user": lambda c: org_identity_store.members_naming(
         "acme",
         ["ada@example.com"],
+        after=("", ""),
+        limit=10,
         ch=c,  # type: ignore[arg-type]
     ),
     # A namespace erasure's receipt counts the transcriptions it cuts by this read.

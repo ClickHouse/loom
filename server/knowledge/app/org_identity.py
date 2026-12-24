@@ -178,30 +178,13 @@ async def _retire_all(org: str, *, spent: Callable[[], bool] = identity_stream.n
     stopped it after a page, so a later call finishes it."""
     before = to_whole_ms(utc_now())
     for key in (direct_key(org), org_key(org)):
-        _retired, finished = await _retire_key(key, before, spent)
-        if not finished:
+        # Unbounded: an org key holds more than one source's groups while a replaced
+        # directory's sit beside the new one's.
+        await identity_stream.retire_keyed(key, before=before, bound=None, spent=spent)
+        if spent():
             return False
     await retire(org, before, spent=spent)
     return not spent()
-
-
-async def _retire_key(
-    key: identity_stream.GroupKey,
-    before: datetime,
-    spent: Callable[[], bool] = identity_stream.never_spent,
-) -> Phase:
-    """Tombstone every live group under the org's `key` read before `before`, calling
-    `retire_keyed` again while it stops at its bound of one source's groups: an org key
-    holds more while a replaced directory's groups sit beside the new one's. How many it
-    retired, and whether it finished before `spent` stopped it."""
-    done = 0
-    while True:
-        retired = await identity_stream.retire_keyed(key, before=before, spent=spent)
-        done += retired
-        if spent():
-            return done, False
-        if retired < identity_stream.IDENTITY_GROUPS_PER_SOURCE:
-            return done, True
 
 
 async def designate(org: str, namespace: str, name: str) -> None:
@@ -566,21 +549,25 @@ class Ended:
 
 
 class _Walks:
-    """The flattened members of the groups a turn listed (`Nesting`), joined a page of walks
-    at a time in `order`, where each walk comes after the walks it joins. Each group's own
-    members are read once, by the first page that needs them, and kept until its last walk
-    is joined; a walk is kept until every walk that joins it is joined and, for a group's
-    own walk, its membership is answered. A walk through a group not read whole admits
-    nobody, as does a walk that joins one that admits nobody. The page reads no member for
-    a walk through a group not read whole, or through a walk an earlier page found admits
-    nobody: a walk past the members bound is known only once it is joined, after its page's
-    read."""
+    """The flattened members of the groups a turn listed (`Nesting`), joined a page at a
+    time in `order`, where each walk comes after the walks it joins. A page reads the own
+    members of the groups of its next `PAGE` walks, then joins those walks off the event
+    loop until the walks it joined hold `IDENTITY_MEMBERS_MAX` members, so a directory
+    where many groups hold one large group costs a page no more than a page's members.
+    Each group's own members are read once, by the first page that needs them, and kept
+    until its last walk is joined; a walk is kept until every walk that joins it is joined
+    and, for a group's own walk, its membership is answered. A walk through a group not
+    read whole admits nobody, as does a walk that joins one that admits nobody. The page
+    reads no member for a walk through a group not read whole, or through a walk an
+    earlier page found admits nobody: a walk past the members bound is known only once it
+    is joined, after its page's read."""
 
     def __init__(
         self, org: str, read_at: datetime, nesting: Nesting, complete: Mapping[str, bool]
     ) -> None:
         self._org, self._read_at, self._nesting, self._complete = org, read_at, nesting, complete
         self.order = nesting.order(sorted(nesting.edges))
+        self._at = 0  # the first walk of `order` not joined
         # Each walk's uses: the walks that join it, and its group's membership for a root.
         self._uses = Counter(k for key in self.order for k in nesting.held(key))
         self._uses.update(nesting.root(group) for group in nesting.edges)
@@ -588,9 +575,14 @@ class _Walks:
         self._own: dict[str, list[str] | None] = {}
         self._joined: dict[Key, frozenset[str] | None] = {}
 
-    async def page(self, keys: Sequence[Key]) -> dict[str, list[str] | None]:
-        """Join `keys`, the next page of `order`: each group whose own membership one of
-        them is, with its members, None for one that admits nobody."""
+    @property
+    def done(self) -> bool:
+        return self._at >= len(self.order)
+
+    async def page(self) -> dict[str, list[str] | None]:
+        """Join the next walks of `order`, at least one: each group whose own membership
+        one of them is, with its members sorted, None for one that admits nobody."""
+        keys = self.order[self._at : self._at + PAGE]
         held = {key: self._nesting.held(key) for key in keys}
         nobody: dict[Key, bool] = {}
         for key in keys:
@@ -602,8 +594,20 @@ class _Walks:
             own = await store.direct_members(self._org, wanted, self._read_at)
             # A listed group with no stored row admits nobody, as one stored with no member.
             self._own.update((group, own.get(group)) for group in wanted)
+        # A page may stop before its last walk: the next starts there, and finds the own
+        # members this one read kept until their group's last walk is joined.
+        found, joined = await asyncio.to_thread(self._join_page, keys, held, nobody)
+        self._at += joined
+        return found
+
+    def _join_page(
+        self, keys: Sequence[Key], held: Mapping[Key, list[Key]], nobody: Mapping[Key, bool]
+    ) -> tuple[dict[str, list[str] | None], int]:
+        """Join `keys` in order until the walks joined hold `IDENTITY_MEMBERS_MAX` members:
+        the memberships answered, and how many of `keys` were joined."""
         found: dict[str, list[str] | None] = {}
-        for key in keys:
+        size = 0
+        for at, key in enumerate(keys, 1):
             group = key[0]
             walk = self._joined[key] = None if nobody[key] else self._join(key, held[key])
             for k in held[key]:
@@ -614,7 +618,10 @@ class _Walks:
             if key == self._nesting.root(group):
                 found[group] = None if walk is None else sorted(walk)
                 self._release(key)
-        return found
+            size += len(walk or ())
+            if size >= IDENTITY_MEMBERS_MAX:
+                return found, at
+        return found, len(keys)
 
     def _join(self, key: Key, held: Sequence[Key]) -> frozenset[str] | None:
         walks: list[frozenset[str]] = []
@@ -629,6 +636,20 @@ class _Walks:
         self._uses[key] -= 1
         if not self._uses[key]:
             del self._uses[key], self._joined[key]
+
+
+def _planned(
+    org: str,
+    read_at: datetime,
+    edges: Mapping[str, Sequence[str]],
+    complete: Mapping[str, bool],
+    max_depth: int,
+) -> tuple[_Walks, tuple[int, int]]:
+    """The turn's walks and the edges they cut (`cut_edges`): each a pass over every
+    listed group and edge, and the cut edges several, so a caller runs it off the event
+    loop."""
+    nesting = Nesting.of(edges, max_depth)
+    return _Walks(org, read_at, nesting, complete), cut_edges(nesting)
 
 
 def _runs(found: Mapping[str, list[str] | None]) -> Iterator[dict[str, list[str] | None]]:
@@ -687,11 +708,11 @@ async def _write_flat(
 
 async def end_turn(src: KnowledgeSource, read_at: datetime, *, whole: bool, prove: Prove) -> Ended:
     """End the designated source's turn read at `read_at`: flatten each group it listed
-    through the groups it holds into the memberships group entries read, `PAGE` walks at a
-    time (`_Walks`) and each write within a page's members (`_runs`), under the sources
-    lease with the keep-out lists read again and each address hashed once; then, for a
-    `whole` turn, retire every group, person and directory alias it did not list, the
-    groups past the bound on one source's (`_retire_key`); and count the readers past the
+    through the groups it holds into the memberships group entries read, a page of walks
+    at a time (`_Walks`) and each write within a page's members (`_runs`), under the
+    sources lease with the keep-out lists read again and each address hashed once; then,
+    for a `whole` turn, retire every group, person and directory alias it did not list,
+    the groups past the bound on one source's too; and count the readers past the
     per-reader cap into the org key's over-cap row. The edges between the listed groups
     that the walks cut are counted once each (`cut_edges`), not once for each group whose
     walk cuts them.
@@ -706,23 +727,24 @@ async def end_turn(src: KnowledgeSource, read_at: datetime, *, whole: bool, prov
     listed = await store.turn_groups(org, read_at)
     edges = {str(r["group_id"]): [str(g) for g in r["member_groups"]] for r in listed}
     complete = {str(r["group_id"]): bool(r["complete"]) for r in listed}
-    nesting = Nesting.of(edges, int(settings.knowledge_identity_nesting_max_depth))
-    # Off the event loop: a directory of many groups past the bound takes several passes.
-    ended.depth_cut, ended.cycle_cut = await asyncio.to_thread(cut_edges, nesting)
-    walks = _Walks(org, read_at, nesting, complete)
+    max_depth = int(settings.knowledge_identity_nesting_max_depth)
+    walks, (ended.depth_cut, ended.cycle_cut) = await asyncio.to_thread(
+        _planned, org, read_at, edges, complete, max_depth
+    )
     hashed: dict[str, str] = {}
-    for at in range(0, len(walks.order), PAGE):
-        found = await walks.page(walks.order[at : at + PAGE])
+    while not walks.done:
+        found = await walks.page()
         for run in _runs(dict(sorted(found.items()))):
             if not await _write_flat(src, run, read_at, prove, hashed):
                 ended.unread, ended.whole = True, False
                 return ended
-        await asyncio.sleep(0)  # a page that read and wrote nothing still lets others run
     await _proved(prove)
     if whole:
         set_query_tag("knowledge.identity.retire")
-        await _retire_key(direct_key(org), read_at)
-        ended.retired, _finished = await _retire_key(org_key(org), read_at)
+        # Unbounded: an org key holds more than one source's groups while a replaced
+        # directory's sit beside the new one's.
+        await identity_stream.retire_keyed(direct_key(org), before=read_at, bound=None)
+        ended.retired = await identity_stream.retire_keyed(org_key(org), before=read_at, bound=None)
         await retire(org, read_at)
     counted = await identity_stream.write_cap_keyed(
         org_key(org),
@@ -734,6 +756,9 @@ async def end_turn(src: KnowledgeSource, read_at: datetime, *, whole: bool, prov
 
 
 # -- retirement -------------------------------------------------------------------------------
+
+# What one phase of `retire` did: how many rows it wrote, and whether it finished.
+Phase = tuple[int, bool]
 
 
 async def retire(
@@ -754,9 +779,6 @@ async def retire(
         if not finished:
             break
     return done
-
-
-Phase = tuple[int, bool]
 
 
 async def _retire_groups(org: str, before: datetime, spent: Callable[[], bool]) -> Phase:
@@ -928,21 +950,26 @@ async def write_erased(org: str, addresses: Collection[str]) -> int:
 
 async def rewrite_members(org: str, spellings: Collection[str]) -> int:
     """Write each live org identity membership row that names any of `spellings` again at a
-    higher version without them, read past every committed write: the user erasure's
-    rewrite, once the turns that read the keep-out lists before its `erased` rows have
-    ended. How many rows."""
+    higher version without them, read past every committed write, in pages of `PAGE`: the
+    user erasure's rewrite, once the turns that read the keep-out lists before its
+    `erased` rows have ended. How many rows."""
     names = {s.lower() for s in spellings if s}
-    rows = await store.members_naming(org, names)
-    rewritten: list[dict[str, Any]] = []
-    for sid in sorted({str(r["source_id"]) for r in rows}):
-        version = await group_store.version_for(org, ORG_NAMESPACE, sid)
-        rewritten += [
-            {**r, "members": [m for m in r["members"] if m not in names], "version": version}
-            for r in rows
-            if r["source_id"] == sid
-        ]
-    await group_store.insert(rewritten)
-    return len(rewritten)
+    done, after = 0, ("", "")
+    while rows := await store.members_naming(org, names, after=after, limit=PAGE):
+        rewritten: list[dict[str, Any]] = []
+        for sid in sorted({str(r["source_id"]) for r in rows}):
+            version = await group_store.version_for(org, ORG_NAMESPACE, sid)
+            rewritten += [
+                {**r, "members": [m for m in r["members"] if m not in names], "version": version}
+                for r in rows
+                if r["source_id"] == sid
+            ]
+        await group_store.insert(rewritten)
+        done += len(rows)
+        if len(rows) < PAGE:
+            break
+        after = (str(rows[-1]["source_id"]), str(rows[-1]["group"]))
+    return done
 
 
 # -- group evidence ---------------------------------------------------------------------------
@@ -952,8 +979,7 @@ async def known_address(org: str, address_hashes: Collection[str]) -> set[str]:
     """Of `address_hashes` (`person_hash(org, "email", address)`), those an org identity
     people row holds in any state: a person the directory lists or listed, with or without
     an account, removed or erased. Raises when the table cannot be read, never answering
-    none for an unread table. No server path calls it; its ClickHouse case asserts the
-    lookup."""
+    none for an unread table."""
     return await store.known(org, address_hashes)
 
 

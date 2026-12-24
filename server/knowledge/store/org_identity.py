@@ -44,9 +44,6 @@ TURN_GROUPS_MAX = 50_001
 # not a setting: the groups one address matches for a source whose directory is
 # authoritative; a directory gives an address to one group
 GROUPS_PER_ADDRESS_MAX = 8
-# not a setting: the org's membership rows one erasure read takes, one past what its two
-# keys hold (each at most one source's groups, and an over-cap row)
-MEMBER_ROWS_MAX = 2 * TURN_GROUPS_MAX + 1
 
 
 def _client(ch: _CHClient | None) -> _CHClient:
@@ -256,32 +253,39 @@ async def direct_members(
 
 
 async def members_naming(
-    org: str, spellings: Collection[str], *, ch: _CHClient | None = None
+    org: str,
+    spellings: Collection[str],
+    *,
+    after: tuple[str, str],
+    limit: int,
+    ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """The live org identity membership rows, every column, that name any of `spellings`
-    (lower-cased, as members are stored), read past every committed write: what a user
-    erasure rewrites without them. Raises past what the org's keys hold rather than
-    leave a row out."""
+    """Up to `limit` of the live org identity membership rows, every column, that name any
+    of `spellings` (lower-cased, as members are stored), by (source_id, group) after
+    `after`, read past every committed write: a page of what a user erasure rewrites
+    without them. Paged, since an org key holds more than one source's groups while a
+    replaced directory's sit beside the new one's."""
     names = sorted(set(spellings))
     if not names:
         return []
+    source_id, group = after
     with sequential_reads(), decision_reads():
-        rows = await _client(ch).query_all(
+        return await _client(ch).query_all(
             "SELECT org, namespace, source_id, `group`, name, members, read_at, deleted, version "
             f"FROM {MEMBERS} FINAL WHERE org = {{org:String}} AND namespace = {{ns:String}} "
             "AND source_id IN {sids:Array(String)} AND hasAny(members, {names:Array(String)}) "
-            "LIMIT {limit:UInt32}",
+            "AND (source_id, `group`) > ({after_sid:String}, {after_group:String}) "
+            "ORDER BY source_id, `group` LIMIT {limit:UInt32}",
             params={
                 "org": org,
                 "ns": ORG_NAMESPACE,
                 "sids": [ORG_SOURCE_ID, DIRECT_SOURCE_ID],
                 "names": names,
-                "limit": MEMBER_ROWS_MAX,
+                "after_sid": source_id,
+                "after_group": group,
+                "limit": limit,
             },
         )
-    if len(rows) >= MEMBER_ROWS_MAX:
-        raise RuntimeError("the org's membership rows exceed what its keys hold")
-    return rows
 
 
 async def evidence_matches(

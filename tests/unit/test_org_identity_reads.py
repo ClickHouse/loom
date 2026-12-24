@@ -106,9 +106,47 @@ async def test_a_membership_write_is_committed(monkeypatch: pytest.MonkeyPatch) 
 
 async def test_the_members_naming_read_is_final_and_sequential() -> None:
     ch = SeenCH().on("FROM loom.knowledge_group_members", [])
-    await store.members_naming("acme", ["ann@example.com"], ch=ch)
+    await store.members_naming("acme", ["ann@example.com"], after=("", ""), limit=10, ch=ch)
     [(sql, sequential)] = ch.sequential
-    assert sequential and "FINAL" in sql
+    assert sequential and "FINAL" in sql and "ORDER BY source_id, `group`" in sql
+
+
+async def test_a_user_erasure_rewrites_every_page_of_the_rows_naming_the_user(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the rewrite stops at a bound on the rows the org's keys hold, which
+    beside a replaced directory's groups pass one source's, reads a page twice, or keeps
+    the user or drops another member."""
+    rows = [
+        {
+            "org": "acme",
+            "namespace": "",
+            "source_id": sid,
+            "group": f"g-{i}",
+            "members": ["ann@example.com", "bob@example.com"],
+            "version": 1,
+        }
+        for sid in sorted((ORG_SOURCE_ID, DIRECT_SOURCE_ID))
+        for i in range(3)
+    ]
+    reads: list[tuple[str, str]] = []
+
+    async def members_naming(
+        org: str, names: Any, *, after: tuple[str, str], limit: int
+    ) -> list[dict[str, Any]]:
+        reads.append(after)
+        return [r for r in rows if (r["source_id"], r["group"]) > after][:limit]
+
+    inserted: list[dict[str, Any]] = []
+    monkeypatch.setattr(app, "PAGE", 2)
+    monkeypatch.setattr(app.store, "members_naming", members_naming)
+    monkeypatch.setattr(app.group_store, "version_for", AsyncMock(return_value=9))
+    monkeypatch.setattr(app.group_store, "insert", AsyncMock(side_effect=inserted.extend))
+    assert await app.rewrite_members("acme", ["Ann@Example.com"]) == 6
+    assert [(r["source_id"], r["group"], r["members"], r["version"]) for r in inserted] == [
+        (r["source_id"], r["group"], ["bob@example.com"], 9) for r in rows
+    ]
+    assert reads == [("", ""), *((r["source_id"], r["group"]) for r in rows[1::2])]
 
 
 def _pages(count: int, size: int) -> list[list[str]]:
@@ -133,7 +171,8 @@ async def test_a_group_retirement_stops_after_the_page_its_budget_runs_out_on(
         return spent_after is not None and calls >= spent_after
 
     key = identity_stream.GroupKey("acme", "", "org-identity", "org-identity")
-    assert await identity_stream.retire_keyed(key, before=AT, spent=spent) == 2 * written_pages
+    retired = await identity_stream.retire_keyed(key, before=AT, bound=None, spent=spent)
+    assert retired == 2 * written_pages
     assert insert.await_count == written_pages
     assert all(
         r["deleted"] and r["members"] == [] for c in insert.await_args_list for r in c.args[0]

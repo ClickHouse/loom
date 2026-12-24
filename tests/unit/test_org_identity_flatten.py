@@ -198,14 +198,17 @@ async def test_each_walk_admits_what_its_breadth_first_walk_does(
     monkeypatch: pytest.MonkeyPatch, seed: int
 ) -> None:
     """Fails when a group's joined walks name other members than the groups its
-    breadth-first walk reaches within the bound, when a group read again across pages
-    loses its members, when the cuts count a cycle in a directory with none, or when the
-    depth cuts, in passes of any size, are not the edges the breadth-first walks cut."""
+    breadth-first walk reaches within the bound, when a group read again across pages,
+    of any size or cut short by their members, loses its members or is read twice, when
+    the cuts count a cycle in a directory with none, or when the depth cuts, in passes of
+    any size, are not the edges the breadth-first walks cut."""
     rng = random.Random(seed)
     edges, complete, own = _directory(rng)
     depth = rng.randint(1, 4)
     monkeypatch.setattr(app, "GROUP_MEMBERS_MAX", rng.choice([3, 6, 100]))
     monkeypatch.setattr(domain, "WALKS_PER_PASS", rng.choice([1, 2, 1024]))
+    monkeypatch.setattr(app, "PAGE", rng.randint(1, 5))
+    monkeypatch.setattr(app, "IDENTITY_MEMBERS_MAX", rng.choice([1, 4, 50_000]))
     reads: list[str] = []
 
     async def direct_members(org: str, groups: Any, read_at: datetime) -> dict[str, Any]:
@@ -216,9 +219,8 @@ async def test_each_walk_admits_what_its_breadth_first_walk_does(
     nesting = Nesting.of(edges, depth)
     walks = app._Walks("acme", datetime(2026, 3, 4, tzinfo=UTC), nesting, complete)
     found: dict[str, list[str] | None] = {}
-    page = rng.randint(1, 5)
-    for at in range(0, len(walks.order), page):
-        found |= await walks.page(walks.order[at : at + page])
+    while not walks.done:
+        found |= await walks.page()
     assert found == _breadth_first(edges, complete, own, depth)
     assert len(reads) == len(set(reads))
     depth_cut, cycle_cut = cut_edges(nesting)

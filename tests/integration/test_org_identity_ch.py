@@ -1,8 +1,9 @@
 """The org identity source's statements and passes in this process, on a real ClickHouse:
 the address lookup answers every state and raises on an unread table; the retirement
 pass retires a removed designated source's memberships, people, groups and directory
-aliases and rewrites its row without the option, and retires nothing for an org that
-designated another since; a directory group a complete turn dropped matches no address; a
+aliases and rewrites its row without the option, a removal of its namespace (a delete, a
+repository removal or an erasure) leaving that to the pass, and retires nothing for an org
+that designated another since; a directory group a complete turn dropped matches no address; a
 group entry of a source declaring the org's evidence is judged by the org's rows; a user
 erasure's `erased` rows outrank a turn's and its rewrite leaves no membership naming the
 user; its step waits for a racing turn and leaves no version naming the user; a page of
@@ -12,8 +13,8 @@ a page claims its directory aliases under the org's alias lease and then the sou
 in one check of two statements; an address another record lists now leaves the person
 whose record no longer lists it; a retirement leaves an alias rewritten since its pick; and
 the group evidence dry run's statements count the copies and members the directory adds.
-The Postgres authority's case runs the designated source's turn and its removal on that
-authority's source and alias rows."""
+The Postgres authority's case runs the designated source's turn and its namespace's
+removal on that authority's source and alias rows."""
 
 from __future__ import annotations
 
@@ -345,6 +346,73 @@ async def test_a_removed_designated_sources_evidence_is_retired_by_the_next_pass
     assert org not in {s.org for s in await source_store.retired_org_identity_sources(limit=100)}
 
 
+async def _remove(org: str, removal: str) -> None:
+    """Remove the designated source's namespace `removal`'s way, then run the namespace
+    erasure's retirement of its sources, as its saga does next; an `erasure` alone
+    retires them."""
+    from contextlib import AsyncExitStack, nullcontext
+
+    from server.code.app import repo_admin
+    from server.erasure.app import saga_steps
+    from server.identity.app.namespace import delete_namespace
+
+    if removal == "namespace.delete":
+        assert (await delete_namespace(org, HOME)).sources_retired == ["people"]
+    elif removal == "code.repo.remove":
+        repo = SimpleNamespace(org=org, namespace=HOME, source="registry", label=HOME)
+        async with AsyncExitStack() as recorded:
+            _off, retired = await repo_admin._deactivate_branch(
+                repo, requester="test", removal=nullcontext([]), recorded=recorded
+            )
+        assert retired == ["people"]
+    await saga_steps._step_retire_knowledge_sources_by_ns(org, HOME)
+
+
+@pytest.mark.parametrize("removal", ["namespace.delete", "code.repo.remove", "erasure"])
+async def test_a_removal_of_the_designated_sources_namespace_leaves_the_pass_to_retire(
+    ch: Any, worker_source_org: Any, removal: str
+) -> None:
+    """Fails when a namespace delete, a repository removal or a namespace erasure of the
+    designated source's namespace retires the org's evidence itself, or leaves its
+    inactive row without the option, so no pass retires the evidence and the directory
+    aliases stay verified; when the next pass leaves a membership, a person, a group
+    address or a directory alias serving, or the option on the row; or when a later pass
+    reads the row again."""
+    from server.auth import alias_rows
+    from server.code.app.index.pass_budget import PassBudget
+    from server.core.datetimes import utc_now
+    from server.knowledge.app import org_identity
+    from server.knowledge.store import sources as source_store
+
+    org = worker_source_org(unique_org("org-identity-namespace"))
+    await source_store.insert_assigned_source(_source(org))
+    await _evidence(org, utc_now() - timedelta(minutes=5))
+    before = await _live(org)
+    # Held so no retirement pass of a server on this store runs between the removal and
+    # the reads that show it retired nothing.
+    async with org_identity.designation_lease(org):
+        await _remove(org, removal)
+        assert await _live(org) == before
+        latest = await source_store.latest_source(org, HOME, "people")
+        assert latest is not None and not latest.active and latest.org_identity
+
+    started = time.monotonic()
+    done = await org_identity.retire_orphaned(
+        PassBudget(started, started + 60), worker="knowledge_source_retire", actor="sync"
+    )
+    assert (done.cut, done.failed) == (False, 0)
+    assert await _live(org) == {
+        "memberships": [],
+        "people": ["removed"],
+        "addresses": [],
+        "aliases": [],
+    }
+    assert await _alias_states(org) == {("bob", BOB2): (alias_rows.DIRECTORY, alias_rows.REMOVED)}
+    latest = await source_store.latest_source(org, HOME, "people")
+    assert latest is not None and not latest.active and not latest.org_identity
+    assert org not in {s.org for s in await source_store.retired_org_identity_sources(limit=100)}
+
+
 async def test_an_org_that_designated_another_since_retires_nothing(
     ch: Any, worker_source_org: Any
 ) -> None:
@@ -434,7 +502,7 @@ async def test_a_user_erasures_rows_outrank_a_turns_and_its_rewrite_leaves_no_me
     assert await store.erased(org, [address_hash(org, ANN)]) == {address_hash(org, ANN)}
     assert await org_identity.rewrite_members(org, [ANN, "Ann@Example.com"]) == 2
     with sequential_reads():
-        naming = await store.members_naming(org, [ANN])
+        naming = await store.members_naming(org, [ANN], after=("", ""), limit=10)
     assert naming == []
     people = await store.people_of(org, [address_hash(org, ANN)])
     assert people[address_hash(org, ANN)]["state"] == ERASED
@@ -908,13 +976,17 @@ async def test_under_the_postgres_authority_a_turn_and_a_removal_run_on_its_rows
 ) -> None:
     """Fails when, under the Postgres authority, a designation, a page's persons and
     directory aliases, a whole turn's retirement of an alias its directory dropped, the
-    stale count, the read of a declaring source's group evidence, or a removal and its
-    retirement pass misses that authority's source, account or alias rows."""
+    stale count, the read of a declaring source's group evidence, or a namespace delete,
+    its erasure's source steps and the retirement pass misses that authority's source,
+    account or alias rows, or the delete or those steps retire the evidence or drop the
+    option from the inactive row."""
     from server.core import pg
 
     pg.enabled() or pytest.skip("the Postgres authority's source, account and alias rows")
     from server.code.app.index.pass_budget import PassBudget
     from server.core.datetimes import to_whole_ms, utc_now
+    from server.erasure.app import saga_steps
+    from server.identity.app.namespace import delete_namespace
     from server.knowledge.app import org_identity
     from server.knowledge.domain.sources import (
         MIRRORED_ACCESS,
@@ -960,9 +1032,17 @@ async def test_under_the_postgres_authority_a_turn_and_a_removal_run_on_its_rows
         ]
         assert group_evidence_value(str(decks["group_evidence"])) == trusting
 
-        held = await source_store.latest_source(org, HOME, "directory")
-        assert held is not None
-        await source_store.insert_source(dataclasses.replace(held, active=False))
+        # The namespace delete and its erasure's steps over the authority's source rows
+        # retire nothing of the evidence and leave the option on the inactive row.
+        served = await _live(org)
+        async with org_identity.designation_lease(org):
+            removed = await delete_namespace(org, HOME)
+            assert removed.sources_retired == ["decks", "directory", "people"]
+            await saga_steps._step_retire_pg_knowledge_sources_by_ns(org, HOME)
+            await saga_steps._step_retire_knowledge_sources_by_ns(org, HOME)
+            assert await _live(org) == served
+            held = await source_store.latest_source(org, HOME, "directory")
+            assert held is not None and not held.active and held.org_identity
         started = time.monotonic()
         done = await org_identity.retire_orphaned(
             PassBudget(started, started + 60), worker="knowledge_source_retire", actor="sync"

@@ -1,14 +1,18 @@
 """The org identity source's writes over fakes: a page and a turn's end hold out every
 address a keep-out list holds and write nothing when a list cannot be read; a turn's end
-reads a subtree its pages share once and runs its retirement and its over-cap count
-outside the sources lease; a clear writes the option off before it retires and retires
-again when nothing is designated; the stale count reads every designated source; a
-group entry of a source declaring the org's evidence is judged by the org's rows."""
+reads a subtree its pages share once, joins its walks off the event loop a page's members
+at a time, and runs its retirement and its over-cap count outside the sources lease; a
+clear writes the option off before it retires and retires again when nothing is
+designated; the retirement pass goes on past an org whose retirement fails; the stale
+count reads every designated source; a group entry of a source declaring the org's
+evidence is judged by the org's rows."""
 
 from __future__ import annotations
 
 import dataclasses
 import json
+import threading
+import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
@@ -19,6 +23,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from server.auth import alias_rows
+from server.code.app.index.pass_budget import PassBudget
 from server.core.errors import ClaimLostError, ValidationError
 from server.knowledge.app import identity_stream, source_access
 from server.knowledge.app import org_identity as app
@@ -299,10 +304,11 @@ async def test_a_group_many_groups_hold_is_read_and_joined_once(
         return join_members(own, held, bound)
 
     monkeypatch.setattr(app, "join_members", join)
+    monkeypatch.setattr(app, "PAGE", 10)
     walks = app._Walks(ORG, AT, app.Nesting.of(edges, 10), dict.fromkeys(edges, True))
     found: dict[str, list[str] | None] = {}
-    for at in range(0, len(walks.order), 10):
-        found |= await walks.page(walks.order[at : at + 10])
+    while not walks.done:
+        found |= await walks.page()
     assert sorted(g for c in read.await_args_list for g in c.args[1]) == sorted(edges)
     assert len(joined) == len(edges) and joined.count(["hub@example.com"]) == 1
     subtree = ["hub@example.com", *(f"t{i}@example.com" for i in range(50))]
@@ -316,8 +322,51 @@ async def test_a_root_through_a_group_not_read_whole_reads_nothing(
     monkeypatch.setattr(app.store, "direct_members", read)
     nesting = app.Nesting.of({"g1": ["g2"], "g2": []}, 3)
     walks = app._Walks(ORG, AT, nesting, {"g1": True, "g2": False})
-    assert await walks.page(walks.order) == {"g1": None, "g2": None}
+    assert await walks.page() == {"g1": None, "g2": None}
+    assert walks.done
     read.assert_not_awaited()
+
+
+async def test_a_page_stops_once_its_walks_hold_a_pages_members(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a page joins every walk of its window whatever their members, so a
+    directory where many groups hold one large group joins and answers tens of millions
+    of members in one page, or when a walk the page read past is read again."""
+    edges = {f"h{i}": ["hub"] for i in range(4)} | {"hub": []}
+    read = _listed(monkeypatch, edges)
+    monkeypatch.setattr(app, "IDENTITY_MEMBERS_MAX", 3)
+    walks = app._Walks(ORG, AT, app.Nesting.of(edges, 10), dict.fromkeys(edges, True))
+    pages: list[dict[str, list[str] | None]] = []
+    while not walks.done:
+        pages.append(await walks.page())
+    # The hub's walk holds one member and each holder's two: a page stops at three.
+    assert [sorted(p) for p in pages] == [["h0", "hub"], ["h1", "h2"], ["h3"]]
+    assert sorted(g for c in read.await_args_list for g in c.args[1]) == sorted(edges)
+    assert pages[2]["h3"] == ["h3@example.com", "hub@example.com"]
+
+
+async def test_a_turns_end_plans_and_joins_its_walks_off_the_event_loop(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the nesting, the walk order, the cut edges or a page's joins run on the
+    event loop's thread, which a directory of many nested groups blocks for seconds."""
+    _listed(monkeypatch, {"g1": ["g2"], "g2": []})
+    loop_thread = threading.get_ident()
+    on_loop: dict[str, bool] = {}
+
+    def recorded(name: str, run: Any) -> Any:
+        def call(*args: Any) -> Any:
+            on_loop[name] = on_loop.get(name, False) or threading.get_ident() == loop_thread
+            return run(*args)
+
+        return call
+
+    monkeypatch.setattr(app.Nesting, "of", recorded("nesting", app.Nesting.of))
+    monkeypatch.setattr(app, "cut_edges", recorded("cut", app.cut_edges))
+    monkeypatch.setattr(app, "join_members", recorded("join", app.join_members))
+    await app.end_turn(SRC, AT, whole=False, prove=_prove)
+    assert on_loop == {"nesting": False, "cut": False, "join": False}
 
 
 @pytest.mark.parametrize(
@@ -412,8 +461,9 @@ async def test_a_turns_end_writes_within_a_pages_members_and_hashes_outside_the_
     monkeypatch.setattr(app.identity_stream, "write_keyed", write_keyed)
     monkeypatch.setattr(app, "address_hash", hashed)
     await app.end_turn(SRC, AT, whole=False, prove=_prove)
-    # g1 holds two members, g2 and g3 one each: g1 and g2 together pass the bound.
-    assert [sorted(w) for w in writes] == [["g1"], ["g2", "g3"]]
+    # g1 holds two members, g2 and g3 one each: the first page stops at g1, whose two
+    # with g2's one pass the bound, so it writes them apart; g3 is the next page's.
+    assert [sorted(w) for w in writes] == [["g1"], ["g2"], ["g3"]]
     assert hashed_under == {0}
     # g2's member is in both writes, and hashed by the first alone.
     assert sorted(hashed_addresses) == [f"{g}@example.com" for g in ("g1", "g2", "g3")]
@@ -548,6 +598,32 @@ async def test_a_clear_writes_the_option_off_then_retires_outside_the_lease(
     monkeypatch.setattr(app, "_retire_all", retire_all)
     await app.clear(ORG)
     assert ran == [("option", False, 1)] * len(designated) + [("retire", ORG, 0)]
+
+
+async def test_an_orgs_failed_retirement_is_counted_and_the_next_org_still_retires(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an org whose retirement raises stops the pass before the next org's
+    removed source is retired, or goes uncounted."""
+    removed = [dataclasses.replace(SRC, org=org, active=False) for org in ("acme", "globex")]
+    retired: list[str] = []
+
+    async def retire_org(org: str, rows: Any, budget: PassBudget) -> bool:
+        if org == "acme":
+            raise OSError("the store did not answer")
+        retired.append(org)
+        return True
+
+    monkeypatch.setattr(
+        app.source_store, "retired_org_identity_sources", AsyncMock(return_value=removed)
+    )
+    monkeypatch.setattr(app, "_retire_org", retire_org)
+    started = time.monotonic()
+    done = await app.retire_orphaned(
+        PassBudget(started, started + 60), worker="knowledge_source_retire", actor="sync"
+    )
+    assert (done.cut, done.failed) == (False, 1)
+    assert retired == ["globex"]
 
 
 async def test_the_stale_count_reads_every_designated_source(

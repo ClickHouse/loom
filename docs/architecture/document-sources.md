@@ -3211,7 +3211,10 @@ flattened through one whose members were not read whole admits nobody. The flatt
 reads each group's own members once and joins the members of a group several groups hold
 once, so a directory where many groups hold one large group reads that group once, not
 once per holder; each holder's flattened row still carries the large group's members, and
-the turn's end hashes each address once however many rows carry it. The turn also writes
+the turn's end hashes each address once however many rows carry it. The joins run off the
+event loop a page of walks at a time, and a page ends once the walks it joined hold the
+members one page of the turn sends (50,000), so the large group's holders are joined over
+many pages, not in one. The turn also writes
 a row per address a directory record lists, kept only as
 `person_hash(org, "email", address)` with a state (`loom.org_identity_people`), and the
 record's other addresses as `verified` aliases, `origin: directory`, of the person whose
