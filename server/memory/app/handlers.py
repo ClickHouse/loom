@@ -21,7 +21,14 @@ from server.auth.context import current_auth
 from server.code.app.member_writes import assert_own_row
 from server.core import governance_journal, label_scope, pg, request_work, tenant_slots
 from server.core.background import register_deferred_task, retrieve_task
-from server.core.ch import BestEffortClaim, BestEffortSlots, best_effort, get_client
+from server.core.ch import (
+    BestEffortClaim,
+    BestEffortSlots,
+    best_effort,
+    best_effort_limit,
+    get_client,
+    query_step_tag,
+)
 from server.core.datetimes import naive_utc_now
 from server.core.error_summary import error_summary
 from server.core.errors import (
@@ -541,6 +548,7 @@ async def _point_lookup(
         user_id=identity.user_id,
         session_id="*",
     )
+    any_agent = functools.partial(read, namespace_wide, scope, "point_lookup_wide")
     any_agent_read = None
     if fallback_at_once and not pg.enabled():
         # Built outside the lane, so the lookup is the lane's only statement.
@@ -548,11 +556,8 @@ async def _point_lookup(
         claim = BestEffortClaim(_fallback_slots(), width=asyncio.Semaphore(1))
         # A plain task: on a miss it is the get's own read, held to the request's blocks.
         # Not cancelled after a hit: a cancelled statement closes its pooled connection.
-        with best_effort(claim):
-            any_agent_read = asyncio.create_task(
-                read(namespace_wide, scope, "point_lookup_wide"),
-                name="memory.get any-agent lookup",
-            )
+        with best_effort(claim), query_step_tag("any_agent_at_once"):
+            any_agent_read = asyncio.create_task(any_agent(), name="memory.get any-agent lookup")
         register_deferred_task(any_agent_read)
         any_agent_read.add_done_callback(retrieve_task)
     try:
@@ -564,24 +569,22 @@ async def _point_lookup(
     if own is not None:
         return own
     if any_agent_read is None:
-        any_agent = await read(namespace_wide, scope, "point_lookup_wide")
+        found = await any_agent()
     else:
         try:
-            any_agent = await any_agent_read
+            found = await any_agent_read
         except Exception:
             if not claim.refused:
                 raise
         if claim.refused:  # no slot was free at once: read it in turn
-            any_agent = await read(namespace_wide, scope, "point_lookup_wide")
-    return any_agent if any_agent is not None and same_user(any_agent, identity) else None
+            found = await any_agent()
+    return found if found is not None and same_user(found, identity) else None
 
 
 @functools.cache
 def _fallback_slots() -> BestEffortSlots:
-    """The lane of memory.get's at-once any-agent lookups, sized as the lead's."""
-    from server.code.app.lead import lead_slots
-
-    return BestEffortSlots(limit=lead_slots())
+    """The lane of memory.get's at-once any-agent lookups (`ch.best_effort_limit`)."""
+    return BestEffortSlots(limit=best_effort_limit())
 
 
 def _within_read_scope(input: MemoryGetInput) -> MemoryGetInput:
@@ -1013,12 +1016,14 @@ async def _handle_memory_get(
     async def counted_row() -> MemoryRow:
         """`row` with the usage totals the answer serves; nothing else in the gather below
         reads a counter."""
-        if resolved_from is not None or not reads_usage_totals():
-            return row  # a canonical `follow` read came with its own totals
+        if resolved_from is not None:
+            return row  # a followed canonical carries its totals
+        if not reads_usage_totals():
+            return row  # a Postgres head carries its folded counters
         [counted] = await memory_repo.overlay_usage_totals_many([row])
         return counted
 
-    async def served_rows() -> list[dict[str, Any]] | None:
+    async def recall_breakdown_rows() -> list[dict[str, Any]] | None:
         """The recall breakdown's rows, keyed on the key's live rows inside the reader's
         scope: an agent read puts its event on the newest copy of the key in its own scope,
         which need not be the row this read resolved. A reader narrowed to one user never
@@ -1053,7 +1058,7 @@ async def _handle_memory_get(
             upstream(),
             _names_replaced(input, row),
             counted_row(),
-            served_rows(),
+            recall_breakdown_rows(),
         ),
         row_trust(
             input.org,

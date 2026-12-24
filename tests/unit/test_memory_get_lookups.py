@@ -97,22 +97,6 @@ async def test_both_lookups_read_the_callers_own_writes(monkeypatch: pytest.Monk
 
 
 @pytest.mark.asyncio
-async def test_only_the_any_agent_lookup_is_best_effort(monkeypatch: pytest.MonkeyPatch) -> None:
-    """It takes a pool slot only when one is free at once (`ch.best_effort`); the get's own
-    read waits for one as any read does."""
-    claims: dict[str, Any] = {}
-
-    async def get_by_key(identity: Any, key: str, **kw: Any) -> Any:
-        claims[identity.agent] = ch._best_effort_var.get()
-        return None
-
-    monkeypatch.setattr(memory_repo, "get_by_key", get_by_key)
-    assert await _served_agent() is None
-    assert claims["claude-code"] is None
-    assert claims["*"].slots is hm._fallback_slots()
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "refusal",
     [ch.BusyError("refused"), RuntimeError("a refusal its callee turned into another error"), None],
@@ -180,33 +164,54 @@ async def test_the_any_agent_lookup_reads_the_label_scope_the_get_built(
 
 
 class _Driver:
-    """The driver under a real `CHClient`: a point read of loom.memory under the `*` agent
-    answers `row`, every other statement nothing. It records each statement's agent (None
-    for one that reads no memory row) and whether it was sent in a best-effort block."""
+    """The driver under a real `CHClient`: a point read of loom.memory under an agent of
+    `rows` answers that agent's row, every other statement nothing. It records each
+    statement's agent (None for one that reads no memory row), whether it was sent in a
+    best-effort block, and its query tag."""
 
-    def __init__(self, row: dict[str, Any]) -> None:
-        self.row = row
-        self.sent: list[tuple[str | None, bool]] = []
+    def __init__(self, rows: dict[str, dict[str, Any]]) -> None:
+        self.rows = rows
+        self.columns = tuple(rows["*"])
+        self.sent: list[tuple[str | None, bool, str]] = []
 
     async def query(self, sql: str, parameters: Any = None, **_k: Any) -> Any:
         agent = (parameters or {}).get("agent") if "FROM loom.memory" in sql else None
-        self.sent.append((agent, ch._best_effort_var.get() is not None))
+        self.sent.append((agent, ch._best_effort_var.get() is not None, ch.current_query_tag()))
         await asyncio.sleep(0)
-        rows = [tuple(self.row.values())] if agent == "*" else []
-        return SimpleNamespace(column_names=tuple(self.row), result_rows=rows)
+        row = self.rows.get(agent or "")
+        rows = [tuple(row.values())] if row else []
+        return SimpleNamespace(column_names=self.columns, result_rows=rows)
+
+
+_THEIRS = projection_row(org="o", namespace="n", agent="mcp", memory_key="k")
+_OWN = projection_row(org="o", namespace="n", agent="claude-code", memory_key="k")
+_STEP = "any_agent_at_once"
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("lane_full", [False, True], ids=["free", "full"])
+@pytest.mark.parametrize(
+    ("lane_full", "rows", "served", "sent"),
+    [
+        (False, {"*": _THEIRS}, "mcp", [("*", True, _STEP), ("claude-code", False, "")]),
+        (True, {"*": _THEIRS}, "mcp", [("*", False, ""), ("claude-code", False, "")]),
+        (True, {"*": _THEIRS, "claude-code": _OWN}, "claude-code", [("claude-code", False, "")]),
+    ],
+    ids=["free", "full", "own row, full"],
+)
 async def test_over_the_real_store_and_client_the_lookup_is_the_lanes_one_statement(
-    monkeypatch: pytest.MonkeyPatch, lane_full: bool
+    monkeypatch: pytest.MonkeyPatch,
+    lane_full: bool,
+    rows: dict[str, dict[str, Any]],
+    served: str,
+    sent: list[tuple[str, bool, str]],
 ) -> None:
-    """The any-agent lookup is the one statement the lane sends; with the lane full it is
-    refused before it is sent, and read after the miss."""
+    """The any-agent lookup is the one statement the lane sends, under a step of its own.
+    With the lane full it is refused before it is sent: read after a miss, and not at all
+    when the own row answers."""
     monkeypatch.setattr(settings, "ch_pool_maxsize", 64)
     monkeypatch.setattr(label_scope, "_loader", None)
     hm._fallback_slots.cache_clear()
-    driver = _Driver(projection_row(org="o", namespace="n", agent="mcp", memory_key="k"))
+    driver = _Driver(rows)
     client = ch.CHClient()
     client._client = driver
     monkeypatch.setattr(ch, "_ch", client)
@@ -214,12 +219,11 @@ async def test_over_the_real_store_and_client_the_lookup_is_the_lanes_one_statem
     lane.in_use = lane.limit if lane_full else 0
     try:
         with ch.own_write_reads():
-            served = await _served_agent()
+            assert await _served_agent() == served
     finally:
         hm._fallback_slots.cache_clear()
-    lookups = sorted((agent, in_lane) for agent, in_lane in driver.sent if agent)
-    assert (served, lookups) == ("mcp", [("*", not lane_full), ("claude-code", False)])
-    assert [agent for agent, in_lane in driver.sent if in_lane] == ([] if lane_full else ["*"])
+    assert sorted(s for s in driver.sent if s[0]) == sent
+    assert [s for s in driver.sent if s[1]] == [s for s in sent if s[1]]
     assert lane.in_use == (lane.limit if lane_full else 0)
 
 
