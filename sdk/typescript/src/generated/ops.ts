@@ -12355,7 +12355,7 @@ export interface SearchHit {
   created_at?: string | null;
   authority?: "primary" | "authoritative" | "corroborating" | "unrated";
   evidence?: "discovery" | "complete" | "partial";
-  matched_by?: Array<"literal" | "words" | "meaning" | "key" | "title">;
+  matched_by?: Array<"literal" | "words" | "meaning" | "key" | "title" | "filter">;
   text_range?: TextRange | null;
   rerank_score?: number | null;
   ranked_by?: string | null;
@@ -13449,6 +13449,10 @@ export interface KnowledgeSourceRepositoryState {
   last_synced_at?: string;
   stamp?: string;
   documents?: number;
+  pulls_status?: "ok" | "backfilling" | "deferred" | "missing_permission" | "";
+  pull_documents?: number;
+  ids_status?: "ok" | "backfilling" | "deferred" | "";
+  backfill_stamp?: string;
 }
 
 export interface KnowledgeSourceTraversal {
@@ -25652,7 +25656,7 @@ export interface CatalogSearchHit {
   state: "current" | "behind" | "not_syncing" | "paused" | "unknown" | "failed";
   source_uri?: string;
   ref?: string;
-  matched_by?: Array<"literal" | "words" | "meaning" | "key" | "title">;
+  matched_by?: Array<"literal" | "words" | "meaning" | "key" | "title" | "filter">;
   probe_state?: "ok" | "failing" | "unknown" | null;
   evidence?: "discovery";
   next?: NextCall | null;

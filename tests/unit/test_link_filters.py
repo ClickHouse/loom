@@ -21,7 +21,7 @@ from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 from server.knowledge.api.models_links import LinkedTo, NotLinked
 from server.knowledge.app import item_links_read, knowledge_search, link_filters
 from server.knowledge.app.copy_freshness import Withheld
-from server.knowledge.app.item_links_read import EVERY_EXTRACTOR
+from server.knowledge.app.item_links_read import EVERY_EXTRACTOR, StrongOnly
 from server.knowledge.app.knowledge_search import SearchScope
 from server.knowledge.app.link_filters import (
     NARROW,
@@ -58,7 +58,7 @@ class FilterWorld(LinkWorld):
     """A LinkWorld whose documents also answer the candidate read of a `not_linked`
     filter, each page recorded, and whose reach answers a check of a named namespace.
     `beyond` holds the namespaces of the reach a search's fan-out leaves out, which a
-    call may still name. A link a downgraded extractor asserts is served as a lead."""
+    call may still name."""
 
     candidate_reads: list[tuple[CandidateFilter, tuple[str, str], int]] = field(
         default_factory=list
@@ -292,11 +292,20 @@ async def test_the_item_namespace_widens_linked_to_alone(world: FilterWorld) -> 
 
 
 async def test_a_link_a_downgraded_extractor_asserts_is_no_strong_link(world: FilterWorld) -> None:
+    """Fails when a filter of strong links counts a link of an extractor version the
+    scope does not let serve strong links, or leaves out one it does: the version's link
+    is strong while the scope's serving state names it (`StrongOnly`), and a lead once
+    every extractor is downgraded. The scope asks for that state for its owner namespaces."""
     world.doc(ISSUE)
     world.doc(FIX)
     world.link(FIX, FIX, ISSUE, relation="fixes", asserter="extractor:issue-refs@1")
-    world.downgraded = EVERY_EXTRACTOR
+    world.downgraded = StrongOnly(frozenset({("pub", "extractor:issue-refs@1")}))
 
+    assert await linked(address=ISSUE) == (("pub", FIX),)
+    assert await unlinked() == (("pub", ISSUE),)
+    assert world.downgrade_reads and all(read == ["pub"] for read in world.downgrade_reads)
+
+    world.downgraded = EVERY_EXTRACTOR
     assert await linked(address=ISSUE) == ()
     assert await unlinked() == ()
     assert await linked(address=ISSUE, authority="all") == (("pub", FIX),)

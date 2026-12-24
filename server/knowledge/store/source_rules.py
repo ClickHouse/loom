@@ -23,6 +23,7 @@ from server.knowledge.domain.source_profile import (
     PROFILE_ROW_ID,
     PROFILE_ROWS_MAX,
     PROFILE_RULE_KINDS,
+    facet_row_id,
 )
 from server.knowledge.domain.source_rules import MAX_RULES, Rule
 from server.knowledge.domain.sources import KnowledgeSource
@@ -186,6 +187,45 @@ async def declared_facets(
                 held.enum_values | {str(v) for v in r["enum_values"]},
             )
     return out, cut
+
+
+async def facet_rule_keys(
+    org: str, sources: Sequence[tuple[str, str, str]], *, ch: _CHClient | None = None
+) -> dict[tuple[str, str, str], tuple[frozenset[str], frozenset[str]]]:
+    """{(namespace, name, source id): (rule ids, fields)} of the active facet rules of each
+    of `sources` that has one, each read from its row without decoding the rule, a rule
+    of a kind this build does not read included: one statement for each list of sources
+    a parameter carries, one row a source, over the table key's (org, namespace,
+    source_name) prefix."""
+    client = ch or _default_client()
+    prefix = facet_row_id("")
+    out: dict[tuple[str, str, str], tuple[frozenset[str], frozenset[str]]] = {}
+    for part in ch_params.chunks(sorted(set(sources))):
+        rows = await client.query_all(
+            "SELECT namespace, source_name, toString(source_id) AS source_id, "
+            "groupArray(rule_id) AS rule_ids, "
+            "groupArray(JSONExtractString(value, 'field')) AS fields "
+            f"FROM {TABLE} FINAL WHERE org = {{org:String}} "
+            "AND (namespace, source_name) IN {pairs:Array(Tuple(String, String))} "
+            "AND (namespace, source_name, toString(source_id)) "
+            "IN {srcs:Array(Tuple(String, String, String))} "
+            "AND kind = {kind:String} AND state = 'active' "
+            "GROUP BY namespace, source_name, source_id LIMIT {limit:UInt32}",
+            params={
+                "org": org,
+                "pairs": sorted({(ns, name) for ns, name, _ in part}),
+                "srcs": part,
+                "kind": FACET_KIND,
+                "limit": len(part),
+            },
+        )
+        for r in rows:
+            key = (str(r["namespace"]), str(r["source_name"]), str(r["source_id"]))
+            out[key] = (
+                frozenset(str(i).removeprefix(prefix) for i in r["rule_ids"]),
+                frozenset(str(f) for f in r["fields"] if f),
+            )
+    return out
 
 
 async def active_rule_ids(

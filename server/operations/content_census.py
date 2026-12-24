@@ -1147,6 +1147,7 @@ NOT_CONTENT: dict[str, str] = {
     "server.knowledge.api.models_sources:KnowledgeSourceRateBudget.classes": "config",
     "server.knowledge.api.models_sources:KnowledgeSourceRemoveOutput.copies": "enum",
     "server.knowledge.api.models_sources:KnowledgeSourceRepository.repository": "own_name",
+    "server.knowledge.api.models_sources:KnowledgeSourceRepositoryState.backfill_stamp": "cursor",
     "server.knowledge.api.models_sources:KnowledgeSourceRepositoryState.repository": "own_name",
     "server.knowledge.api.models_sources:KnowledgeSourceRepositoryState.stamp": "cursor",
     "server.knowledge.api.models_sources:KnowledgeSourceRepositoryState.stuck_since": "time",

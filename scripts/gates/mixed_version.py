@@ -184,6 +184,9 @@ Then it writes from each build and reads from the other, and checks:
 - a source profile change that sends `extractors` is refused with a 422 by a base build
   whose profile has none, and N previews it writing nothing (skipped where N-1 has no
   source profile, or one with extractors);
+- a `github` repository item that sets `pulls` is refused with a 422 `BAD_CONFIG` naming
+  the field by a base build whose repository item has none, so it is set once every
+  replica runs N (skipped where N-1 has no `github` kind, or one whose item takes it);
 - a search's `lifecycle` option sent to a base build that does not know it is named in
   `ignored_args`, as a source's `archived_on` and `preferred_sources` are on a card write
   that build stores, and a base build without the card table refuses that write, which
@@ -1131,6 +1134,7 @@ class Scenario:
         self.branch_access_across()
         self.repo_audience_across()
         self.profile_extractors_across()
+        self.github_pulls_across()
         self.lifecycle_across()
         self.link_target_checks_across()
         self.unresolved_report_across()
@@ -1147,6 +1151,7 @@ class Scenario:
         self.search_rerank_across()
         self.search_by_date_across()
         self.search_cursor_across()
+        self.listing_filters_across()
         self.parked_pages_across()
         self.catalog_cursor_across()
         self.continuation_across()
@@ -4323,6 +4328,47 @@ class Scenario:
             f"N previews a profile change with extractors while N-1 serves ({preview})",
         )
 
+    def github_pulls_across(self) -> None:
+        """An update of a `github` source whose added repository item sets `pulls`. A base
+        build whose repository item has no such field refuses it with a 422 `BAD_CONFIG`
+        naming the field, before it asks the installation anything, so an administrator
+        sets it once every replica runs N. Skipped where N-1 has no `github` kind, or one
+        whose repository item takes `pulls`. No turn of a source with pull requests runs
+        here: the gate's servers reach no GitHub."""
+        from server.knowledge.domain.sources import KnowledgeSource
+        from server.knowledge.store import sources as sources_store
+
+        model = self.builds["N-1"].tree / "server" / "knowledge" / "domain" / "sources.py"
+        text = model.read_text(encoding="utf-8") if model.exists() else ""
+        fields = next((ln for ln in text.splitlines() if '"github": {"repository":' in ln), "")
+        if not fields:
+            print("  skip  github pulls: N-1 has no github kind")
+            return
+        if '"pulls"' in fields:
+            print("  skip  github pulls: N-1's repository item takes pulls")
+            return
+        scope = {"org": self.org, "namespace": self.ident["namespace"]}
+        item = {"type": "repository", "id": "acme/api", "owner": "acme", "name": "api"}
+        source = KnowledgeSource(
+            **scope,
+            name="gate-github",
+            kind="github",
+            source_id=str(uuid.uuid4()),
+            items=[item],
+            credential_enc="not-a-sealed-value",
+            created_at=datetime.now(UTC).replace(microsecond=0),
+            active=True,
+        )
+        asyncio.run(sources_store.insert_source(source, ch=StoreRows(self.ch_port)))
+        body = {**scope, "name": source.name, "add_items": [{**item, "pulls": True}]}
+        status, detail = self.answer("N-1", "knowledge.source.update", body)
+        self.check(
+            (status, detail.get("code")) == (422, "BAD_CONFIG")
+            and "pulls" in str(detail.get("message") or ""),
+            "N-1, whose repository item has no pulls, refuses an item that sets it with a "
+            f"422 BAD_CONFIG naming the field ({status} {detail.get('code')})",
+        )
+
     def lifecycle_across(self) -> None:
         """An archive on a mixed fleet. N-1 does not know a search's `lifecycle` option
         and names it in `ignored_args`; on a card write of a source it stores the
@@ -4834,6 +4880,64 @@ class Scenario:
                 continued or ignored,
                 f"{label} continues a search after its cursor or names cursor in ignored_args",
             )
+
+    def listing_filters_across(self) -> None:
+        """A `search.query` of the knowledge section with an empty query whose one filter
+        is `not_linked`, over a document N wrote. A build that lists by the filter answers
+        the document matched by the filter alone and names the order it served in
+        `applied`; a build that does not refuses with 422 `ORDER_RECENT_NEEDS_A_WORD`,
+        whether it reads the field or names it in `ignored_args`. N lists. Neither answers
+        a 5xx, and neither lists with the filter ignored."""
+        scope = {"org": self.org, "namespace": self.ident["namespace"]}
+        uri = "gate://listing-filters"
+        listing = {
+            **scope,
+            "query": "",
+            "not_linked": {"relations": ["references"], "direction": "in"},
+            "sections": ["knowledge"],
+            "top_k": 50,
+        }
+        text = "The ferry timetable changes with the winter tides."
+        try:
+            self.call("N", "knowledge.add", {**scope, "source_uri": uri, "content": text})
+        except AssertionError as e:
+            print(f"  {e}")
+            self.check(False, "N answers knowledge.add")
+            return
+        for label in self.builds:
+            status, detail = self.answer(label, "search.query", listing)
+            refused = (status, detail.get("code")) == (422, "ORDER_RECENT_NEEDS_A_WORD")
+            listed = status == 200 and self.lists_by_filter(label, listing, uri)
+            if label == "N":
+                self.check(listed, "N lists an empty query by not_linked")
+            else:
+                self.check(
+                    listed or refused,
+                    f"{label} lists an empty query by not_linked or refuses it with "
+                    "ORDER_RECENT_NEEDS_A_WORD",
+                )
+
+    def lists_by_filter(self, build: str, body: dict[str, Any], uri: str) -> bool:
+        """Whether `build` answers the `search.query` `body` with the document at `uri`
+        among its knowledge hits, matched by the filters alone, reads every filter sent,
+        and names the order it served in `applied`, once the document's insert lands."""
+        deadline = time.monotonic() + LINK_WAIT_S
+        while True:
+            try:
+                out = self.call(build, "search.query", body)
+            except AssertionError as e:
+                print(f"  {e}")
+                return False
+            hits = [h for h in _hits_at(out, "knowledge.results") if h.get("source_uri") == uri]
+            if hits or time.monotonic() > deadline:
+                break
+            time.sleep(0.5)  # a document is listed once its insert lands
+        ordered = any(
+            (a.get("field"), a.get("served"), a.get("reason")) == ("order", "recent", "no_query")
+            for a in out.get("applied") or []
+        )
+        read = not set(body) & set(out.get("ignored_args") or [])
+        return ordered and read and [h.get("matched_by") for h in hits] == [["filter"]]
 
     def parked_pages_across(self) -> None:
         """A `knowledge.search` and a `search.query` reply N cuts to its budget park the

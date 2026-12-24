@@ -61,7 +61,7 @@ from server.knowledge.api.models_query import (
 from server.knowledge.app import coverage_sources, hit_documents, search, source_access
 from server.knowledge.app.datasets import json_value
 from server.knowledge.app.source_access import AccessSet, ReadPlan
-from server.knowledge.domain import facet_query
+from server.knowledge.domain import facet_query, kinds
 from server.knowledge.domain.access_list import from_json
 from server.knowledge.domain.docset import DocSetFilter, FacetPredicate
 from server.knowledge.domain.facet_counts import (
@@ -82,7 +82,13 @@ from server.knowledge.domain.facets import (
     RULE_UNKNOWN,
 )
 from server.knowledge.domain.query import param_text
-from server.knowledge.domain.source_profile import BLOCKS_CLASS, FACETS_CLASS, digest_parts
+from server.knowledge.domain.source_profile import (
+    BLOCKS_CLASS,
+    FACETS_CLASS,
+    SourceProfile,
+    default_facets,
+    digest_parts,
+)
 from server.knowledge.domain.sources import source_id_tag, source_tag
 from server.knowledge.store import document_facets, source_rules
 from server.knowledge.store import documents as documents_store
@@ -107,6 +113,13 @@ CUT_RESERVE_S: Final = coverage_sources.GRACE_S + 0.15
 ADMIT_BATCH: Final = 256
 
 type Facets = dict[str, list[str]]
+# The default facet rules of each kind that ships some (`KindSpec.default_profile`).
+_KIND_DEFAULTS: Final[Mapping[str, SourceProfile]] = {
+    k: s.default_profile
+    for k, s in kinds.SPECS.items()
+    if s.default_profile is not None and s.default_profile.facets
+}
+_TOO_MANY: Final = "facets read the declared fields of too many sources; narrow the namespaces"
 
 
 @dataclass(frozen=True, slots=True)
@@ -352,12 +365,7 @@ async def declared(
     of the live sources registered in `namespaces`, the caller's readable ones, or of
     those among them that `sources` names ((namespace, name) pairs a source filter
     selected) when given (`declared_of`)."""
-    live = await _live_sources(
-        org,
-        namespaces,
-        field="facets",
-        too_many="facets read the declared fields of too many sources; narrow the namespaces",
-    )
+    live = await _live_sources(org, namespaces, field="facets", too_many=_TOO_MANY)
     if sources is not None:
         live = {k: sid for k, sid in live.items() if k in sources}
     return await declared_of(org, live)
@@ -365,7 +373,8 @@ async def declared(
 
 async def declared_of(org: str, live: Live) -> dict[str, DeclaredField]:
     """{field: its declared value types and an enum's values} of the active facet rules
-    of the sources `live`: the rules from one statement per parameter's worth of them. A
+    of the sources `live`, with the default rules of their kinds each one applies
+    (`_default_fields`): the rules from one statement per parameter's worth of them. A
     failed read raises, so a filter is never dropped unsaid; a field past the statement's
     bound reads as undeclared, which refuses."""
     if not live:
@@ -375,7 +384,37 @@ async def declared_of(org: str, live: Live) -> dict[str, DeclaredField]:
     )
     if cut:
         log.warning("declared facet fields of org %s reached the read's bound", log_value(org))
+    for field, decl in (await _default_fields(org, live)).items():
+        held = found.get(field, DeclaredField(frozenset()))
+        found[field] = DeclaredField(held.types | decl.types, held.enum_values | decl.enum_values)
     return {field: decl for field, decl in found.items() if decl.types}
+
+
+async def _default_fields(org: str, live: Live) -> dict[str, DeclaredField]:
+    """{field: its value types and an enum's values} of the default facet rules the
+    sources `live` apply, as a derive applies them (`source_profile.default_facets`):
+    those of each source of a kind that ships some, from the source's own facet rules,
+    read in one statement per parameter's worth of such sources, and none for the
+    others."""
+    out: dict[str, DeclaredField] = {}
+    namespaces = sorted({ns for ns, _ in live})
+    for kind, defaults in _KIND_DEFAULTS.items():
+        of_kind = await _live_sources(
+            org, namespaces, field="facets", too_many=_TOO_MANY, kinds=(kind,)
+        )
+        keys = [
+            (ns, name, sid) for (ns, name), sid in of_kind.items() if live.get((ns, name)) == sid
+        ]
+        if not keys:
+            continue
+        own = await source_rules.facet_rule_keys(org, keys)
+        for key in keys:
+            ids, fields = own.get(key, (frozenset(), frozenset()))
+            for rule in default_facets(defaults, ids, fields):
+                held = out.get(rule.field, DeclaredField(frozenset()))
+                listed = frozenset(rule.values or ()) if rule.type == "enum" else frozenset()
+                out[rule.field] = DeclaredField(held.types | {rule.type}, held.enum_values | listed)
+    return out
 
 
 def predicates(
@@ -403,10 +442,11 @@ def predicates(
     return tuple(out)
 
 
-def count_fields(fields: Sequence[str], known: DeclaredFields) -> tuple[str, ...]:
+def count_fields(fields: Sequence[str], known: DeclaredFields | None) -> tuple[str, ...]:
     """The fields to count, each once in the order asked. More than
     `knowledge_facet_count_max_fields` refuses with `limit_exceeded`, a field no source in
-    scope declares with `unknown_facet`."""
+    scope declares with `unknown_facet`; with `known` None, for a search that reads
+    nothing, no field is compared with the declared ones."""
     asked = tuple(dict.fromkeys(fields))
     limit = settings.knowledge_facet_count_max_fields
     if len(asked) > limit:
@@ -418,9 +458,10 @@ def count_fields(fields: Sequence[str], known: DeclaredFields) -> tuple[str, ...
             limit=limit,
             count=len(asked),
         )
-    for field in asked:
-        if field not in known:
-            raise unknown_facet(field, known)
+    if known is not None:
+        for field in asked:
+            if field not in known:
+                raise unknown_facet(field, known)
     return asked
 
 
@@ -443,14 +484,17 @@ async def resolve(
     values: int | None,
     *,
     sources: Collection[tuple[str, str]] | None = None,
+    selects_nothing: bool = False,
 ) -> FacetAsk:
     """A request's `facets`, `facet_counts` and `facet_values` resolved against the fields
     the sources of `namespaces` declare, those a source filter selected (`sources`) when
     it sent one, read once and only when either of the first two is set. Refuses (422)
-    before any search read."""
+    before any search read. For a search whose source filter `selects_nothing`, no
+    declared field is read: it keeps no condition, and each asked field counts empty
+    (`counts`)."""
     if not facets and not fields:
         return FacetAsk()
-    known = await declared(org, namespaces, sources=sources)
+    known = None if selects_nothing else await declared(org, namespaces, sources=sources)
     ceiling = settings.knowledge_facet_count_max_values
     applied: tuple[Applied, ...] = ()
     if fields and values is not None and values > ceiling:
@@ -463,7 +507,7 @@ async def resolve(
             ),
         )
     return FacetAsk(
-        filters=predicates(facets, known) if facets else (),
+        filters=predicates(facets, known) if facets and known is not None else (),
         count_fields=count_fields(fields, known) if fields else (),
         count_values=min(values or ceiling, ceiling),
         applied=applied,
