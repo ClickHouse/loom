@@ -1029,6 +1029,22 @@ versions, so it can be undone the same way.
   audit row records what was written with `completed: false`, and the same rollback can
   be sent again: its dry run lists the held key.
 - When the suites cannot be read, the dry run and the apply answer 503.
+- `dry_run=false` on a plan that would reinstate a text the namespace refuses answers
+  422 before its first batch and writes nothing: `BLACKLISTED` for a text a blacklist
+  pattern matches, `VALIDATION_FAILED` with `reason: "forgotten"` for a text the
+  namespace's writers deleted. A deletion that lands after that check refuses the
+  batch that holds its text, with no row list: the batches before it stay, and the audit
+  row records `completed: false`. The refusal lists the refused rows in `refused_rows`, up
+  to 50 in the plan's order, each with its `memory_key`, `agent`, `user_id` and
+  `session_id`, and counts them all in `refused_rows_total`, as a
+  [refused restore](#snapshots-namespacesnapshot-and-namespacerestore) does. Roll back
+  the other keys by naming them in `memory_keys`. It names keys, so a key with a refused
+  row is left as it is under every agent, user and session. It takes up to 500 keys: a
+  plan of more keys takes several calls with the same `as_of`, each naming other keys.
+  A key's move is read from that key's versions alone, so the calls together make the
+  changes one call would, and each call that writes leaves its own audit row. The
+  dashboard's rollback sends no `memory_keys`: repeat a rollback refused there through
+  the API or with `loom call namespace.rollback`, with the keys named.
 
 ```bash
 curl -sX POST http://localhost:7777/v1/namespace.rollback \
@@ -1051,6 +1067,33 @@ fresh namespace (the caller, or a delegated token's creator, becomes admin; refu
 holds data or grants, unless the caller already administers it) or one the caller administers;
 `rebind_agent` reassigns every row's writer. Restored rows are `imported`.
 
+A restore keeps every memory's id, since links, supersession and duplicate pointers in
+the payload name memories by it. A restore into another namespace of the same
+organization therefore leaves each id held by two namespaces, and it writes the source's
+grants on the copy, so the people who reach the source reach both. An operation
+addressed by the id alone names no namespace: `memory.get_by_id`, `memory.update_by_id`
+and `decision.review`, and `memory.verify` and `memory.apply_everywhere` called with a
+`memory_id`, which read their `namespace` only with a key. For a caller who reaches both
+namespaces it answers as for a missing memory (`found: false`, `updated: false`,
+`reason: not_found`, a 404 for a review) and chooses neither row; a caller who reaches
+one of them is served that one. Address such a memory by namespace and key (`memory.get`,
+`memory.update`, `memory.verify`).
+
+Deleting the copy with `namespace.delete`, or [erasing](./retention-and-erasure.md#erasure)
+it, ends this. A soft-deleted namespace holds no memory id, so the id answers from the
+source again: at once on the server process that served the delete, and on every other
+process once its read of the organization's namespaces expires. That read lasts 30
+seconds; under the Postgres authority each process hears the delete instead, and one that
+missed the notice keeps its read for up to `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS`
+([cache generations](../../architecture/storage-layout.md#cache-generations)). The
+deleted copy's own rows are read by namespace and key, and `namespace.register` with
+`active=true` brings the copy back, and with it both holders of each id, reaching each
+process as the delete does. An id read in the copy while it is soft-deleted, or after it
+is brought back in a process whose read has not expired, names the source's memory when
+it is sent by id alone (a missing one for a caller who does not reach the source), so
+`memory.update_by_id` with it revises the source's row: write the copy's row by namespace
+and key (`memory.update`).
+
 A restore into a namespace with a
 [required regression suite](../regression-suites.md#require-passing-results) is refused
 whole, with 409 `CHECKS_REQUIRED`, while the suite has no passing results for a text the
@@ -1060,6 +1103,24 @@ counts them all in `held_total`, and changes nothing: no memory is written, a
 soft-deleted target stays inactive, no grant is written and the `snapshot_id` is not
 recorded. Record the results and send the same payload again. Text a key already serves
 is not held, and a namespace the restore creates has no suite.
+
+A restore is refused whole, with 422, while the target refuses the text of a row:
+`BLACKLISTED` for a text a [blacklist pattern](./conflicts-and-refusal.md#refusal-the-blacklist)
+matches, and `VALIDATION_FAILED` with `reason: "forgotten"` for a text the target's
+writers [deleted](./retention-and-erasure.md#delete-is-not-erase). Either refusal lists
+the refused rows in `refused_rows`, up to 50 in payload order, and counts them all in
+`refused_rows_total`. An entry names the row as the restore would write it: the
+`memory_key`, `user_id` and `session_id` the payload holds for it, and its `agent`, which
+is `rebind_agent` when the restore sends one. A deleted text is refused for the rows of
+the user whose row held it, so under one key and agent the row of one user can be refused
+and the row of another written. A row the payload holds more than once is listed once and
+counted each time. The refusal serves no value, and of the patterns it names only the one
+that matched the first listed row. No memory is written and the `snapshot_id` is not
+recorded: take the listed rows out of the payload and send it again. A deleted text is
+found after the target's namespace row and the caller's admin grant are written, so a
+namespace that restore created or reactivated stays. A payload whose values are too long
+to check against the regex patterns in one request is refused as one such value is, with
+no row list.
 
 A snapshot is not a deployment backup; see
 [backup and recovery](../../operations/backup-and-recovery.md).

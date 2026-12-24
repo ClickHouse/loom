@@ -162,19 +162,27 @@ async def _insert(row: dict[str, Any], started_s: int) -> None:
 
 
 async def erasure_since(
-    org: str, namespace: str, since_s: int, askers: set[str] | None, *, conn: Any = None
+    org: str,
+    namespace: str,
+    since_s: int,
+    askers: set[str] | None,
+    *,
+    links: bool = False,
+    conn: Any = None,
 ) -> bool:
     """Whether an erasure that may have deleted what was read was unfinished at `since_s`
     or has finished since. The namespace's erasure, or a list naming it, always counts. A
     user erasure counts when it names one of the askers' spellings, or always when
     `askers` is None: one directory read per asker, lower-cased, however many erasures
-    are open. An unreadable ledger or directory counts as one. Under the Postgres
-    authority a caller inside a transaction passes its connection (`conn`) for the
-    ledger and directory reads."""
+    are open. A speaker erasure counts only for a reader of mention links (`links`), in
+    the namespaces its entity step reaches (`scopes.may_cover_links`). An unreadable
+    ledger or directory counts as one. Under the Postgres authority a caller inside a
+    transaction passes its connection (`conn`) for the ledger and directory reads."""
     from server.auth.aliases import spellings
     from server.erasure.app import ledger_reads
-    from server.erasure.domain.scopes import may_cover
+    from server.erasure.domain.scopes import may_cover, may_cover_links
 
+    covers = may_cover_links if links else may_cover
     try:
         # An abandoned saga stays unfinished for good: counting it would stop every build
         # and recording in the org, while a resumed one is in progress again.
@@ -191,7 +199,7 @@ async def erasure_since(
         for r in rows:
             value = str(r["scope_value"])
             if r["scope_type"] != "user_id":
-                if may_cover(str(r["scope_type"]), value, namespace):
+                if covers(str(r["scope_type"]), value, namespace):
                     return True
                 continue
             if askers is None:

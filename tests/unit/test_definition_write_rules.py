@@ -207,12 +207,12 @@ async def test_a_postgres_point_write_reads_no_peer_for_a_row_judged_alone(
 
 @alone
 def test_a_bulk_row_judged_alone_never_folds_into_another_row_of_its_bytes(judged: str) -> None:
-    from server.memory.app.bulk_rows import _bulk_skip_gate, _BulkWriteState
+    from server.memory.app.bulk_rows import Keeper, _bulk_skip_gate, _BulkWriteState
 
     def folded(memory_type: str) -> dict[str, str]:
         state = _BulkWriteState()
         entry = SimpleNamespace(memory_key=KEYS[judged], memory_type=memory_type)
-        dup = ("arr_note", "mid-1")  # the same bytes under another key
+        dup = Keeper("arr_note", "mid-1", ())  # the same bytes under another key
         _bulk_skip_gate(entry, "sha", state, dup)
         return state.identity_duplicates
 

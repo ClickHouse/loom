@@ -1421,7 +1421,8 @@ namespace of the reader's own (`scope.namespaces`: a mirror or a shadow holds no
 whose rows the reader's label scope leaves none out of (`LabelScope.leaves_out`: the
 record's own label columns are not read), only for a token not bounded to one user, since
 records are keyed with no user, and only while the record is active. Otherwise, and when either read fails, the finding's links
-are dropped and the read still answers. A row a finding owns is kept when its record
+are dropped and the read still answers; when a read fails, `degraded` names
+`knowledge: finding_records_unread`. A row a finding owns is kept when its record
 resolves in the row's namespace, which then counts as the namespace of an item asserting
 the link the reader may read.
 
@@ -2367,18 +2368,20 @@ counts none twice.
 lookup per link.
 
 **Erasure fence.** A turn reads nothing but a fence a cut turn left (below) while an
-erasure that reaches its namespace is open, any user erasure of the org included. A page
-that read before an erasure began or ended deletes, after its insert, the rows whose
-link `item_links` no longer holds, and ends the turn with its cursor where it was. The
-delete counts as done once every active replica applied it, so a replica that is down
-holds back no turn. A page with nothing to write ends it the same way, so no cursor is
-written while such an erasure runs. The keys of a page's rows are written to the
-namespace's fence row in one write before its first insert, and cleared at the end of
-the turn. The row names each item, asserter and relation once, with the two key numbers
-of each of its links, about 45 bytes a link. A turn cut between an insert and its check,
-by a failed statement or a stopped process, leaves them there, and the namespace's next
-turn, an attempt in the same pass included, first deletes the rows of those keys whose
-link is gone.
+erasure that reaches its namespace is open: the namespace's own, any user erasure of the
+org, and a speaker erasure whose entity step reaches the namespace, every namespace
+under an org-wide confirmation and the stored scope's under a namespace admin's
+(`scopes.may_cover_links`). A page that read before an erasure began or ended deletes,
+after its insert, the rows whose link `item_links` no longer holds, and ends the turn
+with its cursor where it was. The delete counts as done once every active replica
+applied it, so a replica that is down holds back no turn. A page with nothing to write
+ends it the same way, so no cursor is written while such an erasure runs. The keys of a
+page's rows are written to the namespace's fence row in one write before its first
+insert, and cleared at the end of the turn. The row names each item, asserter and
+relation once, with the two key numbers of each of its links, about 45 bytes a link. A
+turn cut between an insert and its check, by a failed statement or a stopped process,
+leaves them there, and the namespace's next turn, an attempt in the same pass included,
+first deletes the rows of those keys whose link is gone.
 
 **Cursors.** The worker keeps a namespace's cursor and its fence in two
 `loom.code_index_state` rows of the state namespace `link_target_check`, keyed by the
@@ -2474,8 +2477,9 @@ user wrote would let a read of the newest version serve an older one again. A ke
 read from both tables of a pair, so a run that stopped between two deletes finds what it
 left on the retry. A link's check row goes with the link, after it in each key chunk, and
 its keys are read from the check table too, so a run that stopped between the two finds
-it. Another item's link that names an erased address stays: that item's own text states
-it.
+it. Another item's link that names an erased address stays, since that item's own text
+states it, unless it is a mention of one of the person's entity addresses, which the
+entity step deletes (below).
 
 A person erasure (a `speaker` scope) binds none of these steps. Its rewrite of a
 source's item is a write of the item, which derives it again from the rewritten text, so
@@ -2484,6 +2488,23 @@ then reaches the tables as any privacy purge does (below): a removed document's 
 from all nine, and below each rewritten head the keys its owner no longer asserts. The
 person's link ends, aliases, person facet values and
 `person:` assertions go in a `user_id` erasure of the person.
+
+Both erasures of a person also run the entity step (`entity.erase_person` in a user
+saga, `speaker.entities` in a speaker saga; `server/erasure/store/steps_entities.py`),
+which plans from the person's entity records
+([entity identity](entity-identity.md#erasure)). By address key, it deletes every
+mention link (`relation = 'mentions'`) to one of the person's entity addresses that no
+record outside the plan holds: their record addresses, the declared and lookup alias
+addresses their records own, and the mention addresses a `same` decision tied to them.
+Both end rows go, then the link row and its check row. It deletes the entity alias rows
+(`entity:` canonical addresses) that the person's records and decisions own, or that are
+keyed by one of their addresses in the namespace where it is theirs, by whole key from
+both alias tables. Its reach is every namespace of the org for a user erasure and for a
+speaker erasure an org admin confirmed, and the stored scope's namespaces for one a
+namespace admin confirmed. These rows carry `user_id` `-`, so no user predicate of the
+census matches them: the step counts what it left before it deletes the records, and a
+speaker erasure's residue plans again and counts them. The step binds no legal hold: a
+held document's mention links of the person go too.
 
 A legal hold keeps a held owner's rows. A link, check or alias row belongs to the item
 that asserts it, so its hold kind is `owner_doc`, which names the row by

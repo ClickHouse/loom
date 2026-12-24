@@ -777,7 +777,10 @@ pick's own grants were read whole and none names the person as writer or admin, 
 Account field says that a connected account needs a grant in their own name. Link
 parsing, Check and Add go to the pick. A passed check shows the destination with who can
 see it, the account and what was found, then the server's rule under "Of the people who
-can see" the destination. Changing the pick asks for a new check. Add reads who can see
+can see" the destination. Changing the pick asks for a new check and clears each
+statement given for the earlier pick, which the person gives again for the new one: a
+tracker's for every reader of the namespace, a github source's for its private
+repositories, and a slack source's that the members were told. Add reads who can see
 the pick once more: with the same people the source is added there; with other people,
 or when that read fails or is refused, nothing is added and the dialog says which. A
 source added to another place than the one in view is reported with the place's title
@@ -5118,10 +5121,12 @@ loom knowledge source update --namespace eng --name tracker --item team:ENG --in
   as private too: that is how a team made private to accounts the key's is not among
   looks. To read private teams, choose at add who reads their issues, in the dashboard or
   with the CLI. Add a source's **Private teams** choice offers **Members of each private
-  team** where the deployment runs sign-in and mirrored sources, to a namespace admin
-  only, and never in a dialog with a **Destination** select, such as the one **My files**
-  opens; **Every reader of the namespace** comes with the attestation to tick. With the
-  CLI:
+  team** where the source list of the namespace the source goes to offers it: where the
+  deployment runs sign-in and mirrored sources, to an admin of that namespace. That holds
+  on the Documents page, for the **Destination** picked, **My files** included, and in a
+  repository card's Sources. The choice is not offered until the list of the place picked
+  has answered, nor when that read fails. **Every reader of the namespace** comes with the
+  attestation to tick, given again after another **Destination** is picked. With the CLI:
 
   ```bash
   # Each private team's issues for that team's members (needs sign-in and mirrored sources).
@@ -5761,7 +5766,8 @@ an alias of a document's address counts for the document, and one at the address
 read. `linked_to` keeps live documents, each as the copy its link resolves to; an entity
 end, a deleted item and an address that names no stored document keep nothing.
 
-Each filter reads within bounds and refuses rather than filter part of what it names:
+Each filter reads within bounds and, past a bound, refuses rather than filter part of
+what it names:
 
 - **Links of the item.** `linked_to` reads at most `knowledge_links_traverse_max_nodes`
   (2,500) links of its item; an item with more answers 422 `VALIDATION_FAILED`,
@@ -5776,6 +5782,10 @@ Each filter reads within bounds and refuses rather than filter part of what it n
 - **Candidates.** `not_linked` reads at most 20,000 candidates; a search with more
   answers `reason` `link_filter_candidates`, narrowed the same way, before any link is
   read.
+
+When the finding records cannot be read, a link with a finding at an end or owned by one
+counts for neither filter, and the answer's `degraded` names
+`knowledge: finding_records_unread`.
 
 A relation the addressed namespace does not register answers 422 `relation_unknown`
 with `field` `linked_to.relations` or `not_linked.relations`, and an address no link can
@@ -6851,7 +6861,9 @@ older revision of it; `gone` when it is deleted; or `unresolved` for an entity t
 resolves to no record, or only to leads. A node whose item moved names the address the
 link holds in `moved_from`. An address is one node: when the links to one address find
 items in different namespaces, all of them name the first live item a link finds in key
-order (below), else the first deleted one.
+order (below), else the first deleted one. When the finding records cannot be read, the
+answer leaves out every link that has a finding at an end or is owned by one, and
+`degraded` names `knowledge: finding_records_unread`.
 
 A link is served only when you read the item that asserts it and the item at its other
 end, and the walk goes on only through items you read: nothing is reached through an

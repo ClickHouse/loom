@@ -952,7 +952,7 @@ class _Live:
         live = RungView(name="live")
         return [
             CatalogCard(
-                type="registration",
+                type=self.card_type,
                 name=name,
                 namespace=NS,
                 kind="live_clickhouse",

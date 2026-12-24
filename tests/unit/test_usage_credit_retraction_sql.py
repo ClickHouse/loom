@@ -641,7 +641,7 @@ async def test_a_user_erasure_reaches_a_label_a_trusted_caller_posted_for_the_us
 
     async def residue() -> int:
         counts = await census.table_residue(
-            "o", "user_id", "alice@example.com", ch=kept, spellings=spellings
+            "o", "user_id", "alice@example.com", ch=kept, contact_keys=[], spellings=spellings
         )
         return counts["loom.memory_usage_events"]
 
