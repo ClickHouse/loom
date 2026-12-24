@@ -1661,8 +1661,10 @@ class _Run:
         ctors_complete: bool = True,
         ancestors_complete: bool = True,
         is_jvm: bool = False,
+        index_scheme: str = "",
     ) -> None:
         self.src = src
+        self.index_scheme = index_scheme
         self.is_ts = is_ts
         self.is_cxx = is_cxx
         self.is_python = is_python
@@ -1787,6 +1789,7 @@ def _prepare_locked(
         ctors_complete=ctors_complete,
         ancestors_complete=ancestors_complete,
         is_jvm=is_jvm,
+        index_scheme=scheme,
     )
 
 
@@ -2232,6 +2235,8 @@ class DeltaStream:
             self._skips,
             whole_checkout,
         )
+        # the symbol scheme of the index (`_index_head`), "" when it names no global symbol
+        self.index_scheme = self._run.index_scheme
         self._deleted = sorted(set(deleted))
         self._prefix = path_prefix.strip("/")
         # A FULL index converted with its source claims the feature: the

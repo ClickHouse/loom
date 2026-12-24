@@ -109,7 +109,7 @@ async def _upload(server: _Server, delta: Path, **kw: Any) -> Any:
     agent = Agent("acme", "", "loom-cli", base_url="http://example.invalid")
     try:
         return await upload_delta(
-            agent, delta, namespace="api", producer="scip-go", commit=SHA, **{"poll_s": 0, **kw}
+            agent, delta, namespace="api", producer="scip-clang", commit=SHA, **{"poll_s": 0, **kw}
         )
     finally:
         await agent.close()
@@ -120,13 +120,13 @@ def test_the_parts_go_under_one_batch_and_the_apply_is_awaited(
 ) -> None:
     server = _wired(monkeypatch, tmp_path, _Server(PENDING, APPLIED))
     delta = tmp_path / "delta.json"
-    write_delta_file(_index(tmp_path), delta, commit=SHA, producer="scip-go")
+    write_delta_file(_index(tmp_path), delta, commit=SHA, producer="scip-clang")
     done = asyncio.run(_upload(server, delta, part_bytes=100, base="b" * 40))
     assert done.status == "applied" and done.parts == len(server.parts) > 1
     assert {p["batch_id"] for p in server.parts} == {done.batch_id}
     assert [p["seq"] for p in server.parts] == list(range(done.parts))
     assert {(p["total_parts"], p["namespace"], p["producer"]) for p in server.parts} == {
-        (done.parts, "api", "scip-go")
+        (done.parts, "api", "scip-clang")
     }
     assert {(p["commit_sha"], p["base_sha"]) for p in server.parts} == {(SHA, "b" * 40)}
     assert all(len(p["payload"].encode()) <= 100 for p in server.parts)
@@ -678,6 +678,8 @@ def test_the_documented_command_runs_with_the_sdk_alone() -> None:
 
 
 _GO_MOD = "example.com/mono/api"
+_RUN = "package main\n\nfunc Run() {}\n"
+GO = ("--producer", "go")  # after `_args`, whose producer is clang: the last one counts
 
 
 def _go_index(tmp_path: Path, module: str, files: dict[str, str]) -> tuple[Path, Path]:
@@ -777,7 +779,7 @@ def test_a_module_below_the_root_converts_as_the_harness_converts_it(
     monkeypatch.setattr(conv, "_convert_document", fails)
     code, _out, err = _cli(
         capsys,
-        *_args(index, "--path-prefix", "services/api", "--source-root", str(repo), *window),
+        *_args(index, *GO, "--path-prefix", "services/api", "--source-root", str(repo), *window),
     )
     assert code == 0, err
     sent = json.loads(server.payload())
@@ -843,48 +845,177 @@ def test_a_path_prefix_without_the_repository_checkout_is_refused(
             index, tmp_path / "d.json", commit=SHA, producer="scip-go", path_prefix="services/api"
         )
     server = _wired(monkeypatch, tmp_path, _Server(APPLIED))
-    code, _out, err = _cli(capsys, *_args(index, "--path-prefix", "services/api"))
+    code, _out, err = _cli(capsys, *_args(index, *GO, "--path-prefix", "services/api"))
     assert code == 2 and "needs the repository checkout" in err and server.parts == []
 
 
-@pytest.mark.parametrize("held", ["", "empty", "module without go.mod"])
-def test_a_go_module_the_checkout_does_not_hold_is_refused(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str], held: str
+@pytest.mark.parametrize("named", ["", "missing"])
+def test_a_path_prefix_needs_a_source_root_that_is_a_directory(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str], named: str
 ) -> None:
-    """The package clause names the symbol (`services.api.main::Run`): with no source
-    root, or one that does not hold the module, its directory's name would stand in
-    (`services.api.api::Run`). The conversion is refused and the command exits 2 with
-    nothing sent; a window that only deletes needs no source and converts."""
-    _repo, index = _go_index(
-        tmp_path, "services/api", {"main.go": "package main\n\nfunc Run() {}\n"}
+    """`source_root` names no directory: refused, and the command exits 2 with nothing
+    sent. A window that only deletes reads no source and needs none."""
+    _repo, index = _go_index(tmp_path, "services/api", {"main.go": _RUN})
+    source_root = str(tmp_path / named) if named else ""
+    said = "is not a directory" if named else "needs the repository checkout"
+    out = tmp_path / "d.json"
+    module: dict[str, Any] = {"commit": SHA, "producer": "scip-go", "path_prefix": "services/api"}
+    for window in ({}, {"changed_files": ["services/api/main.go"]}):
+        with pytest.raises(ValueError, match=said):
+            write_delta_file(index, out, source_root=source_root, **module, **window)
+    assert not out.exists()
+    server = _wired(monkeypatch, tmp_path, _Server(APPLIED))
+    argv = _args(index, *GO, "--path-prefix", "services/api", "--source-root", source_root)
+    code, _out, err = _cli(capsys, *argv)
+    assert code == 2 and said in err and server.parts == []
+    write_delta_file(index, out, changed_files=[], deleted_files=["services/api/gone.go"], **module)
+    assert _rows(json.loads(out.read_text())) == ({}, ["services/api/gone.go"], [])
+
+
+@pytest.mark.parametrize("held", ["go.mod", "nothing"])
+def test_a_go_package_the_checkout_lacks_is_named_as_the_harness_names_it(
+    tmp_path: Path, held: str
+) -> None:
+    """The checkout lost `services/api/main.go` after the index was built (`package main`),
+    with or without the module's `go.mod`: the directory's name stands in for the package
+    clause, and the harness's command line writes the same delta."""
+    repo, index = _go_index(tmp_path, "services/api", {"main.go": _RUN})
+    (repo / "services/api/main.go").unlink()
+    if held == "nothing":
+        shutil.rmtree(repo / "services")
+    out = tmp_path / "sdk.json"
+    write_delta_file(
+        index, out, commit=SHA, producer="scip-go", source_root=repo, path_prefix="services/api"
     )
-    root = tmp_path / "other"
-    (root / "services/api" if held == "module without go.mod" else root).mkdir(parents=True)
-    source_root = str(root) if held else ""
+    sdk = json.loads(out.read_text())
+    assert _rows(sdk) == ({"services/api/main.go": ["services.api.api::Run"]}, [], [])
+    root = ("--path-prefix", "services/api", "--source-root", str(repo))
+    assert _rows(_converter_cli(tmp_path, index, *root)) == _rows(sdk)
+
+
+@pytest.mark.parametrize(
+    ("argument", "path"),
+    [
+        ("path_prefix", "./services/api"),
+        ("path_prefix", "services//api"),
+        ("path_prefix", "services/web/../api"),
+        ("path_prefix", "."),
+        ("path_prefix", "/repo/services/api"),
+        ("changed_files", "./services/api/main.go"),
+        ("deleted_files", "./services/api/gone.go"),
+        ("deleted_files", "/repo/services/api/gone.go"),
+    ],
+)
+def test_a_path_not_spelled_as_git_lists_it_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    argument: str,
+    path: str,
+) -> None:
+    """A leading `./` matched no document and no deletion of the module, so the window was
+    empty. The prefix and both lists are refused, and the command exits 2 with nothing
+    sent; the same call with git's spelling converts."""
+    repo, index = _go_index(tmp_path, "services/api", {"main.go": _RUN})
+    out = tmp_path / "d.json"
+    named: dict[str, Any] = {
+        "path_prefix": "services/api/",
+        "changed_files": ["services/api/main.go"],
+        "deleted_files": ["services/api/gone.go"],
+    }
+
+    def convert(**kw: Any) -> None:
+        write_delta_file(index, out, commit=SHA, producer="scip-go", source_root=repo, **kw)
+
+    bad = {**named, argument: path if argument == "path_prefix" else [path]}
+    with pytest.raises(ValueError, match="is not a path as git lists it"):
+        convert(**bad)
+    assert not out.exists()
+    server = _wired(monkeypatch, tmp_path, _Server(APPLIED))
+    argv = _args(index, *GO, "--source-root", str(repo), "--path-prefix", bad["path_prefix"])
+    for flag, key in (("--changed-files", "changed_files"), ("--deleted-files", "deleted_files")):
+        argv += [flag, str(_lines(tmp_path, f"{key}.txt", bad[key]))]
+    code, _out, err = _cli(capsys, *argv)
+    assert code == 2 and "is not a path as git lists it" in err and server.parts == []
+    convert(**named)
+    assert _rows(json.loads(out.read_text())) == (
+        {"services/api/main.go": ["services.api.main::Run"]},
+        ["services/api/gone.go"],
+        [],
+    )
+
+
+def test_a_cxx_modules_index_does_not_speak_for_the_repository(tmp_path: Path) -> None:
+    """A repository with two C++ modules and an index of `native` alone: without a window it
+    would claim `ctor_calls` and `full` for both. It converts with the module's files named,
+    claiming neither, or with `full` from a caller whose index covers the repository."""
+    from tests.unit.test_scip_to_delta_skip import _overload_index
+
+    index, checkout = _overload_index(tmp_path, bad=False)
+    repo = tmp_path / "repo"
+    (repo / "sibling").mkdir(parents=True)
+    (repo / "sibling" / "b.cpp").write_text("void b() {}\n")
+    checkout.rename(repo / "native")
     out = tmp_path / "d.json"
 
-    def convert(**window: Any) -> None:
+    def convert(**kw: Any) -> dict[str, Any]:
         write_delta_file(
             index,
             out,
             commit=SHA,
-            producer="scip-go",
-            source_root=source_root,
-            path_prefix="services/api",
-            **window,
+            producer="scip-clang",
+            source_root=repo,
+            path_prefix="native",
+            **kw,
         )
+        return cast(dict[str, Any], json.loads(out.read_text()))
 
-    for window in ({}, {"changed_files": ["services/api/main.go"]}):
-        with pytest.raises(ValueError, match="needs the repository checkout"):
-            convert(**window)
+    with pytest.raises(ValueError, match="needs changed_files, or full"):
+        convert()
+    assert not out.exists()
+    whole = convert(full=True)
+    assert whole["features"] == ["ctor_calls", "full"]
+    window = convert(changed_files=[f["path"] for f in whole["files"]])
+    assert window["files"] == whole["files"] and "features" not in window
+
+
+@pytest.mark.parametrize(("built", "named"), [("clang", "go"), ("go", "clang"), ("go", "python")])
+def test_an_index_another_producer_built_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    built: str,
+    named: str,
+) -> None:
+    """The producer names the tier whose watermark the apply moves: an index of another
+    indexer is refused before a part is sent. An index with no symbol (a window that only
+    deletes) goes with any of them."""
+    index = _index(tmp_path) if built == "clang" else _go_index(tmp_path, "", {"a.go": _RUN})[1]
+    out = tmp_path / "d.json"
+    said = f"not {PRODUCERS[named]}'s"
+    with pytest.raises(ValueError, match=said):
+        write_delta_file(index, out, commit=SHA, producer=PRODUCERS[named])
     assert not out.exists()
     server = _wired(monkeypatch, tmp_path, _Server(APPLIED))
-    argv = _args(index, "--path-prefix", "services/api", "--source-root", source_root)
-    argv[argv.index("clang")] = "go"
-    code, _out, err = _cli(capsys, *argv)
-    assert code == 2 and "needs the repository checkout" in err and server.parts == []
-    convert(changed_files=[], deleted_files=["services/api/gone.go"])
-    assert _rows(json.loads(out.read_text())) == ({}, ["services/api/gone.go"], [])
+    code, _out, err = _cli(capsys, *_args(index, "--producer", named))
+    assert code == 2 and said in err and server.parts == []
+    index.write_bytes(b"")
+    write_delta_file(
+        index,
+        out,
+        commit=SHA,
+        producer=PRODUCERS[named],
+        changed_files=[],
+        deleted_files=["gone.x"],
+    )
+    assert _rows(json.loads(out.read_text())) == ({}, ["gone.x"], [])
+
+
+@pytest.mark.parametrize("producer", ["go", "scip-jvm", "ci@host"])
+def test_a_producer_the_upload_does_not_name_is_refused(tmp_path: Path, producer: str) -> None:
+    """The server reads a name it does not know as the C++ tier's."""
+    with pytest.raises(ValueError, match="producer must be one of"):
+        write_delta_file(_index(tmp_path), tmp_path / "d.json", commit=SHA, producer=producer)
 
 
 @pytest.mark.parametrize("generated", ["module", "root"])
@@ -941,7 +1072,13 @@ def test_a_clang_index_under_a_path_prefix_reads_the_modules_source(tmp_path: Pa
 
     def edges(root: Path, prefix: str) -> dict[str, list[str]]:
         write_delta_file(
-            index, out, commit=SHA, producer="scip-clang", source_root=root, path_prefix=prefix
+            index,
+            out,
+            commit=SHA,
+            producer="scip-clang",
+            source_root=root,
+            path_prefix=prefix,
+            full=True,
         )
         files = json.loads(out.read_text())["files"]
         return {f["path"]: [e["to_qualified_name"] for e in f["edges"]] for f in files}
@@ -979,6 +1116,6 @@ def test_exclude_generated_leaves_out_a_generated_go_file_as_the_harness_does(
     flag = ("--exclude-generated",) if exclude else ()
     assert _rows(_converter_cli(tmp_path, index, *flag)) == _rows(sdk)
     server = _wired(monkeypatch, tmp_path, _Server(APPLIED))
-    code, _out, err = _cli(capsys, *_args(index, "--source-root", str(repo), *flag))
+    code, _out, err = _cli(capsys, *_args(index, *GO, "--source-root", str(repo), *flag))
     assert code == 0, err
     assert sorted(f["path"] for f in json.loads(server.payload())["files"]) == sorted(expected)

@@ -889,7 +889,10 @@ through `code.scip_ingest` in parts of at most `--part-bytes`, and waits for
 `code_scip_apply` to apply it, which moves that tier's watermark. A Go module below the
 repository root names its directory with `--path-prefix` and the repository checkout with
 `--source-root`; `--exclude-generated` leaves out generated files. Both reach the
-converter as the Go harness's flags do.
+converter as the Go harness's flags do. Keep the checkout the index was built from until the
+upload ran: a Go package whose files it lacks is named by its directory instead of its
+package clause, a C++ file it lacks loses its constructor edges through factories, and
+neither is reported.
 
 An entry that names no `scip_producer` gets every tier whose build file its tree carries:
 `go.mod` (at any depth) for Go; `tsconfig.json`, `jsconfig.json` or `package.json` at the

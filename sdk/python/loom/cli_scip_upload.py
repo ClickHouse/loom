@@ -21,12 +21,15 @@ separated list), as for the harness: without `--changed-files` every document of
 index is converted, and `--full` says the index covers the whole repository. For a Go
 module below the repository root, `--path-prefix` names its directory and
 `--source-root` the repository checkout; `--exclude-generated` leaves out generated
-documents. The options reach the converter the way the harness's flags do.
+documents. Paths are repository-relative as git lists them, with no `./`. The options
+reach the converter the way the harness's flags do. The checkout must be the one the
+index was built from: a file it lacks is not reported.
 
 Prints the converter's summary, the batch id and the apply's outcome. Exit 0 when the
 batch applied (or, with `--wait 0`, when every part was taken), 1 when it failed or was
 not applied in time, 2 when the command could not run: a refusal of the server, a
-server out of reach, or an index or a path list the command could not read.
+server out of reach, an index or a path list the command could not read, or an index
+that `--producer` did not build.
 """
 
 from __future__ import annotations
@@ -112,9 +115,6 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
     """Run `loom scip-upload`; its exit code."""
     from loom.scip.scip_to_delta import _path_list, _summary
 
-    if args.source_root and not Path(args.source_root).is_dir():
-        print(_escaped(f"--source-root {args.source_root} is not a directory"), file=sys.stderr)
-        return EXIT_FAILED
     try:
         changed = _path_list(str(args.changed_files)) if args.changed_files else None
         deleted = _path_list(str(args.deleted_files)) if args.deleted_files else []

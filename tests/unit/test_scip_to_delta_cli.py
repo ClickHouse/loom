@@ -28,7 +28,7 @@ def _pb():
 
 
 def _fn(name: str, disamb: str) -> str:
-    return f"scip-clang cxx . . DB/{name}({disamb})."
+    return f"cxx . . $ DB/{name}({disamb})."
 
 
 def _add_doc(index, path: str, defs: list[tuple[str, int]], refs: list[tuple[str, int]]) -> None:
@@ -110,8 +110,8 @@ def test_a_full_conversion_carries_every_document(tmp_path: Path) -> None:
     assert _names(delta) == {"src/a.cpp": ["DB::f", "DB::g"], "src/b.cpp": ["DB::h"]}
     assert _calls(delta) == {("src/a.cpp", "DB::g", "DB::f", 4), ("src/b.cpp", "DB::h", "DB::f", 2)}
     assert delta["deleted_files"] == []
-    # without a source root there is no constructor claim for the namespace
-    assert "features" not in delta
+    # without a source root the full run carries no constructor claim (`ctor_calls`)
+    assert delta["features"] == ["full"]
     assert all(not f["deleted"] for f in delta["files"])
     assert stdout.splitlines()[0].startswith("delta: 2 files, 3 symbols, 2 edges")
 
