@@ -17404,7 +17404,7 @@ in ClickHouse as before.
      (`fleet_at_cached`): no pair exists while N-1 serves. The index is metadata N-1 never
      reads; parts written before it are read whole until they merge. The worker keeps
      its watermark in a `loom.code_index_state` row whose key starts with `entity_`,
-     which no code read counts. A rollback below 377 after pairs were written leaves
+     which no code read counts. A rollback below 378 after pairs were written leaves
      them unread: a namespace erasure N-1 completes leaves the namespace's pairs and
      reports no residue, so request it again once N serves alone. An org deletion N-1
      runs reaches `loom.entity_pairs` through its `org` column (`org_scope.org_tables`).
