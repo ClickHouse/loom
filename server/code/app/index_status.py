@@ -951,6 +951,19 @@ async def _read_worker_passes(client: Any, days: int) -> dict[str, dict[str, Any
     return out
 
 
+async def _name_holder(st: CodeIndexStatusOutput, org: str, ns: str) -> None:
+    """Who holds the entry's refresh lease, read per call and never from the cached status:
+    the holder changes from one pass to the next."""
+    try:
+        held = await grants.refresh_holder(org, ns)
+    except Exception as e:  # noqa: BLE001 — a lease read must not fail the status
+        degradations.partial("code_index", "refresh_holder_unread", e)
+        return
+    if held is not None:
+        st.refresh_held_by = held.holder
+        st.refresh_held_since = held.acquired_at.isoformat(timespec="seconds")
+
+
 async def handle_code_index_status(input: CodeIndexStatusInput) -> CodeIndexStatusOutput:
     from server.code.domain.index.repos import repo_for_namespace
 
@@ -994,15 +1007,7 @@ async def handle_code_index_status(input: CodeIndexStatusInput) -> CodeIndexStat
     except Exception as e:  # noqa: BLE001 — a group read must not fail the status
         degradations.partial("code_index", "groups_unread", e)
     if entry is not None and not external:
-        # per call, never from the cached status: the holder changes from one pass to the next
-        try:
-            held = await grants.refresh_holder(org, ns)
-        except Exception as e:  # noqa: BLE001 — a lease read must not fail the status
-            degradations.partial("code_index", "refresh_holder_unread", e)
-        else:
-            if held is not None:
-                st.refresh_held_by = held.holder
-                st.refresh_held_since = held.acquired_at.isoformat(timespec="seconds")
+        await _name_holder(st, org, ns)
     st.build_commit = settings.build_commit
     cat = code_op_catalogue()
     st.ops, st.request_fields = cat.ops, cat.request_fields
