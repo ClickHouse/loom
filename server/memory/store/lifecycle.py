@@ -1000,7 +1000,7 @@ async def _reopen_heads(org: str, namespace: str, memory_id: str, *, ch: Any) ->
 
 
 # What `label_scope.admits` tests a stored row by, beside its namespace.
-_LABEL_COLUMNS = "label_set_id, reach_removed"
+_LABEL_COLUMNS = "input_namespaces, label_set_id, reach_removed"
 
 
 async def consolidated_dependents_of(

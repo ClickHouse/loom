@@ -250,7 +250,9 @@ async def served_document(
     (`server.memory.domain.labels.pair_of`). The shadow is read only when the scope may
     read a row there (`label_scope.reads_shadows`, a capped shadow included), as a search
     or a listing reads it, since no other shadow row could be served. `include_superseded`
-    keeps a deleted head, as `documents.get_one` does."""
+    keeps a deleted head, as `documents.get_one` does, served only when neither name holds
+    a live document the scope admits: a delete's tombstone outranks the live document
+    under the other name by version."""
     # served: the caller serves the row returned, which the scope admits
     target = naming.target_of(namespace)
     scope = await label_scope.scope(org, [target])
@@ -262,4 +264,8 @@ async def served_document(
             for name in (target, *label_scope.reads_shadows(scope, [target]))
         )
     )
-    return label_rules.pair_of([row for row in found if row is not None], scope).served
+    heads = [row for row in found if row is not None]
+    live = label_rules.pair_of([r for r in heads if r.superseded_at is None], scope).served
+    if live is None and include_superseded:
+        return label_rules.pair_of(heads, scope).served
+    return live

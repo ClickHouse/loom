@@ -3086,7 +3086,8 @@ _EXPIRED = "coalesce((row->>'expires_at')::timestamp <= (now() AT TIME ZONE 'UTC
 # A head's label columns, which its `row` holds when they are not the defaults: what
 # `label_scope.admits` tests a fetched head by.
 _LABEL_FIELDS = (
-    "row->'reach_removed' AS reach_removed, (row->>'label_set_id')::numeric AS label_set_id"
+    "row->'input_namespaces' AS input_namespaces, row->'reach_removed' AS reach_removed, "
+    "(row->>'label_set_id')::numeric AS label_set_id"
 )
 
 

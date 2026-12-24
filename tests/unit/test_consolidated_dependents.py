@@ -6,6 +6,7 @@ on both tables."""
 from __future__ import annotations
 
 import functools
+import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -31,6 +32,15 @@ class _CH:
     async def query_all(self, sql, params=None):
         self.calls.append((" ".join(sql.split()), params or {}))
         return self.all_answers.pop(0) if self.all_answers else []
+
+
+class _Selecting(_CH):
+    """`_CH` answering each row with the columns its statement names alone, as a store
+    answers a SELECT list."""
+
+    async def query_all(self, sql, params=None):
+        rows = await super().query_all(sql, params)
+        return [{c: v for c, v in r.items() if re.search(rf"\b{c}\b", sql)} for r in rows]
 
 
 def _head(
@@ -68,6 +78,7 @@ def _scan(*heads: memory_repo.MemoryRow) -> list[dict[str, Any]]:
         "session_id",
         "memory_key",
         "tags",
+        "input_namespaces",
         "label_set_id",
         "reach_removed",
     )
@@ -136,8 +147,8 @@ async def test_dependents_are_found_by_the_src_tag_with_their_sources() -> None:
     assert deps == {identity_key(summary): _scan(summary)[0]}
     [(sql, params)] = ch.calls
     assert (
-        "SELECT org, namespace, agent, user_id, session_id, memory_key, tags, label_set_id, "
-        "reach_removed" in sql
+        "SELECT org, namespace, agent, user_id, session_id, memory_key, tags, "
+        "input_namespaces, label_set_id, reach_removed" in sql
     )
     assert "has(tags, 'consolidated') AND has(tags, {srctag:String})" in sql
     assert params["srctag"] == "src:k1" and "select_sequential_consistency = 1" in sql
@@ -242,6 +253,42 @@ async def test_a_judgement_that_leaves_served_summaries_writes_only_the_others(
     assert [(r["memory_id"], r["tombstoned_at"] is not None) for r in out.rows] == [("m2", True)]
     _, live_params = ch.calls[1]
     assert live_params["keys"] == ["k1"]
+
+
+@pytest.mark.asyncio
+async def test_a_capped_shadow_summary_its_caller_reads_is_left_as_served(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the dependents read leaves out the entries a summary carries: in a
+    shadow whose label sets the loader could not read whole, a summary is judged by the
+    entries the request holds, so one its caller reads, as a search serves it, would be
+    judged unread and changed by a delete that answered as for a missing key. One that
+    carries an entry the caller does not hold is judged as any unread summary."""
+    held = "ns#1"
+    read = _head("m1", "s:read", ["k1"]).model_copy(
+        update={"namespace": _SHADOW, "label_set_id": 7, "input_namespaces": [held]}
+    )
+    unread = _head("m2", "s:unread", ["k1"]).model_copy(
+        update={"namespace": _SHADOW, "label_set_id": 8, "input_namespaces": [held, "x#1"]}
+    )
+    capped = label_scope.LabelScope(
+        targets=("ns",),
+        capped=frozenset({_SHADOW}),
+        admit=label_scope.AdmitContext(allowed=frozenset({held})),
+    )
+    ch = _Selecting()
+    ch.all_answers.append(_scan(read, unread))
+    out = _wire(monkeypatch, read, unread)
+    counts = await memory_repo.downgrade_consolidated_dependents(
+        "o",
+        "ns",
+        "k1",
+        ch=ch,
+        served=functools.partial(label_scope.admits, scope=capped),
+        leave_served=True,
+    )
+    assert counts == (0, 0)
+    assert [(r["memory_id"], r["tombstoned_at"] is not None) for r in out.rows] == [("m2", True)]
 
 
 @pytest.mark.asyncio

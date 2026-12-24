@@ -848,7 +848,9 @@ tombstoned one included.
   namespace and its shadow too, with the label columns they are judged by.
 - **Documents.** A source address is one document across a target and its shadow
   (`source_claims.document_pair`). `knowledge.get` serves the newest document the request
-  admits under either name. `knowledge.upsert` unions the label of the document its
+  admits under either name; with `include_superseded` it serves a deleted one only when
+  no live one is served, since the tombstone a removal writes outranks the live document
+  under the other name. `knowledge.upsert` unions the label of the document its
   caller is served, read before the address's claim since the label decides where the
   write is stored, and once its revision is published, removes the document under the
   other name when it is older, read again under the claim; a newer one stays, and reads
@@ -862,7 +864,10 @@ tombstoned one included.
   again on the own source tags of a served shadow document, the one it deletes or one it
   removes with the target's, since a removed one a hold kept would be served next. Its
   governance records are filed under the target. A document removed unserved goes
-  unjudged and unannounced, and one a hold covers stays and is not named. A document
+  unjudged and unannounced, and one a hold covers stays and is not named. A failure
+  removing a document the caller is not served is logged and leaves it, so the answer is
+  unchanged; one removing a served document under the other name fails the call, since
+  that document would be served next. A document
   write's prior and compare read the head under the name the write lands in, under the
   claim: that head also carries the document's sticky columns, original, marks and
   reusable chunks, which a write under the other name does not inherit. A head there the

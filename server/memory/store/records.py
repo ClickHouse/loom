@@ -452,6 +452,7 @@ class ActiveRecord(NamedTuple):
     created_at: datetime
     namespace: str = ""
     version: int = 0
+    input_namespaces: tuple[str, ...] = ()
     label_set_id: int = 0
     reach_removed: tuple[str, ...] = ()
 
@@ -694,7 +695,7 @@ async def key_heads(
 # supersedes across both names.
 _ACTIVE_RECORDS_OF_KEY = f"""
 SELECT namespace, toString(record_id) AS rid, toString(memory_id) AS mid, record_json,
-       created_at, version, label_set_id, reach_removed
+       created_at, version, input_namespaces, label_set_id, reach_removed
 FROM loom.memory_records FINAL
 WHERE org = {{org:String}}
   AND namespace IN {{names:Array(String)}}
@@ -736,6 +737,7 @@ def _active(row: Mapping[str, Any]) -> ActiveRecord:
         row["created_at"],
         namespace=str(row["namespace"]),
         version=int(row.get("version") or 0),
+        input_namespaces=tuple(str(e) for e in row.get("input_namespaces") or ()),
         label_set_id=int(row.get("label_set_id") or 0),
         reach_removed=tuple(str(e) for e in row.get("reach_removed") or ()),
     )

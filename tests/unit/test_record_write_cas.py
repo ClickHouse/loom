@@ -4,6 +4,7 @@ caller is served, so a record it is not served reads as none."""
 from __future__ import annotations
 
 import asyncio
+import re
 from typing import Any
 
 import pytest
@@ -82,6 +83,48 @@ def test_a_stale_version_names_the_served_one() -> None:
     assert body["current_version"] == "12"
     assert "current_version='12'" in body["message"]
     records._check_record_version(_input(if_record_version="12"), 12)
+
+
+async def test_a_capped_shadow_serves_the_active_record_its_request_holds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the key's active records are read without the entries a shadow record
+    carries: in a shadow whose label sets the loader could not read whole, a record is
+    judged by the entries the request holds, so one the request reads would be judged
+    unread and a write against it would answer as over none. The store answers the
+    columns the statement names alone."""
+    from server.core import label_scope
+    from server.memory.app import labels
+
+    held = "notes#1"
+    stored = {
+        "namespace": "notes~derived",
+        "rid": "11111111-1111-1111-1111-111111111111",
+        "mid": None,
+        "record_json": "{}",
+        "created_at": None,
+        "version": 9,
+        "input_namespaces": [held],
+        "label_set_id": 5,
+        "reach_removed": [],
+    }
+
+    class _CH:
+        async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+            return [{c: v for c, v in stored.items() if re.search(rf"\b{c}\b", sql)}]
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
+        admit = label_scope.AdmitContext(allowed=frozenset({held}))
+        return label_scope.LabelScope(
+            targets=targets, capped=frozenset({"notes~derived"}), admit=admit
+        )
+
+    monkeypatch.setattr(label_scope, "_loader", loader)
+    pair = await labels.record_pair("acme", "notes", "contact", "k", ch=_CH())
+    assert pair.served is not None and pair.served.input_namespaces == (held,)
+    stored["input_namespaces"] = [held, "other#1"]
+    pair = await labels.record_pair("acme", "notes", "contact", "k", ch=_CH())
+    assert pair.served is None and len(pair.hidden) == 1
 
 
 class _Records:

@@ -233,6 +233,48 @@ async def test_a_hidden_document_under_the_target_holds_its_chunks(
     assert (world.acted, world.live) == ([NS], {})
 
 
+async def _failing_count(org: str, namespace: str, uri: str) -> int:
+    """The chunk count of a store that fails under the shadow."""
+    if namespace == SHADOW:
+        raise RuntimeError("store unavailable")
+    return 0
+
+
+async def test_a_failure_removing_a_hidden_document_answers_as_for_a_missing_one(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a backend error while a delete served no document removes a hidden one
+    reaches the caller: the error tells the caller the address holds a document it cannot
+    read. The document stays for the next delete or write of the address."""
+    _scope(monkeypatch, served=False)
+    missing = await _delete()
+    world.put(_doc(SHADOW, 2))
+    monkeypatch.setattr(knowledge_repo, "count_active_for_doc", _failing_count)
+    hidden = await _delete()
+    assert hidden.model_dump_json() == missing.model_dump_json()
+    assert (world.acted, sorted(world.live)) == ([], [SHADOW])
+
+
+@pytest.mark.parametrize("served", [False, True], ids=["hidden", "served"])
+async def test_a_failure_removing_the_other_name_fails_the_delete_only_when_served(
+    world: World, monkeypatch: pytest.MonkeyPatch, served: bool
+) -> None:
+    """Fails when a backend error removing the other name's document after the served one
+    was deleted is answered wrongly: one the caller is not served must leave the delete's
+    answer as it is, and one it is served must fail the call, since that document would
+    still be served."""
+    world.put(_doc(SHADOW, 1))
+    world.put(_doc(NS, 2))
+    _scope(monkeypatch, served=served)
+    monkeypatch.setattr(knowledge_repo, "count_active_for_doc", _failing_count)
+    if served:
+        with pytest.raises(RuntimeError):
+            await _delete()
+    else:
+        assert (await _delete()).deleted
+    assert (world.acted, sorted(world.live)) == ([NS], [SHADOW])
+
+
 def _held(monkeypatch: pytest.MonkeyPatch, world: World, source: str) -> None:
     """The target's legal holds as written, one active hold on `source` covering every
     document that carries its tag, judged on the heads in `world` by a caller who does not
@@ -524,3 +566,20 @@ async def test_a_capped_shadow_serves_the_document_its_request_holds(
     assert await source_claims.served_document(ORG, NS, URI) == labelled
     world.put(labelled.model_copy(update={"input_namespaces": [held, "other#1"]}))
     assert await source_claims.served_document(ORG, NS, URI) == world.live[NS]
+
+
+async def test_a_live_document_is_served_before_a_newer_deleted_one(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a read that keeps deleted documents is served the target's tombstone
+    over the live shadow document a labelled write published: removing the target's
+    document wrote that tombstone at a later version, so the read would answer a deleted
+    document while a live one stands. A deleted document is served when none is live."""
+    labelled = _doc(SHADOW, 2)
+    tombstone = _doc(NS, 3).model_copy(update={"superseded_at": SET_AT})
+    world.put(labelled)
+    world.put(tombstone)
+    _scope(monkeypatch, served=True)
+    assert await source_claims.served_document(ORG, NS, URI, include_superseded=True) == labelled
+    world.live.pop(SHADOW)
+    assert await source_claims.served_document(ORG, NS, URI, include_superseded=True) == tombstone

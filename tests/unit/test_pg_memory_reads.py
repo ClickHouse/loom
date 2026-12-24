@@ -701,6 +701,20 @@ async def test_head_versions_answer_by_identity_and_never_bind_an_unstorable_key
 
 
 @pytest.mark.asyncio
+async def test_consolidated_heads_read_every_label_column_a_head_is_judged_by(
+    fake: _PG,
+) -> None:
+    """Fails when a summary's entries are left out: in a capped shadow a head is judged by
+    the entries its request holds (`label_scope.admits`), so a summary the caller reads
+    would be judged unread."""
+    await pg_memory.consolidated_heads("o", ["n", "n~derived"], "k")
+    sql, args = fake.only()
+    for column in ("input_namespaces", "reach_removed", "label_set_id"):
+        assert f"'{column}'" in sql and f" AS {column}" in sql, column
+    assert args == ("o", ["n", "n~derived"], "src:k")
+
+
+@pytest.mark.asyncio
 async def test_heads_by_keys_key_each_head_by_identity(fake: _PG) -> None:
     """Each head comes back decoded and keyed by identity; that a deleted head is left
     out unless asked is proven against a real Postgres."""

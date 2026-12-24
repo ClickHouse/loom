@@ -2556,11 +2556,13 @@ async def handle_knowledge_delete(
     a protected one refuses the call. With none served it removes the ones it is not
     served, a hold on one of those keeping it, and then runs as for a missing document:
     the namespace's orphan chunks at the address go, unless a hidden document there holds
-    them. The namespace's legal holds cover the address under both names. They are
-    checked before the claim on the address and the namespace's own head, read through
-    the request's label scope, so a head the caller is not served reads as none and no
-    refusal says more of it than of none; a served document under the shadow, deleted or
-    removed with the one deleted, is checked again under the claim on its own source tags.
+    them. A failure removing a document the caller is not served is logged and leaves it
+    (`_remove_hidden`), so no answer tells it from none. The namespace's legal holds cover
+    the address under both names. They are checked before the claim on the address and
+    the namespace's own head, read through the request's label scope, so a head the
+    caller is not served reads as none and no refusal says more of it than of none; a
+    served document under the shadow, deleted or removed with the one deleted, is checked
+    again under the claim on its own source tags.
     """
     require_live_card_writer(input.source_uri, writer_actor())
     org, uri = input.org, input.source_uri
@@ -2571,7 +2573,7 @@ async def handle_knowledge_delete(
             pair = await source_claims.document_pair(org, input.namespace, uri)
             served = pair.served
             if served is None:
-                await _remove_unserved(org, pair.hidden)
+                await _remove_hidden(org, pair.hidden)
                 if any(doc.namespace == input.namespace for doc in pair.hidden):
                     # The address's chunks there are the hidden document's, not orphans.
                     return _delete_answer(None, deleted=False, chunks=0)
@@ -2589,8 +2591,26 @@ async def handle_knowledge_delete(
             await _judge_removed(org, removed, review_route)
             out = await _delete(input, review_route, served.namespace)
             if out.outcome != "conflict":
-                await _remove_unserved(org, others)
+                # The delete has landed: a failure over a document the caller is not served
+                # stays out of the answer, one over a served document fails the call.
+                await _remove_hidden(org, [d for d in others if d not in removed])
+                await _remove_unserved(org, removed)
             return out
+
+
+async def _remove_hidden(org: str, docs: Sequence[DocumentRow]) -> None:
+    """`_remove_unserved` of `docs`, documents a delete's caller is not served, each on its
+    own: a failure leaves the document and is logged, never raised, since an error would
+    tell the caller the address holds a document it cannot read. What stays goes with the
+    next delete or write of the address; reads resolve the two names by the served one."""
+    for doc in docs:
+        try:
+            await _remove_unserved(org, [doc])
+        except Exception as e:  # noqa: BLE001 — the answer must not reveal a hidden document
+            log.warning(
+                "knowledge.delete: a document the caller is not served stays: %s",
+                error_summary(e),
+            )
 
 
 async def _remove_unserved(org: str, docs: Sequence[DocumentRow]) -> int:
