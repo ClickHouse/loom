@@ -10,6 +10,7 @@ from uuid import UUID
 import pytest
 
 from server.cli import knowledge_source_inspect as inspect_cli
+from server.knowledge.api.models_archive_import import KnowledgeSourceArchiveImport
 from server.knowledge.api.models_knowledge import DocumentChecksHeld
 from server.knowledge.api.models_sources import (
     KnowledgeSourceAccessRule,
@@ -184,6 +185,39 @@ def test_the_decisions_mined_from_the_source_print_as_their_blocks(
     )
     lines = _shown(monkeypatch, capsys, answer)
     assert lines[-5:] == ["cascade:", "  retired: 3", "  kept: 1", "decisions:", "  unfrozen: 5"]
+
+
+def test_a_chat_source_s_archive_imports_print_a_row_each(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the jobs inspect answers a namespace admin print nothing, as they did
+    while the text form printed no list of objects, or when a row leaves out the job's id,
+    state, error, pause reason or creation time, the ids `import-archive --job`, `--cancel`
+    and `--undo` take."""
+    running, refused = "ai_" + "1" * 24, "ai_" + "2" * 24
+    jobs = [
+        KnowledgeSourceArchiveImport(
+            job_id=running,
+            state="running",
+            paused_reason="screen_unavailable",
+            created_at="2026-12-20T09:00:00+00:00",
+        ),
+        KnowledgeSourceArchiveImport(
+            job_id=refused,
+            state="refused",
+            error="archive_unreadable",
+            error_reason="bad_zip",
+            created_at="2026-12-19T09:00:00+00:00",
+        ),
+    ]
+    lines = _shown(monkeypatch, capsys, _plain(kind="slack", archive_imports=jobs))
+    assert lines[-3:] == [
+        "archive_imports: 2",
+        f"  {running}\trunning\t\tscreen_unavailable\t2026-12-20T09:00:00+00:00",
+        f"  {refused}\trefused\tarchive_unreadable\t\t2026-12-19T09:00:00+00:00",
+    ]
+    # A caller below namespace admin is answered no job, and an older server no list.
+    assert not [line for line in _shown(monkeypatch, capsys, _plain()) if "archive" in line]
 
 
 def test_an_admin_s_declared_rate_and_budget_print_as_their_blocks(
@@ -702,6 +736,32 @@ def test_check_prints_the_probe_and_exits_0(
     assert _run([*CHECK, "--json"]) == 0
     printed = capsys.readouterr()
     assert json.loads(printed.out) == probe and printed.err == ""
+
+
+def test_check_words_an_estimated_count_of_people_in_its_summary_alone(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `users_estimated` prints a line of its own in the text form, which the
+    summary's "about" says, or is missing from the JSON form."""
+    summary = (
+        "reads the meetings of about 9000 people; 12 documents in the newest month of the "
+        "first of them"
+    )
+    probe = KnowledgeSourceCheckOutput(
+        name="decks",
+        documents=12,
+        users=9000,
+        users_estimated=True,
+        summary=summary,
+        checked_at="2026-03-01T08:00:00+00:00",
+    ).model_dump(mode="json")
+    _answers(monkeypatch, 200, probe)
+    assert _run(CHECK) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert f"summary: {summary}" in lines and "users: 9000" in lines
+    assert not any(line.startswith("users_estimated") for line in lines)
+    assert _run([*CHECK, "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["users_estimated"] is True
 
 
 def test_check_exits_1_when_the_source_was_not_reached(

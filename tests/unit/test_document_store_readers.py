@@ -355,6 +355,7 @@ APPLIES = frozenset(
         "knowledge.app.worklist.open_reports",
         "memory.app.entity_address_decide.dry_run_mentions",
         "memory.app.entity_suggestions._examples",
+        "tracker.app.loom_gate.read_scope",
     }
 )
 
@@ -529,7 +530,12 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.restore_reconcile.hold_documents_behind": "offline",
     # a rolling source's sweep purges the versions below each live head, a withheld one too
     "knowledge.app.rolling_sweep._purge_versions": "retirement and sync",
+    "knowledge.app.source_claims.document_pair": "writer",
     "knowledge.app.source_claims.heads_under_claim": "writer",
+    "knowledge.app.source_claims.served_document": (
+        "inner",
+        "knowledge.app.document_reads._ordinary_get_row",
+    ),
     # a recheck reads the rows of the copies past their source's age, each in its mirror,
     # to ask their source about them
     "knowledge.app.source_access.ReadPlan.confirm": "mirror",
@@ -549,8 +555,9 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.source_sync_mirror.refresh_lists": "retirement and sync",
     "knowledge.app.source_sync_mirror.write_listing": "retirement and sync",
     "knowledge.app.source_sync_mirror.write_lists": "retirement and sync",
+    "knowledge.app.source_sync_recording._vouch": "retirement and sync",
     # an archive import reads the address's head for its owner and import job before it writes
-    "knowledge.app.source_sync_slack._ArchiveSide.write": "writer",
+    "knowledge.app.source_sync_slack._ArchiveSide.write": "retirement and sync",
     "knowledge.app.source_sync_slack._mirrored_turn": "retirement and sync",
     # the sync's own unpublished copies of a stopped Slack channel, handed to removal
     "knowledge.app.source_sync_slack._owed_stopped": "retirement and sync",
@@ -578,9 +585,11 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.writes._bulk_delete_judged": "writer",
     "knowledge.app.writes._delete": "writer",
     "knowledge.app.writes._delete_found": "writer",
+    "knowledge.app.writes._duplicate_chunks": "writer",
     "knowledge.app.writes._duplicate_of": "writer",
     "knowledge.app.writes._prior_counts": "writer",
     "knowledge.app.writes._rebuild": "writer",
+    "knowledge.app.writes._remove_document": "writer",
     "knowledge.app.writes._replaced_now": "writer",
     "knowledge.app.writes._retire_late_chunks": "writer",
     "knowledge.app.writes._retire_leftovers": "writer",
@@ -588,11 +597,12 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.writes._retire_overtaken": "writer",
     "knowledge.app.writes._settled_after_head_moved": "writer",
     "knowledge.app.writes._shown_plan": "writer",
+    "knowledge.app.writes._supersede_other_name": "writer",
     "knowledge.app.writes._unchanged": "writer",
     "knowledge.app.writes._unpublished_head": "writer",
     "knowledge.app.writes._update_metadata": "writer",
+    "knowledge.app.writes.commit_text": "writer",
     "knowledge.app.writes.handle_knowledge_bulk_add": "writer",
-    "knowledge.app.writes.handle_knowledge_upsert": "writer",
     "knowledge.app.writes.prepare_text": "writer",
     "knowledge.workers.pg_delivery._read_backlog": "count",
     "knowledge.workers.pg_retention_sweep.sweeps": "count",
@@ -738,6 +748,9 @@ TABLE_MODULES: dict[str, str] = {
     "server/knowledge/store/legal_holds.py": "hold",
     # After a Postgres restore, whether any document under a mirror's name is left.
     "server/knowledge/store/mirrors.py": "count",
+    # A source's group evidence preview counts the access-list groups its copies in the
+    # namespace's mirror name, and names no document.
+    "server/knowledge/store/org_identity.py": "mirror, count",
     "server/knowledge/store/lexical.py": "through: knowledge.app.search._where",
     # A document's passages and its ingestions are read for the addresses these gave,
     # and the ingestions under another embedding model under a search's scope;
@@ -788,6 +801,9 @@ TABLE_MODULES: dict[str, str] = {
     "server/settings/catalog.py": "text",
     "server/storage/retention_overrides.py": "text",
     "server/storage/retention_state.py": "text",
+    # A tracker binding on Loom's store reads its items' documents and the owners of its
+    # links under the read scope's condition, which carries the withhold's term.
+    "server/tracker/domain/store_loom.py": "through: tracker.app.loom_gate.read_scope",
 }
 
 _TABLE = re.compile(r"\bloom\.(documents|chunks)\b")

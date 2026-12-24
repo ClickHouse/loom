@@ -199,7 +199,17 @@ class _Docs:
         self.deferred_reads += 1
         return set(self.deferred)
 
-    async def retire(self, src: KnowledgeSource, uri: str, *, decided: Any) -> bool:
+    async def retire(
+        self,
+        src: KnowledgeSource,
+        uri: str,
+        *,
+        decided: Any,
+        expected_revision: int | None = None,
+    ) -> bool:
+        head = self.heads.get(uri)
+        if expected_revision is not None and (head is None or head.revision != expected_revision):
+            return False  # a delete's revision conflict: the copy is kept
         self.retired.append(uri)
         self._gone(uri)
         return True

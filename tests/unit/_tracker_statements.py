@@ -26,6 +26,7 @@ from server.tracker.domain import sources as tracker_sources
 from server.tracker.domain.columns import COLUMNS_READ
 from server.tracker.domain.errors import TrackerUnavailable
 from server.tracker.domain.relation_names import RelationNames
+from server.tracker.domain.scope import ReadScope
 from server.tracker.store.source import TrackerSource, base
 from tests.unit._tracker_config import tracker_credentials_json
 
@@ -107,8 +108,14 @@ class RecordingGate:
     async def refresh_sources(self) -> None:
         return None
 
-    def credential_configured(self, credential: str) -> bool:
+    def configured(self, cfg: Any) -> bool:
         return True
+
+    async def read_scope(self, cfg: Any) -> ReadScope:
+        return ReadScope(digest=cfg.scope_key)
+
+    async def edges(self, source: Any, refs: Any, rel_types: Any) -> list[dict[str, Any]]:
+        return []
 
     async def ensure_contract(self, cfg: Any) -> None:
         return None
@@ -125,7 +132,9 @@ class RecordingGate:
         sql: str,
         params: dict[str, Any],
         *,
-        credential: str,
+        cfg: Any,
+        scope: ReadScope,
+        tag: str,
         max_execution_s: float | None,
         query_settings: dict[str, Any] | None,
     ) -> list[dict[str, Any]]:
@@ -192,11 +201,13 @@ class NoNeighbours:
 
 
 def readers() -> set[str]:
-    """Every public reader of `TrackerSource`."""
+    """Every public reader of `TrackerSource`: `lacking` (what the source holds),
+    `read_scope` (what the caller reads of it) and `reads_loom` (which store it reads) send
+    no statement of their own."""
     return {
         name
         for name, fn in inspect.getmembers(TrackerSource, inspect.iscoroutinefunction)
-        if not name.startswith("_") and name != "lacking"
+        if not name.startswith("_") and name not in ("lacking", "read_scope", "reads_loom")
     }
 
 

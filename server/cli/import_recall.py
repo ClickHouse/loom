@@ -289,7 +289,8 @@ def _recall_parse_dt(v: object) -> datetime | None:
     if not s:
         return None
     body = s[:-1] if s.endswith((".", ",")) else s
-    if body.replace(".", "", 1).isdigit():
+    # `str.isdigit` passes digits `float` refuses.
+    if body.isascii() and body.replace(".", "", 1).isdigit():
         return _recall_epoch_to_dt(float(body))
     try:
         return datetime.fromisoformat(s.replace("Z", "+00:00")).replace(tzinfo=None)

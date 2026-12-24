@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import datetime, timedelta
 from typing import Any
@@ -29,6 +30,8 @@ logger = logging.getLogger(__name__)
 
 _POOL = 60  # fused candidates kept for the answer's ranking (the caller's limit ≤ 25)
 _VECTOR_K = 200
+# not a setting: bounds the digits of a place before `int`, which refuses a run past 4300
+_PLACE_DIGITS = 9
 
 
 async def _embed(text: str) -> list[float]:
@@ -328,9 +331,9 @@ async def rerank_stage(
     when the fused top is weak (see `fu.WEAK_MARGIN` for the measured gain). The wider
     window's `extras` ride along, held back unless the model is confident and they share
     evidence. The call is judged by `carried` too, the tracker whose PRs and issue text
-    the prompt holds. Any failure keeps the fused order, a call held for its endpoint
-    (`ModelEndpointInsecure`) included, and so do LLM-free reads and
-    LOOM_LLM_PROVIDER=none."""
+    the prompt holds. Any failure keeps the fused order, a reply with no `ranking` list
+    and a call held for its endpoint (`ModelEndpointInsecure`) included, and so do
+    LLM-free reads and LOOM_LLM_PROVIDER=none."""
     if not (force or weak) or not pool or not text.strip() or no_llm_call():
         return pool, {}
     from server.llm.client import get_llm_client_for_model
@@ -367,7 +370,10 @@ async def rerank_stage(
                 ),
             )
         body = result.text[result.text.find("{") : result.text.rfind("}") + 1]
-        ranking = [x for x in json.loads(body).get("ranking", []) if isinstance(x, dict)]
+        ranking = json.loads(body).get("ranking")
+        if not isinstance(ranking, list):
+            raise ValueError("the reply's ranking is not a list")
+        ranking = [x for x in ranking if isinstance(x, dict)]
     except ModelEndpointInsecure as e:
         # Held unsent (logged where held), as a rerank keeps its input order.
         return _fused_order(pool, extras, weak, e)
@@ -377,9 +383,13 @@ async def rerank_stage(
         logger.info("bisect rerank failed: %s", e)
         return _fused_order(pool, extras, weak, e)
     picked = [
-        (head[int(x["i"]) - 1].pr_number, float(x.get("p") or 0.0))
+        (head[int(place) - 1].pr_number, _confidence(x.get("p")))
         for x in ranking
-        if str(x.get("i", "")).isdigit() and 0 < int(x["i"]) <= len(head)
+        # `str.isdigit` passes digits `int` refuses and sets no length.
+        if (place := str(x.get("i", ""))).isascii()
+        and place.isdigit()
+        and len(place) <= _PLACE_DIGITS
+        and 0 < int(place) <= len(head)
     ]
     evidence = {
         c.pr_number for c in head if c.matched_paths or any(i in texts[c.pr_number] for i in idents)
@@ -396,12 +406,23 @@ async def rerank_stage(
         by_number[n].why = ["llm_rerank", *by_number[n].why]
     top_p = picked[0][1] if picked else 0.0
     return [by_number[n] for n in order if n in by_number], {
-        "model": model,
+        # the model that answered: the fallback's when the configured one was down
+        "model": str(getattr(result, "model", "") or model),
         "reranked": len(picked),
         "trigger": "weak" if weak else "asked",
         "top_p": round(top_p, 2),
         "wider_window": len(outside),
     }
+
+
+def _confidence(p: Any) -> float:
+    """A ranking entry's `p`; 0.0, as for an entry that has none, when the model wrote
+    something that is not a finite number."""
+    try:
+        value = float(p or 0.0)
+    except (TypeError, ValueError, OverflowError):
+        return 0.0
+    return value if math.isfinite(value) else 0.0
 
 
 def _fused_order(

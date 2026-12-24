@@ -352,7 +352,7 @@ def _noun(docs: Sequence[Mapping[str, Any]], n: int) -> str:
     return one if n == 1 else many
 
 
-def _summary(block: Mapping[str, Any]) -> list[str]:
+def _summary(block: Mapping[str, Any], fate: str) -> list[str]:
     ns = _line(block.get("namespace"))
     docs = block.get("documents") or []
     by: dict[str, int] = {}
@@ -395,13 +395,62 @@ def _summary(block: Mapping[str, Any]) -> list[str]:
             "documents past the list that match by email or Slack ID, never from name-only ones."
         )
     if outside := int(block.get("decisions_outside_scope") or 0):
-        lines.append(
-            f"{_plural(outside, 'decision that quotes', 'decisions that quote')} or "
-            f"{'names' if outside == 1 else 'name'} this person {'is' if outside == 1 else 'are'} "
-            "in namespaces you don't administer: only an org admin's erasure can change "
-            f"{'it' if outside == 1 else 'them'}."
-        )
+        lines.append(_decisions_outside(outside, fate))
     return lines
+
+
+def _outside_fate(answer: Mapping[str, Any]) -> str:
+    """What a confirmation of the preview does with the decisions and derived rows
+    counted outside the caller's reach: `org`, an org-wide admin's reaches them;
+    `recorded`, a namespace admin's leaves those outside its namespaces and records each
+    it would erase; `older`, an answer from a server a release behind, which records
+    none."""
+    reach = answer.get("decisions_reach")
+    if reach == "org":
+        return "org"
+    return "recorded" if reach == "scope" and answer.get("outside_line") else "older"
+
+
+def _decisions_outside(n: int, fate: str) -> str:
+    """The line on `n` decisions in namespaces the caller doesn't administer."""
+    them = "it" if n == 1 else "them"
+    head = (
+        f"{_plural(n, 'decision that quotes', 'decisions that quote')} or "
+        f"{'names' if n == 1 else 'name'} this person {'is' if n == 1 else 'are'} "
+        "in namespaces you don't administer"
+    )
+    if fate == "org":
+        return f"{head}: as an org-wide admin, this erasure reaches {them} too."
+    if fate == "recorded":
+        return (
+            f"{head}: this erasure leaves {them} and records each it would erase for a later "
+            "preview."
+        )
+    return f"{head}: only an org admin's erasure can change {them}."
+
+
+def _derived_outside(n: int, fate: str) -> str:
+    """The line on `n` derived records the caller can't list: in namespaces it doesn't
+    administer, or shadow rows whose label holds a namespace it can't read."""
+    them = "it" if n == 1 else "them"
+    head = (
+        f"{_plural(n, 'derived record that quotes', 'derived records that quote')} or "
+        f"{'names' if n == 1 else 'name'} this person {'is' if n == 1 else 'are'}"
+    )
+    if fate == "org":
+        return (
+            f"{head} where you can't list {them}: as an org-wide admin, this erasure reaches "
+            f"{them} too."
+        )
+    if fate == "recorded":
+        return (
+            f"{head} where you can't list {them}: this erasure reaches any in its own "
+            "namespaces and leaves the rest, recording each it would erase for a later preview."
+        )
+    return (
+        f"{head} in namespaces this erasure does not reach: only an org admin's erasure can "
+        f"change {them}."
+    )
 
 
 def _suggestion_text(s: Mapping[str, Any]) -> str:
@@ -489,9 +538,10 @@ def render(answer: Mapping[str, Any], *, limit: int) -> list[str]:
     docs = ordered_documents(answer)
     if not docs and not any(b.get("code_rows") for b in blocks):
         lines.append(_no_match(blocks))
+    fate = _outside_fate(answer)
     for b in blocks:
         if b.get("documents"):
-            lines += _summary(b)
+            lines += _summary(b, fate)
     if docs:
         lines.append(
             "Documents (name-only matches first: they can be other people with the same name; "
@@ -513,16 +563,17 @@ def render(answer: Mapping[str, Any], *, limit: int) -> list[str]:
         lines += _code_lines(b, limit)
         lines += [_mirror_line(b, m) for m in b.get("mirrors") or []]
     for b in blocks:
-        lines += _derived_lines(b, limit)
+        lines += _derived_lines(b, limit, fate)
     if derived_line := answer.get("derived_line"):
         lines.append(_line(derived_line))
+    lines += _outside_lines(answer, limit)
     changes = [c for b in blocks for c in b.get("changes") or []]
     if changes:
         lines.append(f"Changes since the earlier preview: {'; '.join(_line(c) for c in changes)}")
     return lines
 
 
-def _derived_lines(block: Mapping[str, Any], limit: int) -> list[str]:
+def _derived_lines(block: Mapping[str, Any], limit: int, fate: str) -> list[str]:
     """The block's rows built from the person's items that quote or name them, each with
     its kind, address, basis and link, then those in the erasure's reach it does not list
     and those outside its reach, counted."""
@@ -559,12 +610,69 @@ def _derived_lines(block: Mapping[str, Any], limit: int) -> list[str]:
             f"you cannot read {them}); an erasure judges {them} too."
         )
     if outside := int(block.get("derived_outside_scope") or 0):
+        lines.append(_derived_outside(outside, fate))
+    return lines
+
+
+# A row left outside, named as the dashboard names it: derived rows marked derived, as no
+# heading tells them from a source document beside the decisions.
+_OUTSIDE_NOUNS: Final = {
+    "decision": "decision",
+    "document": "derived document",
+    "memory": "derived memory",
+    "shadow": "shadow row",
+}
+
+
+def _outside_identity(row: Mapping[str, Any]) -> list[str]:
+    """A listed row's agent, user and session, each that is set: what tells two memories
+    of one key in a namespace apart."""
+    return [
+        f"{label} {_escaped(row.get(field))}"
+        for label, field in (("agent", "agent"), ("user", "user_id"), ("session", "session_id"))
+        if row.get(field) not in (None, "", "-")
+    ]
+
+
+def _outside_lines(answer: Mapping[str, Any], limit: int) -> list[str]:
+    """The rows earlier erasures of the person left outside their reach, listed where the
+    caller administers and counted elsewhere, then who erases such a copy: the answer's
+    line, shown whenever a row is left outside."""
+    rows = answer.get("outside_rows") or []
+    more = int(answer.get("outside_rows_more") or 0)
+    lines: list[str] = []
+    if rows:
+        lines.append("Left outside the reach of earlier erasures (this erasure judges them):")
+        listed = [
+            "  "
+            + " · ".join(
+                [
+                    _OUTSIDE_NOUNS.get(str(r.get("kind")), str(r.get("kind"))),
+                    f"{_line(r.get('namespace'))}/{_escaped(r.get('key'))}",
+                    *_outside_identity(r),
+                    "quoted them" if r.get("basis") == "quotes" else "named them",
+                ]
+            )
+            for r in rows
+        ]
+        lines += _capped(listed, limit, "records left outside")
+    if more:
         lines.append(
-            f"{_plural(outside, 'derived record that quotes', 'derived records that quote')} or "
-            f"{'names' if outside == 1 else 'name'} this person {'is' if outside == 1 else 'are'} "
-            "in namespaces this erasure does not reach: only an org admin's erasure can change "
-            f"{'it' if outside == 1 else 'them'}."
+            f"{_plural(more, 'more record', 'more records')} left outside the reach of earlier "
+            f"erasures, where you can't list {'it' if more == 1 else 'them'} or past the 500 "
+            "listed."
         )
+    blocks = answer.get("namespaces") or []
+    outside = (
+        rows
+        or more
+        or any(
+            int(b.get("decisions_outside_scope") or 0) or int(b.get("derived_outside_scope") or 0)
+            for b in blocks
+        )
+    )
+    if outside and (line := answer.get("outside_line")):
+        lines.append(_line(line))
     return lines
 
 

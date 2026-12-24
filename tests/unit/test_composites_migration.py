@@ -1,7 +1,9 @@
 """The composite reads table: the migration that adds it is the one the set waits for, it
-holds the columns the store writes, keyed and versioned as the store reads it, a name's
+creates the store's columns in order, keyed and versioned as the store reads it, a name's
 read keeps its pending and approved rows within its cap, and the serving read takes the
-approved rows of the names asked alone."""
+approved rows of the names asked alone. The store's whole column list is held to
+schema.sql in test_repository_column_sets_match_schema.py, since a later migration may
+add a column this one does not create."""
 
 from __future__ import annotations
 
@@ -47,10 +49,11 @@ def test_the_gate_names_the_migration_that_adds_the_table() -> None:
     assert int(MIGRATION.name.split("_", 1)[0]) == COMPOSITES_MIGRATION
 
 
-def test_the_table_holds_the_stores_columns_keyed_by_name_and_digest() -> None:
+def test_the_table_starts_with_the_stores_columns_keyed_by_name_and_digest() -> None:
     sql = MIGRATION.read_text()
     assert f"CREATE TABLE IF NOT EXISTS {store.TABLE}" in sql
-    assert re.findall(r"^\s+`(\w+)`", sql, re.M) == list(store.COLUMNS)
+    created = re.findall(r"^\s+`(\w+)`", sql, re.M)
+    assert created and list(store.COLUMNS[: len(created)]) == created
     assert "ENGINE = ReplacingMergeTree(version)" in sql
     assert "ORDER BY (org, namespace, name, digest)" in sql
     assert sql.rstrip().endswith(

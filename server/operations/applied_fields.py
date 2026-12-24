@@ -108,7 +108,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # the rest of the call; a current one answers no `attribution_preview` for empty lists.
     # A server that does not restrict names `classification` and stores nothing of it, and
     # one that does not keep the memory protection, the automatic clean-up or the person
-    # grouping names it.
+    # grouping names it. A server that stores `label_person_writes` echoes it.
     "namespace.register": {
         "archived_down_rank_factor": "",
         "archived_on": "",
@@ -121,6 +121,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "document_review": "document_rules",
         "dry_run": "",
         "facet_person_grouping": "",
+        "label_person_writes": "label_person_writes",
         "link_suggestions": "",
         "memory_protection": "memory_protection",
         "preferred_namespaces": "",
@@ -412,6 +413,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # names the label fields in `ignored_args` and stores the write unlabelled. memory.pin
     # takes memory.set's fields.
     "memory.pin": {**_LABEL_FIELDS, "only_for": "", "private": "", "stage": ""},
+    # A server a release behind writes the record unconditionally, whatever the key's
+    # active record is; `ignored_args` alone tells.
+    "memory.record.write": {"if_record_version": ""},
     "memory.set": {**_LABEL_FIELDS, "only_for": "", "private": "", "stage": ""},
     # The answer echoes no class: `ignored_args` alone tells.
     "memory.set_from_messages": {"source_class": ""},

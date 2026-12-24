@@ -822,6 +822,32 @@ async def _speaker_suppressions(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.entry_ids(ORG, "n", limit=10_001, ch=ch)
 
 
+async def _outside_rows(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The copies a person erasure left outside its reach: a record, a confirmation's
+    pages over every namespace or the ones it names, from the first row and after one, a
+    preview's counts and its list from the first row and after one, a mark (its read of the unjudged rows, then their next
+    version), and a namespace and a user erasure's delete."""
+    from server.erasure.store import outside_rows as store
+
+    person = ["a" * 64]
+    left = store.Left("n", '["document", "n", "doc://a"]', "document", "quotes", frozenset())
+    await store.record(ORG, _ID, [left], person, ch=ch)
+    for namespaces in (None, ["n", "n2"]):
+        for after in (None, ("n", "doc://a", _ID)):
+            kinds = ("decision",)
+            await store.for_person(
+                ORG, namespaces, person, kinds=kinds, after=after, limit=1000, ch=ch
+            )
+        await store.counts(ORG, namespaces, person, ch=ch)
+    for listed_after in (None, ("n", "doc://a")):
+        await store.listed(
+            ORG, ["n"], person, kinds=("decision",), after=listed_after, limit=500, ch=ch
+        )
+    await store.mark_removed(ORG, [("n", "doc://a", _ID)], _ID, ch=ch)
+    await store.delete_namespace(ORG, "n", ch=ch)
+    await store.delete_user(ORG, "u", ch=ch)
+
+
 async def _speaker_items(ch: RecordingCH, c: dict[str, Any]) -> None:
     """A speaker saga's write-ahead lists, a page at a time from the first and after an
     item, in one namespace and in every one, the values of a page's addresses, and the
@@ -1062,4 +1088,5 @@ def cases() -> list[Case]:
             {"reach": (False, True), "user": (False, True), "kept": (False, True)},
             rows=_entity_rows,
         ),
+        Case("erasure.outside_rows", "server.erasure.store.outside_rows", _outside_rows, {}),
     ]
