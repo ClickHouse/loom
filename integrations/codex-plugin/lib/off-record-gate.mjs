@@ -32,6 +32,18 @@ export const OFF_PROGRESS_KEYS = new Set([
   "signal_seq",
 ]);
 
+/** The fields of a run.complete that say what the session did or read. */
+const WITHHELD = [
+  "recalled_keys",
+  "memories_used",
+  "memories_misled",
+  "memories_likely_used",
+  "checks",
+  "commits",
+  "pr_number",
+  "summary",
+];
+
 /** Whether `op` with `body` is the ledger mark an off session may send. */
 export function offAllows(op, body) {
   if (op === "run.progress") return Boolean(body) && Object.keys(body).every((k) => OFF_PROGRESS_KEYS.has(k));
@@ -45,11 +57,7 @@ export function offAllows(op, body) {
       !body.head_sha &&
       !body.base_commit
     );
-  if (op === "run.complete")
-    return (
-      body.final_response === "" &&
-      !["recalled_keys", "memories_used", "checks", "commits", "pr_number", "summary"].some((k) => k in body)
-    );
+  if (op === "run.complete") return body.final_response === "" && !WITHHELD.some((k) => k in body);
   return false;
 }
 

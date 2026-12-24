@@ -211,11 +211,13 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # `machine_authored` serves the text bots and agents wrote, as `include` does, and one
     # before `fresh` the stored copy alone (a missing document answers no fresh field
     # either way). A server that reads several documents answers them in `items`. A deleted
-    # document answers no `graph` with `links`.
+    # document answers no `graph` with `links`, and a document without facets no
+    # `facet_explain` with `explain`.
     "knowledge.get": {
         "chars": "",
         "draft": "",
         "draft_id": "",
+        "explain": "",
         "fresh": "",
         "include_hidden": "",
         "include_turns": "",

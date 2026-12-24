@@ -39,7 +39,7 @@ import {
   workingTreeWord,
 } from "../lib/code-note.mjs";
 import { onceNotice } from "../lib/attention.mjs";
-import { answerBody, codeOp, codeResponsePaths } from "../lib/code-answer.mjs";
+import { answerBody, briefingPaths, codeOp, codeResponsePaths } from "../lib/code-answer.mjs";
 import { gitMs, localChanges, servedCommit, worktreeEntries } from "../lib/code-policy.mjs";
 import {
   checkoutRemote,
@@ -158,7 +158,7 @@ async function main() {
   const body = op && !NO_LINES.has(op) ? answerBody(payload.tool_response) : null;
   if (!body) return undefined;
   const input = payload.tool_input || {};
-  const paths = codeResponsePaths(body, { max: Infinity });
+  const paths = [...codeResponsePaths(body, { max: Infinity }), ...briefingPaths(body)];
   const isList = givesList(op, input, body);
   // An answer that found nothing is asked again too: an edited file may define the name.
   // The server takes no files with `presence`, which reads other repositories.

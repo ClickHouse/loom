@@ -14,7 +14,7 @@ from server.identity.app import namespace_visibility
 from server.memory.api.models_search import _MemorySearchHit
 from server.memory.app.search import date_window
 from server.memory.app.search.context import SearchContext, entities_for, entity_groups_for
-from server.memory.app.search.filters import read_filters
+from server.memory.app.search.filters import leg_input, read_filters
 from server.memory.app.search.graph import _graph_via_path
 from server.memory.app.search.knobs import (
     _recency_pool_weight,
@@ -47,7 +47,7 @@ def _plane_fields(h: Any) -> dict[str, Any]:
 def _search_query_for(ctx: SearchContext, ns: str) -> Any:
     from server.memory.app.retrieval import SearchQuery
 
-    input = ctx.input
+    input = leg_input(ctx.input, ns)
     # Under `reviewed_only` or a date window a record or a chunk is never served, and one
     # in the read's window would take the place of a row the check has yet to judge: the
     # plan holds no record plane (`_plan_retrieval`), and chunk hits leave before the cut

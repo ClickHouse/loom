@@ -2033,7 +2033,7 @@ class CHClient:
                     log.warning(
                         "ch %s: replica-bound server error (%s), retry %d/%d on a new connection",
                         op_name,
-                        str(last)[:80],
+                        error_line(last, 80),  # the statement may set a password
                         attempt,
                         settings.ch_replica_bound_retries,
                     )

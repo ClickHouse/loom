@@ -46,6 +46,7 @@ import { ScopeBadge } from "../components/ScopeBadge";
 import { NamespaceGuideButton } from "../components/NamespaceGuideButton";
 import { Unavailable } from "../components/ui";
 import { cascadeKind } from "../lib/deletedDocuments";
+import { NONE_DELETED } from "../lib/deletedMemories";
 import { DeletedMemoryFooter, useDocumentsOfDecisions } from "./recent/DeletedMemoryFooter";
 import { roleOnNamespace, useNamespaceRoleRead } from "../lib/namespaceRole";
 import { isMemoryNamespace } from "../lib/namespace";
@@ -299,7 +300,8 @@ function MemoryList({
   // is picked, so a reload keeps what the page shows.
   const [status, setStatus] = useState<Status>(() => (urlParam("stage") === "proposed" ? "undecided" : "live"));
   useEffect(() => setViewParam("stage", status === "undecided" ? "proposed" : null), [status]);
-  // Surfaces tombstoned rows + a Restore action in the 14-day grace window.
+  // Lists the tombstoned rows, each with a Restore: it brings the row back within 14 days,
+  // unless the row's text is refused.
   const showDeleted = status === "deleted";
   // Only the server's search applies this rule, before it cuts the page: a listed row
   // names no writer's actor, so the page judges none itself.
@@ -1451,7 +1453,7 @@ function MemoryList({
                 kind="empty"
                 icon="trash"
                 title="No recently deleted memories"
-                description="Deleted memories stay here for 14 days so you can restore them — nothing has been deleted recently."
+                description={NONE_DELETED}
                 action={{ label: "Show live memories", onClick: () => setStatus("live") }}
               />
             )}

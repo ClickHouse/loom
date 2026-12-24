@@ -14,8 +14,9 @@ command says so on standard error.
 Without `--kind` the command prints each kind `namespace.worklist` read for you that has
 something waiting, in the server's fixed order, on three lines: its name, how many things
 of it wait (`at least N` when the read stopped at a scan cap) and, for `upstream_changed`,
-on how many changed upstream keys or, for `conflict`, in how many open conflicts, and the
-role and the operation that settle it; why its rows wait; and the command to run next.
+on how many changed upstream keys, for `names_replaced`, on how many replaced decisions
+or, for `conflict`, in how many open conflicts, and the role and the operation that settle
+it; why its rows wait; and the command to run next.
 That is the command that reads one row of the kind (for `duplicate`, the listing that
 holds the ids its settling operation takes; for `link_suggestion`, the listing that holds
 the hash an accept takes), or the command that settles one: for `channel_pending_notice`
@@ -65,6 +66,12 @@ it set aside and a `restore:` line is the `call memory.set_aside` that brings it
 Each is printed as the kind's command is. `--upstream KEY` lists the memories resting on
 that one key.
 
+`--kind names_replaced` lists the memories that name something a replaced or set-aside
+decision was about: each prints its reference, its key with its writer in brackets, and
+what it names, when the decision was replaced and the key that reads it. Those of one
+decision stand together. Correcting the memory's text settles it; so does `memory.verify`,
+for a memory a person says still holds.
+
 `--window-days` sets the UTC days, today included, the served reads and the runs are
 counted over (1 to 90; default: the operation's).
 
@@ -109,6 +116,7 @@ from loom.errors import LoomError
 
 OP = "namespace.worklist"
 UPSTREAM = "upstream_changed"
+NAMES_REPLACED = "names_replaced"
 # An upstream that left, or whose claim ended, may no longer hold what rests on it.
 _REMOVABLE = ("retired", "expired")
 # The change a memory set aside for its premise reads when that premise holds again.
@@ -164,6 +172,10 @@ READ_COMMANDS: Mapping[str, tuple[str, str]] = {
         "ontology show REF --namespace {ns}",
         "; it prints what changed and the `loom ontology confirm` command with the commit to"
         " pass as --seen; `loom ontology stale` with the same --namespace lists them all",
+    ),
+    NAMES_REPLACED: (
+        "call memory.get_by_id memory_id=REF",
+        "; its names_replaced says what was replaced",
     ),
 }
 
@@ -301,15 +313,17 @@ def _kind_lines(
     kind: Mapping[str, Any], program: Sequence[str], namespace: str, session: Sequence[str]
 ) -> list[str]:
     """One kind: its name, its total and, under `upstream_changed`, on how many changed
-    upstream keys or, under `conflict`, in how many open conflicts, who settles it with
+    upstream keys, under `names_replaced`, on how many replaced decisions or, under
+    `conflict`, in how many open conflicts, who settles it with
     which operation, why its rows wait, then the command that reads one of them or, with
     none, settles one (its own command, else `loom call` on its settling op), and why no
     new suggestions are made when the kind says so."""
     name, settle_op = _line(kind.get("kind")), str(kind.get("settle_op") or "")
     floor = "at least " if kind.get("capped") else ""
     total = f"{floor}{_line(kind.get('total', 0))} waiting"
-    if kind.get("groups_total") is not None:
-        total += f" on {floor}{_upstreams(kind['groups_total'])}"
+    if (groups := kind.get("groups_total")) is not None:
+        on = _plural(groups, "decision") if name == NAMES_REPLACED else _upstreams(groups)
+        total += f" on {floor}{on}"
     if (opened := kind.get("open_conflicts")) is not None:
         total += f" in {_line(opened)} conflict{'' if opened == 1 else 's'}"
     lines = [
@@ -432,7 +446,12 @@ def _reference(entry: Mapping[str, Any]) -> str:
 
 def _entry_line(entry: Mapping[str, Any]) -> str:
     """One waiting thing that is not a memory row: its reference, its label when that
-    says more, its state, what it names, for how long it has waited and its steward."""
+    says more, its state, what it names, for how long it has waited and its steward. A
+    memory that names something of a replaced decision prints its key, its writer and that
+    mark, which says the rest."""
+    if isinstance(named := entry.get("replaced"), Mapping):
+        memory = f"{_line(entry.get('target_key') or '-')} [{_writer(entry)}]"
+        return f"  {_reference(entry)}  {memory}  {_line(named.get('text') or '-')}"
     target = f"{_line(entry.get('target_kind') or '-')} {_line(entry.get('target_key') or '-')}"
     if entry.get("agent") not in (None, "", "-"):
         target += f" (agent {_line(entry['agent'])})"

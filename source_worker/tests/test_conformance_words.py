@@ -19,7 +19,16 @@ from urllib.parse import urlencode
 
 import httpx
 import pytest
-from conformance_fakes import PAIRS, RAN_AT, block, outcome, qualified, subject
+from conformance_fakes import (
+    PAIRS,
+    RAN_AT,
+    STEP_PAIRS,
+    WORD_PAIRS,
+    block,
+    outcome,
+    qualified,
+    subject,
+)
 from loom_source_worker.budget import observation
 from loom_source_worker.conformance import criteria
 from loom_source_worker.conformance.fake_upstream import Faults, Recorded
@@ -48,9 +57,10 @@ async def backends() -> AsyncIterator[list[ServiceBackend]]:
 
 
 def test_every_word_with_a_criterion_has_its_pair() -> None:
-    assert sorted(path.name for path in PAIRS.iterdir()) == sorted(criteria.CRITERIA)
-    for word in criteria.CRITERIA:
-        assert sorted(path.name for path in (PAIRS / word).iterdir()) == ["breaks", "meets"]
+    assert WORD_PAIRS == sorted(criteria.CRITERIA)
+    assert sorted(path.name for path in PAIRS.iterdir()) == sorted(WORD_PAIRS + STEP_PAIRS)
+    for pair in WORD_PAIRS + STEP_PAIRS:
+        assert sorted(path.name for path in (PAIRS / pair).iterdir()) == ["breaks", "meets"]
 
 
 @pytest.mark.parametrize("word", sorted(criteria.CRITERIA))

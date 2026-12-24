@@ -461,7 +461,7 @@ class JournalRun:
         try:
             with query_tag("reconcile.journal.drain"):
                 missing = await _missing_rows(st, in_pg=where == "postgres", ch=ch)
-                pending = _one_per_record(missing, read=self.previous_ids)
+                pending = _one_per_record(missing, previous=self.previous_ids)
                 for p in pending:
                     kind = str(p.record["kind"])
                     if family(kind) is None or (_restrictive(p) and family(kind) == "control"):
@@ -1016,19 +1016,15 @@ async def _missing_rows(
 
 
 def _one_per_record(
-    rows: Iterable[Mapping[str, Any]], *, read: Collection[str]
+    rows: Iterable[Mapping[str, Any]], *, previous: Collection[str]
 ) -> list[journal_store.Pending]:
     """Each record among the outbox `rows` once, from its first row, as the Postgres outbox
     keeps one: the ClickHouse outbox keeps a row for each write of a record id that every
     attempt shares (`governance_journal.stable_record_id`), which the journal appends once.
-    None that `read` names, which the run read from the store the journal followed."""
-    taken = set(read)
-    out: list[journal_store.Pending] = []
-    for row in rows:
-        if (record_id := str(row["record_id"])) not in taken:
-            taken.add(record_id)
-            out.append(journal_store.Pending.from_row(row))
-    return out
+    None that `previous` names, which the run read from the store the journal followed."""
+    return journal_store.first_of_each(
+        journal_store.Pending.from_row(r) for r in rows if str(r["record_id"]) not in previous
+    )
 
 
 def checklist_steps(points: Sequence[GroupPoint], *, uncovered: bool) -> list[str]:

@@ -1990,6 +1990,10 @@ describe("a source's retention in words", () => {
       lead: "Delete documents",
       tail: "days after the document's last change",
     });
+    expect(retentionSentence("github", "all")).toEqual({
+      lead: "Delete issues",
+      tail: "days after the issue's last change",
+    });
   });
 
   // Fails when several item types are not counted apart, a count of 1 reads as plural, or
@@ -2062,6 +2066,8 @@ describe("a source's retention in words", () => {
       "30 days after each document's last change, for meeting transcripts",
     );
     expect(retentionClause(1, "all", "recording")).toBe("1 day after the meeting");
+    expect(retentionClause(365, "all", "github")).toBe("365 days after the issue's last change");
+    expect(noRetentionLabel("github")).toBe("No retention: kept while GitHub has them");
     expect(retentionClause(0, "all", "recording")).toBe("");
     const served = { kind: "gdrive", credential_mode: "shared", access: "namespace", retention_scope: "all" };
     expect(retentionSummary({ ...served, retention_days: 0 })).toBe("No retention: kept while Drive has them");

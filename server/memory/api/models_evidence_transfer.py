@@ -11,6 +11,7 @@ from server.core.content_tag import CONTENT
 from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.memory.domain.okf_evidence import IMPORT_MAX_ITEMS
 from server.operations.arguments import PerItemInput
+from server.operations.base import LEDGER_WITHHELD
 from server.operations.reply_shape import ReplyResume
 
 
@@ -106,10 +107,14 @@ class MemoryImportEvidenceInput(BaseModel):
     # Chunks to re-embed and insert (≤256); empty-content or session-less ones are skipped,
     # one that reads as high is inserted without a vector, and a key cut between
     # two calls' chunks is not found.
-    chunks: list[EvidenceChunk] = Field(default_factory=list, max_length=IMPORT_MAX_ITEMS)
+    chunks: Annotated[list[EvidenceChunk], LEDGER_WITHHELD] = Field(
+        default_factory=list, max_length=IMPORT_MAX_ITEMS
+    )
     # Session digests to re-embed and insert (≤256); only exact extractive summaries
     # with complete, currently eligible source proof are written.
-    digests: list[EvidenceDigest] = Field(default_factory=list, max_length=IMPORT_MAX_ITEMS)
+    digests: Annotated[list[EvidenceDigest], LEDGER_WITHHELD] = Field(
+        default_factory=list, max_length=IMPORT_MAX_ITEMS
+    )
     # Stamped into memory_chunks.source_url when the chunk carries none.
     source_trace: str = Field(default="okf-import", max_length=512)
 

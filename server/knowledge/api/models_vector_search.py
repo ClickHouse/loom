@@ -111,7 +111,7 @@ class DryRun(BaseModel):
 class ScopeWarning(BaseModel):
     """A fact of a scope's state worth reading, in one sentence."""
 
-    code: str
+    code: WarningCode
     text: str
 
 

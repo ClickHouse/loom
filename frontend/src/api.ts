@@ -11,6 +11,7 @@ export { ApiError } from "./lib/errors";
 // The code-plane shape the shell reads; the plane itself lives in api/code.ts and rides with the Repositories view.
 import type { CodeRepoSummary } from "./api/code";
 import type { KindState } from "./api/kinds";
+import type { NamesReplaced } from "./api/namesReplaced";
 import type { UpstreamChange } from "./api/upstream";
 
 const PROXY_MODE: boolean = !!window.__LOOM_PROXY_AUTH;
@@ -283,7 +284,8 @@ export interface MemoryListEntry extends FactScopeFields {
   // Last write to this memory_key.
   updated_at?: string | null;
   expires_at: string | null;
-  // When set, this row is soft-deleted (in 14-day grace window).
+  // When set, the row is deleted: a restore brings it back within 14 days, unless its text
+  // is refused.
   tombstoned_at?: string | null;
   pinned: boolean;
   tags: string[];
@@ -946,6 +948,11 @@ export interface MemoryDetail extends FactScopeFields, DecisionTrustFields {
    *  confirmed, newest first (at most 10); absent when none changed. */
   upstream_changes?: UpstreamChange[];
   upstream_changes_more?: number;
+  /** What this memory names that a decision was about, when that decision was replaced or set
+   *  aside after the memory was written or last confirmed, newest first (at most 3), and how
+   *  many more there are; absent when there is none. */
+  names_replaced?: NamesReplaced[];
+  names_replaced_more?: number;
   /** What the read fell back on or left out, each `source: effect (kind)`. */
   degraded?: string[];
   /** The PRs and issues the memory's current text names, in repositories the caller may

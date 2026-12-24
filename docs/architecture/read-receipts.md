@@ -778,17 +778,17 @@ For a document, filter `kind = 'document'` with the source URI as `item_key`, an
 
 A session capture that counts [user corrections](../features/memory/user-corrections.md)
 reads the memory keys its run was served, newest first (`keys_served_to_run`): the start
-pack, prompt recall and file context the session's reads were labelled with. The
-plugin's file-context lookups (`memory.for_file`) and its packs for a session's start, a
-prompt, a subagent's task and a failed command (`context.pack`) send the session's run
-in `X-Loom-Run-Id`, so the rows they print are filed under that run. A pack's body names
-the run too, which files its receipts and its ledger row; the search inside the pack is
-handed no run, so its exposure row takes the header's. The statement filters on `run_id`
-alone, which `run_id_bloom_idx` serves; an `OR session_id` would read the namespace's
-receipts of the whole month. For a correction of a memory the corrections call was shown
-but the session was not served, one more statement asks whether the session or its run
-read that key (`keys_read_in_session`). Both return key names only, which never leave
-the server.
+pack, prompt recall, a subagent's recall, the lookup after a failed command and file
+context the session's reads were labelled with. The plugin's file-context lookups
+(`memory.for_file`) and its packs for a session's start, a prompt, a subagent's task and a
+failed command (`context.pack`) send the session's run in `X-Loom-Run-Id`, so the rows
+they print are filed under that run. A pack's body names the run too, which files its
+receipts and its ledger row; the search inside the pack is handed no run, so its exposure
+row takes the header's. The statement filters on `run_id` alone, which `run_id_bloom_idx`
+serves; an `OR session_id` would read the namespace's receipts of the whole month. For a
+correction of a memory the corrections call was shown but the session was not served, one
+more statement asks whether the session or its run read that key (`keys_read_in_session`).
+Both return key names only, which never leave the server.
 
 A [copy rule](copy-rules.md#candidates) whose conditions hold `served_to` reads the table
 when it is evaluated: the receipts of kind `memory` in the rule's source namespace, by
@@ -1127,6 +1127,12 @@ reported key reads `reported_and_served` only when the version it names is among
 versions of a revision this statement returned for the item, so the state is derived
 from the record and never from the report alone. The answer carries the named version
 as `reported_version`, and no content hash.
+
+The run's `misled` and `likely_used` lists only mark the items that hold their keys. The
+first is the agent's word. The second is the client's: the coding agent plugins compare
+the memories served with the commands the agent then ran and the files it opened, on the
+agent's machine, and send the keys that match. A match is no report, so it never makes an
+item `reported_and_served`.
 
 - **The named namespaces are checked before anything is read.** The handler passes the
   run's namespace and every name to `readable_namespaces`, the check a document search

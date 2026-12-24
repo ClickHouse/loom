@@ -34,7 +34,7 @@ def clean_runtime(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(runtime, "_applied_version", "")
     monkeypatch.setattr(runtime, "_environment_settings", None)
     monkeypatch.setattr(runtime, "_maintenance_config_id", None)
-    monkeypatch.setattr(runtime, "_refused", "")
+    monkeypatch.setattr(runtime, "_refused", None)
     monkeypatch.setattr(runtime, "_sealed_held", False)
     monkeypatch.setattr(runtime, "_held_unopened", False)
     gate = ModelWorkGate()
@@ -1107,11 +1107,10 @@ async def test_a_refused_rebuilt_configuration_with_another_embedding_keeps_mode
 
 
 def test_a_reset_to_the_environment_clears_a_refused_configuration(monkeypatch) -> None:
-    monkeypatch.setattr(
-        runtime, "_refused", "LOOM_INFERENCE_GATEWAY_REQUIRED refuses the Gemini embedder"
-    )
+    monkeypatch.setattr(runtime, "_refused", setup_input())
     runtime.apply_environment_configuration()
-    assert runtime.refused_configuration() == ""
+    assert runtime._refused is None
+    assert runtime.refused_configuration() == runtime.refused_configuration(hosts=True) == ""
 
 
 @pytest.mark.asyncio
