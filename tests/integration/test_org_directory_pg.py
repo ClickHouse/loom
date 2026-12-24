@@ -1342,8 +1342,21 @@ async def test_only_an_active_or_suspended_org_changes(first_cell: Any) -> None:
         pytest.raises(PreconditionFailedError),
     ):
         await handlers.handle_update(OrgUpdateInput(name="acme", version=1, display_name="X"))
-    row = await first_cell.fetchrow("SELECT state, version FROM loom_router.org_directory")
-    assert tuple(row) == ("deleting", 1)
+    # Nor does an owner address change, even from the org's own cell.
+    with pytest.raises(orgs.OrgRefused) as refused:
+        await orgs.set_owner(
+            FIRST,
+            hashlib.sha256(TOKENS[FIRST].encode()).hexdigest(),
+            name="acme",
+            owner_email="ann@example.test",
+            actor="ann",
+        )
+    assert (refused.value.status, refused.value.code) == (409, "PRECONDITION_FAILED")
+    assert refused.value.extra == {"reason": "state"}
+    row = await first_cell.fetchrow(
+        "SELECT state, version, owner_email FROM loom_router.org_directory"
+    )
+    assert tuple(row) == ("deleting", 1, "")
 
 
 async def test_a_restore_that_rewound_a_suspension_carries_it_back(first_cell: Any) -> None:

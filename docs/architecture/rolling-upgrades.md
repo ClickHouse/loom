@@ -17134,21 +17134,22 @@ in ClickHouse as before.
      check N's side; the mixed-version gate does not check this rule.
 
 738. **An org keeps its owner address, and an owner claim is bound to the email its hash
-     covers** (`398_org_owner_email.sql` and router migration `012_org_owner_email.sql` add
+     covers** (`403_org_owner_email.sql` and router migration `012_org_owner_email.sql` add
      `owner_email` to `loom.org_directory` and `loom_router.org_directory`; wire change:
-     `org.create` and `org.update` take `owner_email`, and the ops `org.owner.get` and
-     `org.owner.set` and the router route `POST .../orgs/owner` are new). On N every writer
-     of a directory row names the column, a create's request hash covers the address, and a
-     claim's binding to an email is read from its hash. N-1 binds only a sign-up's first
-     claim, so a claim N mailed would not redeem on N-1, and its request hash of a create
-     that named an address differs from N's. N is the first release after 1.4, whose upgrade
-     is a full stop, so no N-1 process serves on migration 398. A sign-up link verified on
-     N-1 and posted again on N answers `ORG_EXISTS` in place of the org, since N's request
-     hash covers its email; its claim still redeems. The cells' copy in `loom.orgs` gains no
-     column. A rollback is the full stop's restore: N-1 reads no address, and an unredeemed
-     claim bound to one is reissued there. No gate holds the rollout.
-     `tests/unit/test_org_owner_email.py`, `tests/integration/test_org_owner_claims_ch.py`
-     and `tests/integration/test_org_directory_pg.py` check N's side; the mixed-version gate
+     `org.create` and `org.update` take `owner_email` and answer `emailed`, and the ops
+     `org.owner.get` and `org.owner.set` and the router route `POST .../orgs/owner` are
+     new). On N every writer of a directory row names the column, a create's request hash
+     covers the address, and a claim's binding to an email is read from its hash. N-1 binds
+     only a sign-up's first claim, so a claim N mailed would not redeem on N-1, and its
+     request hash of a create that named an address differs from N's. N is the first release
+     after 1.4, whose upgrade is a full stop, so no N-1 process serves on migration 403. A
+     sign-up link verified on N-1 and posted again on N answers `ORG_EXISTS` in place of the
+     org, since N's request hash covers its email; its claim still redeems. The cells' copy
+     in `loom.orgs` gains no column. A rollback is the full stop's restore: N-1 reads no
+     address, and an unredeemed claim bound to one is reissued there. No gate holds the
+     rollout. `tests/unit/test_org_owner_email.py`,
+     `tests/integration/test_org_owner_claims_ch.py` and
+     `tests/integration/test_org_directory_pg.py` check N's side; the mixed-version gate
      does not check this rule.
 
 ## What checks them

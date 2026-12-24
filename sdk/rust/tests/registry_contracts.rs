@@ -13773,7 +13773,7 @@ fn org_create() {
         serde_json::from_str("{\"name\":\"sample\"}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
-    let value: clickhouse_loom::OrgClaimed = serde_json::from_str("{\"name\":\"sample\",\"state\":\"sample\",\"display_name\":\"sample\",\"legacy_name\":false,\"origin\":\"sample\",\"cell\":\"sample\",\"version\":1,\"created_at\":\"sample\",\"updated_at\":\"sample\",\"owner_claim_version\":1,\"owner_claim_expires_at\":\"sample\",\"claimed_at\":\"sample\",\"owner_claim\":\"sample\",\"claim_url\":\"sample\"}").unwrap();
+    let value: clickhouse_loom::OrgClaimed = serde_json::from_str("{\"name\":\"sample\",\"state\":\"sample\",\"display_name\":\"sample\",\"legacy_name\":false,\"origin\":\"sample\",\"cell\":\"sample\",\"version\":1,\"created_at\":\"sample\",\"updated_at\":\"sample\",\"owner_claim_version\":1,\"owner_claim_expires_at\":\"sample\",\"claimed_at\":\"sample\",\"owner_claim\":\"sample\",\"claim_url\":\"sample\",\"emailed\":false}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     assert_eq!(
@@ -13838,7 +13838,7 @@ fn org_update() {
         serde_json::from_str("{\"name\":\"sample\",\"version\":1}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
-    let value: clickhouse_loom::OrgClaimed = serde_json::from_str("{\"name\":\"sample\",\"state\":\"sample\",\"display_name\":\"sample\",\"legacy_name\":false,\"origin\":\"sample\",\"cell\":\"sample\",\"version\":1,\"created_at\":\"sample\",\"updated_at\":\"sample\",\"owner_claim_version\":1,\"owner_claim_expires_at\":\"sample\",\"claimed_at\":\"sample\",\"owner_claim\":\"sample\",\"claim_url\":\"sample\"}").unwrap();
+    let value: clickhouse_loom::OrgClaimed = serde_json::from_str("{\"name\":\"sample\",\"state\":\"sample\",\"display_name\":\"sample\",\"legacy_name\":false,\"origin\":\"sample\",\"cell\":\"sample\",\"version\":1,\"created_at\":\"sample\",\"updated_at\":\"sample\",\"owner_claim_version\":1,\"owner_claim_expires_at\":\"sample\",\"claimed_at\":\"sample\",\"owner_claim\":\"sample\",\"claim_url\":\"sample\",\"emailed\":false}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     assert_eq!(

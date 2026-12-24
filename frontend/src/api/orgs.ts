@@ -37,6 +37,8 @@ export interface Org {
 export interface OrgClaimed extends Org {
   owner_claim: string;
   claim_url: string;
+  /** Whether the mail server took the claim's mail to the `owner_email` the call named. */
+  emailed: boolean;
 }
 
 export interface OrgPage {

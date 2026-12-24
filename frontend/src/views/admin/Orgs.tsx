@@ -511,8 +511,9 @@ export function Orgs() {
             setDialog(null);
             reload();
             if (org.owner_claim) setClaim({ org, reissued: false });
-            else if (mailedTo) toast(`${org.name}'s owner claim was mailed to ${mailedTo}`, "ok");
-            // A resent create answers the org it made, with no claim once that one is spent.
+            else if (org.emailed) toast(`${org.name}'s owner claim was mailed to ${mailedTo}`, "ok");
+            // A resent create answers the org it made, with no claim once that one is spent, and
+            // mails none.
             else
               toast(
                 `${org.name} was created before; issue a new owner claim from its row if its owner needs one`,

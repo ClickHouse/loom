@@ -2088,16 +2088,20 @@ org created before owner claims: a platform admin issues one with
   created orgs whose claim expired unredeemed before it; deleting one is `org.delete`'s, a
   release later.
 - **The owner address.** The directory row keeps the org's `owner_email` (migration
-  `398_org_owner_email.sql`, router migration `012_org_owner_email.sql`): the address
+  `403_org_owner_email.sql`, router migration `012_org_owner_email.sql`): the address
   `org.create` named or a sign-up verified, trimmed and lowercased, empty for an org created
   without one. The create's request hash covers it, so a create of the name with another
   address answers `ORG_EXISTS`. A create that names one refuses with 409
   `PRECONDITION_FAILED` (`no_mail`) before writing anything where the deployment sends no
   mail, and answers 503 (`claim_not_mailed`) when the mail server did not take the mail: the
-  org exists, and the retried create, a replay, mails the same claim again.
-  `org.update(reissue_owner_claim)` with `owner_email` binds the new claim to that address
-  and mails it there; the row's address stays as it is. An org admin of the org, or a
-  platform admin, reads the address with `org.owner.get`. Only an org admin changes it, with
+  org exists, and the retried create, a replay, mails the same claim again. Its answer's
+  `emailed` says whether it mailed the claim: a replay once the claim is spent or expired
+  mails nothing. `org.update(reissue_owner_claim)` with `owner_email` binds the new claim to
+  that address and mails it there; the row's address stays as it is. A resend of the reissue
+  would name the version it moved, so a mail not taken answers the new version with
+  `emailed` false, and the caller reissues again at it. An org admin of the org, or a
+  platform admin, reads the address with `org.owner.get`, which answers none for an org in
+  use with no row. Only an org admin changes it, with
   `org.owner.set` on a token of the org its principal uses itself (`authz.org_reach`): a
   platform admin of another org and a `*`, scoped or delegated token are refused, as is a
   third-party client's session. The org's cell serves both, and the router takes the change

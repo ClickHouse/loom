@@ -21274,6 +21274,7 @@ type OrgClaimed struct {
 	DeletedAt           Optional[string]   `json:"deleted_at,omitempty"`
 	OwnerClaim          string             `json:"owner_claim"`
 	ClaimURL            string             `json:"claim_url"`
+	Emailed             bool               `json:"emailed"`
 }
 
 // OrgCreateInput is the request to org.create.

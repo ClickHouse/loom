@@ -14,6 +14,7 @@ from server.auth.self_signup import valid_signup_email
 from server.core import org_admins
 from server.core.errors import (
     AuthInsufficientError,
+    NotFoundError,
     OrgRegistryUnavailableError,
     ValidationError,
 )
@@ -42,7 +43,11 @@ async def handle_get(input: OrgOwnerGetInput) -> OrgOwner:
     """The org's owner address, '' when it has none."""
     one_org(input.org)
     _directory_kept()
-    row = await org_here(input.org)
+    try:
+        row = await org_here(input.org, asked="the read")
+    except NotFoundError:
+        # An org in use before it had a directory row has no address yet.
+        return OrgOwner(org=input.org, owner_email="")
     return OrgOwner(org=input.org, owner_email=row["owner_email"])
 
 

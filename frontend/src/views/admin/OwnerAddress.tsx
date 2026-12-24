@@ -7,11 +7,18 @@ import { useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import { getOrgOwner, setOrgOwner } from "../../api/orgOwner";
+import { ApiError } from "../../lib/errors";
 import { useAbortableEffect } from "../../lib/hooks";
 import { toast, toastError } from "../../components/Toast";
 import { TableSkeleton } from "../../components/Skeleton";
 import { ListState } from "../../components/ui/ListState";
 import { Panel, SectionHeading } from "../../components/ui";
+
+/** A Postgres deployment with no router keeps no org directory, so no owner address: only a
+ *  configuration change ends it. */
+function noDirectory(e: unknown): boolean {
+  return e instanceof ApiError && e.code === "ORG_REGISTRY_UNAVAILABLE";
+}
 
 export function OwnerAddress({ org }: { org: string }) {
   const [owner, setOwner] = useState<string | null>(null);
@@ -55,21 +62,30 @@ export function OwnerAddress({ org }: { org: string }) {
         level={2}
         caption="The email the org's owner claim was made for. Only the org's admins change it."
       />
-      {!!error && (
-        <ListState kind="error" things="the owner address" error={error} onRetry={() => setReads((n) => n + 1)} />
-      )}
-      {!error && owner === null && <TableSkeleton label="Loading the owner address" rows={1} />}
-      {!error && owner !== null && (
-        <p className="mt-3 text-sm">
-          {owner ? <span className="font-mono">{owner}</span> : `${org} has no owner address.`}
+      {noDirectory(error) ? (
+        <p className="mt-3 text-sm text-text-muted">
+          This deployment keeps no org directory, so no owner address: under the Postgres storage authority a router
+          keeps it.
         </p>
+      ) : (
+        <>
+          {!!error && (
+            <ListState kind="error" things="the owner address" error={error} onRetry={() => setReads((n) => n + 1)} />
+          )}
+          {!error && owner === null && <TableSkeleton label="Loading the owner address" rows={1} />}
+          {!error && owner !== null && (
+            <p className="mt-3 text-sm">
+              {owner ? <span className="font-mono">{owner}</span> : `${org} has no owner address.`}
+            </p>
+          )}
+          <div className="mt-3 flex flex-wrap items-end gap-3">
+            <TextField id="owner-address" label="New owner address" value={draft} onChange={setDraft} maxLength={320} />
+            <Button type="primary" htmlType="button" disabled={busy || draft.trim() === ""} onClick={() => void save()}>
+              Save address
+            </Button>
+          </div>
+        </>
       )}
-      <div className="mt-3 flex flex-wrap items-end gap-3">
-        <TextField id="owner-address" label="New owner address" value={draft} onChange={setDraft} maxLength={320} />
-        <Button type="primary" htmlType="button" disabled={busy || draft.trim() === ""} onClick={() => void save()}>
-          Save address
-        </Button>
-      </div>
     </Panel>
   );
 }

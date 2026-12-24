@@ -75,6 +75,7 @@ Create an active org with a one-time owner claim, under a router on the open cel
 | `deleted_at` | `str \| None` | When nothing of the org was left and it became `deleted` (ISO 8601); null before. |
 | `owner_claim` | `str` | The one-time owner claim its owner posts at `claim_url` to become org admin. |
 | `claim_url` | `str` | Where the owner posts the claim. |
+| `emailed` | `bool` | Whether the mail server took the owner claim's mail to `owner_email`: false for a call that named none, a resent create with no live claim to mail, and a reissue whose mail was not taken, whose new claim reached no one (reissue again at… |
 
 ## `org.delete`
 
@@ -529,5 +530,6 @@ At its version: rename an org's display name, reissue its owner claim, make an a
 | `deleted_at` | `str \| None` | When nothing of the org was left and it became `deleted` (ISO 8601); null before. |
 | `owner_claim` | `str` | The one-time owner claim its owner posts at `claim_url` to become org admin. |
 | `claim_url` | `str` | Where the owner posts the claim. |
+| `emailed` | `bool` | Whether the mail server took the owner claim's mail to `owner_email`: false for a call that named none, a resent create with no live claim to mail, and a reissue whose mail was not taken, whose new claim reached no one (reissue again at… |
 
 <!-- prettier-ignore-end -->

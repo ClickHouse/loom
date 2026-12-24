@@ -61,9 +61,13 @@ def request_hash(
     is a fourth field, which a platform admin's create sends empty, and the org's owner
     address, trimmed and lowercased, a fifth; a create with neither hashes three fields."""
     owner = owner_email.strip().lower()
-    extra = [nonce, owner] if owner else [nonce] if nonce else []
+    fields = [name, display_name, origin]
+    if nonce or owner:
+        fields.append(nonce)
+    if owner:
+        fields.append(owner)
     digest = hashlib.sha256()
-    for field in (name, display_name, origin, *extra):
+    for field in fields:
         raw = field.encode()
         digest.update(len(raw).to_bytes(4, "big") + raw)
     return digest.digest()

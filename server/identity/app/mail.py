@@ -4,9 +4,10 @@ set: `grants.invite`'s invitation link and its notice to a person granted at onc
 verifies a self-service org sign-up, the owner claim of an org created or reissued with an
 `owner_email`, and the list of a person's orgs that `/org/find` sends.
 A failed send is logged and reported as not sent: the invitation stands, and whoever made
-it copies the link instead, the grant stands untold, or the request waits in the
-dashboard. A removal of documents for good tells the namespace's admins which source lost
-how many documents and why, never a title, an address or who asked: the removal is recorded
+it copies the link instead, the grant stands untold, the request waits in the dashboard,
+the created org's resent create mails its claim again, or the reissued claim reaches no
+one. A removal of documents for good tells the namespace's admins which source lost how
+many documents and why, never a title, an address or who asked: the removal is recorded
 first, and a failed send leaves it standing."""
 
 from __future__ import annotations
@@ -121,7 +122,8 @@ def _owner_claim(to: str, *, org: str, claim: str, url: str, expires_at: datetim
     until = expires_at.astimezone(UTC).strftime("%d %B %Y, %H:%M UTC")
     msg = _addressed(to, f"Claim the Loom org {org}")
     msg.set_content(
-        f"The Loom org {org} was made for this address. To become its admin, open\n{url}\n"
+        f"An owner claim for the Loom org {org} was issued to this address. To become its "
+        f"admin, open\n{url}\n"
         f"and enter the org {org}, this address and this owner claim:\n\n{claim}\n\n"
         f"The claim works once, until {until}. If you did not expect it, ignore this email.\n"
     )
