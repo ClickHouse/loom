@@ -124,7 +124,7 @@ async def _repository(org: str, inp: DecisionPrBlockInput, degraded: list[str]) 
         raise NotFoundError("No repository you can read has this name.")
     if registry_unread():
         degraded.append("registry_unread")
-    readable = await readable_repository(org, repo=f"repo:{ref.repo_id}", namespace="")
+    readable = await readable_repository(org, repo=ref_text, namespace="")
     if readable is None or not readable.namespace:
         return _Repository(ref_text, ref, readable, False)
     try:
