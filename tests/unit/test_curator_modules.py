@@ -1,23 +1,25 @@
 """The curator writes review candidates and correction records, and changes no fact.
 Its modules reach the write path of facts only to ask what a write would do: they name
-no handler of an operation but those of the two operations they serve themselves,
-`curator.status` and `curator.opinions_request`, and of the functions a handler named
-`<function>_op` hands its call to only `memory.set`'s, which is called as a dry run.
+no handler of an operation, and define those of the two operations they serve,
+`curator.status` and `curator.opinions_request`. Of the functions a handler named
+`<function>_op` hands its call to they name only `memory.set`'s, called as a dry run.
 They reach corrections only to open one, record a stage, close it, cancel it and read
 where one stands, and never the module that accepts a plan. The module that counts a
 pass's findings names the handlers of `namespace.audit` and `namespace.validate`, two
 of the reports it runs, which write nothing.
 
 The census reads the modules' source: a name, an attribute, an import, a keyword of a
-class pattern and a text constant. It resolves no binding and follows no call. A name
-built while the module runs, a name bound to something else, the write module reached
-as an attribute of its package and a function of another module that writes a fact
-itself are not seen."""
+class pattern and a text constant. It resolves no binding and follows no call. It does
+not see a name or a module path the source does not spell whole, a value reached under
+another name (a positional class pattern, a name bound to something else, the write
+module as an attribute of its package or of a module that imports it), or a function of
+another module that writes a fact itself."""
 
 from __future__ import annotations
 
 import ast
 import inspect
+import re
 from collections.abc import Iterable
 from pathlib import Path
 from types import SimpleNamespace
@@ -113,7 +115,9 @@ def _named(tree: ast.AST) -> dict[str, int]:
     """Every name a module's source holds, with the first line that holds it: a name it
     reads, an attribute it reaches, each part of a module path it imports, each name it
     imports and imports as, a keyword of a class pattern, and a text constant, since
-    `getattr(module, "<name>")` reaches a function by its name as text."""
+    `getattr(module, "<name>")` reaches a function by its name as text. A text counts
+    whole and by each word of it that holds an underscore: such a word is a name, not
+    prose, and `pkgutil.resolve_name("<module>:<name>")` reaches a function by one."""
     names: dict[str, int] = {}
     for node in ast.walk(tree):
         found: list[str] = []
@@ -124,7 +128,7 @@ def _named(tree: ast.AST) -> dict[str, int]:
         elif isinstance(node, ast.MatchClass):
             found = list(node.kwd_attrs)
         elif (text := _text(node)) is not None:
-            found = [text]
+            found = [text, *(word for word in re.findall(r"\w+", text) if "_" in word)]
         elif _name_of(node):
             found = [_name_of(node)]
         for name in filter(None, found):
@@ -141,7 +145,7 @@ def _is_write_module(path: str) -> bool:
 def _takes_more(node: ast.Import | ast.ImportFrom) -> bool:
     """Whether an import takes more of the write path than `ALLOWED` under its own name:
     the write module itself, another name of it, or a name that holds `ALLOWED`."""
-    module = (getattr(node, "module", None) or "") if isinstance(node, ast.ImportFrom) else ""
+    module = (node.module or "") if isinstance(node, ast.ImportFrom) else ""
     for alias in node.names:
         own = bool(module) and alias.name == ALLOWED and alias.asname in (None, ALLOWED)
         holds = ALLOWED in alias.name or ALLOWED in (alias.asname or "")
@@ -152,14 +156,10 @@ def _takes_more(node: ast.Import | ast.ImportFrom) -> bool:
     return False
 
 
-def _true(node: ast.AST) -> bool:
-    return isinstance(node, ast.Constant) and node.value is True
-
-
 def _is_dry_run(call: ast.Call) -> bool:
     """Whether the write the call sends is a dry run as the draft step sends it: its
     first argument is `<write>.model_copy(update={...})`, where every key of the
-    update is a str constant and each `dry_run` among them is the constant True."""
+    update is a constant and each `dry_run` among them is the constant True."""
     if not call.args or not isinstance(write := call.args[0], ast.Call):
         return False
     if not (isinstance(write.func, ast.Attribute) and write.func.attr == "model_copy"):
@@ -168,14 +168,16 @@ def _is_dry_run(call: ast.Call) -> bool:
         if keyword.arg == "update" and isinstance(keyword.value, ast.Dict):
             keys = keyword.value.keys
             # An unpacked mapping has no key here, and a computed key may be `dry_run`.
-            if not all(isinstance(k, ast.Constant) and isinstance(k.value, str) for k in keys):
+            if not all(isinstance(k, ast.Constant) for k in keys):
                 return False
             flags = [
                 v
                 for k, v in zip(keys, keyword.value.values, strict=True)
                 if isinstance(k, ast.Constant) and k.value == "dry_run"
             ]
-            return bool(flags) and all(_true(v) for v in flags)
+            return bool(flags) and all(
+                isinstance(v, ast.Constant) and v.value is True for v in flags
+            )
     return False
 
 
@@ -227,10 +229,10 @@ def _correction_calls(tree: ast.AST) -> set[str]:
 
 
 def test_the_curator_writes_only_drafts_and_corrections() -> None:
-    """Fails when a module of the curator names, as a name, an import or a text, the
-    handler of any operation other than `namespace.audit` and `namespace.validate`, the
-    function behind a handler named `<function>_op` other than `memory.set`'s, or an
-    operation's `handler` attribute; holds the name of `memory.set`'s function any
+    """Fails when a module of the curator names, as a name, an import, a text or a
+    word of one, the handler of any operation other than `namespace.audit` and
+    `namespace.validate`, the function behind a handler named `<function>_op` other
+    than `memory.set`'s, or an operation's `handler` attribute; holds the name of `memory.set`'s function any
     other way than as the function of the draft step's dry-run call and its import;
     imports the write module or another name of it; names the module that accepts a
     plan; or calls a correction function other than open, checkpoint, close, cancel
@@ -266,7 +268,7 @@ def test_the_curator_writes_only_drafts_and_corrections() -> None:
         refused = (handlers | {"handler"}) - {ALLOWED} - REPORTS.get(name, set())
         named = {n: line for n, line in held.items() if n in refused}
         assert not named, (
-            f"{name}: a handler, or an operation's `handler`, named as a name or as text "
+            f"{name}: a handler, or an operation's `handler`, named as a name or in a text "
             f"at {named} (name: line)"
         )
         assert ACCEPTING not in held, f"{name}:{held.get(ACCEPTING)} names the accepting module"
@@ -295,7 +297,8 @@ def test_the_curator_writes_only_drafts_and_corrections() -> None:
             id="a dry run of another callee",
         ),
         pytest.param(
-            'async def f(w):\n    await handle_memory_set(replace(w, update={"dry_run": True}))\n',
+            "async def f(w):\n"
+            '    await handle_memory_set(copy.replace(w, update={"dry_run": True}))\n',
             id="a dry run of another copy",
         ),
         pytest.param(
@@ -314,7 +317,7 @@ def test_the_curator_writes_only_drafts_and_corrections() -> None:
         ),
         pytest.param(
             'async def f(w):\n    await handle_memory_set(w.model_copy(update={b"dry_run": True}))\n',
-            id="a dry run keyed by bytes",
+            id="a copy keyed by bytes",
         ),
         pytest.param(
             "async def f(w):\n"
@@ -327,10 +330,18 @@ def test_the_curator_writes_only_drafts_and_corrections() -> None:
             "from server.memory.app.write import handle_memory_set as write_fact\n",
             id="imported under another name",
         ),
+        pytest.param(
+            "from server.memory.app.handlers import handle_memory_set as write_fact\n",
+            id="imported under another name from a module that hands it on",
+        ),
+        pytest.param(
+            "from server.memory.app.handlers import _handle_memory_set\n",
+            id="the function beneath it, imported from a module that hands it on",
+        ),
         pytest.param('write_fact = getattr(write, "handle_memory_set")\n', id="named as text"),
         pytest.param('send = getattr(write, b"handle_memory_set".decode())\n', id="named as bytes"),
         pytest.param(
-            'send = pkgutil.resolve_name("server.memory.app.write:handle_memory_set")\n',
+            'send = operator.attrgetter("write.handle_memory_set")(app)\n',
             id="named inside a text",
         ),
         pytest.param(
@@ -377,14 +388,23 @@ def test_a_dry_run_call_of_the_write_function_is_counted(write: str) -> None:
 
 
 def test_a_name_is_found_as_text_in_a_module_path_and_in_a_class_pattern() -> None:
-    """Fails when the census misses a handler a module holds as text, the accepting
-    module in the path of an import, or an operation's `handler` however it is read."""
+    """Fails when the census misses a handler a module holds as text or inside one, the
+    accepting module in the path of an import or inside a text, or an operation's
+    `handler` however it is read."""
     by_text = ast.parse('pin = getattr(handlers, "handle_memory_pin")\n')
     assert _named(by_text) == {"pin": 1, "getattr": 1, "handlers": 1, "handle_memory_pin": 1}
+    inside = 'pin = pkgutil.resolve_name("server.memory.app.handlers:handle_memory_pin")\n'
+    assert "handle_memory_pin" in _named(ast.parse(inside))
+    # A word of prose is no name: only the whole text and its words with an underscore.
+    prose = _named(ast.parse('"""The step may decide on a handler here."""\n'))
+    assert list(prose) == ["The step may decide on a handler here."]
     # The first line that holds a name, whatever order the walk meets its nodes in.
     assert _named(ast.parse("f(a)\na = 1\n"))["a"] == 1
-    accepting = "from server.knowledge.app.corrections_apply import _accept\n"
-    assert ACCEPTING in _named(ast.parse(accepting))
+    for accepting in (
+        "from server.knowledge.app.corrections_apply import _accept\n",
+        'apply = importlib.import_module("server.knowledge.app.corrections_apply")\n',
+    ):
+        assert ACCEPTING in _named(ast.parse(accepting)), accepting
     for source in (
         "send = OPERATIONS_BY_NAME[op].handler\n",
         'send = getattr(OPERATIONS_BY_NAME[op], "handler")\n',
