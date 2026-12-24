@@ -291,6 +291,31 @@ async def test_merged_branch_whose_tag_names_no_branch_reads_merged(
     assert hit.fact_scope_ended and hit.fact_scope_label == "(branch merged)"
 
 
+@pytest.mark.parametrize(
+    ("merged", "ended", "label"),
+    [
+        ("feat/y", True, "(branch feat/y merged)"),
+        ("feat/x", False, "(branch feat/y only)"),
+    ],
+)
+async def test_a_row_with_two_branch_tags_ends_by_the_branch_its_label_names(
+    world: World, merged: str, ended: bool, label: str
+) -> None:
+    """A hand-tagged branch row whose first `branch:` tag is in no line's form serves the
+    second as its branch: the merge that ends it is that branch's, so a merged label never
+    names a branch whose pull request was not the one read. Fails when the merge is read
+    for the first tag, lowercased: `feat/x` merging would then label the row
+    `(branch feat/y merged)`."""
+    world.merges[merged] = NOW - timedelta(days=2)
+    tags = ["scope:branch", "branch:Feat/X", "branch:feat/y", REPO_TAG]
+    hit = _hit("two_tags", tags, created_at="2026-12-09T09:00:00")
+    assert (hit.fact_scope, hit.fact_branch) == ("branch", "feat/y")
+    off_line = ServeLine(lineage="s-here", repo=REPO, branch="feat/w")
+    serve_line.mark_hits("o", [hit], off_line)
+    await _mark([hit], off_line)
+    assert (hit.fact_scope_ended, hit.fact_scope_label) == (ended, label)
+
+
 async def test_branch_of_an_unreadable_repository_never_merges(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:

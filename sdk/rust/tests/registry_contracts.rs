@@ -523,6 +523,11 @@ fn memory_clean_up() {
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     assert_eq!(
+        encoded["audience"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.clean_up:audience"
+    );
+    assert_eq!(
         encoded["groups"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "memory.clean_up:groups"

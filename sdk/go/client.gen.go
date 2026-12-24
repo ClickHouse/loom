@@ -16484,7 +16484,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"memory.chain":                           {{"audience", "audience"}},
 	"memory.change_requests":                 {{"reply_offset", ""}, {"audience", "audience"}},
 	"memory.changes":                         {{"reply_offset", ""}, {"audience", "audience"}},
-	"memory.clean_up":                        {{"reply_offset", ""}},
+	"memory.clean_up":                        {{"reply_offset", ""}, {"audience", "audience"}},
 	"memory.consolidate":                     {{"audience", "audience"}},
 	"memory.copy_rule.list":                  {{"reply_offset", ""}},
 	"memory.definitions.disputes":            {{"reply_offset", ""}, {"audience", "audience"}},

@@ -212,9 +212,10 @@ async def mark_ended(
     """Set `fact_scope_ended` on each session or branch item (search hits of `namespace`
     unless they name their own, or entries of its list) that is off `line` and has
     ended, and on a search hit the label that says so: `(session ended)`, `(branch <b>
-    merged)`, or for a session that has not ended its day and goal. Whether it set a
-    label. Reads nothing when no such item is off the line; at most one runs read per
-    namespace and one merge read per code namespace."""
+    merged)` for the branch `<b>` whose merge was read (`_labelled_pair`), or for a
+    session that has not ended its day and goal. Whether it set a label. Reads nothing
+    when no such item is off the line; at most one runs read per namespace and one merge
+    read per code namespace."""
     sessions: dict[str, dict[str, list[tuple[Any, str]]]] = {}  # ns -> lineage -> items
     branches: dict[str, list[tuple[Any, tuple[str, str], datetime | None]]] = {}  # ns -> items
     for item in items:
@@ -228,7 +229,7 @@ async def mark_ended(
             lineage = fact_scope.lineage_of(tags, session)
             sessions.setdefault(ns, {}).setdefault(lineage, []).append((item, session))
         else:
-            branches.setdefault(ns, []).append((item, _branch_pair(tags), created_at))
+            branches.setdefault(ns, []).append((item, _labelled_pair(tags), created_at))
     labelled = False
     try:
         now = naive_utc_now()
@@ -355,3 +356,12 @@ def _branch_pair(tags: Sequence[str]) -> tuple[str, str]:
     """(repo tag, branch tag) of a branch row."""
     _, repo, branch, *_ = fact_scope.scope_key(tags, "")
     return fact_scope.REPO_PREFIX + repo, fact_scope.BRANCH_PREFIX + branch
+
+
+def _labelled_pair(tags: Sequence[str]) -> tuple[str, str]:
+    """(repo tag, branch tag) whose merge ends a branch item as its label names it: the
+    branch a read serves (`fact_scope.wire_of`), which the label quotes, else the row's
+    first `branch:` tag, for a row whose label names no branch."""
+    repo_tag, first = _branch_pair(tags)
+    served = fact_scope.wire_of(tags)[1]
+    return repo_tag, fact_scope.BRANCH_PREFIX + served if served else first

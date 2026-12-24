@@ -47,6 +47,7 @@ from server.erasure.domain.ledger_sql import (
 from server.identity.domain.read_scope import ReadFilters, row_in_read_scope, scope_and
 from server.memory.domain.delete_marks import TRACE_BODY_SQL
 from server.memory.domain.expire_reasons import ANONYMIZED_REASON
+from server.memory.domain.lineage import EXTRACTOR_AGENT
 from server.memory.domain.memory_types import DEFINITION
 from server.memory.domain.past_time import CHANGE_LIVE_STATUSES
 from server.memory.domain.redaction_lineage import REDACTED_VALUE
@@ -651,6 +652,18 @@ def fenced_and(users: Sequence[str], params: dict[str, Any]) -> str:
                 AND has(tags, 'consolidated'))"""
 
 
+def extractor_fenced_and(fenced: bool, params: dict[str, Any]) -> str:
+    """The predicate that leaves out what the fence of a speaker erasure drops
+    (`app.past_time.Fence.drops`): the keys the decision extractor writes, under its agent
+    with no user and no session. Its parameter is set in `params`. Empty when `fenced` is
+    false."""
+    if not fenced:
+        return ""
+    params["fenced_agent"] = EXTRACTOR_AGENT
+    return """
+          AND NOT (agent = {fenced_agent:String} AND user_id = '-' AND session_id = '-')"""
+
+
 def _state(tested: Iterable[str]) -> str:
     """A row's state, as one number: rows that share a key and a version and differ in
     status, delete stamp, content hash or any of `tested`, the columns a list's head
@@ -1094,6 +1107,9 @@ class ChangeQuery:
     # The users an erasure's fence holds, lowercased: none of their keys is read, nor
     # any key that holds a version a consolidation wrote (`fenced_and`).
     fenced_users: tuple[str, ...] = ()
+    # A speaker erasure's fence covers the namespace: none of the extractor's keys is
+    # read (`extractor_fenced_and`).
+    fenced_extractor: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -1183,6 +1199,7 @@ def _change_range(
         where += _UP_TO
         params |= dict(zip(("e_agent", "e_user", "e_session", "e_key"), up_to, strict=True))
     where += fenced_and(query.fenced_users, params)
+    where += extractor_fenced_and(query.fenced_extractor, params)
     return label_scope.fill(f"org = {{org:String}} AND /*key*/{where}", label, params), params
 
 

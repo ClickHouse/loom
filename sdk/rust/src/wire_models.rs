@@ -3996,7 +3996,10 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
         "memory.changes",
         &[("reply_offset", ""), ("audience", "audience")],
     ),
-    ("memory.clean_up", &[("reply_offset", "")]),
+    (
+        "memory.clean_up",
+        &[("reply_offset", ""), ("audience", "audience")],
+    ),
     ("memory.consolidate", &[("audience", "audience")]),
     ("memory.copy_rule.list", &[("reply_offset", "")]),
     (
@@ -94915,6 +94918,8 @@ pub struct CleanUpRow {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MemoryCleanUpOutput {
+    #[serde(default = "default_memory_clean_up_output_audience")]
+    pub audience: Option<String>,
     #[serde(default = "default_memory_clean_up_output_groups")]
     pub groups: Vec<CleanUpGroup>,
     #[serde(default = "default_memory_clean_up_output_rows")]
@@ -94945,6 +94950,12 @@ pub enum MemoryCleanUpInputGroup {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MemoryCleanUpInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub audience: Option<Option<String>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -94999,6 +95010,12 @@ pub struct MemoryCleanUpInput {
         deserialize_with = "present_nullable"
     )]
     pub cursor: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for MemoryCleanUpInput {
     fn default() -> Self {
@@ -95008,6 +95025,7 @@ impl Default for MemoryCleanUpInput {
 impl MemoryCleanUpInput {
     pub fn new() -> Self {
         Self {
+            audience: None,
             reply_chars: None,
             reply_offset: None,
             reply_item_offset: None,
@@ -95017,7 +95035,16 @@ impl MemoryCleanUpInput {
             group: None,
             limit: None,
             cursor: None,
+            include_per_item: None,
         }
+    }
+    pub fn audience(mut self, audience: impl Into<String>) -> Self {
+        self.audience = Some(Some(audience.into()));
+        self
+    }
+    pub fn audience_null(mut self) -> Self {
+        self.audience = Some(None);
+        self
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
         self.reply_chars = Some(Some(reply_chars.into()));
@@ -95077,6 +95104,14 @@ impl MemoryCleanUpInput {
     }
     pub fn cursor_null(mut self) -> Self {
         self.cursor = Some(None);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -166136,6 +166171,9 @@ fn default_memory_changes_output_truncated() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
 fn default_memory_changes_output_next_cursor() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_clean_up_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_memory_clean_up_output_groups() -> Vec<CleanUpGroup> {

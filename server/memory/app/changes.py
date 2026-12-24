@@ -7,33 +7,40 @@ reads the writer each after version stores for the keys of the page alone (a del
 stores the writer of the version it removed), and a third counts the keys
 by kind. The first reads up to the key that ends the page, which a narrow pass finds,
 so a page's time follows the page; the counts read the whole window, once a read, or
-once a page under a retention window. No
-entry carries a value, a hash or a label, so the op reads no head and probes no
-refusal, and a delete stays listed after the deleted row itself is gone. Its one text is
-the `source_trace` each after version's writer sent, which makes it a content read: an
-audience narrows it and its run records the namespace, and it writes no read receipt,
-since it recalls no item (`receipt_census.INSPECT`).
+once a page under a retention window. No entry carries a value, a hash or a label, so
+the op probes no refusal. Its one text is the `source_trace` each after version's writer
+sent, which makes it a content read (`server.operations.content`): an audience narrows
+it, and it writes no read receipt, since it recalls no item (`receipt_census.INSPECT`).
+
+The page's keys then pass the head check a read by key and `memory.history` apply
+(`past_time.head_verdict`), read with their bounds in one statement: a key whose head is
+gone, was stamped deleted by an erasure, has passed the retention window, is `high` and
+past its own expiry, or is ahead of the history, is left out of the page as one that never
+existed. A writer's own delete passes it, so a `deleted` change is listed. The counts are
+of the history: a key the check leaves out of a page is still counted.
 
 The answer applies the erasure fence read after its content: when the ledger names a
 user, the statements run again without that user's keys and without any key that holds
 a version a consolidation wrote, so no page and no count holds them, and the history
-is taken to start where it would without those keys; when it names the namespace, the
-answer is the one an empty namespace gives. A reading that named a version which was
-gone before its details were read is dropped and the statements run again, so a page
-is cut where the statement that names its keys cut it and lists every key that
-statement named. A read whose fence or history changed on each reading is refused
-with a 503.
+is taken to start where it would without those keys; when it names a speaker whose
+decisions reach the namespace, they run again without the extractor's keys; when it
+names the namespace, the answer is the one an empty namespace gives. A reading that
+named a version which was gone before its details were read is dropped and the
+statements run again, so a page is cut where the statement that names its keys cut it,
+and lists every key of that statement's the head check serves. A read whose fence or
+history changed on each reading is refused with a 503.
 
-A read is paged by a cursor that holds the last key listed, the counts of the first
-page, how many keys the pages before listed and when the first page started, sealed
-with the deployment's secret and bound to the request's scope, bounds and kinds. A
-later page resolves the request as the first did: it takes the instant the first page
-read when `until` was not sent, and the first page's counts unless an erasure has
-since reached the namespace or a retention window is in force, when it counts again:
+A read is paged by a cursor that holds the last key the statement named, the counts of
+the first page, how many keys the pages before named and when the first page started,
+sealed with the deployment's secret and bound to the request's scope, bounds, kinds and
+audience. A later page resolves the request as the first did: it takes the instant the
+first page read when `until` was not sent, and the first page's counts unless an erasure
+has since reached the namespace or a retention window is in force, when it counts again:
 each page judges a key's deadline at its own now, so a key that has passed it since
 the first page is in no later page and in no later count. Nothing is kept in a process.
 
-The op writes nothing but the exposure-ledger row of the keys a page named.
+The op writes nothing but the exposure-ledger row of the keys a page lists; the
+transport records the namespace among the run's reads, as for every content read.
 """
 
 from __future__ import annotations
@@ -43,6 +50,7 @@ import time
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 
+from server.auth import reach
 from server.core.ch import caller_shaped, sequential_reads
 from server.core.cursors import (
     decode_bound_cursor,
@@ -79,6 +87,7 @@ from server.memory.app.past_time import (
     _fence,
     _history_start,
     _window,
+    head_verdict,
 )
 from server.memory.domain.delete_marks import trace_body
 from server.memory.domain.past_time import CHANGE_KINDS
@@ -95,11 +104,11 @@ _POSITION = "memory.changes position"
 class _Position:
     """What a cursor carries from the pages before it."""
 
-    # The last key listed.
+    # The last key the statement named.
     after: KeyId
     # The counts of the first page, by kind.
     counts: dict[str, int]
-    # How many keys the pages before listed.
+    # How many keys the pages before named.
     listed: int
     # When the first page started: every page reads the erasure fence from then.
     started_s: int
@@ -113,8 +122,11 @@ def _axis(value: str | None) -> str | None:
 
 def _cursor_scope(input: MemoryChangesInput) -> list[str]:
     """What a cursor of this request is bound to: the op, the namespace, the three axes,
-    the bounds as sent and the kinds. A cursor reads back only under them."""
-    return [
+    the bounds as sent, the kinds and the audience the request reads for (`reach`): the
+    counts a cursor carries were read for that audience. A cursor reads back only under
+    them. A read for the caller alone binds no audience, so its cursor is the one a
+    build that reads none issues."""
+    scope = [
         "memory.changes",
         input.org,
         input.namespace,
@@ -123,6 +135,9 @@ def _cursor_scope(input: MemoryChangesInput) -> list[str]:
         sent_instant(input.until),
         ",".join(sorted(set(input.kinds))),
     ]
+    bound = reach.current()
+    audience = bound.audience.wire() if bound is not None else ""
+    return [*scope, f"audience:{audience}"] if audience else scope
 
 
 def _sealed(position: _Position) -> str:
@@ -180,28 +195,64 @@ class _Read:
 
     # The page's keys, and whether the statement that names them found one more.
     page: ChangedPage
+    # The keys of `page` the head check serves, in key order.
+    served: list[ChangedKey]
     counts: dict[str, int]
     # Where the history the fence leaves readable starts, against `since`; that of a
     # namespace that holds no history when an erasure may cover the whole namespace.
     history: HistoryStart
 
 
+async def _served(
+    input: MemoryChangesInput,
+    page: ChangedPage,
+    query: ChangeQuery,
+    window: Window | None,
+    now: datetime,
+) -> list[ChangedKey]:
+    """The keys of `page` a read by key would serve, by the head check `memory.history`
+    applies to each key it lists (`head_verdict`): one statement reads their heads and
+    bounds inside the request's read scope and label condition."""
+    if not page.keys:
+        return []
+    bounds, heads, _ = await store.bounds_and_heads(
+        input.org,
+        input.namespace,
+        [k.key for k in page.keys],
+        query.until_ns,
+        scope=request_scope(),
+    )
+    return [
+        k
+        for k in page.keys
+        if head_verdict(heads.get(k.key), bounds.get(k.key), window, now) == "serve"
+    ]
+
+
 async def _read(
-    input: MemoryChangesInput, query: ChangeQuery, position: _Position | None, started_s: int
+    input: MemoryChangesInput,
+    query: ChangeQuery,
+    position: _Position | None,
+    started_s: int,
+    window: Window | None,
+    now: datetime,
 ) -> _Read:
-    """The page's keys, the window's counts and where the history starts, under one
-    erasure fence. The fence is read after the statements; when it holds a user the
-    statements ran with, they run again without that user's keys, so the coverage too
-    is that of a namespace that never held them. They also run again when a version
-    the page named was gone before its details were read (`store.changed_keys`), so
-    the page, its cut and the counts are of one history. The counts are the first
-    page's unless a fence holds a user, when they are counted again without that
-    user's keys, or a retention window is in force, when they are counted again at
-    this page's now, without the keys whose deadline has passed since the first page."""
+    """The page's keys, those of them the head check serves (`_served`), the window's
+    counts and where the history starts, under one erasure fence. The fence is read after
+    the statements; when it holds a user or the extractor the statements did not leave
+    out, they run again without those keys, so the coverage too is that of a namespace
+    that never held a fenced user's. They also run again when a version the page named
+    was gone before its details were read (`store.changed_keys`), so the page, its cut
+    and the counts are of one history. The counts are the first page's unless a fence
+    holds a user or the extractor, when they are counted again without those keys, or a
+    retention window is in force, when they are counted again at this page's now,
+    without the keys whose deadline has passed since the first page."""
     scope = request_scope()
     fence = Fence()
     for _ in range(_PAGE_READINGS_MAX):
-        fenced = replace(query, fenced_users=tuple(sorted(fence.users)))
+        fenced = replace(
+            query, fenced_users=tuple(sorted(fence.users)), fenced_extractor=fence.extractor
+        )
         with sequential_reads(), caller_shaped(narrow=_NARROW):
             history = await _history_start(
                 input.org,
@@ -217,15 +268,17 @@ async def _read(
                 after=None if position is None else position.after,
                 limit=input.limit,
             )
-            if position is not None and not fence.users and query.retention_days is None:
+            served = [] if page is None else await _served(input, page, fenced, window, now)
+            fenced_any = fence.users or fence.extractor
+            if position is not None and not fenced_any and query.retention_days is None:
                 counts = position.counts
             else:
                 counts = await store.change_counts(fenced, scope=scope)
         held = await _fence(input.org, input.namespace, started_s)
         if held.whole:
-            return _Read(ChangedPage([], False), {}, HistoryStart())
+            return _Read(ChangedPage([], False), [], {}, HistoryStart())
         if page is not None and held == fence:
-            return _Read(page, counts, history)
+            return _Read(page, served, counts, history)
         fence = held
     raise BackendUnavailableError(
         f"the history or the erasure ledger changed during each of {_PAGE_READINGS_MAX} "
@@ -308,6 +361,8 @@ async def handle_memory_changes(input: MemoryChangesInput) -> MemoryChangesOutpu
     since_ns, instants = period_bounds(input.since, input.until, now, read_at)
     await _admit(input.org, input.namespace)
     scope = request_scope()
+    # The directory row alone: its window decides what the statements read. The heads of
+    # the page's keys are read once the statements named them (`_served`).
     with sequential_reads(), caller_shaped(narrow=_NARROW):
         _, _, registration = await store.bounds_and_heads(
             input.org, input.namespace, [], instants.record_ns, scope=scope
@@ -324,7 +379,7 @@ async def handle_memory_changes(input: MemoryChangesInput) -> MemoryChangesOutpu
         retention_days=None if window is None else window.days,
         now_s=int(now.timestamp()),
     )
-    read = await _read(input, query, position, started_s)
+    read = await _read(input, query, position, started_s, window, now)
     rows, truncated = read.page.keys, read.page.more
     counts: dict[str, int] = {kind: int(read.counts.get(kind, 0)) for kind in CHANGE_KINDS}
     listed = (0 if position is None else position.listed) + len(rows)
@@ -339,11 +394,12 @@ async def handle_memory_changes(input: MemoryChangesInput) -> MemoryChangesOutpu
             bound_time(instants.record_ns),
             _sealed(_Position(rows[-1].key, counts, listed, started_s)),
         )
-    _record_read_exposure("memory.changes", input, list(dict.fromkeys(row.key[3] for row in rows)))
+    listed_keys = list(dict.fromkeys(row.key[3] for row in read.served))
+    _record_read_exposure("memory.changes", input, listed_keys)
     return MemoryChangesOutput(
         since=as_aware_utc(input.since),
         until=bound_time(instants.record_ns),
-        changes=[_change(row) for row in rows],
+        changes=[_change(row) for row in read.served],
         counts=counts,
         truncated=truncated,
         next_cursor=next_cursor,

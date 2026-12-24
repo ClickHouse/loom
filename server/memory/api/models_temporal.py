@@ -313,7 +313,8 @@ class MemoryChangesInput(ReplyResume, PerItemInput, AudienceInput):
     # At most this many changes a page, in key order.
     limit: int = Field(default=500, ge=1, le=5000)
     # `next_cursor` of the page before, sent with the same `since`, `until`, `agent`,
-    # `user_id`, `session_id` and `kinds`; `limit` may differ.
+    # `user_id`, `session_id`, `kinds` and audience; `limit` may differ. One sent for
+    # another audience, or for none, is refused as not issued.
     cursor: str | None = None
 
 
@@ -364,11 +365,14 @@ class MemoryChangesOutput(AudienceEcho):
     # The two record times used; `until` is the first page's now when it was not sent.
     since: datetime
     until: datetime
-    # One entry a changed key, in key order.
+    # One entry a changed key, in key order. A key a read by key would not serve (its
+    # head is gone, stamped by an erasure, past its retention or, for a `high` key, past
+    # its expiry) has no entry, so a page may hold fewer than `limit`.
     changes: list[MemoryChange]
     # How many keys changed, by kind, over the whole window, whatever `kinds` and
     # `limit` say: the same on every page, except under a retention window, where each
-    # page counts again without the keys that have passed their deadline.
+    # page counts again without the keys that have passed their deadline. A key its head
+    # leaves out of `changes` is counted too.
     counts: dict[str, int]
     # True when more changes of the asked kinds follow this page.
     truncated: bool = False

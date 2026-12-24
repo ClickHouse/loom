@@ -18,7 +18,8 @@ from server.core.label_scope import LabelScope
 from server.memory.api.models_temporal import MemoryChange, MemoryChangesInput
 from server.memory.app import changes
 from server.memory.app.past_time import Fence, HistoryStart
-from server.memory.store.past_time import ChangedKey, ChangedPage, ChangeQuery
+from server.memory.domain.lineage import EXTRACTOR_AGENT
+from server.memory.store.past_time import ChangedKey, ChangedPage, ChangeQuery, Head, KeyBounds
 
 SINCE = datetime(2020, 5, 1, 12, 0, tzinfo=UTC)
 UNTIL = SINCE + timedelta(hours=3)
@@ -54,7 +55,9 @@ class _Store:
     """A namespace that holds `held`; every statement and the ledger answer, except
     `failing`, which raises. `erasures` is what each read of the ledger holds, the
     last one for every read after. `registration` is the namespace's directory row,
-    and `due` the epoch second a key passes its deadline under a retention window."""
+    `due` the epoch second a key passes its deadline under a retention window, and
+    `heads` and `bounds` a key's head (None: it has none) and history bounds by name
+    where they are not those of a key whose newest version is its live head."""
 
     def __init__(
         self,
@@ -71,6 +74,9 @@ class _Store:
         self.ledger_since: list[int] = []
         self.registration: Any = None
         self.due: dict[str, int] = {}
+        self.heads: dict[str, Head | None] = {}
+        self.bounds: dict[str, KeyBounds] = {}
+        self.head_reads: list[list[Any]] = []
         for owner, name, stub in (
             (changes, "_admit", self._admit),
             (changes.store, "bounds_and_heads", self._directory),
@@ -90,14 +96,25 @@ class _Store:
             # The statement's retention clause: judged at the query's own now.
             return query.retention_days is not None and self.due.get(k.key[3], 2**62) <= query.now_s
 
-        return [k for k in self.held if k.key[1].lower() not in query.fenced_users and not due(k)]
+        def fenced(k: ChangedKey) -> bool:
+            extractor = k.key[:3] == (EXTRACTOR_AGENT, "-", "-")
+            return k.key[1].lower() in query.fenced_users or (query.fenced_extractor and extractor)
+
+        return [k for k in self.held if not fenced(k) and not due(k)]
 
     async def _admit(self, *_a: Any) -> None:
         self._fail("admit")
 
-    async def _directory(self, *_a: Any, **_k: Any) -> Any:
+    async def _directory(self, _org: str, _ns: str, ids: list[Any], *_a: Any, **_k: Any) -> Any:
         self._fail("bounds_and_heads")
-        return {}, {}, self.registration
+        if not ids:
+            return {}, {}, self.registration
+        self.head_reads.append(list(ids))
+        plain = KeyBounds(_VERSION, None, None, None, False, SINCE, "", "active")
+        bounds = {key: self.bounds.get(key[3], plain) for key in ids}
+        newest = Head(_VERSION, None, None, SINCE)
+        heads = {key: self.heads.get(key[3], newest) for key in ids}
+        return bounds, {key: h for key, h in heads.items() if h is not None}, self.registration
 
     async def _history(self, *_a: Any, **_k: Any) -> HistoryStart:
         self._fail("history_start")
@@ -441,6 +458,92 @@ async def test_an_erasure_of_the_namespace_answers_as_an_empty_namespace(
     assert empty_store.queries
 
 
+async def test_a_speaker_erasure_leaves_out_the_extractors_keys(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A speaker erasure whose decision reach covers the namespace: the statements run
+    again without the extractor's keys (its agent, no user, no session), which hold the
+    decisions it purges, so neither the page nor the counts hold one; every other key,
+    the extractor's under a user among them, is listed. A continuation counts again
+    under the fence. Fails when the fence's extractor is not carried into the
+    statements: the read then ends under that fence with the decisions still listed."""
+    from dataclasses import replace
+
+    decision = replace(_key("-", "d1"), key=(EXTRACTOR_AGENT, "-", "-", "d1"))
+    of_a_user = replace(_key("bob", "d2"), key=(EXTRACTOR_AGENT, "bob", "-", "d2"))
+    store = _Store(monkeypatch, [*_FOUR, decision, of_a_user])
+    before = await changes.handle_memory_changes(_input(limit=2))
+    assert before.counts["added"] == 5 and before.next_cursor
+
+    store.erasures, store.ledger_since, store.queries = [Fence(extractor=True)], [], []
+    out = await changes.handle_memory_changes(_input())
+    assert [c.memory_key for c in out.changes] == ["k1", "k2", "k3", "k4", "d2"]
+    assert out.counts["added"] == 4
+    assert [q.fenced_extractor for _, q in store.queries] == [False, False, True, True]
+
+    later = await changes.handle_memory_changes(_input(limit=2, cursor=before.next_cursor))
+    assert [c.memory_key for c in later.changes] == ["k3", "k4"]
+    assert later.counts == out.counts
+
+
+async def test_a_key_a_read_by_key_would_not_serve_has_no_entry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The page's keys pass the head check `memory.history` applies: a key with no head,
+    one an erasure stamped deleted in place and a `high` key past its own expiry have no
+    entry and no trace, and the exposure ledger names none of them; a writer's own
+    delete is listed. One statement reads the page's heads. The counts are the
+    history's, and the cursor continues after the last key the statement named, listed
+    or not. Fails when the page is served by the history alone."""
+    from server.memory.app import query
+
+    store = _Store(monkeypatch, _FOUR)
+    store.heads = {
+        "k1": None,
+        "k2": Head(_VERSION, SINCE, None, SINCE),
+        "k3": Head(_VERSION, SINCE, None, SINCE),
+        "k4": Head(_VERSION, None, SINCE, SINCE),
+    }
+    store.bounds = {
+        "k2": KeyBounds(_VERSION, _VERSION, None, None, False, SINCE, "", "active"),
+        "k4": KeyBounds(_VERSION, None, None, None, True, SINCE, "", "active"),
+    }
+    exposed: list[list[str]] = []
+    monkeypatch.setattr(query, "_record_read_exposure", lambda _op, _in, keys: exposed.append(keys))
+    out = await changes.handle_memory_changes(_input())
+    assert [c.memory_key for c in out.changes] == ["k2"]
+    assert (out.counts["added"], out.counts["deleted"]) == (3, 1)
+    assert store.head_reads == [[k.key for k in _FOUR]] and exposed == [["k2"]]
+
+    first = await changes.handle_memory_changes(_input(limit=1))
+    assert (first.changes, first.truncated) == ([], True)
+    second = await changes.handle_memory_changes(_input(limit=1, cursor=first.next_cursor))
+    assert [c.memory_key for c in second.changes] == ["k2"]
+
+
+async def test_a_cursor_reads_back_only_for_its_audience(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A page read for an audience binds its cursor to it: the counts the cursor carries
+    were read for that audience. Sent for another audience, or for none, the cursor is
+    refused as not issued; for the same one it continues. A read for the caller alone
+    binds none, so its cursor is the one a build that reads no audience issues."""
+    from server.auth import reach
+
+    _Store(monkeypatch, _FOUR)
+    group = reach.Reach(org="o", audience=reach.Audience("group", "g", "group:g"))
+    with reach.bound(group):
+        first = await changes.handle_memory_changes(_input(limit=1))
+        again = await changes.handle_memory_changes(_input(limit=1, cursor=first.next_cursor))
+    assert [c.memory_key for c in again.changes] == ["k2"]
+    with reach.bound(reach.Reach(org="o", audience=reach.Audience("everyone", sent="everyone"))):
+        with pytest.raises(ValidationError, match="cursor is not one this op issued"):
+            await changes.handle_memory_changes(_input(limit=1, cursor=first.next_cursor))
+    with pytest.raises(ValidationError, match="cursor is not one this op issued"):
+        await changes.handle_memory_changes(_input(limit=1, cursor=first.next_cursor))
+    assert len(changes._cursor_scope(_input())) == 7
+    with reach.bound(group):
+        assert changes._cursor_scope(_input())[7:] == ["audience:group:g"]
+
+
 async def test_a_read_whose_every_reading_meets_a_new_erasure_is_refused(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -587,6 +690,37 @@ def test_the_statement_binds_every_value() -> None:
     assert sql.count("(namespace = {ls_t0:String})") == 4
     assert "HAVING versions_in_window > 0 AND after.4" in sql
     assert sql.count("has(tags, 'consolidated')") == 2
+
+
+def test_the_statement_leaves_out_the_extractors_keys_under_a_speaker_fence() -> None:
+    """Under a speaker erasure's fence the aggregate and its narrow pass both leave out
+    the keys of the extractor's agent with no user and no session, by a bound value;
+    with no such fence neither names the agent. Fails when one of them reads those keys:
+    the page or the counts then hold a decision the erasure purges."""
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.store.past_time import _changes
+
+    asked: dict[str, Any] = {
+        "org": "o",
+        "namespace": "n",
+        "agent": None,
+        "user_id": None,
+        "session_id": None,
+        "since_ns": 11,
+        "until_ns": _VERSION,
+    }
+    label = LabelScope(targets=("n",))
+    left_out = "NOT (agent = {fenced_agent:String} AND user_id = '-' AND session_id = '-')"
+    plain, params = _changes(ChangeQuery(**asked), scope=WHOLE_NAMESPACE, label=label, after=None)
+    assert left_out not in plain and "fenced_agent" not in params
+    fenced, params = _changes(
+        ChangeQuery(**asked, fenced_extractor=True),
+        scope=WHOLE_NAMESPACE,
+        label=label,
+        after=None,
+    )
+    assert fenced.count(left_out) == 2 and EXTRACTOR_AGENT not in fenced
+    assert params["fenced_agent"] == EXTRACTOR_AGENT
 
 
 def test_under_a_retention_window_the_aggregate_reads_every_life_of_a_key() -> None:
