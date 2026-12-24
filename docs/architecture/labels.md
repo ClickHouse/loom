@@ -86,6 +86,17 @@ served answers as missing. A row whose only label column is `derived_from_run` i
 with that column cleared, since no read checks it, so the destination's snapshot takes the
 copy.
 
+`knowledge.move` copies a document's row, chunks and tables with every column
+(`build_document_row`, `chunks.copy_revision`), so it moves no labelled document either. A
+document that holds a label set, entries or any removal refuses the whole call with 422
+`LABELLED_COPY_REFUSED`, which names every such document of the call (`labelled`), before
+anything moves (`_refuse_labelled` in `server/knowledge/app/move.py`). A removal of the
+destination refuses too, as on a memory copy: on a document's copy it would leave the
+document out of the destination's pushed and repository sets, answer its tables as missing
+to a source profile's dictionaries and refuse the destination's export. The move reads only
+the namespace it names, never its derived shadow, so a document stored there answers
+`not_found`. A moved document keeps `derived_from_run`, which no read checks.
+
 Under the Postgres memory authority, the `row` of `memory_current` and of
 `knowledge_heads` holds the fields in its `jsonb`, and `working_memory` holds them as
 columns. A Postgres `knowledge_reports` head holds none: an update there leaves the

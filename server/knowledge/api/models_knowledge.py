@@ -2594,7 +2594,11 @@ class KnowledgeMoveInput(BaseModel):
     Each keeps its chunks and their vectors, its original file, its tables, its title,
     description and tags, its author and its date, and takes the sharing of the place it
     goes to. Where it was, it is deleted, and `knowledge.restore` there answers `moved`: it is
-    restored, or moved back, from the place it went to. Needs writer on both namespaces."""
+    restored, or moved back, from the place it went to. Needs writer on both namespaces. A
+    document with a label set, entries or any removal refuses the whole call (422
+    `LABELLED_COPY_REFUSED`, naming each such document), and nothing moves. A document
+    stored in the namespace's derived shadow answers `not_found`: the move reads only
+    `namespace`."""
 
     org: str
     # Where the documents are.
