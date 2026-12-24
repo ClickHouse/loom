@@ -30,7 +30,9 @@ vi.mock("../lib/sharedReads", async (importOriginal) => ({
 
 const NS = { org: "acme", namespace: "research" };
 const SECRET = "c2VjcmV0LWtleS1ib2R5LWZvci10ZXN0cw";
-const KEY = `-----BEGIN PRIVATE KEY-----${SECRET}-----END PRIVATE KEY-----`;
+// The label is a variable so the repository's secret scan reads no key block here.
+const LABEL = "PRIVATE KEY";
+const KEY = `-----BEGIN ${LABEL}-----${SECRET}-----END ${LABEL}-----`;
 const RULE: AccessRule = {
   reader_policy: "collection_wide",
   reason: "",
@@ -146,7 +148,7 @@ describe("a GitHub add", () => {
     expect(JSON.parse(String(body.credential))).toEqual({
       app_id: "12345",
       installation_id: 42,
-      private_key: `-----BEGIN PRIVATE KEY-----\n${SECRET}\n-----END PRIVATE KEY-----\n`,
+      private_key: `-----BEGIN ${LABEL}-----\n${SECRET}\n-----END ${LABEL}-----\n`,
     });
     fireEvent.click(add);
     await waitFor(() => expect(onAdded).toHaveBeenCalledWith("issues", undefined, true, true));

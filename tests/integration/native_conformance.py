@@ -505,7 +505,11 @@ class GithubReader(_Replayed):
     fetched as the turn composes an issue with its comments, and looked up as its
     retirement looks one up (`_Lookups.gone`). A document's id is its issue number, the
     segment its lookup's path names, so a fault aimed at an issue reaches its calls. A
-    full listing read from its start names every issue. The reader opens as a turn does:
+    full listing read from its start names every issue. A page's checkpoint
+    `<stamp>|<count>` resumes the listing after it: the listing is asked again from the
+    same stamp and the issues its pages before named are passed over, since a page asked
+    from a later stamp names that overlap again. The last page's holds the turn's stamp
+    (`_stamp`), where the next listing of changes starts. The reader opens as a turn does:
     it mints the installation's token and reads the installation's repositories, whose
     ids its lookups tell a transfer from a rename by."""
 
@@ -536,11 +540,13 @@ class GithubReader(_Replayed):
     ) -> AsyncIterator[Any]:
         from loom_source_worker.sync_types import Listed, Page
 
-        floor = "" if full else (checkpoint or "")
+        stamp, at = _resumed(checkpoint)
+        floor = "" if full else stamp
         since, url, cursor = floor, "", floor
         reached: datetime | None = None
         started = datetime.now(UTC)
         handled: dict[str, str] = {}
+        named = 0  # the issues this listing named, the first `at` passed over
         while True:
             page = await self._call(
                 functools.partial(
@@ -553,16 +559,19 @@ class GithubReader(_Replayed):
                 if handled.get(n) == revision:
                     continue  # named again by the overlap with the page before
                 handled[n], self._entries[n] = revision, entry
-                title = f"#{n} {entry.get('title') or ''}"
-                items.append(
-                    Listed(n, revision, entry["updated_at"], title, str(entry.get("html_url")))
-                )
+                named += 1
+                if named > at:
+                    title = f"#{n} {entry.get('title') or ''}"
+                    items.append(
+                        Listed(n, revision, entry["updated_at"], title, str(entry.get("html_url")))
+                    )
             if page.newest:
                 cursor = source_sync_github._stamp(page.newest, started, floor)
-            last = not page.next_url
-            yield Page(items, [], cursor, full and last, more=not last)
-            if last:
+            if not page.next_url:
+                yield Page(items, [], f"{cursor}|0", full and not at, more=False)
                 return
+            if named > at:
+                yield Page(items, [], f"{floor}|{named}", False, more=True)
             newest = parse_iso_aware(page.newest)
             if newest is not None and (reached is None or newest > reached):
                 overlap = newest - source_sync_github._PAGE_OVERLAP

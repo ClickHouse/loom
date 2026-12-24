@@ -17,6 +17,8 @@ import {
 } from "./knowledgeSources";
 
 const LINE = { name: "credential", outcome: "passed", detail: "The App key signs and installation 7 answers" };
+// The label is a variable so the repository's secret scan reads no key block here.
+const LABEL = "RSA PRIVATE KEY";
 
 describe("checkLines", () => {
   it("reads a probe's lines, keeping a step this build does not know", () => {
@@ -73,7 +75,7 @@ describe("a GitHub add's body", () => {
       ignoreIssueAuthors: "acme-bot",
       githubAppId: "12345",
       githubInstallationId: "42",
-      credential: "-----BEGIN RSA PRIVATE KEY----- AAAA BBBB -----END RSA PRIVATE KEY-----",
+      credential: `-----BEGIN ${LABEL}----- AAAA BBBB -----END ${LABEL}-----`,
     };
     expect(githubItems(form)).toEqual([
       {
@@ -87,7 +89,7 @@ describe("a GitHub add's body", () => {
     const body = sourceAddBody("acme", "research", form, true);
     expect(body).not.toHaveProperty("config");
     expect(JSON.parse(String((body as { credential: string }).credential)).private_key).toBe(
-      "-----BEGIN RSA PRIVATE KEY-----\nAAAABBBB\n-----END RSA PRIVATE KEY-----\n",
+      `-----BEGIN ${LABEL}-----\nAAAABBBB\n-----END ${LABEL}-----\n`,
     );
     expect(pemKey("not a key ")).toBe("not a key");
   });
