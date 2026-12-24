@@ -163,10 +163,17 @@ def _count_rows_written(client: Any) -> None:
     engine's read counts and time, so `server.core.ch.CHClient.execute` would return 0 for
     every write. An insert sent as data keeps the driver's own summary. The engine's count
     includes the rows its materialized views wrote, as a server's does. It wraps the
-    driver's private `ChdbBackend._summary`, so a driver release without it fails here, at
-    the first connection."""
-    backend = client._backend
-    summary = backend._summary
+    driver's private `ChdbBackend._summary`, so a driver release without it is refused
+    here, at the first connection, naming the release to install."""
+    try:
+        backend = client._backend
+        summary = backend._summary
+    except AttributeError:
+        raise ChdbUnavailable(
+            "this clickhouse-connect's chDB client has no ChdbBackend._summary, which Loom "
+            "wraps to count the rows a statement wrote: install clickhouse-connect 1.14.0, "
+            "the release Loom is locked to"
+        ) from None
 
     def with_written(result: Any) -> dict[str, Any]:
         return {**summary(result), "written_rows": str(result.rows_written())}

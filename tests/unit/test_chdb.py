@@ -725,6 +725,20 @@ async def test_async_client_round_trips_through_the_engine(engine: Path) -> None
         await client.close()
 
 
+@pytest.mark.parametrize(
+    "client",
+    [types.SimpleNamespace(_backend=types.SimpleNamespace()), types.SimpleNamespace()],
+    ids=["no summary", "no backend"],
+)
+def test_a_driver_without_the_summary_lite_wraps_is_refused_naming_the_release(
+    client: Any,
+) -> None:
+    """Fails when a clickhouse-connect release whose chDB client lacks the summary Loom
+    wraps stops Lite with a bare AttributeError, which the preflight does not catch."""
+    with pytest.raises(chdb.ChdbUnavailable, match="install clickhouse-connect 1.14.0"):
+        chdb._count_rows_written(client)
+
+
 @_REAL_ENGINE
 async def test_execute_returns_the_rows_a_statement_wrote_on_the_engine(engine: Path) -> None:
     """`CHClient.execute` on Lite returns the rows a statement wrote, its materialized

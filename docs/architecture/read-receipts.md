@@ -2185,9 +2185,9 @@ receipt removed, altered or moved across windows after its window closed is a br
   every marker again and the recount's distinct set absorbs the duplicates. After each
   insert a read counts the slice's receipts in the scope whose hash no `erased` or
   `revoked` marker of the slice's hours holds. It reads the tables, not the insert's rows
-  written, which Loom Lite's engine does not report, and only the markers of the scope's
-  receipts, keyed by each hash's first 128 bits, so the sets it holds grow with the
-  slice, not with what other removals marked in its hours. A receipt stamped after the
+  written, which cannot show a receipt the insert missed, and only the markers of the
+  scope's receipts, keyed by each hash's first 128 bits, so the sets it holds grow with
+  the slice, not with what other removals marked in its hours. A receipt stamped after the
   last slice lies in a window no seal holds yet (a window is sealed
   `audit_checkpoint_grace_seconds` after it closes), and the delete may take it unmarked,
   so a reader still active cannot keep the step from finishing. The read is sequentially
