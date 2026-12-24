@@ -1553,6 +1553,18 @@ type DecisionWarningOut = wire.DecisionWarningOut
 // DecisionsNotRestored is a model used by Loom operations.
 type DecisionsNotRestored = wire.DecisionsNotRestored
 
+// DeclaredRow is a model used by Loom operations.
+type DeclaredRow = wire.DeclaredRow
+
+// DeclassifyFilter is a model used by Loom operations.
+type DeclassifyFilter = wire.DeclassifyFilter
+
+// DeclassifyItem is a model used by Loom operations.
+type DeclassifyItem = wire.DeclassifyItem
+
+// DeclassifyTitle is a model used by Loom operations.
+type DeclassifyTitle = wire.DeclassifyTitle
+
 // DedupCluster is a model used by Loom operations.
 type DedupCluster = wire.DedupCluster
 
@@ -1606,6 +1618,9 @@ type DerivedFromOut = wire.DerivedFromOut
 
 // DerivedIntoOut is a model used by Loom operations.
 type DerivedIntoOut = wire.DerivedIntoOut
+
+// DerivedItem is a model used by Loom operations.
+type DerivedItem = wire.DerivedItem
 
 // DiagramNode is a model used by Loom operations.
 type DiagramNode = wire.DiagramNode
@@ -1778,6 +1793,9 @@ type ExposureSummaryOutput = wire.ExposureSummaryOutput
 // ExposureSummaryRow is a model used by Loom operations.
 type ExposureSummaryRow = wire.ExposureSummaryRow
 
+// ExternalCount is a model used by Loom operations.
+type ExternalCount = wire.ExternalCount
+
 // ExtractionCoverage is a model used by Loom operations.
 type ExtractionCoverage = wire.ExtractionCoverage
 
@@ -1861,6 +1879,18 @@ type GlossaryDefinition = wire.GlossaryDefinition
 
 // GlossaryResult is a model used by Loom operations.
 type GlossaryResult = wire.GlossaryResult
+
+// GovernanceDeclassifyInput is the request to governance.declassify.
+type GovernanceDeclassifyInput = wire.GovernanceDeclassifyInput
+
+// GovernanceDeclassifyOutput is the response from governance.declassify.
+type GovernanceDeclassifyOutput = wire.GovernanceDeclassifyOutput
+
+// GovernanceLabelledListInput is the request to governance.labelled_list.
+type GovernanceLabelledListInput = wire.GovernanceLabelledListInput
+
+// GovernanceLabelledListOutput is the response from governance.labelled_list.
+type GovernanceLabelledListOutput = wire.GovernanceLabelledListOutput
 
 // GrantEntry is a model used by Loom operations.
 type GrantEntry = wire.GrantEntry
@@ -3010,6 +3040,21 @@ type LabelPreview = wire.LabelPreview
 
 // LabelSettingsOut is a model used by Loom operations.
 type LabelSettingsOut = wire.LabelSettingsOut
+
+// LabelView is a model used by Loom operations.
+type LabelView = wire.LabelView
+
+// LabelledCount is a model used by Loom operations.
+type LabelledCount = wire.LabelledCount
+
+// LabelledNamespace is a model used by Loom operations.
+type LabelledNamespace = wire.LabelledNamespace
+
+// LabelledRow is a model used by Loom operations.
+type LabelledRow = wire.LabelledRow
+
+// LapsedEntry is a model used by Loom operations.
+type LapsedEntry = wire.LapsedEntry
 
 // LastDecisionOut is a model used by Loom operations.
 type LastDecisionOut = wire.LastDecisionOut
@@ -5981,6 +6026,9 @@ type UIVitalsInput = wire.UIVitalsInput
 // UIVitalsOutput is the response from ui.vitals.
 type UIVitalsOutput = wire.UIVitalsOutput
 
+// UnreadableGroup is a model used by Loom operations.
+type UnreadableGroup = wire.UnreadableGroup
+
 // UpgradeSeparated is a model used by Loom operations.
 type UpgradeSeparated = wire.UpgradeSeparated
 
@@ -6315,6 +6363,7 @@ type Client struct {
 	Experiment       ExperimentService
 	ExtractionPolicy ExtractionPolicyService
 	Facts            FactsService
+	Governance       GovernanceService
 	Grants           GrantsService
 	Help             HelpService
 	Hypothesis       HypothesisService
@@ -6376,6 +6425,7 @@ func (c *Client) initServices() {
 	c.Experiment = ExperimentService{client: c.clientTransport}
 	c.ExtractionPolicy = ExtractionPolicyService{client: c.clientTransport}
 	c.Facts = FactsService{client: c.clientTransport}
+	c.Governance = GovernanceService{client: c.clientTransport}
 	c.Grants = GrantsService{client: c.clientTransport}
 	c.Help = HelpService{client: c.clientTransport}
 	c.Hypothesis = HypothesisService{client: c.clientTransport}
@@ -6477,6 +6527,9 @@ type ExtractionPolicyService struct{ client *clientTransport }
 
 // FactsService provides the operations on Client.Facts.
 type FactsService struct{ client *clientTransport }
+
+// GovernanceService provides the operations on Client.Governance.
+type GovernanceService struct{ client *clientTransport }
 
 // GrantsService provides the operations on Client.Grants.
 type GrantsService struct{ client *clientTransport }
@@ -8690,6 +8743,33 @@ func (s FactsService) Traverse(ctx context.Context, seedEntity string, opts ...O
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[FactsTraverseOutput](s.client, ctx, "facts.traverse", in)
+}
+
+// Declassify calls governance.declassify.
+// Use WithInput to supply additional request fields.
+func (s GovernanceService) Declassify(ctx context.Context, opts ...Option[GovernanceDeclassifyInput]) (*GovernanceDeclassifyOutput, error) {
+	in := applyOptions(opts)
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[GovernanceDeclassifyOutput](s.client, ctx, "governance.declassify", in)
+}
+
+// LabelledList calls governance.labelled_list.
+// Use WithInput to supply additional request fields.
+func (s GovernanceService) LabelledList(ctx context.Context, view string, opts ...Option[GovernanceLabelledListInput]) (*GovernanceLabelledListOutput, error) {
+	in := applyOptions(opts)
+	in.View = view
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[GovernanceLabelledListOutput](s.client, ctx, "governance.labelled_list", in)
 }
 
 // AcceptInvite calls grants.accept_invite.
@@ -14410,6 +14490,8 @@ var operationPolicies = map[string]operationPolicy{
 	"facts.path":                             {idempotent: true, readOnly: true, replays: true},
 	"facts.related":                          {idempotent: true, readOnly: true, replays: true},
 	"facts.traverse":                         {idempotent: true, readOnly: true, replays: true},
+	"governance.declassify":                  {idempotent: false, readOnly: false, replays: true},
+	"governance.labelled_list":               {idempotent: true, readOnly: true, replays: true},
 	"grants.accept_invite":                   {idempotent: false, readOnly: false, replays: true},
 	"grants.approve":                         {idempotent: true, readOnly: false, replays: true},
 	"grants.cancel_invite":                   {idempotent: true, readOnly: false, replays: true},
@@ -14999,6 +15081,8 @@ var appliedFieldOperations = map[string][]appliedField{
 	"facts.path":                             {{"audience", "audience"}},
 	"facts.related":                          {{"audience", "audience"}},
 	"facts.traverse":                         {{"closure", ""}, {"audience", "audience"}},
+	"governance.declassify":                  {{"audience", "audience"}},
+	"governance.labelled_list":               {{"audience", "audience"}},
 	"grants.revoke":                          {{"dry_run", "dry_run"}},
 	"hypothesis.record":                      {{"audience", "audience"}},
 	"inbox.list":                             {{"audience", "audience"}},

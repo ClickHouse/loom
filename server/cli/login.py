@@ -1,8 +1,8 @@
 """`loom login | logout | whoami | call | token | connect | pointers | curator | skill |
 copy-rule | proposals | review | history | corrections | reports | worklist | holds | audit |
-erasure | sources | memory | namespace | instructions | repo-group | docs | agent-use |
-rename-plan | lookup | suites | definitions | ontology | learnings | stewardship | tasks |
-git-hook | runs | guardrails | why | pr | catch-up | questions | parity`:
+erasure | compliance | sources | memory | namespace | instructions | repo-group | docs |
+agent-use | rename-plan | lookup | suites | definitions | ontology | learnings | stewardship |
+tasks | git-hook | runs | guardrails | why | pr | catch-up | questions | parity`:
 use a Loom server from the terminal with the session `loom login` stores. They are the
 Python SDK's commands (`loom.cli`), so the CLI and `loom.login()` share one implementation and one
 credentials file; `main` hands their arguments straight to the SDK's parser.
@@ -51,6 +51,8 @@ SDK_COMMANDS = {
     "could not be checked, names they may appear under and titles that name them, and erase "
     "what the preview answered; follow the erasures, and list or remove the words they keep "
     "out of later syncs (`loom erasure --help`).",
+    "compliance": "Remove namespaces from the labels of a target's labelled rows, or mark a "
+    "run's Declared complete writes reviewed, after a dry run (`loom compliance --help`).",
     "sources": "Read and change one source's retention and exclusion rules, previewed and "
     "confirmed, and turn a Zoom source's recording links on or off (`loom sources --help`); "
     "adding a source or its channels is the server CLI's `loom knowledge source`.",

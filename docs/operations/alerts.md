@@ -1208,6 +1208,25 @@ Then:
   label state's read fails for every op, not only this one.
 - With `served_unknown`, the server log names the answer whose items could not be read.
 
+## LoomLabelledReviewBacklog
+
+A labelled output has waited for review for more than 7 days, as the `label_upkeep` pass
+last read it (`loom.governance.labelled_awaiting_review_oldest_s`;
+`loom.governance.labelled_awaiting_review` counts the items). An item is one run's rows
+labelled with a namespace, or one run's Declared complete writes, in a target whose
+settings ask for review (`declassify_review`)
+([labels](../architecture/labels.md#declassify)).
+
+Find it on the dashboard under Review queue → Labelled outputs, where a holder of the
+label namespace's declassify role, or the target's admin, sees Waiting for review.
+
+Any of these clears it:
+
+- declassify the rows (Declassify, or `loom compliance declassify`);
+- mark a Declared complete run reviewed (Mark reviewed, or `--run <run> --reviewed`);
+- delete the rows;
+- turn `declassify_review` off on the target in Namespace settings → Governance.
+
 ## Related
 
 - [Billing](billing.md)

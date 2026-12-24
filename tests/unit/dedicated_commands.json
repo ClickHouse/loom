@@ -1,6 +1,38 @@
 [
   {
     "cli": "sdk",
+    "words": ["compliance", "declassify"],
+    "ops": ["governance.declassify"],
+    "json": true,
+    "refusal_exit": 1,
+    "example": [
+      "compliance",
+      "declassify",
+      "--namespace",
+      "eng",
+      "--run",
+      "run-1",
+      "--drop",
+      "legal",
+      "--dry-run",
+      "--json"
+    ],
+    "answers": {
+      "governance.declassify": {
+        "dry_run": true,
+        "count": 0,
+        "titles": [],
+        "titles_truncated": false,
+        "unreadable": [],
+        "dropped_namespaces": ["legal"],
+        "preview_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "declassified": 0,
+        "moved_to_target": 0
+      }
+    }
+  },
+  {
+    "cli": "sdk",
     "words": ["docs", "cat"],
     "ops": ["knowledge.get"],
     "json": true,

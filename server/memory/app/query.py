@@ -42,7 +42,7 @@ from server.memory.api.models_search import (
     MemoryAggregateOutput,
     _AggregateRow,
 )
-from server.memory.app import scope_ended, serve_line
+from server.memory.app import labels, scope_ended, serve_line
 from server.memory.app.decision_trust import apply_page_trust, wanted_trust_fields
 from server.memory.app.get_output import duplicate_of_shown, reads_usage_totals, row_output
 from server.memory.app.provenance import writer_actor
@@ -451,6 +451,7 @@ async def _handle_memory_list(input: MemoryListInput) -> MemoryListOutput:
         input, identity, tag_filter, _served, scope, namespace_version, ids
     )
     preview_chars = _preview_chars(input)
+    label_views = {str(r.memory_id): await labels.view_of(input.org, r) for r in rows}
     out = MemoryListOutput(
         total=total,
         today=today,
@@ -460,6 +461,7 @@ async def _handle_memory_list(input: MemoryListInput) -> MemoryListOutput:
             _MemoryListEntry(
                 memory_key=r.memory_key,
                 memory_id=str(r.memory_id),
+                label=label_views.get(str(r.memory_id)),
                 memory_type=r.memory_type,
                 confidence=r.confidence,
                 version=r.version,
@@ -1147,6 +1149,7 @@ async def handle_memory_bulk_get(
             canonical_key=canonical_key,
             duplicate_of=duplicate_of_shown(r, canonical_key),
             superseded_by=successors.get(str(r.memory_id), ""),
+            label=await labels.view_of(input.org, r),
         )
         out._projection = keep
         fetched[r.memory_key] = (r, out)

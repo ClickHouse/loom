@@ -45,6 +45,12 @@ vi.mock("../api/reviewWork", async (importOriginal) => ({
 // The Review queue's count of pending suggestions, which the page reads and the badge does
 // not: some wait.
 vi.mock("../api/suggestionCount", () => ({ countSuggestions: vi.fn(async () => 5) }));
+// The labelled outputs waiting for the caller's review, read for a caller whose whoami says
+// it reviews some: two wait.
+vi.mock("../api/labelledCount", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../api/labelledCount")>()),
+  countLabelledOutputs: vi.fn(async () => 2),
+}));
 // The probe of whether the namespace holds a watched edge: none.
 vi.mock("../api/upstreamProbe", () => ({
   readUpstreamProbe: vi.fn(async () => ({ flagged: 0, lowerBound: false, edges: false })),
@@ -85,6 +91,7 @@ import { getBudgetStatus, countNewAgents, listMine } from "../api";
 import { readReviewWork, type ReviewWork } from "../api/reviewWork";
 import { runsNeedingYou } from "../api/runsNeedYou";
 import { countSuggestions } from "../api/suggestionCount";
+import { countLabelledOutputs } from "../api/labelledCount";
 import { ApiError } from "../lib/errors";
 
 /** A worklist answer: each kind's decisions and the role that settles them. */
@@ -286,6 +293,62 @@ describe("Sidebar admin drawer", () => {
     expect(within(entry).getByRole("img", { name: "1 item you can decide" })).toHaveTextContent("1");
     act(() => entry.focus());
     expect(await screen.findByRole("tooltip")).toHaveTextContent("1 item you can decide");
+  });
+
+  // Fails if a caller with labelled outputs to review does not have them in the badge, if
+  // a count that could not be read adds anything, or if any other caller reads the count.
+  it("adds the labelled outputs waiting for the caller's review to the badge", async () => {
+    sessionStorage.clear();
+    vi.mocked(readReviewWork).mockResolvedValueOnce(counted({ document_draft: [3, "writer"] }));
+    seed({ ...viewer, roles: ["WRITER"], declassifies: true }, [row("team-a", "writer")]);
+    render(<Sidebar />);
+    await painted();
+    expect(countLabelledOutputs).toHaveBeenCalledWith(team);
+    expect(screen.getByRole("link", { name: /^Review queue/ })).toHaveTextContent("5");
+    expect(useStore.getState().adminBadges).toMatchObject({ review: 3, labelledOutputs: 2 });
+  });
+
+  it("ignores a labelled count that could not be read", async () => {
+    sessionStorage.clear();
+    vi.mocked(readReviewWork).mockResolvedValueOnce(counted({ document_draft: [3, "writer"] }));
+    vi.mocked(countLabelledOutputs).mockResolvedValueOnce(null);
+    seed({ ...viewer, roles: ["WRITER"], declassifies: true }, [row("team-a", "writer")]);
+    render(<Sidebar />);
+    await painted();
+    expect(screen.getByRole("link", { name: /^Review queue/ })).toHaveTextContent("3");
+  });
+
+  it("reads no labelled count for a caller with none to review", async () => {
+    sessionStorage.clear();
+    vi.mocked(readReviewWork).mockResolvedValueOnce(counted({ document_draft: [3, "writer"] }));
+    seed({ ...viewer, roles: ["WRITER"] }, [row("team-a", "writer")]);
+    render(<Sidebar />);
+    await painted();
+    expect(countLabelledOutputs).not.toHaveBeenCalled();
+    expect(screen.getByRole("link", { name: /^Review queue/ })).toHaveTextContent("3");
+  });
+
+  // Fails if a collection, which holds no memory, hides the entry from a caller with
+  // labelled outputs to review, or reads the memory queues' count there.
+  it("lists the entry on a collection for a caller who declassifies, with its count", async () => {
+    sessionStorage.clear();
+    seed({ ...viewer, declassifies: true }, [{ ...row("col-x", "viewer"), kind: "collection" }]);
+    useStore.setState({ identity: { org: "dev", namespace: "col-x", agent: "loom-ui" } });
+    render(<Sidebar />);
+    await painted();
+    expect(screen.getByRole("link", { name: /^Review queue/ })).toHaveTextContent("2");
+    expect(countLabelledOutputs).toHaveBeenCalledWith({ org: "dev", namespace: "col-x" });
+    expect(readReviewWork).not.toHaveBeenCalled();
+  });
+
+  it("lists no entry on a collection for an admin with no labelled output to review", async () => {
+    sessionStorage.clear();
+    seed({ ...viewer, roles: ["ADMIN"], declassifies: false }, [{ ...row("col-x", "admin"), kind: "collection" }]);
+    useStore.setState({ identity: { org: "dev", namespace: "col-x", agent: "loom-ui" } });
+    render(<Sidebar />);
+    await painted();
+    expect(screen.queryByRole("link", { name: /Review queue/ })).not.toBeInTheDocument();
+    expect(countLabelledOutputs).not.toHaveBeenCalled();
   });
 
   // Fails if the badge counts the pending suggestions: its worklist read leaves them out,

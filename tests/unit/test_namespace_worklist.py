@@ -25,7 +25,7 @@ import pytest
 from clickhouse_connect.driver.binding import format_bind_value
 from pydantic import ValidationError
 
-from server.auth import agents
+from server.auth import agents, namespace_labels
 from server.core import ch_params
 from server.core.ch import sequential_reads, sequential_reads_var, statement_timeout_var
 from server.core.errors import BackendUnavailableError, OverloadedError
@@ -63,6 +63,7 @@ from server.memory.api.models_stewardship import StewardshipItem, StewardshipRev
 from server.memory.api.models_trust import CheckFlagOut, Confirmation, Origin
 from server.memory.app import (
     curator_citing,
+    labelled_list,
     link_suggestions,
     upstream_worklist,
     user_corrections_worklist,
@@ -213,6 +214,7 @@ FIXED_ORDER = [
     "channel_pending_notice",
     "question",
     "correction",
+    "labelled_output",
 ]
 
 
@@ -343,6 +345,17 @@ class _DisputeRead:
             capped=self.capped,
             unread_names=self.unread_names,
         )
+
+
+@pytest.fixture(autouse=True)
+def no_labelled_outputs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An org with no label set and no namespace that asks for review: the labelled
+    outputs' lister reads nothing."""
+
+    async def names(org: str) -> namespace_labels.ReviewNames:
+        return namespace_labels.ReviewNames()
+
+    monkeypatch.setattr(namespace_labels, "review_names", names)
 
 
 @pytest.fixture(autouse=True)
@@ -1085,6 +1098,7 @@ def test_a_waiting_item_with_no_time_leaves_the_review_kind_unavailable(
         "channel_pending_notice",
         "question",
         "correction",
+        "labelled_output",
     ]
     assert [n.model_dump() for n in out.not_listed] == [
         {
@@ -1189,6 +1203,7 @@ def test_a_stewardship_read_that_raises_makes_the_review_kind_unavailable(
         ("channel_pending_notice", 0),
         ("question", 0),
         ("correction", 0),
+        ("labelled_output", 0),
     ]
     assert [i.kind for i in out.items] == ["conflict", "proposal"]
     assert [n.model_dump() for n in out.not_listed] == [
@@ -1366,6 +1381,7 @@ def test_a_dispute_read_that_raises_makes_the_kind_unavailable_and_the_rest_answ
         ("channel_pending_notice", 0),
         ("question", 0),
         ("correction", 0),
+        ("labelled_output", 0),
     ]
     assert [n.model_dump() for n in out.not_listed] == [
         {
@@ -1875,6 +1891,9 @@ def test_every_kind_names_a_registered_settling_op_a_listing_role_and_a_rule_ver
         # A question is every reader's to see, for them or for anyone, and a writer's to
         # answer.
         "question": ("viewer", "question.answer", "writer", 1),
+        # A labelled output is every reader's to list, counted only to a holder of the
+        # label's declassify role or the target's admin, and a person's to declassify.
+        "labelled_output": ("viewer", "governance.declassify", "viewer", 1),
     }
     assert worklist_app.LISTERS["upstream_changed"] is upstream_worklist.list_upstream_changed
     assert worklist_app.LISTERS["stale_section"] is knowledge_worklist.stale_sections
@@ -1892,9 +1911,11 @@ def test_every_kind_names_a_registered_settling_op_a_listing_role_and_a_rule_ver
     assert worklist_app.LISTERS["curator_draft"] is worklist_app._curator_drafts
     assert worklist_app.LISTERS["correction"] is knowledge_worklist.corrections_waiting
     assert worklist_app.LISTERS["document_draft"] is knowledge_worklist.document_drafts_waiting
-    # The kind is the table's last, and its lister reads its caller.
-    assert KINDS[-1].kind == "correction"
     assert "correction" not in worklist_app.ANY_CALLER
+    # The labelled outputs are the table's last kind, and their lister reads its caller.
+    assert KINDS[-1].kind == "labelled_output"
+    assert worklist_app.LISTERS["labelled_output"] is labelled_list.labelled_outputs_waiting
+    assert "labelled_output" not in worklist_app.ANY_CALLER
     # A lister that reads its caller counts a caller below admin less than an admin, so
     # the stored count of its kind is shown to an admin alone. The upstream kind reads its
     # caller for an entry's count of other writers' rows alone: its total is the
@@ -2653,6 +2674,7 @@ def test_an_unknown_kind_name_is_skipped_and_returned(monkeypatch: pytest.Monkey
         ("channel_pending_notice", 0),
         ("question", 0),
         ("correction", 0),
+        ("labelled_output", 0),
     ]
     assert ch.statements(RANKING)[1].params["lim"] == 1
 
@@ -2812,6 +2834,7 @@ def test_sections_follow_the_kind_table_and_a_row_is_listed_once_per_kind(
         "channel_pending_notice",
         "question",
         "correction",
+        "labelled_output",
     ]
     assert [(i.kind, i.memory_id) for i in out.items] == [
         ("conflict", _id(2)),

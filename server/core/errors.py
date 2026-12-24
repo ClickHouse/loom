@@ -857,6 +857,8 @@ class PreconditionFailedError(LoomServerError):
     "preview_changed"` when the `preview_sha256` of a dry run no longer matches what the
     change of `default_label`, `working_for` or the attribution opt-out list does now:
     show the new dry run and confirm its value.
+    `governance.declassify` answers it with `reason: "preview_changed"` when the selection
+    changed since the dry run: run the dry run again and confirm its new `preview_sha256`.
     `namespace.confirm_ontology` answers it, with nothing written, for a stale ref in a
     repository the caller cannot read (`reason: "ontology_ref_unreadable"`: an admin who
     reads it confirms), a Missing one (`reason: "ontology_ref_missing"`, with `ref`: remove

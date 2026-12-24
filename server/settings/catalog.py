@@ -933,6 +933,9 @@ class AuthSettings(BaseModel):
     # Removal entries of one org a read loads to decide which labelled rows to hide. Past
     # it every row that carries a removal is hidden from every reader (fails closed).
     label_removals_max: Annotated[int, LIVE] = Field(default=10_000, ge=100, le=1_000_000)
+    # Most rows one governance.declassify call may select; a larger selection is refused
+    # 422 SCOPE_TOO_LARGE and is narrowed by run or time range.
+    declassify_rows_max: Annotated[int, LIVE] = Field(default=10_000, ge=1, le=100_000)
     # Days a run's record of the namespaces it read is kept: a run begun within it may be
     # continued (`run.begin` `parent_run`), and an older one reads as unknown. Rows carry
     # their expiry from the write, so a change applies to rows written after it.
@@ -8752,6 +8755,12 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "facts.related": 60,
     # One frontier query per hop, up to max_hops.
     "facts.traverse": 200,
+    # A selection of at most declassify_rows_max rows, one decision statement per table;
+    # a confirm adds a keyed head read and one insert per row. Not measured.
+    "governance.declassify": 5000,
+    # A page of at most 200 rows over the rewritten tables, with at most three audit and
+    # title reads for their cited items. Not measured.
+    "governance.labelled_list": 800,
     "grants.accept_invite": 150,
     "grants.approve": 80,
     "grants.cancel_invite": 80,

@@ -17,6 +17,7 @@ import json
 import logging
 from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from datetime import datetime
 from html import escape
 from typing import Any, Final
@@ -454,6 +455,80 @@ async def _pg_write(identity: dict[str, Any], input: Any, decide: pg_working_mem
         if pg.may_have_committed(e):
             raise pg.PostgresUnavailableError(_MAY_HAVE_LANDED, outcome_unknown=True) from e
         raise
+
+
+@dataclass(frozen=True, slots=True)
+class BlockAt:
+    """A block's identity, as the write functions read it: `namespace` is its target."""
+
+    org: str
+    namespace: str
+    agent: str
+    user_id: str
+    session_id: str
+    run_id: str
+    block_key: str
+
+
+def _relabelled(
+    block: BlockAt, rows: Sequence[dict[str, Any]], at: tuple[str, int], label: LabelSet
+) -> dict[str, Any] | None:
+    """The block's row of namespace and version `at` with `label`'s columns, under the
+    name the label selects, above every row of the block; None when no live row is at `at`
+    any more. The block keeps its text, its time and the run it was derived in."""
+    held = next(
+        (r for r in rows if (str(r["namespace"]), int(r["version"])) == at and not _tombstoned(r)),
+        None,
+    )
+    if held is None:
+        return None
+    return {
+        **_row_identity(block),
+        "namespace": labels.store_namespace(block.namespace, label),
+        "block_key": block.block_key,
+        "content": held["content"],
+        "char_limit": int(held["char_limit"]),
+        "created_at": held.get("created_at"),
+        "updated_at": None if pg.enabled() else _now(),
+        "tombstoned_at": None,
+        "version": _version_over(rows),
+        **labels.label_columns(label),
+        "derived_from_run": str(held.get("derived_from_run") or ""),
+    }
+
+
+async def relabel_block(block: BlockAt, *, at: tuple[str, int], label: LabelSet) -> bool:
+    """Store the block's row of namespace and version `at` again with `label`'s columns, a
+    declassification's rewrite, under the block's lease (its transaction, under Postgres):
+    under the name the label selects, the row under the other name retired, so the block
+    keeps one head. The label's set is stored before (`labels.record_write`). False,
+    writing nothing, when the row moved since it was selected. The rows are read whole,
+    whatever the caller reads: the declassifier need not read them."""
+    if pg.enabled():
+        identity = _identity_storable(block)
+
+        def decide(rows: list[dict[str, Any]]) -> pg_working_memory.Decided:
+            row = _relabelled(block, rows, at, label)
+            if row is None:
+                raise _NoBlock
+            return pg_working_memory.Decided(row, True)
+
+        try:
+            return bool(await _pg_write(identity, block, decide))
+        except _NoBlock:
+            return False
+    async with _block_lease(block) as uncertain:
+        rows = await _block_rows(block)
+        row = _relabelled(block, rows, at, label)
+        if row is None:
+            return False
+        retired = [
+            _tombstone(block, r, row["version"], _now())
+            for r in rows
+            if not _tombstoned(r) and r["namespace"] != row["namespace"]
+        ]
+        await _insert(uncertain, [row, *retired])
+    return True
 
 
 def _mutation_output(row: dict[str, Any], label: LabelSet | None) -> WorkingMemoryMutationOutput:

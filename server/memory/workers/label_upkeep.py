@@ -22,6 +22,10 @@ takes no other entry's place and no pass time. A pass starts no target once too 
 of its time is left; what is left is due at the next pass, which starts at the org the
 last one did not finish (the pass's resume cursor). An added entry moves the org's
 removal watermark, so every process reads the summary again.
+
+Each pass then counts the labelled outputs waiting for review in every org whose
+namespaces ask for it, and the age of the oldest, for the
+`loom.governance.labelled_awaiting_review` gauges (`backlog_pass`).
 """
 
 from __future__ import annotations
@@ -45,6 +49,7 @@ from server.core.ttl_cache import TtlCache
 from server.erasure.app import ledger_reads
 from server.erasure.domain.scopes import may_cover
 from server.memory.store import label_removals as store
+from server.observability import metrics_gauges
 from server.observability.metrics import record_label_summary_repaired
 from server.workers import pass_context
 from server.workers.status import record_pass
@@ -74,11 +79,42 @@ async def run_pass() -> dict[str, Any]:
     set_query_tag("label_upkeep.recount")
     with record_pass(WORKER) as rec:
         done = rec.outcome = await _pass()
+        done["awaiting_review"] = await backlog_pass()
         if not done.get("entries"):
             pass_context.mark_idle()
         elif done.get("left"):
             pass_context.mark_behind()
     return done
+
+
+async def backlog_pass() -> int:
+    """Publish the labelled outputs waiting for review in every org whose namespaces ask
+    for it (`labelled_list.backlog`), and the age of the oldest
+    (`loom.governance.labelled_awaiting_review`). An org whose backlog cannot be read is
+    left out of this pass's figures. Returns the items counted."""
+    from server.memory.app import labelled_list
+    from server.memory.store import declassify
+
+    set_query_tag("label_upkeep.backlog")
+    items = 0
+    oldest = None
+    try:
+        orgs = await declassify.review_orgs()
+    except Exception as e:  # noqa: BLE001 — the recount stands; the gauges wait for the next pass
+        log.warning("labelled backlog: the orgs could not be read: %s", error_summary(e))
+        return 0
+    for org in orgs:
+        try:
+            n, first = await labelled_list.backlog(org)
+        except Exception as e:  # noqa: BLE001 — one org's backlog never stops the others
+            log.warning("labelled backlog of %s: %s", log_value(org), error_summary(e))
+            continue
+        items += n
+        if first is not None:
+            oldest = first if oldest is None else min(oldest, first)
+    age = 0.0 if oldest is None else max(0.0, (naive_utc_now() - oldest).total_seconds())
+    metrics_gauges.set_labelled_backlog(items, age)
+    return items
 
 
 async def _pass() -> dict[str, Any]:

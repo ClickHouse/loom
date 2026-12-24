@@ -37,6 +37,7 @@ from server.memory.api.models_common import (
     without_past_time_fields,
     without_unscoped_fields,
 )
+from server.memory.api.models_declassify import LabelView
 from server.memory.api.models_instructions import InstructionRef
 from server.memory.api.models_kinds import KindStateOptional
 from server.memory.api.models_labels import (
@@ -279,6 +280,9 @@ class MemoryGetOutput(
     # How the content entered memory: asserted | extracted | observed | derived |
     # imported | external; '' when not found.
     source_class: str = ""
+    # The row's label, to a reader of the row: the namespaces it is hidden from readers
+    # without, and the removals that lapsed. Absent for an unlabelled row.
+    label: LabelView | None = Field(default=None, exclude_if=lambda value: value is None)
     # The writer's provenance pointer, e.g. "conversation:<thread_id>"; '' when none.
     # A read-then-write sends it back to keep it on the new version, unless it starts
     # with a prefix `source_trace` refuses.
@@ -1213,6 +1217,9 @@ class _MemoryListEntry(ProjectedRow, PastTimeItem, DecisionTrustOptional, KindSt
     actor: str = ""
     source_class: str = ""
     valid_to: datetime | None = None
+    # The row's label, to a reader of the row: the namespaces it is hidden from readers
+    # without, and the removals that lapsed. Absent for an unlabelled row.
+    label: LabelView | None = Field(default=None, exclude_if=lambda value: value is None)
     # The repositories whose instruction files carry this memory, or whose review declined
     # or kept its line, as on memory.get. Comes with every entry, projected or not, and is
     # left out when there is none.
@@ -1400,6 +1407,9 @@ class MemoryGetByIdOutput(PastTimeItem, DecisionTrustOptional, KindStateOptional
     # How the content entered memory: asserted | extracted | observed | derived |
     # imported | external; '' when not found.
     source_class: str = ""
+    # The row's label, to a reader of the row: the namespaces it is hidden from readers
+    # without, and the removals that lapsed. Absent for an unlabelled row.
+    label: LabelView | None = Field(default=None, exclude_if=lambda value: value is None)
     # Lock in force and expiry post-action.
     lock_mode: str = ""
     # Why the lock was set; '' when unlocked or lapsed.

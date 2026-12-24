@@ -97,11 +97,17 @@ const RULES_LABELS: Record<string, string> = {
 const EXCLUDED = "Excluded from its source";
 const LET_BACK_IN = "Let back in";
 
-/** A plain label for an event type: a document row's own label, else "memory.restore"
- *  reads "Memory restore", "knowledge.restore" "Document restore"; a type with no group is
- *  "Other event". */
+/** The rows outside the documents' with a label of their own. */
+const OWN_LABELS: Record<string, string> = {
+  ...DOCUMENT_LABELS,
+  "governance.declassified": "Declassified",
+};
+
+/** A plain label for an event type: a row's own label, else "memory.restore" reads "Memory
+ *  restore", "knowledge.restore" "Document restore"; a type with no group is "Other
+ *  event". */
 export function eventLabel(eventType: string): string {
-  const own = DOCUMENT_LABELS[eventType];
+  const own = OWN_LABELS[eventType];
   if (own) return own;
   const dot = eventType.indexOf(".");
   if (dot <= 0) return "Other event";

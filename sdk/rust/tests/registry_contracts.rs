@@ -2641,6 +2641,11 @@ fn memory_get_by_id() {
         "memory.get_by_id:source_class"
     );
     assert_eq!(
+        encoded["label"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.get_by_id:label"
+    );
+    assert_eq!(
         encoded["lock_mode"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "memory.get_by_id:lock_mode"
@@ -4257,6 +4262,101 @@ fn memory_stack() {
     );
 }
 #[test]
+fn governance_declassify() {
+    let value: clickhouse_loom::GovernanceDeclassifyInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::GovernanceDeclassifyOutput =
+        serde_json::from_str("{\"dry_run\":false,\"count\":1,\"preview_sha256\":\"sample\"}")
+            .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["audience"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "governance.declassify:audience"
+    );
+    assert_eq!(
+        encoded["titles"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "governance.declassify:titles"
+    );
+    assert_eq!(
+        encoded["titles_truncated"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "governance.declassify:titles_truncated"
+    );
+    assert_eq!(
+        encoded["unreadable"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "governance.declassify:unreadable"
+    );
+    assert_eq!(
+        encoded["dropped_namespaces"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "governance.declassify:dropped_namespaces"
+    );
+    assert_eq!(
+        encoded["declassified"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "governance.declassify:declassified"
+    );
+    assert_eq!(
+        encoded["moved_to_target"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "governance.declassify:moved_to_target"
+    );
+}
+#[test]
+fn governance_labelled_list() {
+    let value: clickhouse_loom::GovernanceLabelledListInput = serde_json::from_str(
+        "{\"org\":\"sample\",\"namespace\":\"sample\",\"view\":\"namespaces\"}",
+    )
+    .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::GovernanceLabelledListOutput =
+        serde_json::from_str("{\"view\":\"namespaces\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["audience"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "governance.labelled_list:audience"
+    );
+    assert_eq!(
+        encoded["namespaces"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "governance.labelled_list:namespaces"
+    );
+    assert_eq!(
+        encoded["rows"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "governance.labelled_list:rows"
+    );
+    assert_eq!(
+        encoded["counts"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "governance.labelled_list:counts"
+    );
+    assert_eq!(
+        encoded["declared"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "governance.labelled_list:declared"
+    );
+    assert_eq!(
+        encoded["external"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "governance.labelled_list:external"
+    );
+    assert_eq!(
+        encoded["next_cursor"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "governance.labelled_list:next_cursor"
+    );
+}
+#[test]
 fn memory_brief() {
     let value: clickhouse_loom::MemoryBriefInput = serde_json::from_str(
         "{\"org\":\"sample\",\"namespace\":\"sample\",\"agent\":\"sample\",\"query\":\"sample\"}",
@@ -5182,6 +5282,11 @@ fn knowledge_get() {
         encoded["revision"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.get:revision"
+    );
+    assert_eq!(
+        encoded["label"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.get:label"
     );
     assert_eq!(
         encoded["format"],

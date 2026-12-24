@@ -201,6 +201,20 @@ const KINDS: Record<string, KindSpec> = {
   // A row stored as a duplicate: the Duplicates tab holds its pair and settles it.
   duplicate: { label: "Duplicates", opens: "duplicate" },
   evidence_changed: { label: "Evidence changed", opens: "drawer" },
+  // Rows a run derived that stay hidden behind the namespaces it read, or one run's
+  // Declared complete writes: the Review queue's Labelled outputs tab, where the caller
+  // declassifies them or marks the run reviewed.
+  labelled_output: {
+    label: "Labelled outputs",
+    link: (e) => ({
+      view: "admin:review_queue",
+      query: { tab: "labelled" },
+      name: `Open the labelled outputs of ${e.ref ? `run ${e.ref}` : "no run"} in ${e.target_key} in the Review queue`,
+    }),
+    name: (e) => (e.ref ? `run ${e.ref}` : "no run"),
+    fact: (e) => `${e.target_kind === "declared_complete" ? "declared complete" : "labelled rows"} in ${e.target_key}`,
+    stateWords: () => WAITING_FOR_REVIEW,
+  },
   learning: {
     label: "Learnings",
     // The Learnings tab, which lists every producer's candidates; only a drafted answer's

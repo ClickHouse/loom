@@ -56,6 +56,7 @@ from server.core.label_scope import (
     GrantChange,
     GrantFacts,
     LabelScope,
+    LapseReason,
     Primitives,
     Removal,
     SummaryEntry,
@@ -341,6 +342,39 @@ async def _removals(org: str) -> tuple[Removal, ...]:
     return removals
 
 
+async def lapsed_targets(org: str) -> frozenset[str]:
+    """The targets whose removal summary, as this process holds it, holds an entry that
+    no longer holds (`label_scope.lapsed`). Raises `LabelStateUnavailable` when the
+    summary or the label state cannot be read."""
+    by_target: dict[str, list[Removal]] = {}
+    for r in await _removals(org):
+        if not r.cleared:
+            by_target.setdefault(r.target, []).append(r)
+    if not by_target:
+        return frozenset()
+    names = set(by_target) | {r.namespace for rs in by_target.values() for r in rs}
+    p = await primitives(org, names)
+    return frozenset(
+        t
+        for t, rs in by_target.items()
+        if label_scope.lapsed(rs, label_scope.grant_facts(t, {r.namespace for r in rs}, p))
+    )
+
+
+async def lapses(org: str, target: str) -> dict[str, tuple[Removal, LapseReason]]:
+    """The removal entries of `target` that no longer hold, each with its removal and why
+    it lapsed (`label_scope.lapse_reason`), from the summary this process holds. Raises
+    `LabelStateUnavailable` when the summary or the label state cannot be read."""
+    held = [r for r in await _removals(org) if r.target == target and not r.cleared]
+    if not held:
+        return {}
+    names = {r.namespace for r in held}
+    p = await primitives(org, {target, *names})
+    facts = label_scope.grant_facts(target, names, p)
+    gone = label_scope.lapsed(held, facts)
+    return {r.entry: (r, label_scope.lapse_reason(r, facts, p)) for r in held if r.entry in gone}
+
+
 def _coerced(changes: Mapping[str, Any]) -> dict[str, Any]:
     out: dict[str, Any] = {}
     for name, value in changes.items():
@@ -578,6 +612,116 @@ WHERE org = $1 AND namespace = ANY($2::text[]) AND NOT removed
 ORDER BY namespace, label_set_id
 LIMIT $3
 """
+
+
+# The cache kind of `review_names`: no write moves its watermark, so a label set written
+# since is seen once the grant cache's TTL passes.
+REVIEW: Final = "label_review"
+# not a setting: the (shadow, entry) pairs one read of the org's label sets takes
+REVIEW_NAMES_MAX: Final = 1_000
+_NAMES_SQL: Final = f"""
+SELECT DISTINCT namespace, arrayJoin(input_namespaces) AS entry
+FROM loom.label_sets FINAL
+WHERE org = {{org:String}} AND removed = 0
+LIMIT {REVIEW_NAMES_MAX + 1}
+"""
+_NAMES_PG: Final = f"""
+SELECT DISTINCT namespace, unnest(input_namespaces) AS entry
+FROM loom.label_sets WHERE org = $1 AND NOT removed
+LIMIT {REVIEW_NAMES_MAX + 1}
+"""
+
+
+@dataclass(frozen=True, slots=True)
+class ReviewNames:
+    """Who may have labelled outputs to review in one org: the label namespaces its live
+    label sets name (person entries left out), the targets with a shadow that holds a live
+    set, and the namespaces whose settings ask for review (`declassify_review`), working
+    namespaces left out. `cut`: the sets held more pairs than one read takes, and the
+    first were kept."""
+
+    label_namespaces: frozenset[str] = frozenset()
+    shadowed: frozenset[str] = frozenset()
+    review: frozenset[str] = frozenset()
+    cut: bool = False
+
+    @property
+    def targets(self) -> frozenset[str]:
+        return self.shadowed | self.review
+
+
+async def review_names(org: str) -> ReviewNames:
+    """The org's `ReviewNames`, kept per org until the grant cache's TTL passes. Raises
+    `LabelStateUnavailable` when the label state or the sets cannot be read."""
+    return await grant_cache.org_value(REVIEW, org, _load_review)
+
+
+async def _load_review(org: str) -> ReviewNames:
+    state = await _state(org)
+    try:
+        if pg.enabled():
+            rows = list(await pg.fetch_rows(_NAMES_PG, org))
+        else:
+            with ch.query_tag("labels.review_names"), ch.sequential_reads():
+                rows = await ch.get_client().query_all(
+                    _NAMES_SQL, {"org": org}, settings=ch.decision_settings()
+                )
+    except Exception as e:
+        raise LabelStateUnavailable() from e
+    kept = rows[:REVIEW_NAMES_MAX]
+    names = {
+        label_scope.entry_namespace(str(r["entry"]))
+        for r in kept
+        if not label_scope.is_person_entry(str(r["entry"]))
+    }
+    return ReviewNames(
+        label_namespaces=frozenset(names),
+        shadowed=frozenset(naming.target_of(str(r["namespace"])) for r in kept),
+        review=frozenset(
+            n for n, f in state.facts.items() if f.declassify_review and not f.working_for
+        ),
+        cut=len(rows) > REVIEW_NAMES_MAX,
+    )
+
+
+async def declassifies(auth: AuthInfo) -> bool:
+    """Whether `auth` has labelled outputs to review in its org, as `whoami` answers it:
+    a person who reads a label namespace a live label set names and holds its declassify
+    role, or who administers, or holds the declassify role of, a target with a shadow or
+    with `declassify_review`. False under the bot rules, in an org with neither, and while
+    the label state cannot be read. Stops at the first hit."""
+    from server.auth import authz, sharing
+
+    org = str(auth.org or "")
+    if not org or _bot_of(auth):
+        return False
+    try:
+        names = await review_names(org)
+        state = await _state(org)
+    except LabelStateUnavailable:
+        return False
+    groups: list[str] | None = None
+
+    async def holds(namespace: str) -> bool:
+        nonlocal groups
+        if await authz.claims_reach(auth, org, namespace, authz.Role.VIEWER) is not True:
+            return False
+        role = state.facts.get(namespace, _DEFAULT).declassify_role
+        if role == "admin":
+            return await authz.claims_reach(auth, org, namespace, authz.Role.ADMIN) is True
+        if groups is None:
+            groups = await sharing.groups_of(org, str(auth.subject or ""))
+        return role in groups
+
+    for name in sorted(names.label_namespaces):
+        if await holds(name):
+            return True
+    for target in sorted(names.targets):
+        if await authz.claims_reach(auth, org, target, authz.Role.ADMIN) is True:
+            return True
+        if await holds(target):
+            return True
+    return False
 
 
 def drop_shadow_sets(org: str, shadow: str) -> None:

@@ -966,6 +966,19 @@
             ]
           }
         },
+        "governance": {
+          "class": "GovernanceOps",
+          "methods": {
+            "declassify": [
+              "body",
+              "options"
+            ],
+            "labelled_list": [
+              "body",
+              "options"
+            ]
+          }
+        },
         "grants": {
           "class": "GrantsOps",
           "methods": {

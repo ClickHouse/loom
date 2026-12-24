@@ -746,6 +746,8 @@ python scripts/codegen/docs_reference.py
 | `loom erasure suppressions` | the words speaker erasures keep out of later syncs (namespace admins) |  |
 | `loom erasure suppressions list` | the namespace's entries, newest first | `--namespace`, `--email`, `--limit`, `--cursor`, `--json`, `--org`, `--server`, `--profile` |
 | `loom erasure suppressions remove` | let later syncs write this person's turns again | `<ID>`, `--namespace`, `--confirm`, `--org`, `--server`, `--profile` |
+| `loom compliance` | Remove namespaces from the labels of a target's labelled rows, or mark a run's Declared complete writes reviewed, after a dry run (`loom compliance --help`). |  |
+| `loom compliance declassify` | remove namespaces from the labels of a target's selected rows | `--namespace`, `--item`, `--run`, `--filter`, `--drop`, `--reviewed`, `--reason`, `--dry-run`, `--confirm`, `--json`, `--org`, `--server`, `--profile` |
 | `loom sources` | Read and change one source's retention and exclusion rules, previewed and confirmed, and turn a Zoom source's recording links on or off (`loom sources --help`); adding a source or its channels is the… |  |
 | `loom sources retention` | change one source's retention | `--name`, `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--retention-days`, `--no-retention`, `--retention-scope`, `--dry-run`, `--confirm`, `--preview-sha256`, `--cancel-pending`, `--follow-store`, `--no-follow-store`, `--check-store` |
 | `loom sources show` | print one source's retention | `--name`, `--namespace`, `--json`, `--org`, `--server`, `--profile` |

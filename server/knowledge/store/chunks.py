@@ -645,13 +645,16 @@ async def copy_revision(
     to_revision: int,
     stamp: tuple[int, int, int],
     flags: ChunkFlags | None = None,
+    labels: tuple[int, Sequence[str]] | None = None,
     ch: _CHClient | None = None,
 ) -> bool:
     """Copy the live chunks of the source's `revision`, of any version up to
     `upto_version` (a metadata edit writes a new row version and leaves the chunks at
     theirs), into `to_namespace` at `to_version` and `to_revision`, every column and
     vector with them, inside ClickHouse: a moved document's chunks, or a revision's
-    chunks re-flagged in place with `flags`. Whether every one landed."""
+    chunks re-flagged in place with `flags`. `labels` (a label set id and removal
+    entries) replaces the chunks' label columns: a declassified document's. Whether every
+    one landed."""
     ch = ch or _default_client()
     params: dict[str, Any] = {
         "org": org,
@@ -673,6 +676,10 @@ async def copy_revision(
             "f_passage": list(flags.passage),
             "f_hidden": list(flags.hidden),
         }
+    relabelled = ""
+    if labels is not None:
+        params |= {"l_set": labels[0], "l_removed": list(labels[1])}
+        relabelled = ", {l_set:UInt64} AS label_set_id, {l_removed:Array(String)} AS reach_removed"
     picked = f"namespace = {{ns:String}} AND {SERVED_SQL}"
     # The rows are picked in an inner query: an outer WHERE would read the replaced
     # columns, not the stored ones. `SELECT *` keeps a column a newer build added.
@@ -685,7 +692,7 @@ async def copy_revision(
         f" {{to_v:UInt64}} AS doc_version, {_WITH_REVISION_SQL} AS chunk_metadata,"
         " now() AS created_at, {rd:UInt16} AS retention_days,"
         " {ord:UInt16} AS org_retention_days, {wd:UInt16} AS warm_days"
-        f"{_FLAGGED_SQL if flags is not None else ''})"
+        f"{_FLAGGED_SQL if flags is not None else ''}{relabelled})"
         " FROM (SELECT * FROM loom.chunks WHERE org = {org:String}"
         f" AND source_uri = {{uri:String}} AND {picked})",
         params=params,

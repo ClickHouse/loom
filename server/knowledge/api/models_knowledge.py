@@ -115,6 +115,7 @@ from server.knowledge.domain.write_outcome import (
 )
 from server.live.domain.model import LegResult
 from server.memory.api.models_crud import CodeLink
+from server.memory.api.models_declassify import LabelView
 from server.memory.api.models_labels import LabelFields, LabelReply
 from server.memory.domain.read_receipts import ReceiptedDocument
 from server.memory.domain.rerank_names import RerankName
@@ -1444,6 +1445,9 @@ class KnowledgeGetOutput(FetchEvidence, AudienceEcho):
     doc_id: str | None = None
     # The source's revision (1, 2, ... per source_uri); 0 for a document no write numbered.
     revision: int | None = None
+    # The row's label, to a reader of the row: the namespaces it is hidden from readers
+    # without, and the removals that lapsed. Absent for an unlabelled document.
+    label: LabelView | None = Field(default=None, exclude_if=lambda value: value is None)
     # For a file Loom extracted (knowledge.ingest): the format it was extracted as.
     format: str | None = None
     # For an extracted file: the extractor's parser and version that read it.

@@ -1128,6 +1128,34 @@ Every write that creates or changes memory leaves one hash-only row in `loom.aud
 (key, id, content hash, actor, source class, verdict; never the value). Hourly
 checkpoints chain the log. See [audit](../observability/audit.md).
 
+## Labels: `governance.declassify`
+
+A row written from reads of other namespaces is labelled with them and hidden from
+readers who do not read them ([labels](../../architecture/labels.md)). A read that serves
+a labelled row (`memory.get`, `memory.get_by_id`, `memory.list`, `knowledge.get`) answers
+its `label`: the label namespaces, whether the label holds a person's entry, and the
+removals that lapsed whose namespace the reader reads, each with why. A holder of a label
+namespace's declassify role removes it from the labels of selected rows after a dry run,
+and reviews the labelled outputs of the namespaces it answers for
+([declassify](../../architecture/labels.md#declassify)).
+
+## Where to use it
+
+Where a person or a program reaches each operation of this page that is not served the same
+way everywhere: the dashboard, the command line and MCP. HTTP and the five SDKs serve every
+operation.
+
+- `governance.declassify`
+  ([reference](../../reference/operations/governance.md#governancedeclassify)): in the
+  dashboard, Review queue → Labelled outputs → Declassify, which shows the dry run first;
+  `loom compliance declassify` with `--dry-run`, then `--confirm` with the preview's hash;
+  `loom call governance.declassify`. Not served over MCP: declassifying is a person's
+  decision.
+- `governance.labelled_list`
+  ([reference](../../reference/operations/governance.md#governancelabelled_list)): in the
+  dashboard, Review queue → Labelled outputs; `loom call governance.labelled_list`. Not
+  served over MCP: the titles it lists go to a person.
+
 ## Limits
 
 - **Redaction of a merged-away version is best effort** in `loom.memory`; the mirror is

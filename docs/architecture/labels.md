@@ -825,6 +825,84 @@ across the two names:
 A label that holds a person's entry makes the block that person's (`user_id`), as for a
 memory write.
 
+## Declassify
+
+`governance.declassify` removes namespaces from the labels of selected rows of one target:
+by `items` (`memory`, `working_memory` or `document`, each by its id: a memory id, a
+block key, a source URI), by the `run` that wrote them, or by a `filter` (tags,
+`source_class`, writer, run, a time range, and `lapsed` for rows carrying a removal entry
+that lapsed). It rewrites the three tables a labelled write stores rows in: `memory`,
+`working_memory` and `documents`. The other labelled tables keep the label columns of the
+head they are built from, so no selection finds a labelled row there
+(`server/memory/store/declassify.py`, `NOT_REWRITTEN`).
+
+Every call is first a dry run (`dry_run` defaults to true). It answers the count, the
+title of each row the caller's own label scope admits (at most 50), the other rows grouped
+by how many of their label namespaces the caller does not read, the namespaces dropped,
+and `preview_sha256`. The hash covers the target, the selector, the entries dropped and
+each selected row's table, key and version, never counts or titles. A confirm sends the
+hash back; a selection that changed since is refused 409 `PRECONDITION_FAILED`, reason
+`preview_changed`. A selection past `declassify_rows_max` rows is refused 422
+`SCOPE_TOO_LARGE`.
+
+Who may drop a namespace:
+
+- the caller is a person: a bot or service token is refused 403;
+- the caller reads the namespace, else it answers as a missing namespace (404);
+- the caller holds its [declassify role](#declassify-role), else 403 naming the role.
+
+A lapsed filter with no namespace named drops the lapsed namespaces whose role the caller
+holds; with none it answers an empty selection, never whether lapsed rows exist. A drop
+removes only the current incarnation's entry and its removal entries: a person's entry and
+an entry of an earlier incarnation stay.
+
+A confirm stores each new label set first, then rewrites each row through its table's
+writer: under the target's shadow while the label still names a namespace, under the
+target once it is empty, with the version under the other name retired, so the key keeps
+one current version. A memory row that stays keeps its vectors and chunks, relabelled; one
+that moves is queued for embedding, as a copy is. A document that stays is stored again
+with its chunks relabelled; one that moves goes as `knowledge.move` moves it, and a
+document a source sync owns refuses. The confirm lowers each dropped removal entry's
+`est_rows` by the rows rewritten that carried it, and never clears one: the label upkeep
+worker's count does. It is not atomic across rows; once every row landed it writes one
+`governance.declassified` audit row (ids, a digest of the selector, counts, never a
+title) and a widening governance journal record.
+
+With `reviewed` and a `run`, the call marks the target's Declared complete writes of that
+run reviewed as they are, which rewrites nothing; the target's admins and its
+declassify-role holders may.
+
+### Labelled outputs
+
+`governance.labelled_list` is the dashboard's Review queue → Labelled outputs:
+
+| view                | caller                                | answer                                                                                                                                                   |
+| ------------------- | ------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `namespaces`        | any viewer                            | the label namespaces whose declassify role the caller holds, and the targets it administers or holds the declassify role of, each with its waiting items |
+| `rows`              | the label namespace's declassify role | the rows labelled with it, in the targets the caller reads, with the items each write cited                                                              |
+| `removal_lapsed`    | the namespace's declassify role       | the rows carrying a removal entry of it that lapsed, with why                                                                                            |
+| `target_counts`     | the target's admin                    | how many of its rows the caller does not read                                                                                                            |
+| `declared_complete` | the target's admin or declassify role | its writes declared complete, with the namespaces their runs read that the label left out                                                                |
+| `external_content`  | the same                              | its writes of external content by writer and day, and one writer's day                                                                                   |
+
+A title is served only for a row the caller's own label scope admits; a label namespace or
+a cited item is named only when the caller reads it, and the rest are counted. The audit
+log is read by one target, or a page's targets, from at most 90 days back; the
+`namespaces` view reads no audit row.
+
+With `declassify_review` on a target, the worklist kind `labelled_output` lists one item
+per run and label set of its labelled rows to the label namespaces' declassify-role
+holders, and one per run with Declared complete writes since the run's last review to the
+target's admins and declassify-role holders. A working namespace lists none. The
+`label_upkeep` pass counts the items of every org and the age of the oldest
+(`loom.governance.labelled_awaiting_review`, `..._oldest_s`); `LoomLabelledReviewBacklog`
+fires once one has waited 7 days. `whoami` answers `declassifies: true` only to a caller
+with labelled outputs to review.
+
+A read served a labelled row (`memory.get`, `memory.get_by_id`, `memory.list`,
+`knowledge.get`) answers its `label`: the label namespaces, whether the label holds a
+person's entry, and the lapsed removals whose namespace the reader reads, each with why.
+
 ## Erasure
 
 A namespace erasure names each namespace's shadow beside it (`saga_steps.erased_scope`),

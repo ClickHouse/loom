@@ -53,6 +53,7 @@ from server.core.errors import (
 )
 from server.core.label_scope import RemovalRule
 from server.core.ttl_cache import TtlCache
+from server.memory.api.models_declassify import LabelView, LapsedEntry
 from server.memory.api.models_labels import DERIVED_FROM_REFS_MAX
 from server.memory.app import run_reads
 from server.memory.domain import labels as rules
@@ -933,3 +934,38 @@ def audit_fields(label: LabelSet | None, refs: Sequence[str]) -> dict[str, Any]:
     if refs:
         out["derived_from"] = list(refs[:DERIVED_FROM_REFS_MAX])
     return out
+
+
+async def view_of(org: str, row: Any) -> LabelView | None:
+    """The label a read serves with `row` (a mapping, or an object with the label columns
+    as attributes), a row the reader is served: its label namespaces, whether its label
+    holds a person's entry, and its removal entries that lapsed whose namespace the reader
+    holds, each with why. None for a row with neither a label entry nor a lapsed entry: no
+    reader learns of a label from a row it is not served."""
+    from server.auth import authz
+
+    get = row.get if isinstance(row, Mapping) else lambda c, d=None: getattr(row, c, d)
+    entries = [str(e) for e in get("input_namespaces", ()) or ()]
+    removed = sorted({str(e) for e in get("reach_removed", ()) or ()})
+    if not entries and not removed:
+        return None
+    lapsed: list[LapsedEntry] = []
+    if removed:
+        target = naming.target_of(str(get("namespace", "") or ""))
+        try:
+            held = await namespace_labels.lapses(org, target)
+        except LabelStateUnavailable:
+            held = {}  # nothing is shown as lapsed while the summary cannot be read
+        for e in removed:
+            if e not in held:
+                continue
+            removal, reason = held[e]
+            if await authz.row_reach(org, removal.namespace, Role.VIEWER) is True:
+                lapsed.append(LapsedEntry(namespace=removal.namespace, reason=reason))
+    names = sorted(
+        {label_scope.entry_namespace(e) for e in entries if not label_scope.is_person_entry(e)}
+    )
+    person = any(label_scope.is_person_entry(e) for e in entries)
+    if not names and not person and not lapsed:
+        return None
+    return LabelView(namespaces=names, person_only=person, lapsed=lapsed)

@@ -139,6 +139,7 @@ def store(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         admission: Any,
         *,
         turn_map: Any = None,
+        label: Any = None,
     ) -> move._Copy:
         failure = state["fail"].get(doc.source_uri)
         if failure is not None:

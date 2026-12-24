@@ -162,6 +162,7 @@ import { useLinkTemplates } from "../components/docs/MarkCallout";
 import { ReplacedByBadge } from "../components/docs/ReplacedByBadge";
 import { TrustLine } from "../components/docs/TrustLine";
 import { LegalHoldBadge, orderedHolds } from "../components/LegalHoldBadge";
+import { LabelBadge } from "../components/LabelBadge";
 import {
   canPlace,
   holdErrorCopy,
@@ -3212,6 +3213,7 @@ export function Documents() {
             {previewEntry?.on_hold && previewEntry.hold_ids?.length ? (
               <LegalHoldBadge holdIds={previewEntry.hold_ids} namespace={previewNs} facts={holdFacts} />
             ) : null}
+            {!pastPanel && previewDoc?.found && <LabelBadge label={previewDoc.label} />}
             {!pastPanel && (
               <ReplacedByBadge replacedBy={previewDoc?.replaced_by} pageNs={previewNs} onOpen={openPassage} />
             )}

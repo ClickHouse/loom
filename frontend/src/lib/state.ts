@@ -582,6 +582,9 @@ export interface AdminBadges {
   review?: number | null;
   /** Open conflicts the role decides wait: the Review queue entry warns. */
   conflicts?: boolean;
+  /** The labelled outputs waiting for the caller's review (`countLabelledOutputs`), read for
+   *  a caller whose whoami says it reviews some; null or absent when not known. */
+  labelledOutputs?: number | null;
   overCap: boolean;
   newAgents: number;
 }

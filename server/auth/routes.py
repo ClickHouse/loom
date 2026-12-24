@@ -112,7 +112,10 @@ async def whoami(request: Request) -> dict[str, object]:
     never its roles, groups or grants.
     `bot_flags`: whether every replica enforces bot flags (`pending` or `enforced`),
     never the token's claim of that name. `write_labels`: whether a write is labelled with
-    the namespaces its caller read (`pending` or `enforced`). `flags`: for a bot's token (an `sa:`
+    the namespaces its caller read (`pending` or `enforced`). `declassifies`: the token's
+    own subject has labelled outputs to review (it holds the declassify role of a label
+    namespace in use, or answers for a target with a shadow or `declassify_review`).
+    `flags`: for a bot's token (an `sa:`
     subject), the flags it carries, in the shape `bots.list` answers.
     `acting_for_mode`: when the request acts for a subject, how: `strict` (it reads
     only what that subject may read, within the caller's roles) or `attribution`.
@@ -185,6 +188,9 @@ async def whoami(request: Request) -> dict[str, object]:
         "impersonated_by": acting.impersonated_by,
         "bot_flags": await bot_flags.state(),
         "write_labels": await namespace_labels.capability(),
+        # Whether the caller has labelled outputs to review: the dashboard lists Review
+        # queue → Labelled outputs and polls its count only then.
+        "declassifies": await namespace_labels.declassifies(info),
         "audience": (
             reach.parse_audience(
                 acting.aud_principal or request.headers.get(reach.AUDIENCE_HEADER) or ""

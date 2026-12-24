@@ -1156,7 +1156,10 @@ source's notice ([below](#channels-waiting-for-their-notice-in-the-worklist)), t
 a person that wait for the answer ([below](#questions-in-the-worklist)), and the
 `correction` kind the
 [corrections](../architecture/corrections.md) that stopped or whose change plan waits
-for review ([below](#corrections-in-the-worklist)). The `link_suggestion` kind is the
+for review ([below](#corrections-in-the-worklist)), and the `labelled_output` kind the
+runs whose labelled rows, or whose Declared complete writes into a target that asks for
+review, wait for the caller's review ([below](#labelled-outputs-in-the-worklist)). The
+`link_suggestion` kind is the
 pending [link and kind suggestions](memory/link-suggestions.md) that a writer accepts or
 rejects with `memory.suggestion_decide`
 ([below](#link-suggestions-in-the-worklist)). The order of kinds is fixed and
@@ -1165,8 +1168,8 @@ changed evidence, changed upstreams, stale document sections, possibly stale ter
 reports, stale
 verifications, reviews, meeting and chat decisions,
 proposals, link suggestions, duplicates, learnings, drafted answers, skill drafts,
-document drafts, suite drafts, channels waiting for their notice, questions, then
-corrections, so
+document drafts, suite drafts, channels waiting for their notice, questions,
+corrections, then labelled outputs, so
 what is served wrong comes first, then what waits unserved. The
 conflict total counts conflicted rows, and the kind's `open_conflicts` counts the open
 conflicts as `conflicts.list` counts them: two conflicted rows that name each other are
@@ -1819,6 +1822,28 @@ A correction leaves the kind when its plan is accepted whole
 signed-in admin who did not prepare the plan), when its opener or an admin rejects the
 plan or cancels a correction that stopped, or when its host writes to it again.
 
+#### Labelled outputs in the worklist
+
+The `labelled_output` kind lists what waits for the caller's review among the rows agents
+derived from other namespaces ([labels](../architecture/labels.md#labelled-outputs)). On a
+namespace whose declassify role the caller holds, an entry is one run's live rows, under
+one label naming that namespace, in the derived shadow of a target that sets
+`declassify_review` (`target_kind: labelled_rows`). On such a target, for its admins and
+the holders of its declassify role, an entry is one run's Declared complete writes since
+the run was last marked reviewed (`target_kind: declared_complete`). `target_key` is the
+target, `ref` and `label` the run (empty for writes outside a run), `agent` `-`,
+`revision` null and `waiting_since` the oldest such row's write. An entry carries no
+title, count or label. The kind is listed to a viewer (`listing_role: viewer`), with a
+total of 0 for a caller who reviews nothing there; a token narrowed below the namespace,
+and a bot's token, review nothing.
+
+A run's rows leave the kind once they are declassified (`settle_op:
+governance.declassify`), and its Declared complete writes once a `reviewed` confirm marks
+the run reviewed. The `label_upkeep` worker reports how many entries wait in every org
+and how long the oldest has waited (`loom.governance.labelled_awaiting_review`,
+`..._oldest_s`; the alert is
+[LoomLabelledReviewBacklog](../operations/alerts.md#loomlabelledreviewbacklog)).
+
 An admin settles a conflict or a proposal; an agent of a workload trust also settles the
 conflicts of its own namespace
 ([resolving conflicts](memory/conflicts-and-refusal.md#resolving-conflicts)). The
@@ -1865,6 +1890,7 @@ loom worklist --namespace <ns> --kind channel_pending_notice  # the followed cha
 loom worklist --namespace <ns> --kind link_suggestion      # the pending link and kind suggestions
 loom call namespace.worklist namespace=<ns> kinds:='["report"]'  # the open reports, for an admin
 loom call namespace.worklist namespace=<ns> kinds:='["correction"]'  # the corrections that wait, for a writer
+loom call namespace.worklist namespace=<ns> kinds:='["labelled_output"]'  # the labelled outputs waiting for your review
 ```
 
 `loom worklist` prints the kinds that were not listed with their cause and no number,

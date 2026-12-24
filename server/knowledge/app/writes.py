@@ -2476,13 +2476,16 @@ async def _store_edit(
     row: DocumentInsertRow,
     admission: DocumentAdmission,
     flags: knowledge_repo.ChunkFlags | None,
+    *,
+    labels: tuple[int, Sequence[str]] | None = None,
 ) -> None:
-    """The edit's row over `live`, after the revision's chunks re-flagged at its version
-    when `flags` is set; those chunks go again when the row did not land."""
+    """The edit's row over `live`, after the revision's chunks re-flagged (`flags`) or
+    relabelled (`labels`) at its version when either is set; those chunks go again when
+    the row did not land."""
     org, ns, uri, version = live.org, live.namespace, live.source_uri, int(row["version"])
-    rechunked = flags is not None
+    rechunked = flags is not None or labels is not None
     try:
-        if flags is not None and not await chunk_writes.copy_revision(
+        if rechunked and not await chunk_writes.copy_revision(
             org,
             ns,
             uri,
@@ -2492,6 +2495,7 @@ async def _store_edit(
             to_version=version,
             to_revision=live.revision,
             flags=flags,
+            labels=labels,
         ):
             raise BackendUnavailableError(
                 "the re-marked chunks did not all land", operation="knowledge.update_metadata"
@@ -2515,6 +2519,39 @@ async def _store_edit(
                 )
             )
         raise
+
+
+async def relabel_in_place(live: DocumentRow, label: Mapping[str, Any]) -> bool:
+    """Store `live` again with the label columns `label` in its own namespace, its
+    revision's chunks relabelled at the new version, under the source's claim: a
+    declassified document whose label still names a namespace. False, writing nothing,
+    when the head moved since `live` was read. The target's regression suites admit the
+    unchanged text first; a held document refuses."""
+    # not served: a relabel copies rows; it serves no text
+    org, ns, uri = live.org, live.namespace, live.source_uri
+    async with source_claims.holding_source(org, ns, uri):
+        heads = await source_claims.heads_under_claim(org, ns, {uri: live})
+        now = heads.rows[uri]
+        if now is None or now.superseded_at is not None or now.version != live.version:
+            return False
+        admission = await document_gate.admit(
+            org, ns, [(uri, _content_sha256(f"{now.title}\n{now.content}"))]
+        )
+        if admission.held:
+            raise document_gate.refusal(admission)
+        version = documents_repo.version_past(now.version)
+        row = documents_repo.build_document_row(now, version=version, **label)
+        try:
+            await _store_edit(
+                now,
+                row,
+                admission,
+                None,
+                labels=(int(label["label_set_id"]), list(label["reach_removed"])),
+            )
+        except PublicationPending:  # committed: the delivery worker publishes it
+            pass
+    return True
 
 
 async def store_edits(

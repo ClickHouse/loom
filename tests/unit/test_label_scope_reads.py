@@ -542,6 +542,14 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         _BACKGROUND,
     ),
     "server.memory.store.usage:newest_key_ids": _USAGE_LEDGER,
+    "server.memory.store.declassify:cited_titles": _BUILDER,
+    "server.memory.store.declassify:page": (
+        "a labelled list's page of the rows a declassify role answers for: it reads every "
+        "row of the target and its shadow, and the caller gives a title only for a row its "
+        "own scope admits"
+    ),
+    "server.memory.store.declassify:target_counts": _STATISTICS,
+    "server.memory.store.declassify:waiting_runs": _STATISTICS,
     "server.memory.store.reads:_head_columns": _SERVED_HEADS,
     "server.memory.store.graph_support:support_sql": _GUARD,
     **dict.fromkeys(

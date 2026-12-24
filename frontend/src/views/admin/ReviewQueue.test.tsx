@@ -107,6 +107,20 @@ vi.mock("../../api/upstream", () => ({
   linkEdge: vi.fn(),
   countDependents: vi.fn(async () => 0),
 }));
+// The Labelled outputs tab's reads, which no other tab makes: nothing is listed.
+vi.mock("../../api/labels", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../api/labels")>()),
+  labelledList: vi.fn(async (_scope: unknown, view: string) => ({
+    view,
+    namespaces: [],
+    rows: [],
+    counts: [],
+    declared: [],
+    external: [],
+    next_cursor: null,
+  })),
+  labelledWaiting: vi.fn(async () => []),
+}));
 // The Stewardship tab's read, which no other tab makes.
 vi.mock("../../api/stewardship", () => ({
   listStewardship: vi.fn(async () => ({ items: [], counts: { total: 0 } })),
@@ -842,6 +856,8 @@ describe("ReviewQueue", () => {
       "Definitions",
       "Reports",
       "Corrections",
+      // An admin reaches the targets it answers for from its own Review queue.
+      "Labelled outputs",
     ]);
     selected(/Auto-resolved/);
     expect(address()).toBe(`${QUEUE}?tab=auto`);
@@ -945,6 +961,52 @@ describe("ReviewQueue", () => {
     expect(readReviewWork).not.toHaveBeenCalled();
     expect(countSuggestions).not.toHaveBeenCalled();
     expect(tabNames()).toContain("Suggestions");
+  });
+
+  // Fails if a collection, which holds no memory, offers a memory queue or reads the
+  // worklist's counts, or if a caller with labelled outputs to review does not land on them.
+  it("opens a collection on Labelled outputs for a caller who declassifies, with no memory tab", async () => {
+    act(() =>
+      useStore.setState({
+        identity: { org: ORG, namespace: "col-x", agent: "loom-ui" },
+        whoami: { ...person, declassifies: true },
+        myNamespaces: [{ ...member("col-x", "viewer"), kind: "collection" }],
+        adminBadges: { overCap: false, newAgents: 0, labelledOutputs: 2 },
+      }),
+    );
+    onTestFinished(() => useStore.setState({ adminBadges: null }));
+    render(<ReviewQueue />);
+    await waitFor(() => expect(tabNames()).toEqual(["Labelled outputs2"]), WAIT);
+    selected(/Labelled outputs/);
+    expect(readReviewWork).not.toHaveBeenCalled();
+    expect(countSuggestions).not.toHaveBeenCalled();
+  });
+
+  // Fails if a memory namespace where only labelled outputs wait does not open on them.
+  it("opens on Labelled outputs when they are the only count above zero", async () => {
+    vi.mocked(readReviewWork).mockResolvedValue(counted({}));
+    seed("ns-a", "writer");
+    act(() =>
+      useStore.setState({
+        whoami: { ...person, declassifies: true },
+        adminBadges: { overCap: false, newAgents: 0, labelledOutputs: 3 },
+      }),
+    );
+    onTestFinished(() => useStore.setState({ adminBadges: null }));
+    render(<ReviewQueue />);
+    await waitFor(() => selected(/Labelled outputs/), WAIT);
+    expect(tabNames()).toEqual(["Labelled outputs3"]);
+  });
+
+  // Fails if the tab is offered to a caller who neither reviews labelled outputs nor
+  // administers the namespace.
+  it("offers no Labelled outputs to a writer without labelled outputs to review", async () => {
+    vi.mocked(readReviewWork).mockResolvedValue(counted({}));
+    seed("ns-a", "writer");
+    render(<ReviewQueue />);
+    expect(await screen.findByText("Nothing waits for a decision in ns-a.", {}, WAIT)).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "Browse" }));
+    expect(tabNames()).not.toContain("Labelled outputs");
   });
 
   // Fails if a writer, whose Definitions panel lists the names whose definitions differ,

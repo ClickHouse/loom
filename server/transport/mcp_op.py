@@ -413,6 +413,15 @@ _INSTEAD: dict[str, str] = {
         "--dry-run`, then the same command with `--confirm <source> --preview-sha256 <hash>` "
         "(the SDK CLI)",
     ),
+    "governance.declassify": person_decision(
+        "on the dashboard's Review queue → Labelled outputs → Declassify, which shows the dry "
+        "run first",
+        "`loom compliance declassify` with --dry-run, then --confirm with the preview's hash",
+    ),
+    "governance.labelled_list": operator_read(
+        "on the dashboard's Review queue → Labelled outputs",
+        "the CLI's `loom call` with this operation",
+    ),
     "knowledge.source.held": person_decision(
         "on the dashboard's Document sources page, where a source's Held link lists each "
         "held value masked",

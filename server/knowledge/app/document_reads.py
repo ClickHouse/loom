@@ -98,6 +98,7 @@ from server.knowledge.domain.mark_notes import ServedReplacer
 from server.knowledge.domain.sources import json_object
 from server.knowledge.domain.text_owner import text_owner
 from server.knowledge.store import document_parses
+from server.memory.app import labels as write_labels
 from server.memory.app.read_receipts import note_document
 from server.memory.domain.read_receipts import ReceiptedDocument
 from server.observability import degradations
@@ -1101,6 +1102,8 @@ async def _fetched(
                 reach_removed=row.reach_removed,
             )
         output = _get_output(row, input.source_uri, include_hidden=input.include_hidden, paged=True)
+        if row is not None:
+            output.label = await write_labels.view_of(input.org, row)
         return row, output, False
     checked = await source_documents.get(plan, input.namespace, input.source_uri)
     if checked is None:

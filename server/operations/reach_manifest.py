@@ -273,6 +273,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "collection.create": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "collection.delete": (
@@ -512,6 +513,14 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "dashboard",
     ),
     "facts.traverse": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "governance.declassify": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "governance.labelled_list": (
         "sdk_method",
         "dashboard",
     ),

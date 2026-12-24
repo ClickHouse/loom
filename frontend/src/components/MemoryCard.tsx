@@ -4,6 +4,7 @@ import { Icon } from "@clickhouse/click-ui/Icon";
 import type { Identity, InstructionRef, MemoryListEntry } from "../api";
 import { getMemory, rowIdentity } from "../api";
 import { AgentBadge } from "./AgentBadge";
+import { LabelBadge } from "./LabelBadge";
 import { KindBadge } from "./KindBadge";
 import { ListRow, TagList } from "./ui";
 import { ListTime } from "./ui/ListTime";
@@ -292,6 +293,7 @@ export const MemoryCard = memo(function MemoryCard({
               </>
             )}
             {entry.instruction_refs && <InstructionRefBadges refs={entry.instruction_refs} />}
+            <LabelBadge label={entry.label} inRow />
             {/* The meta slot: the parent's meta, the writer, the time. Flush right; under 640 px its own line. */}
             <span className="flex min-w-0 basis-full items-center gap-2 text-text-muted sm:ml-auto sm:basis-auto sm:shrink-0">
               {meta}

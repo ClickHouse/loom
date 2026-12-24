@@ -915,6 +915,7 @@ async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
         instruction_refs=refs,
         upstream_changes=upstream_read.changes,
         upstream_changes_more=upstream_read.more,
+        label=await labels.view_of(input.org, row),
         **served,
     )
     apply_row_trust(out, trust, upstream_state=upstream_read.state)
@@ -2396,6 +2397,7 @@ async def handle_memory_get_by_id(input: MemoryGetByIdInput) -> MemoryGetByIdOut
         instruction_refs=refs,
         upstream_changes=upstream_read.changes,
         upstream_changes_more=upstream_read.more,
+        label=await labels.view_of(input.org, row),
     )
     apply_row_trust(out, trust, upstream_state=upstream_read.state)
     return out

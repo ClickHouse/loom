@@ -88,6 +88,12 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         # A namespace admin releases or purges a held secret on the dashboard or with
         # `loom sources held`; an agent never lets a credential back in.
         "knowledge.source.held",
+        # A person declassifies labelled rows after reading the dry run, on the dashboard
+        # or with `loom compliance declassify`: an agent never widens who reads a row.
+        "governance.declassify",
+        # A declassify-role holder's review of labelled outputs, on the dashboard: titles
+        # it reads go to a person, never into an agent's context.
+        "governance.labelled_list",
         # A namespace admin lets an erased person's words back into later syncs: a person
         # decides it, with the entry's erasure and date in front of them.
         "erasure.suppressions_remove",

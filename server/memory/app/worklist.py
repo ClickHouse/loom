@@ -69,6 +69,7 @@ from server.memory.api.models_stewardship import StewardshipItem
 from server.memory.app import capture_review, definition_disputes, link_suggestions, stewardship
 from server.memory.app.curator_citing import stale_citing
 from server.memory.app.decision_review import review_fleet_ready
+from server.memory.app.labelled_list import labelled_outputs_waiting
 from server.memory.app.provenance import acting_actor
 from server.memory.app.upstream_worklist import UpstreamRead, list_upstream_changed
 from server.memory.app.user_corrections_worklist import contradicted_by_users
@@ -84,6 +85,7 @@ from server.memory.domain.worklist import (
     DOCUMENT_DRAFT,
     EVIDENCE_CHANGED,
     KINDS,
+    LABELLED_OUTPUT,
     LEARNING,
     LINK_SUGGESTION,
     RUNS_EXAMINED,
@@ -358,6 +360,7 @@ LISTERS: dict[str, Lister] = {
     "definition_dispute": _definition_disputes,
     DISCUSSION_DECISION: _discussion_decisions,
     DOCUMENT_DRAFT: document_drafts_waiting,
+    LABELLED_OUTPUT: labelled_outputs_waiting,
     LEARNING: _learnings,
     LINK_SUGGESTION: link_suggestions.waiting_for_worklist,
     "question": open_questions_for,

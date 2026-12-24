@@ -142,10 +142,10 @@ function stubNetwork(body: object = GENERIC): () => Map<string, number> {
   return () => calls;
 }
 
-function seed(view: View, namespaces: MyNamespaceEntry[] = mine) {
+function seed(view: View, namespaces: MyNamespaceEntry[] = mine, who: WhoAmI = whoami) {
   useStore.setState({
     authed: true,
-    whoami,
+    whoami: who,
     myNamespaces: namespaces,
     identity: { org: ORG, namespace: NS, agent: "loom-ui" },
     view,
@@ -174,6 +174,8 @@ const BUDGET: Record<
     body?: object;
     /** The membership list, when not `mine`. */
     mine?: MyNamespaceEntry[];
+    /** The signed-in caller, when not `whoami`. */
+    whoami?: WhoAmI;
   }
 > = {
   Setup: {
@@ -292,6 +294,21 @@ const BUDGET: Record<
     body: QUESTIONS_WAITING,
     allow: { "/v1/namespace.worklist": 1, "/v1/task.list": 1 },
   },
+  // A caller with labelled outputs to review: the badge adds one count of their kind.
+  "Sidebar for a caller who declassifies": {
+    render: () => <Sidebar />,
+    view: "memories",
+    whoami: { ...whoami, declassifies: true },
+    allow: {
+      // The Review queue badge's count of every queue, and the labelled outputs' count.
+      "/v1/namespace.worklist": 2,
+      "/v1/cost.budget_status": 1,
+      "/v1/agents.connected": 1,
+      "/v1/memory.health": 1,
+      "/v1/health": 1,
+      "/v1/run.active": 1,
+    },
+  },
   "Sidebar + Header (every page)": {
     render: () => (
       <>
@@ -373,7 +390,7 @@ describe("call budget: each page asks each question once on load", () => {
   for (const [page, spec] of Object.entries(BUDGET)) {
     it(`${page}`, async () => {
       const calls = stubNetwork(spec.body);
-      seed(spec.view, spec.mine);
+      seed(spec.view, spec.mine, spec.whoami);
       render(spec.render());
       await settle();
       const seen = Object.fromEntries(Array.from(calls().entries()).filter(([p]) => p.startsWith("/v1/")));

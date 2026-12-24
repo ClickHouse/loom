@@ -163,6 +163,8 @@ module ClickHouse
         "facts.path" => OpSpec.new("facts.path", "facts", "path", true, true, "viewer", "experimental", %w[audience reply_chars org namespace entity_a entity_b max_hops top_k_per_hop min_co_occur as_of relations labeled].freeze, %w[org namespace entity_a entity_b].freeze),
         "facts.related" => OpSpec.new("facts.related", "facts", "related", true, true, "viewer", "experimental", %w[audience reply_chars org namespace entity top_k as_of].freeze, %w[org namespace entity].freeze),
         "facts.traverse" => OpSpec.new("facts.traverse", "facts", "traverse", true, true, "viewer", "stable", %w[audience reply_chars org namespace seed_entity max_hops top_k_per_hop min_co_occur max_nodes as_of relations labeled hub_degree hub_share rank_by closure].freeze, %w[org namespace seed_entity].freeze),
+        "governance.declassify" => OpSpec.new("governance.declassify", "governance", "declassify", false, false, "viewer", "experimental", %w[audience org namespace items run filter drop_namespaces reason reviewed dry_run preview_sha256].freeze, %w[org namespace].freeze),
+        "governance.labelled_list" => OpSpec.new("governance.labelled_list", "governance", "labelled_list", true, true, "viewer", "experimental", %w[audience org namespace view writer day since limit cursor].freeze, %w[org namespace view].freeze),
         "grants.accept_invite" => OpSpec.new("grants.accept_invite", "grants", "accept_invite", false, false, "viewer", "experimental", %w[org namespace secret].freeze, %w[org namespace secret].freeze),
         "grants.approve" => OpSpec.new("grants.approve", "grants", "approve", true, false, "admin", "experimental", %w[org namespace subject decision role].freeze, %w[org namespace subject].freeze),
         "grants.cancel_invite" => OpSpec.new("grants.cancel_invite", "grants", "cancel_invite", true, false, "admin", "experimental", %w[org namespace invite_id].freeze, %w[org namespace invite_id].freeze),
@@ -705,6 +707,8 @@ module ClickHouse
         "facts.path" => { "audience" => "audience" }.freeze,
         "facts.related" => { "audience" => "audience" }.freeze,
         "facts.traverse" => { "closure" => "", "audience" => "audience" }.freeze,
+        "governance.declassify" => { "audience" => "audience" }.freeze,
+        "governance.labelled_list" => { "audience" => "audience" }.freeze,
         "grants.revoke" => { "dry_run" => "dry_run" }.freeze,
         "hypothesis.record" => { "audience" => "audience" }.freeze,
         "inbox.list" => { "audience" => "audience" }.freeze,
@@ -1986,6 +1990,23 @@ module ClickHouse
         # Required: org, namespace, seed_entity.
         def traverse(body = nil, request_options: nil, **fields)
           call_op("facts.traverse", body, fields, request_options)
+        end
+      end
+
+      # The `governance.*` operations.
+      class GovernanceOps < OpGroup
+        # `governance.declassify` (viewer, experimental).
+        # Remove namespaces from the labels and removals of a target's rows, selected by item,
+        # Required: org, namespace.
+        def declassify(body = nil, request_options: nil, **fields)
+          call_op("governance.declassify", body, fields, request_options)
+        end
+
+        # `governance.labelled_list` (viewer, read-only, experimental).
+        # The labelled outputs a caller reviews: the label namespaces whose declassify role it
+        # Required: org, namespace, view.
+        def labelled_list(body = nil, request_options: nil, **fields)
+          call_op("governance.labelled_list", body, fields, request_options)
         end
       end
 
@@ -4942,6 +4963,7 @@ module ClickHouse
         "experiment" => ExperimentOps,
         "extraction_policy" => ExtractionPolicyOps,
         "facts" => FactsOps,
+        "governance" => GovernanceOps,
         "grants" => GrantsOps,
         "help" => HelpOps,
         "hypothesis" => HypothesisOps,
@@ -5066,6 +5088,10 @@ module ClickHouse
 
         def facts
           op_group("facts")
+        end
+
+        def governance
+          op_group("governance")
         end
 
         def grants

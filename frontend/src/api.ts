@@ -11,6 +11,7 @@ export { ApiError } from "./lib/errors";
 // The code-plane shape the shell reads; the plane itself lives in api/code.ts and rides with the Repositories view.
 import type { CodeRepoSummary } from "./api/code";
 import type { KindState } from "./api/kinds";
+import type { LabelView } from "./api/labels";
 import type { UpstreamChange } from "./api/upstream";
 
 const PROXY_MODE: boolean = !!window.__LOOM_PROXY_AUTH;
@@ -236,6 +237,10 @@ export interface WhoAmI {
    *  grants: an org or platform admin's reach, or a `*` claim (`readsOrg`); absent from an
    *  older replica. */
   reads_org?: boolean;
+  /** The caller has labelled outputs to review: it holds the declassify role of a namespace
+   *  a label names, or answers for a target that holds derived rows or asks for review.
+   *  Absent from an older replica, which reads as false. */
+  declassifies?: boolean;
   kid?: string;
   exp?: number;
   iat?: number;
@@ -328,6 +333,9 @@ export interface MemoryListEntry extends FactScopeFields {
   /** The repositories whose instruction files carry this memory, or whose review declined
    *  its line; absent when there is none and from a server a release behind. */
   instruction_refs?: InstructionRef[];
+  /** Who else the row is hidden from; absent from an unlabelled row and from a server a
+   *  release behind. */
+  label?: LabelView;
 }
 
 /** One repository's instruction-file state of a memory: `present` while a line on its
@@ -859,6 +867,9 @@ export interface DecisionTrustFields {
 export interface MemoryDetail extends FactScopeFields, DecisionTrustFields {
   found: boolean;
   memory_id?: string;
+  /** Who else the row is hidden from; absent from an unlabelled row and from a server a
+   *  release behind. */
+  label?: LabelView;
   value: unknown;
   memory_type: string | null;
   confidence: number | null;

@@ -99,10 +99,12 @@ async def copy_revision(
     to_version: int,
     to_revision: int,
     flags: chunks_repo.ChunkFlags | None = None,
+    labels: tuple[int, Sequence[str]] | None = None,
 ) -> bool:
     """A move's copy of a document's chunks into `to_namespace`, or a revision's chunks
-    re-flagged with `flags` (`chunks.copy_revision`), its index rows first when that
-    namespace's method is `hnsw`. Whether every chunk landed."""
+    re-flagged with `flags` or relabelled with `labels` (`chunks.copy_revision`), its
+    index rows first when that namespace's method is `hnsw`. Whether every chunk
+    landed."""
     width = await _width_of_index(org, to_namespace)
     if width:
         shown = (
@@ -137,6 +139,7 @@ async def copy_revision(
         to_revision=to_revision,
         stamp=(stamp.retention_days, stamp.org_retention_days, stamp.warm_days),
         flags=flags,
+        labels=labels,
     )
 
 
