@@ -491,11 +491,20 @@ operation.
   in the dashboard, the Sources section of the Documents page; `loom knowledge source list`, or
   `loom call knowledge.source.list`; over MCP through `loom_op`. An assigned source's entry
   carries the options its reader reported as `reader_options`
-  ([the reader's report](#the-readers-report)).
+  ([the reader's report](#the-readers-report)). To a namespace admin each extractor
+  carries its audit's `serving`, `labels`, `lower_bound` and `labels_to_pass`.
 - `knowledge.source.list_org` ([reference](../reference/operations/knowledge.md#knowledgesourcelist_org)):
   in the dashboard, Health → Sources; `loom call knowledge.source.list_org`. Not served over
   MCP: an agent reads one namespace's sources with `knowledge.source.list`
   ([every source's health](#every-sources-health)).
+- `knowledge.links.audit` ([reference](../reference/operations/knowledge.md#knowledgelinksaudit)):
+  a namespace admin labels samples of a source extractor's links in the dashboard, Review
+  queue → Link audits, opened from an extractor's **Audit links** in a source's details →
+  **Content** or from an `extractor_audit_due` worklist entry;
+  `loom call knowledge.links.audit`. Not served over MCP: a person grades the links an
+  agent reads, so over HTTP `sample` and `label` refuse anyone but a person (403
+  `person_only`), and `status`, which answers counts alone, takes any namespace admin's
+  token ([link profiles](#link-profiles)).
 - `knowledge.source.inspect` ([reference](../reference/operations/knowledge.md#knowledgesourceinspect)):
   in the dashboard, a source's row opens its details, and **Edit assignment** reads an
   assigned source; `loom call knowledge.source.inspect`; over MCP through `loom_op`.
@@ -2837,6 +2846,15 @@ chunks that hold each match the exact key `<kind>:<value>`
 answers each source's `extractors`, with what each matched, linked and dropped since its
 version first ran and the items it read in part, and `extractor_defaults`, the rules
 Loom ships.
+
+A namespace admin audits an extractor with `knowledge.links.audit`, on Review queue →
+Link audits: it draws samples of the version's links, each with the text that matched,
+and the admin labels each correct or incorrect. The labels' Wilson lower bound against
+`knowledge_extractor_precision_floor` decides how the version's links are read. A rule
+Loom ships serves strong links until its labels put it below the floor; a rule of your
+own serves leads until its labels pass. A new version starts with no labels
+([extractor audits](../architecture/links.md#extractor-audits),
+[auditing extractors](../guides/source-profiles.md#auditing-extractors)).
 
 `profile` on `knowledge.source.update` is a patch: each key sent replaces that part, a
 key left out keeps what is stored, and `[]` clears a list. It is sent alone, with

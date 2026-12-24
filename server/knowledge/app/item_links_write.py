@@ -350,6 +350,17 @@ class Plan:
         return {o.entry.item.owner_uri: o.counts for o in self.owners}
 
 
+def normalised(
+    index: RelationIndex, relation: str, from_address: str, to_address: str
+) -> relations.Normalised | relations.Refusal:
+    """A link between two addresses in their stored form, as the write path stores it:
+    the relation under its registered name, the ends swapped for an inverse spelling or
+    for a direction they fit only reversed (`relations.normalise` over their end kinds)."""
+    return relations.normalise(
+        index, relation, end_kind(from_address), end_kind(to_address), from_address, to_address
+    )
+
+
 def _retired(index: RelationIndex) -> frozenset[str]:
     return frozenset(n for n, d in index.relations.items() if d.status == "tombstoned")
 
@@ -386,7 +397,7 @@ def _checked(
         except ValueError:
             counts["address_invalid"] += 1
             continue
-        n = relations.normalise(index, a.relation, end_kind(f), end_kind(t), f, t)
+        n = normalised(index, a.relation, f, t)
         if isinstance(n, relations.Refusal):
             counts[n.reason] += 1
             continue
@@ -1502,10 +1513,10 @@ async def _records_of(src: KnowledgeSource) -> tuple[str, str] | None:
     namespace = await home_of(src)
     if not namespace:
         return None
-    return namespace, _record_key(src)
+    return namespace, record_key(src)
 
 
-def _record_key(src: KnowledgeSource) -> str:
+def record_key(src: KnowledgeSource) -> str:
     """The source key its copies' derivation records carry: a mirrored source's id, else
     its name."""
     return src.source_id if src.access == MIRRORED_ACCESS else src.name
@@ -1819,7 +1830,7 @@ async def pending_of(
     `failed_since`, not one whose derive failed alone at a version from it on
     (`store.pending_items`)."""
     return await store.pending_items(
-        src.org, namespace, _record_key(src), limit=limit, after=after, failed_since=failed_since
+        src.org, namespace, record_key(src), limit=limit, after=after, failed_since=failed_since
     )
 
 
@@ -2021,7 +2032,7 @@ async def record_move(src: KnowledgeSource, old_uri: str, new_uri: str) -> None:
             user_id=str(head["user_id"]),
             session_id=str(head["session_id"]),
         )
-        item = ItemRef(org, namespace, new_uri, 0, _record_key(src), src.namespace)
+        item = ItemRef(org, namespace, new_uri, 0, record_key(src), src.namespace)
         p = await plan(
             org,
             namespace,

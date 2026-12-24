@@ -1985,6 +1985,9 @@ the stored text, every passage listed with its offsets. Hidden slides and sheets
   transport are refused before any read, and counted (`loom.knowledge.person_only_refusals`).
   `tests/unit/test_hidden_text_readers.py` holds every reader of document or chunk text to a marker: served, person-only
   or not served.
+- **Link audits.** `knowledge.links.audit` `sample` and `label` show the stored text around each span, hidden passages
+  too, so they are refused the same way for anyone but a person over HTTP (403 `person_only`,
+  `refused_action: "link_audit"`); `status` answers counts alone.
 - **Capability.** Health warns (`extractor_hidden_text_missing`) about an extractor route that takes DOCX, HTML or PDF
   without declaring `hidden_text`, from a snapshot a background loop refreshes; `ops.capabilities` lists the routes.
 

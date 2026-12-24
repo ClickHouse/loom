@@ -104,9 +104,16 @@ of your own:
 A shipped rule runs at the version this server ships, so an upgrade that ships a new
 version derives the items again with it; `knowledge.source.list` names the shipped
 rules in `extractor_defaults`. An inline rule names its own `version`: raise it when
-you change the rule, so its counts start again. Each id is used once in the list
-(`extractor_duplicate`) and by no field rule (`rule_id_shared`), and a profile runs at
-most `knowledge_extractors_per_source_max` extractors (64 by default).
+you change the rule, so its counts and its audit labels start again. An apply that stops
+running an inline rule's version retires that version's audit samples and labels: they
+no longer count, and an erasure of the namespace, or of the person who labelled them,
+deletes them. A dry run or an apply that changes a rule and keeps its version is refused
+(`extractor_version_reused`, 422), and so is an inline rule added at a version whose audit
+samples are still stored, such as a shipped rule's. To put a shipped rule in place of an
+inline rule of its id at the same version, apply the profile without the inline rule
+first. Each id is used once in the list (`extractor_duplicate`) and by no field rule
+(`rule_id_shared`), and a profile runs at most `knowledge_extractors_per_source_max`
+extractors (64 by default).
 
 The extractors run in the order listed and share each item's
 `knowledge_extractor_matches_per_item_max` matches (500 by default), so an earlier
@@ -538,6 +545,56 @@ server that cannot read a row of the stored profile, which a later release wrote
 refuses both a dry run and an apply with `profile_unreadable` (409, naming the `row`):
 change the profile from a server of that release.
 
+## Auditing extractors
+
+An extractor's links are checked by people: a namespace administrator labels samples of
+one extractor version's links correct or incorrect, and the labels decide whether the
+version's links are read as strong or as leads.
+
+| Extractor          | Its links are strong                     | Its links are leads                     |
+| ------------------ | ---------------------------------------- | --------------------------------------- |
+| A rule Loom ships  | until its labels show it below the floor | once its labels show it below the floor |
+| A rule of your own | once its labels pass                     | until then, from its first version      |
+
+A version passes once it has `knowledge_extractor_audit_min_labels` labels (50 by
+default) and the lower bound of their 95% Wilson interval reaches
+`knowledge_extractor_precision_floor` (0.95). It is below the floor once it has as many
+labels and both that bound and its share of correct labels are under the floor. At the
+defaults, 73 correct labels and none incorrect pass a version. A new version, which you
+make by raising an inline rule's `version`, starts with no labels. Removing a source
+retires its samples and labels, so a source added again under its name is audited from
+the start.
+
+Open Review queue → **Link audits**, pick the extractor and label each sample. A sample
+shows the text that matched, with the item it was found in, the relation and both ends.
+**Skip** leaves a sample for later. The header shows the counts, the interval and, while
+the version's links are leads, how many more correct labels would make them strong. A
+shipped rule below the floor needs only enough to lift its share of correct labels to
+the floor, fewer than a pass needs. A sample whose item no longer holds the
+match shows no text and offers only **Skip**, and no later draw shows it again; nor does
+one whose item was deleted. The server refuses a label of a sample whose item changed
+after the draw (409 `audit_sample_stale`): a card whose label is refused so, or whose
+sample is gone, leaves without a skip, and a later draw cuts a changed one again from the
+item's text when the match is still there. Only items you can read are sampled.
+
+Fix an extractor below the floor by narrowing its pattern or adding a validator, check
+the change with a dry run and apply it with a new `version`; a shipped rule is narrowed by
+holding it inline, under its id, at a version above the shipped one. The admins' worklist
+lists each version that serves leads (`loom worklist --kind extractor_audit_due`), and
+`knowledge.source.list` shows each extractor's `serving`, `labels`, `lower_bound` and
+`labels_to_pass` to an administrator. `sample` and `label` take a person's own
+`loom login` session; an agent's or a service token gets 403 `person_only`. From a
+terminal, read the counts, draw five samples, and label one by the `sample_id` the draw
+answered:
+
+```bash
+loom call knowledge.links.audit --namespace eng source=tickets extractor=ticket_refs
+loom call knowledge.links.audit --namespace eng source=tickets extractor=ticket_refs \
+  action=sample count=5
+loom call knowledge.links.audit --namespace eng source=tickets extractor=ticket_refs \
+  action=label sample_id=0123456789abcdef label=correct
+```
+
 ## On the dashboard
 
 Library → **Sources** → a source's details → **Content** holds **Link profile** for a
@@ -548,11 +605,13 @@ rule; in **Extractors** it also offers each rule Loom ships that the profile doe
 name, added by its id, and in **Facets** a template of each rule kind. **Container**
 holds one rule, and removing it clears the key. **Content** also lists the extractors
 the stored profile runs, with what each matched, linked and dropped since its version
-first ran, and the items its scan read in part. **Dry run** sends only the keys you
-changed, and its preview marks each match in its context with its outcome and lists each
-item's **Keys**, with "+N more" past the 20 listed, and says how many items the apply
-would re-derive; **Apply** is enabled once a dry run of exactly those changes succeeded,
-and any edit asks for a new one.
+first ran and the items its scan read in part, and for an administrator how its links
+are read, its labels, its lower bound and the correct labels it still needs, with
+**Audit links** on each one. **Dry run** sends only the keys you changed, and its
+preview marks each match in its context with its outcome and lists each item's **Keys**,
+with "+N more" past the 20 listed, and says how many items the apply would re-derive;
+**Apply** is enabled once a dry run of exactly those changes succeeded, and any edit asks
+for a new one.
 
 While a backfill runs, the source's row in the list reads `Re-deriving 1,200 / 5,000`
 when no sync progress is shown, and **Coverage** in its details shows the backfill's

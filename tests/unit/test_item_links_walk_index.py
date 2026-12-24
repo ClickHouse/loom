@@ -18,7 +18,7 @@ from typing import Any
 
 import pytest
 
-from server.knowledge.app.item_links_read import LinkScope, authority_terms
+from server.knowledge.app.item_links_read import EVERY_EXTRACTOR, LinkScope, authority_terms
 from server.knowledge.domain.item_links import LinkPosition
 from server.knowledge.store import item_links as store
 from tests.unit import clickhouse_local, item_link_rows
@@ -68,7 +68,7 @@ async def _arms(ch: Any, keys: list[int], **kw: Any) -> list[tuple[list[str], in
     """Each arm's primary-key columns and granules (kept, of the part) in the plan of the
     statement `end_rows` sends for `keys`."""
     sent = _Statements()
-    scope = LinkScope(ORG, ("pub",), 0, None, (), None)  # type: ignore[arg-type]
+    scope = LinkScope(ORG, ("pub",), 0, None, (), None, EVERY_EXTRACTOR)  # type: ignore[arg-type]
     await store.end_rows(
         ORG,
         keys,

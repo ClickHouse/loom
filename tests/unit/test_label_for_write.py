@@ -1,20 +1,29 @@
 """A write's label from its evidence (`server.memory.app.labels.label_for_write`), with
 the run records, label state, reach and item reads faked: which refusal wins, what a
 stable op or a closed run-reads gate stores instead, what an unreadable or unverifiable
-item does, and how the op handlers carry the label to the write and its answer."""
+item does, how the op handlers carry the label to the write and its answer, and the label
+of the write `loom import` sends when `loom evaluate memory` reads its export back."""
 
 from __future__ import annotations
 
+import argparse
+import asyncio
+import shlex
 from collections.abc import Iterator
 from datetime import timedelta
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from server.auth import authz, namespace_labels, sharing
+from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
 from server.auth.namespace_labels import LabelStateUnavailable
+from server.cli import evaluate
+from server.cli import okf as cli_okf
+from server.cli.access import _add_mint_token_parser
 from server.core.datetimes import naive_utc_now
 from server.core.errors import (
     DerivationPendingError,
@@ -29,9 +38,11 @@ from server.knowledge.app import copy_freshness, document_reads
 from server.memory import store as memory_repo
 from server.memory.api.models_crud import MemorySetInput, MemorySetOutput
 from server.memory.app import labels, run_reads, write
+from server.memory.domain import okf_bundle as okf
 from server.memory.domain.labels import Claims, principal_of
 from server.memory.domain.run_reads import BeginRow, RunReads
 from server.observability import run_context
+from server.settings import settings
 
 ORG = "acme"
 BOT = principal_of(Claims("sa:x", token_id="jti-x", is_service_account=True))
@@ -365,6 +376,99 @@ async def test_a_label_naming_a_namespace_is_refused_unstored(world: World) -> N
     assert e.value.to_detail()["namespaces"] == ["r1"]
     assert (e.value.extra["limit"], e.value.extra["cause"]) == (0, "unstored")
     assert e.value.headers() is None and "retry_after_s" not in e.value.extra
+
+
+# The script CI runs `loom evaluate memory` from, and the namespace a run of it exports and
+# the one it reads the export back into (`evaluate.Run.copy`).
+EVALUATION_SCRIPT = (
+    Path(__file__).resolve().parents[2] / "examples" / "run_coding_agent_memory_comparison.sh"
+)
+EXPORTED = "evaluate-0123abcd"
+READ_BACK = f"{EXPORTED}-copy"
+
+
+def _evaluation_token(*more: str) -> AuthInfo:
+    """The token CI runs `loom evaluate memory` with, as `loom mint-token` reads the
+    script's words and `more` after them."""
+    (line,) = [w for w in EVALUATION_SCRIPT.read_text().splitlines() if " mint-token " in w]
+    words = shlex.split(line.partition("$(")[2].rpartition(")")[0])
+    parser = argparse.ArgumentParser()
+    _add_mint_token_parser(parser.add_subparsers())
+    args = parser.parse_args([*words[words.index("mint-token") :], *more])
+    return AuthInfo(
+        subject=args.subject,
+        org=ORG,
+        namespaces=tuple(args.namespaces),
+        roles=tuple(args.roles),
+        is_service_account=args.service_account,
+        token_id="jti-evaluate",
+    )
+
+
+def _read_back() -> MemorySetInput:
+    """The memory.set `loom import` sends for the walkthrough's decision, from the bundle
+    `loom export` wrote of `EXPORTED`, into `READ_BACK`."""
+    entry = {
+        "org": ORG,
+        "namespace": EXPORTED,
+        "agent": "agent-a",
+        "memory_key": evaluate.KEY,
+        "memory_type": "semantic",
+        "value": evaluate.NOW,
+        "pinned": True,
+        "files": [evaluate.FILE],
+    }
+    exported = okf.memory_to_concept(entry)
+    (concept,) = cli_okf._walk_bundle({exported.path: okf.serialize_concept(exported)})
+    parser = argparse.ArgumentParser()
+    cli_okf.register_okf_cli(parser.add_subparsers())
+    args = parser.parse_args(["import", "bundle", "--org", ORG, "--namespace", READ_BACK])
+    return MemorySetInput.model_validate(cli_okf._concept_payload(concept, ORG, args))
+
+
+async def _set_label(auth: AuthInfo, body: MemorySetInput) -> Any:
+    """The label memory.set computes for `body` in a request made with `auth`."""
+
+    async def bound() -> Any:
+        set_current_auth(auth)
+        return await write._write_label(body, "memory.set")
+
+    # A task of its own: the request's auth stays out of the test's context.
+    return await asyncio.create_task(bound())
+
+
+async def test_the_evaluation_reads_its_export_back_under_the_token_ci_mints(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the write `loom import` sends to read the walkthrough's export back is
+    refused under the token CI runs `loom evaluate memory` with. That token has read the
+    exported namespace by then; a person's write is labelled from what it declares, and the
+    import declares nothing."""
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    world.records["tok:jti-evaluate::"] = _reads(EXPORTED, READ_BACK)
+    body = _read_back()
+    assert (body.namespace, body.pinned, body.labels, body.derived_from) == (
+        READ_BACK,
+        True,
+        None,
+        None,
+    )
+    label = await _set_label(_evaluation_token(), body)
+    assert (label.writer_rule, label.checked, label.entries) == ("person", True, ())
+
+
+async def test_a_standard_tokens_copy_of_a_namespace_it_read_is_refused_unstored(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a bot's write into one namespace after its token read another is stored:
+    the copy carries the label of what the token read, and this build stores no labelled
+    write. `loom mint-token` without `--user-token` mints a bot's token."""
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    world.records["tok:jti-evaluate::"] = _reads(EXPORTED, READ_BACK)
+    with pytest.raises(LabelTooWideError) as e:
+        await _set_label(_evaluation_token("--service-account"), _read_back())
+    assert e.value.extra["namespaces"] == [EXPORTED]
+    assert (e.value.extra["limit"], e.value.extra["cause"]) == (0, "unstored")
 
 
 async def test_every_other_refusal_comes_before_unstored(world: World) -> None:

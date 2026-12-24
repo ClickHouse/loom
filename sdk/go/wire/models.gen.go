@@ -12235,6 +12235,45 @@ type KnowledgeLegalHoldUpdateOutput struct {
 	Warnings    *[]string          `json:"warnings,omitempty"`
 }
 
+// KnowledgeLinksAuditInput is the request to knowledge.links.audit.
+type KnowledgeLinksAuditInput struct {
+	Org            string           `json:"org"`
+	Namespace      string           `json:"namespace"`
+	Action         *string          `json:"action,omitempty"`
+	Source         string           `json:"source"`
+	Extractor      string           `json:"extractor"`
+	Version        Optional[int64]  `json:"version,omitempty"`
+	Count          *int64           `json:"count,omitempty"`
+	SampleID       Optional[string] `json:"sample_id,omitempty"`
+	Label          Optional[string] `json:"label,omitempty"`
+	ContextChars   *int64           `json:"context_chars,omitempty"`
+	IncludePerItem json.RawMessage  `json:"include_per_item,omitempty"`
+}
+
+// KnowledgeLinksAuditOutput is the response from knowledge.links.audit.
+type KnowledgeLinksAuditOutput struct {
+	IgnoredArgs  *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean   *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored     *bool              `json:"mirrored,omitempty"`
+	Degraded     *[]string          `json:"degraded,omitempty"`
+	Source       string             `json:"source"`
+	Extractor    string             `json:"extractor"`
+	Version      int64              `json:"version"`
+	Origin       Optional[string]   `json:"origin,omitempty"`
+	Serving      string             `json:"serving"`
+	Verdict      string             `json:"verdict"`
+	Labels       int64              `json:"labels"`
+	Correct      int64              `json:"correct"`
+	Incorrect    int64              `json:"incorrect"`
+	Unlabelled   int64              `json:"unlabelled"`
+	LowerBound   Optional[float64]  `json:"lower_bound,omitempty"`
+	UpperBound   Optional[float64]  `json:"upper_bound,omitempty"`
+	Floor        float64            `json:"floor"`
+	MinLabels    int64              `json:"min_labels"`
+	LabelsToPass Optional[int64]    `json:"labels_to_pass,omitempty"`
+	Samples      *[]LinkAuditSample `json:"samples,omitempty"`
+}
+
 // KnowledgeListEntry is a model used by Loom operations.
 type KnowledgeListEntry struct {
 	Namespace                *string                     `json:"namespace,omitempty"`
@@ -14985,6 +15024,36 @@ type LineageSupporter struct {
 	UserID    string `json:"user_id"`
 	SessionID string `json:"session_id"`
 	MemoryKey string `json:"memory_key"`
+}
+
+// LinkAuditEnd is a model used by Loom operations.
+type LinkAuditEnd struct {
+	Address   string           `json:"address"`
+	Title     Optional[string] `json:"title,omitempty"`
+	Namespace Optional[string] `json:"namespace,omitempty"`
+	State     string           `json:"state"`
+}
+
+// LinkAuditSample is a model used by Loom operations.
+type LinkAuditSample struct {
+	SampleID      string                  `json:"sample_id"`
+	Owner         LinkAuditEnd            `json:"owner"`
+	OwnerRevision int64                   `json:"owner_revision"`
+	Relation      string                  `json:"relation"`
+	From          LinkAuditEnd            `json:"from"`
+	To            LinkAuditEnd            `json:"to"`
+	Span          Optional[LinkAuditSpan] `json:"span,omitempty"`
+	Stale         *bool                   `json:"stale,omitempty"`
+	Label         string                  `json:"label"`
+}
+
+// LinkAuditSpan is a model used by Loom operations.
+type LinkAuditSpan struct {
+	Start  int64  `json:"start"`
+	End    int64  `json:"end"`
+	Text   string `json:"text"`
+	Before string `json:"before"`
+	After  string `json:"after"`
 }
 
 // LinkFieldRule is a model used by Loom operations.
@@ -26772,13 +26841,17 @@ type SourceDecisions struct {
 
 // SourceExtractor is a model used by Loom operations.
 type SourceExtractor struct {
-	ID         string            `json:"id"`
-	Version    int64             `json:"version"`
-	Origin     string            `json:"origin"`
-	Matched    *int64            `json:"matched,omitempty"`
-	Linked     *int64            `json:"linked,omitempty"`
-	Dropped    *map[string]int64 `json:"dropped,omitempty"`
-	ReadInPart *int64            `json:"read_in_part,omitempty"`
+	ID           string            `json:"id"`
+	Version      int64             `json:"version"`
+	Origin       string            `json:"origin"`
+	Matched      *int64            `json:"matched,omitempty"`
+	Linked       *int64            `json:"linked,omitempty"`
+	Dropped      *map[string]int64 `json:"dropped,omitempty"`
+	ReadInPart   *int64            `json:"read_in_part,omitempty"`
+	Serving      Optional[string]  `json:"serving,omitempty"`
+	Labels       Optional[int64]   `json:"labels,omitempty"`
+	LowerBound   Optional[float64] `json:"lower_bound,omitempty"`
+	LabelsToPass Optional[int64]   `json:"labels_to_pass,omitempty"`
 }
 
 // SourceJobs is a model used by Loom operations.

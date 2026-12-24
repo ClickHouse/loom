@@ -49,7 +49,7 @@ from server.knowledge.app import (
     source_publication,
     sources,
 )
-from server.knowledge.app.item_links_read import LinkScope
+from server.knowledge.app.item_links_read import EVERY_EXTRACTOR, LinkScope
 from server.knowledge.app.source_access import Admitted
 from server.knowledge.domain import source_profile as profiles
 from server.knowledge.domain.source_profile import (
@@ -118,7 +118,10 @@ def test_encode_decode_round_trip() -> None:
     p = _profile(links=[FIXED_BY, PARENT], trust=[OWN, {"id": "ada", "author": "ada"}])
     stored = profiles.decode(_rows(p, 3)[::-1])  # the trust rows keep their order
     assert stored == StoredProfile(p, 3)
+    # The profile row's version says when it was applied, and is no part of the profile.
+    assert stored.row_version == 3 and stored == StoredProfile(p, 3, row_version=9)
     assert profiles.decode([]) == StoredProfile(SourceProfile())
+    assert profiles.decode([]).row_version == 0
 
 
 def test_the_digest_ignores_key_order() -> None:
@@ -661,7 +664,7 @@ def _sampling(
 
     async def scope(org: str, namespace: str, **_: Any) -> LinkScope:
         labels = LabelScope(targets=("eng",), unheld={"eng": (_LAPSED,)})
-        return LinkScope(org, ("eng",), 0, None, (), labels)  # type: ignore[arg-type]
+        return LinkScope(org, ("eng",), 0, None, (), labels, EVERY_EXTRACTOR)  # type: ignore[arg-type]
 
     async def heads(
         org: str, ns: str, uris: list[str], columns: Any, *, deleted: bool, **_: Any
@@ -777,7 +780,7 @@ def _mirror(
     )
 
     async def scope(org: str, namespace: str, **_: Any) -> LinkScope:
-        return LinkScope(org, (), 0, plan, ("eng",), LabelScope(targets=()))  # type: ignore[arg-type]
+        return LinkScope(org, (), 0, plan, ("eng",), LabelScope(targets=()), EVERY_EXTRACTOR)  # type: ignore[arg-type]
 
     monkeypatch.setattr(item_links_read, "scope_for", scope)
     return plan
