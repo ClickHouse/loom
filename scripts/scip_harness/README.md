@@ -72,12 +72,12 @@ file that refers to a constant defined in one of them is skipped too. A
 project no member names, or one more than one member reads through its
 references, is not one member's to lose, and its failure fails the pass. A run
 whose config does not load (exit 1, nothing on stderr, a TypeScript diagnostic
-on stdout) is a failed member's in either case, as every pass fails it the same
-way until the config changes: its files, those of the project it emits among
-them, go to the converter as failed, though no other run survived. The pass
-fails instead with `SCIP_STOP_ON_FAILED_DOCUMENT=1`, when a member is killed by
-a signal (exit above 128: a heap abort, a SIGKILL), when a project shared so
-fails otherwise, or when every member failed otherwise.
+on stdout) counts as a failed member's run, shared or not, as every pass fails it
+the same way until the config changes: the files of the project it emits go to
+the converter as failed, even when no other run survived. The pass fails instead
+with `SCIP_STOP_ON_FAILED_DOCUMENT=1`, when a member is killed by a signal (exit
+above 128: a heap abort, a SIGKILL), when a shared project fails otherwise, or
+when every member failed otherwise.
 
 ## Requirements
 

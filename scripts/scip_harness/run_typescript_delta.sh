@@ -163,9 +163,8 @@ config_not_loaded() {
 # scip-typescript 0.4.0 reports a project whose config does not load: exit 1, no output,
 # nothing on stderr, and a TypeScript diagnostic on stdout (`config_not_loaded`). A
 # process that throws prints its stack on stderr, one killed exits past 128, and neither
-# is read so. Nor is a member's own config with a JSON syntax error, without references:
-# 0.4.0 throws on it with the diagnostic on stderr, which tells it from a crash no surer
-# than the stack does, so such a pass fails as one that crashed.
+# is read so. A config with a JSON syntax error throws, its diagnostic in the stack on
+# stderr, and reads as a crash.
 unloaded_run() {
   local part="$WORK/index.part.$1"
   [[ "$2" == 1 && ! -e "$part.scip" && ! -s "$part.err" ]] && config_not_loaded "$part.log"
@@ -364,12 +363,12 @@ JSONEOF
   # no sibling's document and the sibling's delta does not need its output. A
   # shared project of the closures — one no member owns, or one more than one
   # member's merge reads — is not one member's to lose, so its failure fails the
-  # pass, unless its config does not load. With SCIP_STOP_ON_FAILED_DOCUMENT=1, a member
-  # killed by a signal, or a pass whose every member failed, the pass fails too, unless
-  # each of them failed on a config that does not load (`unloaded_run`): every pass fails
-  # such a run until the config changes, so the pass moves on with its files marked
-  # stale, by the project that emits them, as it does beside a member that ran and as a
-  # pass with no member list does.
+  # pass, unless its config does not load. With SCIP_STOP_ON_FAILED_DOCUMENT=1, or a
+  # member killed by a signal, the pass fails too, and so does a pass whose every member
+  # failed, unless each of them failed on a config that does not load (`unloaded_run`):
+  # every pass fails such a run until the config changes, so the pass moves on with the
+  # files of the project each such run emits marked stale, as it does beside a member
+  # that ran and as a pass with no member list does.
   local kind run own excl arg i runs=() owns=() exclusive=() emitters=() parts=() merge_args=() rc
   local -a pair_run=() pair_member=() failed_runs=() run_ok=() unloaded_runs=()
   # The plan is a file of NUL-terminated fields, read here field by field: a member
@@ -497,12 +496,12 @@ JSONEOF
     merge_args+=(--paths "$WORK/changed.txt")
   fi
   if [[ ${#failed_runs[@]} -gt 0 ]]; then
-    # Every file a failed run's members own, and those of the project it emits, which
-    # can lie outside their directories: the converter lists only the delta's own as
-    # skipped (`DeltaStream.tail`) and needs the rest to know which references lost
-    # their definition. A shared run's members ran their own runs, so its emitter alone
-    # stands for it.
-    # Keyed by the whole member: a newline-separated string cannot tell a member from
+    # Every file the project a failed run emits owns, wherever it lies: the converter
+    # lists only the delta's own as skipped (`DeltaStream.tail`) and needs the rest to
+    # know which references lost their definition. The plan names the project of a run
+    # another member's walk reaches (`emitter`); a member's own run, a covered member's
+    # among them, emits that member.
+    # Keyed by the whole project: a newline-separated string cannot tell a member from
     # a line of another member's name.
     local -A failed_members=()
     local failed
@@ -511,12 +510,10 @@ JSONEOF
         *" ${pair_run[i]} "*) ;;
         *) continue ;;
       esac
-      for failed in "${pair_member[i]}" "${emitters[${pair_run[i]}]:-}"; do
-        [[ -n "$failed" && -z "${failed_members["$failed"]:-}" ]] || continue
-        [[ "$failed" == "${pair_member[i]}" && "${exclusive[${pair_run[i]}]}" == 0 ]] && continue
-        failed_members["$failed"]=1
-        merge_args+=(--failed-project "$failed")
-      done
+      failed=${emitters[${pair_run[i]}]:-${pair_member[i]}}
+      [[ -n "${failed_members["$failed"]:-}" ]] && continue
+      failed_members["$failed"]=1
+      merge_args+=(--failed-project "$failed")
     done
     merge_args+=(--failed-paths "$WORK/failed.txt")
     CONVERT_ARGS+=(--failed-files "$WORK/failed.txt")

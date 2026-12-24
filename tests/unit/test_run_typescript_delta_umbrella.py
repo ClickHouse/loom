@@ -3016,6 +3016,92 @@ def _umbrella_with_a_nested_member(tmp_path: Path) -> tuple[Path, str]:
     )
 
 
+_STRICTT = {"compilerOptions": {"strictt": True}}
+
+
+@pytest.mark.parametrize("window", ["keep.ts edited", "the option added", "full"])
+def test_a_covered_member_whose_config_does_not_load_keeps_its_own_files(
+    tmp_path: Path, window: str
+) -> None:
+    """`app` (`_umbrella_with_a_nested_member`) runs its own files alone, through a
+    generated config, as `worker` beneath it is a member: no other member reads that run,
+    so the plan names no other emitter for it. Its config names an option tsc 5.9.3
+    rejects (TS5025) at both ends of a window that edits keep.ts, from the head of one
+    that adds the option, or on a full pass: its run fails on the config, and the files
+    the window converts are skipped, their rows kept and marked stale, retired by neither
+    the delta nor, after a full pass, the worker."""
+    from server.code.app.index.compiler_tier import gone_documents
+    from server.code.app.index.delta_file import open_delta
+
+    repo, base = _umbrella_with_a_nested_member(tmp_path)
+    app = repo / "packages/app/tsconfig.json"
+    strict = {**json.loads(app.read_text()), **_STRICTT}
+    if window != "the option added":
+        app.write_text(json.dumps(strict))
+        base = _commit(repo, "app names an option tsc rejects")
+    if window == "keep.ts edited":
+        (repo / "packages/app/src/keep.ts").write_text("export function k() { return 1; }\n")
+    elif window == "the option added":
+        app.write_text(json.dumps(strict))
+    head = _commit(repo, window) if window != "full" else base
+    delta = _compiled_delta(tmp_path, repo, "--full" if window == "full" else base, head)
+    app_files = ["packages/app/src/consumer.ts", "packages/app/src/keep.ts"]
+    skipped = ["packages/app/src/keep.ts"] if window == "keep.ts edited" else app_files
+    assert delta["skipped_files"] == skipped
+    assert delta["deleted_files"] == []
+    if (
+        window == "full"
+    ):  # the worker retires each live document a full pass neither holds nor skips
+        live = {*app_files, "packages/app/worker/w.ts", "packages/lib/src/b.ts"}
+        gone = gone_documents(live, open_delta(tmp_path / "delta.json"), "typescript")
+        assert not set(app_files) & set(gone)
+
+
+def test_a_root_member_whose_config_does_not_load_keeps_its_own_files(tmp_path: Path) -> None:
+    """The root's config includes `src` and `packages`, references `packages/a`, and
+    names an option tsc 5.9.3 rejects (TS5025): the root's own files are a member of their
+    own, which a full pass runs alone. Its run fails on the config, and src/root.ts is
+    skipped, kept and marked stale, while `packages/a` converts."""
+    root = {"include": ["src", "packages"], "references": [{"path": "packages/a"}], **_STRICTT}
+    repo, base = _layout(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps(root),
+            "src/root.ts": "export const r = 1;\n",
+            "packages/a/tsconfig.json": json.dumps({"include": ["."]}),
+            "packages/a/a.ts": "export const a = 1;\n",
+        },
+    )
+    delta = _compiled_delta(tmp_path, repo, "--full", base)
+    assert [f["path"] for f in delta["files"]] == ["packages/a/a.ts"]
+    assert delta["skipped_files"] == ["src/root.ts"]
+    assert delta["deleted_files"] == []
+
+
+def test_a_pass_whose_one_member_printed_a_diagnostic_then_threw_fails(tmp_path: Path) -> None:
+    """The window edits `lib`'s file alone, and lib's indexer prints a TypeScript
+    diagnostic on stdout, then throws, its stack on stderr: that is no config that does not
+    load, and every member failed, so the pass fails and the watermark stays."""
+    repo, base = _layout(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps(
+                {"files": [], "references": [{"path": "app"}, {"path": "lib"}]}
+            ),
+            "app/tsconfig.json": json.dumps({"include": ["."]}),
+            "app/a.ts": "export const a = 1;\n",
+            "lib/tsconfig.json": json.dumps({"include": ["."]}),
+            "lib/l.ts": "export const l = 1;\n",
+        },
+    )
+    (repo / "lib/l.ts").write_text("export const l = 2;\n")
+    head = _commit(repo, "lib changes")
+    proc = _compiled_status(tmp_path, repo, base, head, {"CRASH_PROJECT": "lib"})
+    assert proc.returncode == 1
+    assert "every member failed" in proc.stderr
+    assert not (tmp_path / "delta.json").exists()
+
+
 def test_a_member_rebuild_retires_only_the_files_no_member_left_out_compiles(
     tmp_path: Path,
 ) -> None:
