@@ -179,6 +179,50 @@ the existing release Secret and model settings in `env` or `settingsFile`. Compo
 uses the server's existing environment. No extra database or assistant service is
 created. Network and gateway rules for Loom's own model traffic apply.
 
+## Sizing a corpus deployment
+
+The default bounds fit short answers, and they stay as they are: raising them raises
+what every answer may spend. An answer over indexed documents sends its whole
+conversation again at every model turn, so its last request is its largest, and its
+tokens grow with the square of its rounds of reads. Size the bounds for the answers you
+expect from what one request holds:
+
+- P, the prefix: the instructions and corpus block (about 7 KB), the tool definitions
+  (about 24 KB with SQL and facet counting offered), the catalogue and the guide, within
+  `LOOM_ASSISTANT_CATALOG_CHARS` and `LOOM_ASSISTANT_GUIDE_CHARS`. About 51 KB of ASCII
+  text at the defaults.
+- H, the caller's thread, at most `LOOM_ASSISTANT_HISTORY_SHARE` (0.3) of the context
+  bound; older messages past it are left out and counted in `history_used`.
+- Q, the question, and the K results read so far, each at most
+  `LOOM_ASSISTANT_MAX_TOOL_RESULT_CHARS` (20,000 characters): the planned search's and
+  those of each round.
+
+An answer is asked to wrap up before a turn would take a bound past
+`LOOM_ASSISTANT_WRAP_UP_SHARE` (0.8) of it, so each rule divides by the share:
+
+| Setting                             | At least                                                                                                            |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `LOOM_ASSISTANT_MAX_CONTEXT_BYTES`  | (P + H + Q + the K results) / 0.8, in bytes                                                                         |
+| `LOOM_ASSISTANT_MAX_TOKENS`         | (the tokens of every turn before the last + the last request's bytes + a whole output) / 0.8                        |
+| `LOOM_ASSISTANT_MAX_OUTPUT_TOKENS`  | a cited summary of several documents, about 8,192 visible tokens, plus the reasoning expected when an effort is set |
+| `LOOM_ASSISTANT_ANSWER_CEILING_USD` | the measured p99 of the answers' `cost_usd`, plus the last turn's reservation                                       |
+
+The token check counts the next request by its bytes, a bound on its tokens, and the last
+turn's reservation is its request's bytes at the price's cache-write rate plus a whole
+output. For example, a thread of 30 messages of 1,650 characters (about 50 KB, under the
+history share, 0.3 × 260,000 = 78,000 bytes), a short catalogue and no guide (P about
+31 KB), and five rounds of two 10 KB reads after the planned search: the last of six
+requests is about 192 KB, 16 KB under 0.8 × 260,000. By that turn the answer has used
+about 164,000 tokens, and its check adds the request's 192,000 bytes and 8,192 output
+tokens: about 364,000, under 0.8 × 600,000. A thread of 30 messages of 2,500 characters
+(75 KB) puts the last request at about 218 KB, past 0.8 × 260,000, so that answer is
+asked to wrap up; a context bound of 275,000 holds it. At the defaults the same answer
+reads one round: its thread is cut to 30,000 bytes, the history share of a 100,000-byte
+context bound, and its second turn passes the token share and then the token bound,
+ending on `token_budget`.
+With a catalogue and guide at their bounds, P grows by about 20 KB, so raise the context
+bound by 25,000 or plan on fewer results.
+
 ## Verification
 
 First run focused fake-provider and fake-tool tests. They prove deterministic control

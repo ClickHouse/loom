@@ -152,9 +152,9 @@ export interface AssistantCitation {
   tags?: string[];
   /** The passage of the cited item that a provider citation points at, else the start of its text, at most 200 characters. */
   snippet?: string;
-  /** For sql: the digest of the statement the read ran. */
+  /** For sql: the digest of the statement an insights.query read ran; '' for a knowledge.query read. */
   sql_digest?: string;
-  /** For sql: the document sets the statement read, in name order. */
+  /** For sql: the document sets an insights.query statement read, in name order; empty for a knowledge.query read. */
   doc_sets?: CitationDocSet[];
 }
 
@@ -393,6 +393,8 @@ export interface AuditListInput {
   org: string;
   namespace?: string | null;
   event_type?: string | null;
+  /** Only conflict resolver rows whose judged memory is one of these IDs, up to 500. Omit for every event. */
+  resolver_memory_ids?: string[] | null;
   /** Only rows whose actor is exactly one of these (a subject, or `human:<subject>` or `process:<subject>` on a memory write's row), at most 20; unset: every actor. */
   actor?: string[] | null;
   since?: string | null;
@@ -4751,7 +4753,7 @@ export interface ConflictsListInput {
   org: string;
   namespace: string;
   limit?: number;
-  before_version?: number | null;
+  before_version?: number | string | null;
   count_only?: boolean;
   fresh?: boolean;
   keys_only?: boolean;
@@ -4794,6 +4796,7 @@ export interface ConflictsListOutput {
   audience?: string | null;
   rows: ConflictRow[];
   next_before_version?: number | null;
+  next_version_cursor?: string | null;
   total?: number | null;
   open_conflicts?: number | null;
   proposals?: number | null;
@@ -9100,6 +9103,10 @@ export interface KnowledgeCompositeApproveOutput {
 }
 
 export interface KnowledgeCompositeListInput {
+  reply_chars?: number | null;
+  reply_offset?: number | null;
+  reply_item_offset?: number | null;
+  reply_set?: string | null;
   org: string;
   namespace: string;
   name?: string | null;
@@ -12567,6 +12574,8 @@ export interface KnowledgeSourceKindOptions {
   audience_attested?: boolean | null;
   /** github: a person states that the namespace's readers are the intended audience of the source's private repositories, required when the probe finds one it does n */
   private_repositories_attested?: boolean | null;
+  /** notion only: the longest, in seconds, a page unshared from the integration is still served, 900 to 604,800; one below the smallest its sync turns and rate budge */
+  unshare_bound_s?: number | null;
 }
 
 export interface KnowledgeSourcePrivateAccess {
@@ -13376,6 +13385,8 @@ export interface KnowledgeSourceSync {
   repositories?: KnowledgeSourceRepositoryState[];
   /** notion with a workspace item only: where its reading of the workspace stands, the generation, its phase and counters. Null for other sources and before the firs */
   traversal?: KnowledgeSourceTraversal | null;
+  /** notion holding its own token only: its id pass against its unshare bound, when the last one ended, the page ids it listed, the pages the source stores, the smal */
+  unshare?: KnowledgeSourceUnshare | null;
   /** How many credential-shaped values the source's documents hold aside (`hold` secret policy), counted to 201: `knowledge.source.held` lists them. `knowledge.sourc */
   held_now?: number | null;
   /** The dependency the source's sync waits for while it does not answer; null when none is held. */
@@ -13467,6 +13478,18 @@ export interface KnowledgeSourceTraversal {
   partitioned_queries?: number;
   excluded?: number;
   ancestry_unknown?: number;
+}
+
+export interface KnowledgeSourceUnshare {
+  bound_s?: number;
+  last_pass_at?: string;
+  pass_age_s?: number | null;
+  listed?: number;
+  pages?: number;
+  smallest_bound_s?: number;
+  binds?: "turns" | "rate";
+  deferred?: number;
+  missed?: number;
 }
 
 export interface DependencyHoldOut {
@@ -18200,6 +18223,8 @@ export interface DedupCluster {
   canonical_id: string;
   canonical_key?: string;
   canonical_agent?: string;
+  canonical_created_at?: string | null;
+  bulk_revision?: string;
   dup_count: number;
   duplicates?: DedupDuplicate[];
 }
@@ -29332,7 +29357,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.catalog", group: "knowledge", method: "catalog", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 500, audit: false, readOnly: true, appliedFields: {"cursor": "", "audience": "audience"} },
   { name: "knowledge.citations.check", group: "knowledge", method: "citationsCheck", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true, appliedFields: {"include_turns": "", "reply_offset": "", "audience": "audience"} },
   { name: "knowledge.composite.approve", group: "knowledge", method: "compositeApprove", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 500, audit: true, readOnly: false },
-  { name: "knowledge.composite.list", group: "knowledge", method: "compositeList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true },
+  { name: "knowledge.composite.list", group: "knowledge", method: "compositeList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "knowledge.composite.remove", group: "knowledge", method: "compositeRemove", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 500, audit: true, readOnly: false },
   { name: "knowledge.composite.set", group: "knowledge", method: "compositeSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 500, audit: true, readOnly: false },
   { name: "knowledge.corrections.apply", group: "knowledge", method: "correctionsApply", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 45000, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },

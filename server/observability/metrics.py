@@ -104,6 +104,7 @@ _stt_jobs: Any = None
 _stt_audio_seconds: Any = None
 _document_purge: Any = None
 _rolling_documents: Any = None
+_unshare_bound_missed: Any = None
 _ontology_refs_owed: Any = None
 _ontology_lease_wait: Any = None
 _ontology_notes: Any = None
@@ -645,6 +646,7 @@ def _init_document_instruments(meter: Any) -> None:
     _init_screen_instruments(meter)
     _init_document_purge_instruments(meter)
     _init_rolling_instruments(meter)
+    _init_unshare_instruments(meter)
     _init_discussion_instruments(meter)
     _init_stt_instruments(meter)
     _init_knowledge_window_instruments(meter)
@@ -871,6 +873,17 @@ def _init_entity_instruments(meter: Any) -> None:
             "Entity suggestions by the state they entered: opened or dropped by the suggestion "
             "pass, decided by a decision on entity addresses, reopened by its revoke"
         ),
+        unit="1",
+    )
+
+
+def _init_unshare_instruments(meter: Any) -> None:
+    """The instrument of the pages a page store source's id pass retired past its unshare
+    bound."""
+    global _unshare_bound_missed
+    _unshare_bound_missed = meter.create_counter(
+        name="loom.knowledge.unshare_bound_missed",
+        description="Pages a page store source's id pass retired past the source's unshare bound",
         unit="1",
     )
 
@@ -3318,6 +3331,16 @@ def record_rolling(
         ):
             if n:
                 _rolling_documents.add(n, attributes={"outcome": outcome})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def record_unshare_bound_missed(n: int) -> None:
+    """`n` ticks of `loom.knowledge.unshare_bound_missed`. Never raises."""
+    if _unshare_bound_missed is None or n <= 0:
+        return
+    try:
+        _unshare_bound_missed.add(n)
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

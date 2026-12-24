@@ -1,9 +1,8 @@
 """CLI and op input guards.
 
-1. An explicitly addressed, unconfigured namespace fails hard. When a shell
-   `source` of .env mangles LOOM_CODE_REPOS_JSON, configured_repos() degrades
-   to the scalar entry, and `loom code backfill --namespace <ns>` would
-   otherwise index the default branch under that namespace.
+1. A `loom code` command for a namespace no entry holds, passed or the default,
+   fails hard: it runs no other entry, whose checkout it would index under that
+   namespace.
 2. `code.context_pack` with a negative pr_number is a validation error, not a
    UInt32 bind failure that surfaces as a 500.
 3. `otel.shutdown()` must detach the root-logger handler so records logged
@@ -30,6 +29,14 @@ def _args(ns: str | None) -> argparse.Namespace:
     return argparse.Namespace(org=None, namespace=ns)
 
 
+def _no_config_errors(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No configuration error recorded yet in this process, and none left after."""
+    from server.code.domain.index import repos
+
+    monkeypatch.setattr(repos, "_config_errors", {})
+    monkeypatch.setattr(repos, "_config_errors_logged", set())
+
+
 def test_repo_cfg_refuses_an_unconfigured_explicit_namespace(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -53,7 +60,150 @@ def test_repo_cfg_names_why_an_entry_was_skipped(monkeypatch: pytest.MonkeyPatch
 
     with pytest.raises(SystemExit) as ex:
         code_run._repo_cfg(_args("code-typo"))
-    assert "code-a.python" not in str(ex.value) and "Check LOOM_CODE_REPOS_JSON" in str(ex.value)
+    assert str(ex.value) == (
+        "clickhouse/code-typo is not a configured code repo entry: pass --namespace "
+        "code-a, or configure clickhouse/code-typo"
+    )
+
+
+@pytest.mark.parametrize("namespace", [None, "code-clickhouse"], ids=["default", "passed"])
+def test_repo_cfg_takes_no_other_entry_of_the_org_for_a_namespace_it_has_none_for(
+    monkeypatch: pytest.MonkeyPatch, namespace: str | None
+) -> None:
+    """Fails when a command for a namespace the org has no entry for, passed or the
+    default, runs the org's first entry: the command writes under the addressed name, so
+    that entry's checkout would be indexed as another repository."""
+    from server.cli import code_run
+
+    _no_config_errors(monkeypatch)
+    entries = [
+        {"namespace": "code-a", "repo": "acme/a"},
+        {"namespace": "code-b", "repo": "acme/b"},
+    ]
+    monkeypatch.setattr(settings, "code_repos_json", json.dumps(entries))
+    with pytest.raises(SystemExit) as ex:
+        code_run._repo_cfg(_args(namespace))
+    assert str(ex.value) == (
+        "clickhouse/code-clickhouse is not a configured code repo entry: pass --namespace "
+        "code-a or --namespace code-b, or configure clickhouse/code-clickhouse"
+    )
+
+
+@pytest.mark.parametrize("namespace", [None, "code-clickhouse"], ids=["default", "passed"])
+def test_repo_cfg_names_the_org_whose_entry_holds_the_namespace(
+    monkeypatch: pytest.MonkeyPatch, namespace: str | None
+) -> None:
+    """Fails when the exit for a namespace another org's entry holds, at any place in
+    the array, leaves out the org to pass: beside the org's own entries, that entry is
+    the other one the command can mean."""
+    from server.cli import code_run
+
+    _no_config_errors(monkeypatch)
+    entries = [
+        {"namespace": "code-a", "repo": "acme/a"},
+        {"org": "beta", "namespace": "code-clickhouse", "repo": "beta/widgets"},
+    ]
+    monkeypatch.setattr(settings, "code_repos_json", json.dumps(entries))
+    with pytest.raises(SystemExit) as ex:
+        code_run._repo_cfg(_args(namespace))
+    assert str(ex.value) == (
+        "clickhouse/code-clickhouse is not a configured code repo entry: pass --namespace "
+        "code-a or --org beta --namespace code-clickhouse, or configure "
+        "clickhouse/code-clickhouse"
+    )
+
+
+def _page_added(monkeypatch: pytest.MonkeyPatch, *names: tuple[str, str]) -> None:
+    """The registry holds one entry a member added from the page for each `(org,
+    namespace)`, for this test only."""
+    from server.code.domain.index import repos
+    from tests.unit.code_fixtures import repo_config
+
+    for name in ("_registry_repos", "_registry_namespaces", "_page_namespaces"):
+        monkeypatch.setattr(repos, name, getattr(repos, name))
+    rows = [repo_config(org=o, namespace=n, source="registry", row_kind="page") for o, n in names]
+    repos.set_registry_repos(rows, frozenset(names))
+
+
+def test_repo_cfg_names_the_namespace_beside_the_org_of_an_entry_added_from_the_page(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the exit for the default namespace names only the org of the entries
+    that hold it: for one a member added from the page the default namespace is refused,
+    so the command the exit names passes the namespace too. Two orgs hold it here, an
+    operator entry's before the page's in the configured order, and the exit names them
+    by org."""
+    from server.cli import code_run
+
+    _no_config_errors(monkeypatch)
+    entries = [
+        {"namespace": "code-a", "repo": "acme/a"},
+        {"org": "gamma", "namespace": "code-clickhouse", "repo": "gamma/widgets"},
+    ]
+    monkeypatch.setattr(settings, "code_repos_json", json.dumps(entries))
+    _page_added(monkeypatch, ("beta", "code-clickhouse"))
+    with pytest.raises(SystemExit) as ex:
+        code_run._repo_cfg(_args(None))
+    assert str(ex.value) == (
+        "clickhouse/code-clickhouse is not a configured code repo entry: pass --namespace "
+        "code-a or --org beta --namespace code-clickhouse or --org gamma --namespace "
+        "code-clickhouse, or configure clickhouse/code-clickhouse"
+    )
+    with pytest.raises(SystemExit) as ex:
+        code_run._repo_cfg(argparse.Namespace(org="beta", namespace=None))
+    assert str(ex.value) == (
+        "the default code namespace beta/code-clickhouse was added or retired on the "
+        "Repositories page: pass --namespace"
+    )
+    held = code_run._repo_cfg(argparse.Namespace(org="beta", namespace="code-clickhouse"))
+    assert (held.org, held.namespace) == ("beta", "code-clickhouse")
+
+
+def test_repo_cfg_names_every_entry_for_a_name_no_entry_shares(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the exit for an org with no entry, under a namespace no entry holds,
+    names no flags, or joins the entries so that one's flags read as another's."""
+    from server.cli import code_run
+
+    _no_config_errors(monkeypatch)
+    entries = [
+        {"namespace": "code-a", "repo": "acme/a"},
+        {"org": "beta", "namespace": "code-b", "repo": "beta/b"},
+    ]
+    monkeypatch.setattr(settings, "code_repos_json", json.dumps(entries))
+    with pytest.raises(SystemExit) as ex:
+        code_run._repo_cfg(argparse.Namespace(org="gamma", namespace="code-typo"))
+    assert str(ex.value) == (
+        "gamma/code-typo is not a configured code repo entry: pass --org clickhouse "
+        "--namespace code-a or --org beta --namespace code-b, or configure gamma/code-typo"
+    )
+
+
+def test_repo_cfg_names_the_entries_command_past_the_entries_one_line_holds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the exit of a deployment with many entries lists them all on its line:
+    past `_NAMED_ENTRIES` it names the command that lists them."""
+    from server.cli import code_run
+
+    _no_config_errors(monkeypatch)
+    entries = [{"namespace": f"code-{i}", "repo": f"acme/r{i}"} for i in range(5)]
+    monkeypatch.setattr(settings, "code_repos_json", json.dumps(entries))
+    with pytest.raises(SystemExit) as ex:
+        code_run._repo_cfg(_args("code-typo"))
+    assert str(ex.value) == (
+        "clickhouse/code-typo is not a configured code repo entry: pass the --org and "
+        "--namespace of an entry `loom code entries` lists, or configure clickhouse/code-typo"
+    )
+    monkeypatch.setattr(settings, "code_repos_json", json.dumps(entries[:4]))
+    with pytest.raises(SystemExit) as ex:
+        code_run._repo_cfg(_args("code-typo"))
+    assert str(ex.value) == (
+        "clickhouse/code-typo is not a configured code repo entry: pass --namespace code-0 "
+        "or --namespace code-1 or --namespace code-2 or --namespace code-3, or configure "
+        "clickhouse/code-typo"
+    )
 
 
 # A value no service issued, standing where a token would.
@@ -62,14 +212,6 @@ _HOLDS_A_CREDENTIAL = (
     "holds user info that can be a credential (a user name under https, a password under "
     "https or ssh); remove it from the URL (an HTTPS token goes in "
 )
-
-
-def _no_config_errors(monkeypatch: pytest.MonkeyPatch) -> None:
-    """No configuration error recorded yet in this process, and none left after."""
-    from server.code.domain.index import repos
-
-    monkeypatch.setattr(repos, "_config_errors", {})
-    monkeypatch.setattr(repos, "_config_errors_logged", set())
 
 
 @pytest.mark.parametrize("namespace", [None, "code-clickhouse"], ids=["default", "passed"])
@@ -140,7 +282,7 @@ def test_repo_cfg_keeps_the_org_remedy_for_an_entry_read_with_an_error(
     }
     assert str(ex.value) == (
         "clickhousee/code-clickhouse is not a configured code repo entry: pass --org "
-        "clickhouse for clickhouse/code-clickhouse, or configure clickhousee/code-clickhouse"
+        "clickhouse --namespace code-clickhouse, or configure clickhousee/code-clickhouse"
     )
 
 
