@@ -853,6 +853,9 @@ in.
   pin's followed by `#`, so a key `a#b` goes too when `a` is pinned; a
   fenced section keeps its markers around what is left, and a fence with no
   line left goes with its section (`primerPackText`).
+  The person's own private notes about the namespace print where the pack has
+  them, under `private_notes`: a first line says whose they are and not to
+  repeat them in team notes, and each is labelled `(private)`.
   When a new or cleared conversation (`source`
   `startup` or `clear`) is served a working-memory note that names another
   branch than `git symbolic-ref HEAD` does under `refs/heads/`, the hook asks
@@ -1272,7 +1275,9 @@ in.
   of the memory namespaces the person took up, which the request does not
   name: each prints inside the block on one line that names its namespace
   and author, `- Team rule (namespace "team-pay", by lee, 3 days ago) …`,
-  and is `binding`. The removal guidance names where to delete: the
+  and is `binding`. A private note of the person's about the file prints in the
+  server's words too, `- Your note (namespace "…", by ann, 3 days ago): (private) …`.
+  The removal guidance names where to delete: the
   team-rules namespace by name, `<the namespace its line names>` when the
   server's footer says so and the checkout has no team-rules namespace, and
   `<the namespace its line names, else "<team-rules namespace>">` when it
@@ -1626,9 +1631,11 @@ in.
     and PreCompact empties them all.
   - after `loom_code_callers`, `loom_code_callees` and `loom_code_impact`, the
     changed source files under the indexed prefixes that the list does not
-    name, each time: a call added in one of them is not in the index. A deleted
-    file is left out. An answer without a list gets no such line: a summary
-    (`summary_only`) or an ambiguous name.
+    name, each time: a call added in one of them is not in the index. A source
+    file is known by its extension (`SOURCE_EXTENSIONS`), so a script without
+    one and a templated `.yaml` manifest are left out, as a deleted file is. An
+    answer without a list gets no such line: a summary (`summary_only`) or an
+    ambiguous name.
   - once a session, that Loom cannot compare the checkout: git did not answer
     in time, over 20,000 files differ, the checkout does not hold the indexed
     commit and no hook asked the server what changed, or it lacks the commit
@@ -1649,11 +1656,12 @@ in.
   names no repository and the server takes its own default, so only a call that
   names its namespace gets a line.
 
-  File names are read from an answer's rows, so one that is a single text
-  (`loom_code_context_pack`, `loom_code_map`) gets no line. Nor does an answer
-  that names files and shows no line of them (`loom_code_files`,
-  `loom_code_history`, `loom_code_bisect_candidates`, `loom_code_test_home`),
-  or a rename plan, which runs with the changed files left out. A file the
+  File names are read from an answer's rows, and from the text of a task
+  briefing (`loom_code_context_pack` with a `task`) where it gives lines of a
+  file. An answer that names files and shows no line of them (`loom_code_map`,
+  a pack without a `task`, `loom_code_files`, `loom_code_history`,
+  `loom_code_bisect_candidates`, `loom_code_test_home`) gets no line, nor does
+  a rename plan, which runs with the changed files left out. A file the
   answer says is not in the index is not named. Git gets 2.4 s; after two
   answers in a row that it did not compare in time, the hook starts no git in
   the session for 10 minutes.
@@ -1834,6 +1842,14 @@ in.
   follow the home namespace's memory planes under their own tag
   (`recall.taken_up_memories`), in the room those leave inside the same cap,
   and before the past-session turns; their citations join the shown records.
+  The person's own private notes about the namespace come with `memories` too
+  (`private_notes`, which the request never names), after the memories and
+  under their own tag (`recall.private_notes`), whose first line says whose
+  they are; each is labelled `(private)`. They are taken on the verdict of
+  their own search (`section_meta.private_notes`) by the memories' rule, so a
+  note can answer where the team's memories do not. The two share three
+  places: with a new note that fits, the memories give up one, and the notes
+  take what the memories leave.
   The repository's test cost row, command conventions row and command cost
   row are memories
   of the namespace the pack reads and match every prompt about the
@@ -1973,7 +1989,9 @@ in.
   a record that does not fit is left out and the next one is tried.
   Past-session turns are one line each by the same rule, under their section's
   header, which names the call that reads one and is not counted; without a
-  record the closing sentence is left out. No record is left to
+  record the closing sentence is left out. The private notes keep the first
+  line of their section too, which says whose they are and not to repeat
+  them, and is not counted either. No record is left to
   loom-file-context for one line with its file. A pointer joins the shown
   records and is not kept as handed over whole, so a read of the record's file
   prints it. loom-subagent-recall follows the same setting; the session start
@@ -2042,7 +2060,10 @@ in.
   run at once.
   The request is one `context.pack` of the home namespace's memories and
   decisions with 1.5 s, inside the launcher's wait of 2 s. The rows of the
-  namespaces the user took up are not asked for: they carry no confidence.
+  namespaces the user took up are not asked for: they carry no confidence. The
+  person's private notes come with the memories, and are read after the
+  decisions, on the confidence of their own search; the line above such a note
+  says it is `by you`.
   At most one record is added (`lib/error-recall.mjs`): the first of a pack at
   or above `LOOM_PROMPT_RECALL_MIN_CONF` whose text or key names the failure's
   port, package, variable or error code. A package counts only in a note that

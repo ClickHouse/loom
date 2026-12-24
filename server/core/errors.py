@@ -325,6 +325,17 @@ class ScopeUnknownError(ValidationError):
     status_code = 422
 
 
+class RetentionAppliesError(ValidationError):
+    """422 — a `namespace.register` turns the automatic clean-up on (`clean_up_auto`) in a
+    namespace that removes memories by age (its own `retention_days`, its org's default or
+    `retention_memory_days`), where Loom does not expire single ones on its own. Nothing was
+    changed; set the namespace's retention to 0 where it is its own, or leave the clean-up
+    off."""
+
+    code = "RETENTION_APPLIES"
+    status_code = 422
+
+
 class PrivateUnavailableError(LoomServerError):
     """403 — a `memory.set` or `memory.pin` with `private: true` was not saved, in the
     person's own namespace or anywhere else. `why` says what is missing: `no_person` (the
@@ -617,8 +628,9 @@ class CursorInvalidError(ValidationError):
 
 class CursorVersionUnknownError(ValidationError):
     """422 — the `cursor` of a paged read (`knowledge.search`, `knowledge.catalog`,
-    `code.agent_sessions`, `code.session_timeline`, `entity.history`) was issued in a form
-    this build does not read: start again without a cursor."""
+    `code.agent_sessions`, `code.session_timeline`, `session.receipt`, `session.list`,
+    `entity.history`) was issued in a form this build does not read: start again without a
+    cursor."""
 
     code = "CURSOR_VERSION_UNKNOWN"
     status_code = 422
@@ -626,8 +638,9 @@ class CursorVersionUnknownError(ValidationError):
 
 class CursorFiltersChangedError(ValidationError):
     """422 — the `cursor` of a paged read (`knowledge.search`, `knowledge.catalog`,
-    `code.agent_sessions`, `code.session_timeline`, `entity.history`) was made for another
-    query or filters, or for another caller: send those, or start again without it."""
+    `code.agent_sessions`, `code.session_timeline`, `session.receipt`, `session.list`,
+    `entity.history`) was made for another query or filters, or for another caller: send
+    those, or start again without it."""
 
     code = "CURSOR_FILTERS_CHANGED"
     status_code = 422
@@ -733,12 +746,12 @@ class SessionProtectionRequiredError(LoomServerError):
 
 
 class IdentityIncompleteError(LoomServerError):
-    """A scoped token was presented without org+namespace in the request
-    body, or a call without a token named a namespace but no org on a server
-    that is not single-user. NOT a permissions failure — the caller may be
-    authorized; the request did not say where. Distinct
-    from AUTH_INSUFFICIENT (403) so callers stop chasing their token when
-    the real fix is 'put org/namespace in the body'."""
+    """A scoped token named no org+namespace, a call with no token named a
+    namespace but no org on a server that is not single-user, or an MCP code
+    read named no namespace and cannot read the default. NOT a permissions
+    failure — the caller may be authorized; the request did not say where.
+    Distinct from AUTH_INSUFFICIENT (403) so callers stop chasing their token
+    when the real fix is 'put org/namespace in the body'."""
 
     code = "IDENTITY_INCOMPLETE"
     status_code = 400
@@ -1893,7 +1906,11 @@ class OverloadedError(LoomServerError):
     `compliance.export` and its pack route while a live replica lacks the export table
     (`reason: "rollout_incomplete"`, `retry_after_s` 30); a `namespace.register_ontology`
     while another save of the namespace's vocabulary held its claim past the 5 s wait
-    (`retry_after_s` 1; nothing was written).
+    (`retry_after_s` 1; nothing was written); a write that files a session's
+    text in a team (`memory.set_from_messages`, `observe.record`, `session.brief_save`,
+    `run.complete`, and `working_memory.set`, `.append` and `.replace`) while the person's
+    private notes, which it leaves out, cannot be read (`reason: "private_notes_unread"`,
+    `retry_after_s` 5; no memory was stored).
     Safe to resend on an idempotent op, or when it came before the handler ran;
     `retry_after_s` is the wait."""
 

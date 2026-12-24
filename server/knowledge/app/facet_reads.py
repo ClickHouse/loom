@@ -1,18 +1,27 @@
 """An item's facet values as `knowledge.get` serves them (docs/architecture/links.md#facets):
 by field, each field's values sorted, and with `explain: "facets"` where each value came
 from. Read beside the item's other reads, inside the get's authorized path, so a
-mirrored item's facets are served exactly when its text is, and explained once the
-answer's text is settled, so a span indexes the text it serves."""
+mirrored item's facets are served exactly when its text is, and answered once the
+answer's text is settled: a span indexes the text it serves, and an answer that leaves
+part of the text out serves no value read from that part."""
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Final
+from typing import Any, Final
 
 from server.core.ch import sequential_reads
 from server.knowledge.api.models_knowledge import KnowledgeFacetExplain
-from server.knowledge.domain.facets import COUNT_PREFIX, INPUT_TEXT, INPUT_TITLE, RULE_UNKNOWN
+from server.knowledge.domain.facets import (
+    COUNT_PREFIX,
+    EXPLAIN_SOURCES,
+    INPUT_DERIVED,
+    INPUT_TEXT,
+    INPUT_TITLE,
+    METADATA_INPUT,
+    RULE_UNKNOWN,
+)
 from server.knowledge.domain.source_profile import FACETS_CLASS, digest_parts
 from server.knowledge.store import document_facets
 from server.knowledge.store.document_facets import FacetsRecord, ItemFacet
@@ -30,18 +39,23 @@ type Facets = dict[str, list[str]]
 @dataclass(frozen=True, slots=True)
 class FacetsRead:
     """An item's live facet values as a fetch read them, by field then value, and for an
-    explaining read (`explain`) the item's derivation record, read first."""
+    explaining read (`explain`) or one whose answer leaves text out the item's derivation
+    record, read first."""
 
     found: Sequence[ItemFacet]
     explain: bool = False
     record: FacetsRecord | None = None
 
 
-async def read_facets(row: DocumentRow, *, explain: bool) -> FacetsRead | None:
+async def read_facets(
+    row: DocumentRow, *, explain: bool, leaves_text_out: bool = False
+) -> FacetsRead | None:
     """The served row's live facet values, at most `knowledge_facets_per_item_max`, and
-    with `explain` its derivation record; None for a row whose writer is no source's sync,
-    as a derive tells (`item_links_write.written_by_source`), and before every replica
-    runs the link writers (no read)."""
+    with `explain`, or `leaves_text_out` (an answer that may leave part of the text out,
+    whose values `item_facets` judges by revision), its derivation record; None for a row
+    whose writer is no source's sync, as a derive tells
+    (`item_links_write.written_by_source`), and before every replica runs the link writers
+    (no read)."""
     # Imported here: the link writer imports the modules this one's importers import.
     from server.knowledge.app import item_links_write
 
@@ -49,7 +63,7 @@ async def read_facets(row: DocumentRow, *, explain: bool) -> FacetsRead | None:
         return None
     org, ns, uri = row.org, row.namespace, row.source_uri
     limit = settings.knowledge_facets_per_item_max
-    if not explain:
+    if not explain and not leaves_text_out:
         return FacetsRead(await document_facets.item_facets(org, ns, uri, limit=limit))
     # The record, then the values, each read with the writes acknowledged before it: a
     # derive writes its facet rows before its record, so the values hold every row of the
@@ -57,28 +71,83 @@ async def read_facets(row: DocumentRow, *, explain: bool) -> FacetsRead | None:
     with sequential_reads():
         record = await document_facets.facets_record(org, ns, uri, count=_UNREAD)
         found = await document_facets.item_facets(org, ns, uri, limit=limit)
-    return FacetsRead(found, explain=True, record=record)
+    return FacetsRead(found, explain=explain, record=record)
 
 
 def item_facets(
     read: FacetsRead | None, row: DocumentRow, cuts: Sequence[tuple[int, int]] = ()
 ) -> tuple[Facets | None, list[KnowledgeFacetExplain] | None]:
-    """The values `read_facets` read of the served row, by field, and for an explaining
-    read one entry per value; (None, None) for no read and for an item with none. An
-    entry gives its span, and quotes the text there, only when the value was read from
-    the revision served: written at it, or written before it and confirmed by a derive of
-    it (`_derived_whole`). A text span is an offset into the text the answer serves,
-    which leaves `cuts` of the stored text out (in order), and is left out with a cut
-    over it."""
-    if read is None or not read.found:
+    """The values `read_facets` read of the served row that the answer serves, by field,
+    and for an explaining read one entry per value; (None, None) for no read and for an
+    item with none served. An answer that leaves `cuts` of the stored text out (in order:
+    hidden passages, and machine-written text under `machine_authored: exclude`) serves
+    no value read from them (`_shown`). An entry gives its span, and quotes the text
+    there, only when the value was read from the revision served: written at it, or
+    written before it and confirmed by a derive of it (`_derived_whole`). A text span is
+    an offset into the text the answer serves."""
+    if read is None:
+        return None, None
+    whole = _derived_whole(read.record, row.revision)
+    found = [f for f in read.found if _shown(f, row, cuts, whole=whole)] if cuts else read.found
+    if not found:
         return None, None
     by_field: Facets = {}
-    for f in read.found:  # read by field, then value
+    for f in found:  # read by field, then value
         by_field.setdefault(f.field, []).append(f.value)
     if not read.explain:
         return by_field, None
-    whole = _derived_whole(read.record, row.revision)
-    return by_field, [_explained(f, row, cuts, whole=whole) for f in read.found]
+    return by_field, [_explained(f, row, cuts, whole=whole) for f in found]
+
+
+def _shown(f: ItemFacet, row: DocumentRow, cuts: Sequence[tuple[int, int]], *, whole: bool) -> bool:
+    """Whether an answer that leaves `cuts` of the stored text out serves `f`. One read
+    from the title or the metadata, which the answer serves whole, is served. One read
+    from the text is served only when it was read from the revision served at a span no
+    cut overlaps: a value of another revision, which a derive of the served one did not
+    confirm, may come from text that revision leaves out. One from an input this build
+    does not know is never served. A derived value is served only when each value it
+    was computed from would be, as its `sources` name them (`EXPLAIN_SOURCES`), judged at
+    its own revision: a derive reads both from one text, and rewrites the derived value
+    when a source's explain changes. One that names none, written by an earlier build,
+    cannot be judged and is not served."""
+    if f.explain.get("input") != INPUT_DERIVED:
+        return _read_from_served(f.explain, f.revision, row, cuts, whole=whole)
+    sources = f.explain.get(EXPLAIN_SOURCES)
+    return (
+        isinstance(sources, list)
+        and bool(sources)
+        and all(
+            isinstance(s, Mapping) and _read_from_served(s, f.revision, row, cuts, whole=whole)
+            for s in sources
+        )
+    )
+
+
+def _read_from_served(
+    ex: Mapping[str, Any],
+    revision: int,
+    row: DocumentRow,
+    cuts: Sequence[tuple[int, int]],
+    *,
+    whole: bool,
+) -> bool:
+    """Whether the explain `ex` of a value written at `revision`, or of one of its
+    sources, names something the answer serves: the title, a metadata path, or a text
+    span of the revision served that no cut overlaps."""
+    source = str(ex.get("input") or "")
+    if source == INPUT_TITLE or source.startswith(METADATA_INPUT):
+        return True
+    if source != INPUT_TEXT or not _read_here(revision, row, whole=whole):
+        return False
+    span = _span(ex.get("span"))
+    return span is not None and _served(span, cuts) is not None
+
+
+def _read_here(revision: int, row: DocumentRow, *, whole: bool) -> bool:
+    """Whether a value written at `revision` was read from the revision `row` serves:
+    never a later revision's, which a derive may write after the item's read, nor an
+    earlier one's that no derive of the served one gave."""
+    return revision == row.revision or (whole and revision < row.revision)
 
 
 def _derived_whole(record: FacetsRecord | None, revision: int) -> bool:
@@ -100,10 +169,9 @@ def _explained(
 ) -> KnowledgeFacetExplain:
     ex = f.explain
     source = str(ex.get("input") or "")
-    # Only a span of the text served: never a later revision's, which a derive may write
-    # after the item's read, nor an earlier one's that no derive of the served one gave.
-    read_here = f.revision == row.revision or (whole and f.revision < row.revision)
-    span = _span(ex.get("span")) if read_here and source in (INPUT_TITLE, INPUT_TEXT) else None
+    # Only a span of the text served.
+    here = _read_here(f.revision, row, whole=whole)
+    span = _span(ex.get("span")) if here and source in (INPUT_TITLE, INPUT_TEXT) else None
     excerpt = None
     if span is not None:
         s, e = span  # into the stored title or text

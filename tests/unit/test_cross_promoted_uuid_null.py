@@ -123,6 +123,26 @@ def test_a_copy_drops_a_delete_version_marker_an_older_restore_left() -> None:
     assert row["source_trace"] == ""
 
 
+def test_a_copy_drops_what_only_its_source_was_marked_with() -> None:
+    # The team of a private note, and the mark of a clean-up that never took the copy.
+    from server.memory.app.copy_ops import copied_memory_row
+
+    row = copied_memory_row(
+        _row(tags=["ops", "private-to:team", "clean-up:taken"]),
+        org="o",
+        namespace="dst",
+        agent="a",
+        memory_key="k",
+        memory_id="22222222-2222-2222-2222-222222222222",
+        version=2,
+        value="v",
+        from_memory_id=None,
+        from_namespace="ns",
+        actor="t",
+    )
+    assert row["tags"] == ["ops"]
+
+
 def test_a_copied_set_aside_decision_carries_the_set_aside_trace() -> None:
     # The copy sets the decision aside where it lands, so the upstream rule must read its
     # state there; a copy rule's run keeps its own stamp behind the prefix.

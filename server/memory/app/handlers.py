@@ -2173,6 +2173,9 @@ def _touch_rows(
         version = version_over(existing)
         # Mirror every persisted column; only the touch deltas override.
         overrides: dict[str, Any] = {"version": version, "expires_at": new_expires_at}
+        if input.clear_expiry:
+            # They told how and why the expiry just cleared would end the row.
+            overrides |= {"on_expire": "", "expire_reason": ""}
         if input.on_expire:
             overrides["on_expire"] = input.on_expire
         if input.expire_reason:

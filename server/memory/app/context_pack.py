@@ -91,6 +91,7 @@ from server.memory.domain import (
     code_change,
     memory_stage,
     record_kinds,
+    replaced_names,
     served_label,
     session_change,
 )
@@ -128,10 +129,12 @@ from server.memory.domain.decision_statement import memory_value, states_reason
 from server.memory.domain.definitions import written_names
 from server.memory.domain.entity_identity import hidden_name_line
 from server.memory.domain.evidence_pack import (
+    NAMES_LEGEND_CHARS,
     EvidenceItem,
     OtherDefinitions,
     PackedEvidence,
     cut_to_fit,
+    names_room,
     pack_evidence,
 )
 from server.memory.domain.fact_scope import ServeLine
@@ -389,8 +392,8 @@ class _PackState:
     truncated: bool = False
     shown_procedures: list[str] = field(default_factory=list)
     withheld_procedures: list[str] = field(default_factory=list)
-    # Per section, the characters it holds past its budget (`put`'s `extra_chars`): the
-    # guides `other_namespaces` serves beside its share.
+    # Per section, the characters it holds past its budget (`put`'s `extra_chars`), such as
+    # the guides `other_namespaces` serves beside its share.
     extra_chars: dict[str, int] = field(default_factory=dict)
     # Per section, the stored row (namespace, memory_key) behind each item line, in line
     # order; None for an item that is no stored row. The rows whose line the rendered pack
@@ -514,11 +517,11 @@ class _PackState:
         notes of its read. `kinds` names, beside `guidance`, the kind state of each line's
         row, by line and never by key: two rows of one key share a citation. `discussion`
         names, in line order, who said each line cited from a meeting or chat.
-        `extra_chars` is what the section holds past its budget, which it is cut to with
-        them and, when served on top of `token_budget`, adds to the pack's. `copied` says
-        the section holds text copied from outside Loom or read live (`UNTRUSTED_CLASSES`):
-        its body is escaped, cut to leave its fence the room it takes (`fence_room`), and
-        marked `copied` in its meta, so the rendered pack fences it (`_render_pack`)."""
+        `extra_chars` is what the section holds past its budget: the section is cut to its
+        budget with them, and the pack to its own (`_added_budget`). `copied` says the
+        section holds text copied from outside Loom or read live (`UNTRUSTED_CLASSES`): its
+        body is escaped, cut to leave its fence the room it takes (`fence_room`), and marked
+        `copied` in its meta, so the rendered pack fences it (`_render_pack`)."""
         input = self.input
         default_section_tokens = self.default_section_tokens
         if not body:
@@ -1464,7 +1467,7 @@ def _put_private_notes(
         kinds=[item.kind_state for item in packed.kept],
         source_count=packed.source_count,
         copied=_any_copied(packed.kept),
-        extra_chars=len(escape_data(head)),
+        extra_chars=len(escape_data(head)) + packed.names_chars,
         extra_meta=extra_meta,
     )
 
@@ -1680,8 +1683,9 @@ async def _pack_decisions_from_hits(
     own tagged section with the structured record (scenario, outcome,
     realized outcome). One search, two planes on the wire: the reader
     sees which plane each line came from. An undecided hit was left out before
-    (`serve_line.pack_hits`). The section opens with the label legend, and its meta
-    carries the `search`'s verdict, as the memories section's does."""
+    (`serve_line.pack_hits`). The section opens with the label legend, holds what its lines
+    say of a replaced decision past its budget (`names_room`), and its meta carries the
+    `search`'s verdict, as the memories section's does."""
     from server.memory.app.search.scoring import one_per_key
 
     input = st.input
@@ -1694,7 +1698,8 @@ async def _pack_decisions_from_hits(
     lines: list[str] = []
     citations: list[str] = []
     labels: list[str] = []  # the label each line prints, "" for none
-    for h, t in zip(decision_hits, trusts, strict=True):
+    names_leads = [replaced_names.lead(h) for h in decision_hits]
+    for h, t, names_lead in zip(decision_hits, trusts, names_leads, strict=True):
         ns = getattr(h, "namespace", "") or input.namespace
         rec = records.get(str(h.memory_key)) or {}
         excerpt = str(getattr(h, "content_excerpt", "") or "").strip()
@@ -1723,7 +1728,7 @@ async def _pack_decisions_from_hits(
         turn = _turn_labels(t, quote)
         if t is not None and t.source_gone:
             turn += served_label.SOURCE_GONE_LABEL
-        labels.append(label + turn)
+        labels.append(label + names_lead + turn)
         served = served_label.text(
             excerpt,
             stage,
@@ -1741,7 +1746,7 @@ async def _pack_decisions_from_hits(
         # beside it.
         quiet = event or label.startswith(served_label.UPSTREAM_MARK)
         line += (f" {made}" if made else "") + ("" if quiet else code_change.hit_note(h))
-        line += f" {served_label.lead(label)}{scenario}{_record_tail(rec)}"
+        line += f" {served_label.lead(label)}{names_lead}{scenario}{_record_tail(rec)}"
         # A cut of the section or the pack never leaves the line without its check lines
         # (`context_layout.item_safe_cut`).
         checks = check_lines(t.check_flags) if t is not None else []
@@ -1766,6 +1771,7 @@ async def _pack_decisions_from_hits(
         kinds=[getattr(h, "kind_state", None) for h in decision_hits],
         source_count=len(decision_hits),
         copied=any(map(_copied, decision_hits)),
+        extra_chars=names_room(names_leads),
         # When every hit is a decision there is no memories section to carry it.
         extra_meta={
             "abstain": search.abstain,
@@ -1901,6 +1907,7 @@ def _hit_evidence(
         citation=_hit_citation(h, home),
         text=_code_now(h, event or label.startswith(served_label.UPSTREAM_MARK)) + served,
         served_label=label,
+        names_lead=replaced_names.lead(h),
         source=getattr(h, "source", "fact") or "fact",
         group=group,
         score=score,
@@ -2123,6 +2130,7 @@ async def _pack_memories(st: _PackState) -> None:
     # A row of another repository leaves in each leg's statement, whatever its rank.
     search_input._repo_tags = repo_tags = current_request_repos()
     search_input._private_notes = notes
+    search_input._names_replaced = True
     # The search reads the list this pack resolved: one take-up read a pack. Its wait
     # for the taken-up hits ends while the sections have time left, so a home answer
     # that came in time is this section's whatever a taken-up namespace does.
@@ -2261,6 +2269,7 @@ def _put_memories(
         kinds=[item.kind_state for item in packed.kept],
         source_count=packed.source_count,
         copied=_any_copied(packed.kept),
+        extra_chars=packed.names_chars,
         extra_meta={
             "evidence_groups": packed.groups,
             "evidence_truncated": packed.truncated,
@@ -2983,7 +2992,8 @@ def _added_budget(
     st: _PackState, ordered: list[tuple[str, str]], section_meta: dict[str, dict[str, Any]]
 ) -> tuple[dict[str, int], int]:
     """What each section served on top of `token_budget` adds (`added_chars`, fenced when
-    it holds copied text), noted in its meta, and the pack's character budget with them."""
+    it holds copied text), noted in its meta, and the pack's character budget with them and
+    with what every other section holds past its own."""
     added = added_chars(
         ordered,
         ADDED_SECTIONS,
@@ -2993,7 +3003,12 @@ def _added_budget(
     )
     for name, chars in added.items():
         section_meta[name]["added_chars"] = chars
-    return added, int(st.input.token_budget) * 4 + sum(added.values())
+    past = sum(st.extra_chars.get(name, 0) for name, body in ordered if body and name not in added)
+    # Every section with a mark holds the legend of those words; the pack prints it once
+    # (`served_label.legend_once`).
+    repeated = max(0, sum(served_label.REPLACED_PART in body for _, body in ordered) - 1)
+    past -= repeated * NAMES_LEGEND_CHARS
+    return added, int(st.input.token_budget) * 4 + sum(added.values()) + past
 
 
 def _copied_sections(section_meta: dict[str, dict[str, Any]]) -> frozenset[str]:
@@ -3076,7 +3091,11 @@ def _render_checked_pack(
         token_budget=input.token_budget,
         mode=input.mode,
         tokens_estimate=_tokens_estimate(text),
-        fill_ratio=round(home_tokens(text, present, added) / input.token_budget, 3)
+        fill_ratio=round(
+            home_tokens(text, present, added, char_budget - input.token_budget * 4)
+            / input.token_budget,
+            3,
+        )
         if input.token_budget
         else 0.0,
         stable_sections=stable_sections,

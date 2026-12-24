@@ -357,12 +357,17 @@ lexemes, counting those identifiers, is searched without the issue template's he
 and by its rarest lexemes in each namespace, which the leg picks from that namespace's
 corpus statistics (`query_trim.select_rarest`). The count reads those statistics too,
 and counts the namespaces that search the same lexemes in one statement. Each statement
-of the count is best effort: it is sent only when a ClickHouse pool slot is free at
-once, within an eighth of the pool for all such counts of a process, and is otherwise
-refused, which leaves the namespaces uncounted. A count sends at most half that eighth
-of statements at once, so two counts fit in it, and its statements end with the
-fan-out's deadline. A search with `legs="vector"` runs no lexical leg, and nothing is
-counted for it. The answer's `coverage.withheld.audience` carries the count.
+of the count is best effort: it is sent only when one of the slots all such counts of a
+process share and a ClickHouse pool slot are free at once, and is otherwise refused,
+which leaves the namespaces uncounted. The counts' slots are an eighth of
+`LOOM_CH_POOL_MAXSIZE`, at least one, or 8 when the pool is unbounded, apart from the
+`lead` block's
+([best-effort lane](clickhouse.md#statement-classes-deadlines-and-traffic-classes)). A
+count sends at most half of them at once, at least one: from 2 slots (a pool of 16 or
+more) two counts fit, and below that one count takes them all and a second is refused.
+Its statements end with the fan-out's deadline. A search with `legs="vector"` runs no
+lexical leg, and nothing is counted for it. The answer's `coverage.withheld.audience`
+carries the count.
 
 The count is a lower bound on what the search would have read in those namespaces in
 two cases. When the vector leg would fill its pool there, as the default hybrid search

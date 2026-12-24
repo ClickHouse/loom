@@ -166,7 +166,7 @@ _INSPECT_OPS: Final = (
     "memory.auto_retirements", "memory.backlinks", "memory.chain", "memory.change_requests",
     "memory.definitions.disputes", "memory.lineage", "memory.proposals", "memory.provenance",
     "memory.search_trace", "memory.search_trace_log", "memory.suggestions",
-    "memory.user_corrections.list", "namespace.worklist", "run.reliance",
+    "memory.user_corrections.list", "namespace.worklist", "run.reliance", "session.receipt",
 )  # fmt: skip
 
 _EVIDENCE_OPS: Final = ("memory.evidence",)

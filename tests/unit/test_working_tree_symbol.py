@@ -5,6 +5,7 @@ the answer says what the edits changed."""
 from __future__ import annotations
 
 import asyncio
+import json
 from types import SimpleNamespace
 from typing import Any
 
@@ -172,6 +173,19 @@ def test_the_body_and_the_lines_come_from_the_sent_text(repo: _Repo) -> None:
     assert out["overlay"] is True and out["overlay_head_sha"].startswith("working:")
     assert _changes(out) == [("moved", UTIL, 5, 8, STORE)]
     assert out["overlay_changes_known"] is True
+
+
+def test_the_body_in_a_sent_notebook_is_that_of_its_code_cells(repo: _Repo) -> None:
+    """The lines of a notebook's definitions are those of its cells, not of the JSON sent."""
+    cell = ["%matplotlib inline\n", "def clean(rows):\n", '    return rows or "none"']
+    cells = [
+        {"cell_type": "markdown", "source": ["# Clean"]},
+        {"cell_type": "code", "source": cell},
+    ]
+    book = "pkg/clean.ipynb"
+    out = _symbol("clean", working_files={book: json.dumps({"cells": cells}, indent=1)})
+    assert _found(out) == [("pkg.clean.__notebook__::clean", book, 3, 4)]
+    assert out["definitions"][0]["body"] == 'def clean(rows):\n    return rows or "none"'
 
 
 def test_a_changed_signature_keeps_the_ids_of_the_index(

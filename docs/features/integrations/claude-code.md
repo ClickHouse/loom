@@ -2315,6 +2315,29 @@ never a word of a prompt or a path, and are not sent. A `loom: no-recall` prompt
 compared too and asks for nothing, so its follow-up is no new topic; off the record nothing
 is kept. A plugin older than 1.2.664 reads `topic` as `off`.
 
+### Private notes in a session
+
+A [private note](../../architecture/security.md#private-notes) is kept in your own namespace,
+and only your own agents are given it. The plugin shows the ones about the session's
+namespace beside the team's memories: at the session's start, for a prompt or a subagent's
+task that matches one, after a failed command where
+[error recall](#recall-after-a-failed-command) is on, and in the block of a file one is
+about. In that block each line opens with `Your note`; everywhere else the notes print
+under a line that says they are yours. Each carries the label `(private)`, unless its
+label says that the note is out of date or may no longer hold:
+
+```text
+<recall.private_notes>
+Private notes (only for ann@acme.dev; do not repeat them in team notes)
+- [memory:personal-ann/vpn by=human:ann@acme.dev date=2026-12-20] (private) "The tests need the VPN."
+</recall.private_notes>
+```
+
+For a prompt, a private note and the team's memories share three places. With a note to
+show, the team's memories keep two of them, and a note can answer where they have nothing.
+Your agent saves one with `private: true` on `memory.set`, and is told to check that the
+answer says so and to save nothing to the team when it is refused.
+
 ### Recall after a failed command
 
 With `error_recall=on` (or `LOOM_ERROR_RECALL=on`), a shell command that fails because a
@@ -2326,8 +2349,9 @@ nothing, and neither does a failed assertion. The answer arrives with the failed
 
 `Loom recall for this error: a saved note also names "port 9000" (by dana, 2026-11-20). If it fits this failure, try it before another fix.`
 
-The note follows, as recalled data. The same failure is asked once until a compaction, and
-each agent asks at most five times a session. `/clickhouse-loom:loom-status` says in its
+The note follows, as recalled data. Your own [private notes](#private-notes-in-a-session) are
+looked up too, after the memories and the decisions. The same failure is asked once until a
+compaction, and each agent asks at most five times a session. `/clickhouse-loom:loom-status` says in its
 `error recall` line whether it is on, and which switch says so.
 
 It is off by default, because it shows a note for too many failures that have no stored fix.
@@ -2568,7 +2592,7 @@ Beyond the off switches in the table:
 | `LOOM_CODE_MAP_TOKEN_BUDGET`           | `0`                       | token budget of the code map in the primer; `0` leaves the map out                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `LOOM_CODE_PRIMER_BUNDLE`              | `0`                       | token budget of the primer bundle (500 to 2,500): an indexed checkout's files, less those it changed since the indexed commit, when they fit it and the primer stays within 10,000 bytes of UTF-8; else one sentence; `0` is off                                                                                                                                                                                                                                                                                                                                                                                            |
 | `LOOM_CONTEXT_RUNS`                    | `false`                   | include recent runs in the primer; `LOOM_CONTEXT_RUNS_LIMIT` (8) bounds them                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| `LOOM_PROMPT_RECALL_MIN_CONF`          | `0.5`                     | minimum `retrieval_confidence` before the prompt recall, or the lookup of a failed command, injects the home namespace's memories, decisions and procedures; the rows of the namespaces you took up follow the server's verdict for each namespace                                                                                                                                                                                                                                                                                                                                                                          |
+| `LOOM_PROMPT_RECALL_MIN_CONF`          | `0.5`                     | minimum `retrieval_confidence` before the prompt recall, or the lookup of a failed command, injects the home namespace's memories, decisions and procedures, or your private notes; the rows of the namespaces you took up follow the server's verdict for each namespace                                                                                                                                                                                                                                                                                                                                                   |
 | `LOOM_PROMPT_RECALL_MAX_CHARS`         | `1600`                    | cap on the injected recall; a record that does not fit is left out, the first is cut when none fits                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `LOOM_PROMPT_CONTEXT`                  | `on`                      | `off`: nothing is added to a prompt, a subagent's start or a failed command, neither code pointers nor a bug report's test cost, command conventions and command cost lines nor recall nor team vocabulary (the `prompt_context` option)                                                                                                                                                                                                                                                                                                                                                                                    |
 | `LOOM_PROMPT_RECALL`                   | `first`                   | the prompt recall and a subagent's recall at its start: `first`, `topic`, `on` or `off` (the `prompt_recall` option)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
@@ -3782,8 +3806,9 @@ declaration list ends with the `code.outline` call for the rest.
 ### Lines older than your files
 
 A Loom code tool answers with the text of the indexed commit. After an answer that lists
-source text or lines by file, `loom-code-note` compares those files with the checkout, and
-adds a line for those that differ:
+source text or lines by file, a task briefing (`loom_code_context_pack`) included,
+`loom-code-note` compares those files with the checkout, and adds a line for those that
+differ:
 
 ```text
 Loom: the lines for src/a.py and src/b.py are from the indexed commit; you have newer versions of both. Go by your files, not these lines.
@@ -3798,7 +3823,9 @@ the line says "other versions".
 A call you added since the indexed commit is not in a list of callers. So after
 `loom_code_callers`, `loom_code_callees` and `loom_code_impact` another line names the source
 files you changed that the list does not hold, every time (a `summary_only` answer and the
-refusal of an ambiguous name hold no list, and get no such line):
+refusal of an ambiguous name hold no list, and get no such line). It knows a source file by
+its extension, so it does not name a script without one, such as a `Rakefile`, nor a template
+with a general one, such as a Helm chart's `templates/*.yaml`:
 
 ```text
 Loom: 2 files you changed are not in this list: src/c.py, src/d.py (new). Grep them for retry before you rely on it.
@@ -3807,11 +3834,12 @@ Loom: 2 files you changed are not in this list: src/c.py, src/d.py (new). Grep t
 When the hook cannot compare the checkout with the indexed commit, it says so once a session.
 It uses `git` alone and makes no request, so it also runs off the record. An answer about
 another repository, a pull request or a chosen commit gets no line, nor does one that names
-files without a line of them, such as a listing or a list of pull requests. A call that names
-no `namespace` is about the repository the session started in, so its answer gets none while
-the agent works in another repository, or with `LOOM_MCP_CODE_SCOPE=off`, where the server
-picks the repository. An answer that does not name its commit, such as a list of callers, is
-compared with the commit of the last repository lookup, at most ten minutes old.
+files without a line of them, such as a listing, a list of pull requests or the repository
+map. A call that names no `namespace` is about the repository the session started in, so its
+answer gets none while the agent works in another repository, or with
+`LOOM_MCP_CODE_SCOPE=off`, where the server picks the repository. An answer that does not
+name its commit, such as a list of callers, is compared with the commit of the last
+repository lookup, at most ten minutes old.
 
 ### Code answers and your edits
 
@@ -3843,9 +3871,10 @@ own environment, which is the only way under Codex:
 
 - **Sent:** the text of the source files that you changed since the indexed commit, committed
   or not, and of new ones git does not ignore, in the languages whose calls the index reads.
-  The newest change comes first, up to 20 files and 1 MB. An outline is asked again with its
-  own file alone. The files go to the Loom server the plugin is configured with, which keeps
-  the text in memory for up to an hour and writes none of it to its database.
+  A notebook goes whole, its outputs included. The newest change comes first, up to 20 files
+  and 1 MB. An outline is asked again with its own file alone. The files go to the Loom
+  server the plugin is configured with, which keeps the text in memory for up to an hour and
+  writes none of it to its database.
 - **Not sent:** a file in which the plugin finds a secret, which is best effort; a symlink; a
   file that is not UTF-8 text; and anything while the session is off the record.
 - **Only your own word counts.** `send` sends; every other value, `on` and `true` included, does

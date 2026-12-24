@@ -26,15 +26,15 @@ from pydantic import ValidationError as InvalidValue
 from server.auth import reach as audience
 from server.auth.authz import Role, check_authorized
 from server.auth.context import current_auth
-from server.auth.delegation import ceiling_role
+from server.auth.delegation import ceiling_role, is_primary
 from server.auth.jwt import AuthInfo
 from server.auth.machines import fleet_at_cached
 from server.auth.own_namespace import person_behind, person_owns
 from server.auth.personal_namespace import (
     OWN_PREFIXES,
     PersonalNamespaceBusy,
-    derive_personal_slug,
     ensure_personal_namespace,
+    personal_candidates,
 )
 from server.auth.sharing import PERSONAL_ALIAS
 from server.core import request_work
@@ -61,9 +61,10 @@ MOVE_TO_TEAM: Final = "memory.move_to_team"
 # The ops whose `private: true` saves a private note: both take memory.set's input.
 _SAVES: Final = frozenset({"memory.set", "memory.pin"})
 
-# The migration whose number says that every live server knows private notes. A server that
-# does not would save one in the team's namespace, so None, no such migration, refuses all.
-PRIVATE_NOTES_MIGRATION: int | None = None
+# The migration whose number says that every live server keeps private notes private
+# (`377_private_notes_gate.sql`): one that does not saves a note in the team's namespace, or
+# files there what a session says of it.
+PRIVATE_NOTES_MIGRATION: Final = 377
 
 # A person's home by (org, person in lower case); no home is kept for a shorter time.
 _HOMES: Final[TtlCache[tuple[str, str], str | None]] = TtlCache(
@@ -92,6 +93,11 @@ _REFUSED: Final = {
         "`loom token create --personal --namespace {home} --namespace {team}`."
     ),
     "no_home": "Sign in to the dashboard once, which creates your own namespace.",
+    # Names no namespace: a token cannot be made for one that is not there yet.
+    "no_reach_yet": (
+        "This token does not reach your own namespace, which your first private note creates. "
+        "Create one that does: `loom token create --personal`."
+    ),
     "no_sign_in": (
         "Everyone who can reach this server reads everything on it, so a note here cannot be "
         "private."
@@ -103,6 +109,8 @@ _REFUSED: Final = {
     "rollout": "This server is being updated and cannot keep a private note yet.",
     "busy": "Your own namespace is being created: try again in a second.",
 }
+# The `why` a caller is told, for a reason that only has another step.
+_TOLD: Final = {"no_home": "no_reach", "no_reach_yet": "no_reach"}
 _BOOL: Final = TypeAdapter(bool)
 
 
@@ -163,7 +171,7 @@ async def heads(
 
 async def ready() -> bool:
     """Whether every live server keeps a private note private."""
-    return PRIVATE_NOTES_MIGRATION is not None and await fleet_at_cached(PRIVATE_NOTES_MIGRATION)
+    return await fleet_at_cached(PRIVATE_NOTES_MIGRATION)
 
 
 def _ask_room() -> None:
@@ -202,6 +210,16 @@ async def allowed(auth: AuthInfo | None, role: Role, org: str, namespace: str) -
     return True
 
 
+def _reaches_new_home(auth: AuthInfo, role: Role, org: str, person: str) -> bool:
+    """Whether `auth` would hold `role` in the home `person`, who has none, would be given,
+    whichever of its names is free. A primary token would by the person's grant there alone."""
+    if is_primary(auth):
+        return True
+    write = role >= Role.WRITER
+    held = [ceiling_role(auth, org, name, write=write) for name in personal_candidates(person)]
+    return all(r is not None and r >= role for r in held)
+
+
 async def _asker(org: str, team: str, *, if_room: bool = False) -> tuple[str, str | None] | None:
     """The person whose private notes about `team` the current caller may be shown, and
     their home, None while they have none. None for a token that is not a person's, or that
@@ -215,9 +233,8 @@ async def _asker(org: str, team: str, *, if_room: bool = False) -> tuple[str, st
         return None
     home = await home_of(org, person, if_room=if_room)
     if home is None:
-        # Judged on the home they would be given: a token that does not reach it reads the
-        # same before and after there is one.
-        reached = ceiling_role(auth, org, derive_personal_slug(person)) is not None
+        # A token that does not reach the home reads the same before and after there is one.
+        reached = _reaches_new_home(auth, Role.VIEWER, org, person)
     else:
         reached = home != team and await allowed(auth, Role.VIEWER, org, home)
     return (person, home) if reached else None
@@ -376,6 +393,32 @@ def _asks_private(arguments: dict[str, Any]) -> bool | None:
         return None
 
 
+async def why_not(auth: AuthInfo | None, org: str, *, provision: bool = False) -> tuple[str, str]:
+    """Why the caller `auth` can keep no private note in `org` (a key of `_REFUSED`) though
+    every server is `ready`, '' when it can, and the person's home, '' where none is known. A
+    person who has none gets one with their first note: `provision` makes it, and without it
+    the token is judged on the home they would be given."""
+    if not settings.auth_actually_required():
+        return "no_sign_in", ""
+    person = person_behind(auth)
+    if auth is None or not person:
+        return "no_person", ""
+    home = await (_home_or_new(org, person) if provision else home_of(org, person, fresh=True))
+    if home is None:
+        if provision:
+            return "no_home", ""
+        return ("" if _reaches_new_home(auth, Role.WRITER, org, person) else "no_reach_yet"), ""
+    return ("" if await allowed(auth, Role.WRITER, org, home) else "no_reach"), home
+
+
+async def availability(auth: AuthInfo | None, org: str) -> dict[str, object]:
+    """Whether the caller's private notes can be kept, as whoami answers it: `why` not, and
+    in `fix` what is missing and the step."""
+    why, home = await why_not(auth, org) if await ready() else ("rollout", "")
+    fix = _REFUSED[why].format(home=home, team="<team>") if why else ""
+    return {"available": not why, "why": _TOLD.get(why, why), "fix": fix}
+
+
 def file_apart(op_name: str, arguments: dict[str, Any], auth: AuthInfo | None) -> bool:
     """File the rows of a private save and of a move to the team in no namespace, until
     `address` or the move's handler knows the person's own: the team reads its own ledger.
@@ -409,19 +452,15 @@ async def address(op_name: str, arguments: dict[str, Any], auth: AuthInfo | None
         return
     if not await ready():
         raise OverloadedError(refusal("rollout"), retry_after_s=30, reason="rollout_incomplete")
-    if not settings.auth_actually_required():
-        raise _unavailable("no_sign_in")
     if not await allowed(auth, Role.VIEWER, org, team):
         return
+    why, home = await why_not(auth, org, provision=True)
+    if home:
+        request_work.file_in(org, home)
+    if why:
+        said = refusal(why, home=home, team=team)
+        raise PrivateUnavailableError(said, why=_TOLD.get(why, why))
     person = person_behind(auth)
-    if not person:
-        raise _unavailable("no_person")
-    home = await _home_or_new(org, person)
-    if home is None:
-        raise PrivateUnavailableError(refusal("no_home"), why="no_reach")
-    request_work.file_in(org, home)
-    if not await allowed(auth, Role.WRITER, org, home):
-        raise PrivateUnavailableError(refusal("no_reach", home=home, team=team), why="no_reach")
     session = named(present(arguments.get("session_id"))) or ""
     _ADDRESSED.set(Addressed(home, team, person, org, session))
     # One live copy per note, whatever session writes it.

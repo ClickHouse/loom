@@ -2683,6 +2683,14 @@
             "brief_save": [
               "body",
               "options"
+            ],
+            "list": [
+              "body",
+              "options"
+            ],
+            "receipt": [
+              "body",
+              "options"
             ]
           }
         },
@@ -4472,7 +4480,8 @@
           "relations",
           "dry_run",
           "proposed",
-          "citations"
+          "citations",
+          "private"
         ],
         "promote": [
           "memory_key",
@@ -4621,7 +4630,8 @@
           "relations",
           "dry_run",
           "proposed",
-          "citations"
+          "citations",
+          "private"
         ],
         "set_from_messages": [
           "messages",
@@ -4811,6 +4821,7 @@
           "retrieval_defaults",
           "review_policy",
           "memory_protection",
+          "clean_up_auto",
           "curator_mode",
           "reminder_inbox",
           "proposal_policy",
@@ -5566,6 +5577,7 @@
     "PartResult",
     "PastTimeNotAnswered",
     "PreconditionFailed",
+    "PrivateNotKept",
     "Publication",
     "PublicationError",
     "PublicationSet",

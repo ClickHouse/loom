@@ -80,6 +80,7 @@ from server.memory.api.models_search import MemorySearchInput
 from server.memory.domain import lock as _lock
 from server.memory.domain import protection, trust
 from server.memory.domain.delete_marks import TRACE_BODY_SQL, trace_body
+from server.memory.domain.record_kinds import carry_state
 from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.domain.request_repo import without_request_repo
 from server.memory.domain.resolved_head import (
@@ -360,20 +361,20 @@ async def _label(row: Any, spec: ApplyLabel, *, reason: str) -> int:
 
     current = list(getattr(row, "tags", None) or [])
     if spec.mode == "replace":
-        new = list(dict.fromkeys(spec.tags))
+        new = spec.tags
     elif spec.mode == "remove":
-        drop = set(spec.tags)
-        new = [t for t in current if t not in drop]
+        new = [t for t in current if t not in spec.tags]
     else:
-        new = list(dict.fromkeys(current + [t for t in spec.tags if t not in current]))
-    if new == current:
+        new = current + spec.tags
+    new = carry_state(new, current)  # the server's own tags stay as they are
+    if set(new) == set(current):
         return 0
     version = memory_repo.version_over(row)
     vrow = memory_repo.build_memory_version_row(
         row, version=version, tags=new, updated_at=memory_repo.written_now()
     )
     await memory_repo.insert_versions_over_heads([vrow], [row], ch=get_client(), exact=True)
-    await _mirror(row, version=version, tags=new)
+    await mirror(row, version=version, tags=new)
     return version
 
 
@@ -389,11 +390,11 @@ async def _demote(row: Any, spec: ApplyDemote, *, reason: str) -> int:
         row, version=version, confidence=new_conf, updated_at=memory_repo.written_now()
     )
     await memory_repo.insert_versions_over_heads([vrow], [row], ch=get_client(), exact=True)
-    await _mirror(row, version=version, confidence=new_conf)
+    await mirror(row, version=version, confidence=new_conf)
     return version
 
 
-async def _mirror(row: Any, *, version: int, **overrides: Any) -> None:
+async def mirror(row: Any, *, version: int, **overrides: Any) -> None:
     """Keep the embeddings rows (what search reads) in step: a re-emit of the key's
     live rows of the content the call read, at `version` (that of the memory row it
     wrote), with the changed columns; a search row of other content, or at or above

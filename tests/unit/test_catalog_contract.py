@@ -119,7 +119,9 @@ def test_the_contract_holds_every_card_part_and_card_state() -> None:
     contract = _contract()
     assert contract["input"]["fields[]"]["enum"] == sorted(CATALOG_FIELDS)
     assert len(CATALOG_FIELDS) == 14
-    assert contract["output"]["sources[].state"]["enum"] == sorted(get_args(SourceState))
+    states = sorted((*get_args(SourceState), "failed"))
+    assert contract["output"]["sources[].state"]["enum"] == states
+    assert contract["output"]["repository_sets[].state"]["enum"] == states
     for path in ("cursor", "reply_chars", "namespace", "org"):
         assert path in contract["input"], path
     for path in (
