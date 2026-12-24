@@ -366,27 +366,29 @@ async def _answer(
     edges: list[GraphEdge] = []
     hops: dict[Address, tuple[Resolved, int]] = {}
     for stored, (end, path) in ends.items():
-        edges.append(
-            GraphEdge.model_validate(
-                {
-                    "from": seed.address,
-                    "to": end.address,
-                    "relation": rule.name,
-                    "direction": "out",
-                    "authority": "lead" if path.lead else "strong",
-                    "basis": "inferred",
-                    "asserters": [],
-                    "hop": len(path.via) + 1,
-                    "derived": True,
-                    "via": [v.address for v in path.via],
-                    "projected": (
-                        {rule.project: values.get(stored, {}).get(rule.project, [])}
-                        if rule.project
-                        else None
-                    ),
-                }
-            )
+        edge = GraphEdge.model_validate(
+            {
+                "from": seed.address,
+                "to": end.address,
+                "relation": rule.name,
+                "direction": "out",
+                "authority": "lead" if path.lead else "strong",
+                "basis": "inferred",
+                "asserters": [],
+                "hop": len(path.via) + 1,
+                "derived": True,
+                "via": [v.address for v in path.via],
+                "projected": (
+                    {rule.project: values.get(stored, {}).get(rule.project, [])}
+                    if rule.project
+                    else None
+                ),
+            }
         )
+        if rule.project:
+            # The values are the end's: masked by its classes, not the item read's.
+            edge._projected_from = stored
+        edges.append(edge)
         for hop, item in enumerate((*path.via, end), start=1):
             at = (item.namespace, item.source_uri)
             if at not in hops or hop < hops[at][1]:

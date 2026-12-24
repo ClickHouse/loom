@@ -397,6 +397,9 @@ async def test_a_mirrored_end_is_shown_bare_and_its_values_read_where_it_is_stor
     assert derived.graph is not None
     (shown,) = [n for n in derived.graph.nodes if n.address == "drive/notes"]
     assert shown._stored_at == ("acl-1", copy)
+    # Its projected values are masked by the copy they were read from.
+    (edge,) = [e for e in derived.graph.edges if e.derived and e.to == "drive/notes"]
+    assert edge._projected_from == ("acl-1", copy)
     # The answer retains the copy's admission, so access that ends before it is sent refuses it.
     assert [item.candidate["source_uri"] for item in proved[0]] == [copy]
 

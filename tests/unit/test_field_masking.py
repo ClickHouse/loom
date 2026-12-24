@@ -807,6 +807,74 @@ async def test_the_graph_of_several_documents_masks_each_node_and_edge_by_its_ow
     assert one.title == f"{VALUE} escalation"  # a copy: a cache may share the node
 
 
+def _derived_edge(to: str, values: list[str], end: tuple[str, str] | None) -> GraphEdge:
+    edge = GraphEdge(
+        from_="c/1",
+        to=to,
+        relation="fix_lines",
+        direction="out",
+        authority="strong",
+        basis="inferred",
+        asserters=[],
+        hop=1,
+        derived=True,
+        via=[],
+        projected={"customer": values},
+    )
+    edge._projected_from = end
+    return edge
+
+
+def _derived_graph(*edges: GraphEdge) -> KnowledgeGetOutput:
+    """An answer read in `eng` whose derived links reach `ops/i/9` and `eng/c/2`."""
+    nodes = []
+    for ns, uri in (("eng", "c/1"), ("ops", "i/9"), ("eng", "c/2")):
+        node = GraphNode(address=uri, namespace=ns, title="Item", kind="doc", state="live", hop=0)
+        node._stored_at = (ns, uri)
+        nodes.append(node)
+    out = KnowledgeGetOutput(found=True, source_uri="c/1", namespace="eng", content="Change.")
+    out.graph = Graph(nodes=nodes, edges=list(edges))
+    return out
+
+
+@pytest.mark.parametrize("several", [False, True], ids=["fetch", "several_documents"])
+async def test_a_derived_links_projected_values_are_masked_by_the_end_they_were_read_from(
+    world: ClassedWorld, several: bool
+) -> None:
+    """The path starts in `eng`, which classes nothing, and ends in `ops`, which classes
+    `customer`: the end's values read masked there, and the values of an end in `eng`
+    read as stored, whichever item the edge is from."""
+    world.declared = [Declaration("ops", "customer", "customer_id", "facet:incidents/customer")]
+    world.value("i/9", VALUE, ns="ops")
+    out = _derived_graph(
+        _derived_edge("i/9", [VALUE], ("ops", "i/9")),
+        _derived_edge("c/2", ["ACME-1"], ("eng", "c/2")),
+    )
+    if several:
+        await field_masking.mask_graph(ORG, out)
+    else:
+        await field_masking.mask_document(ORG, out, ("eng", "c/1"))
+    assert out.graph is not None
+    assert [e.projected for e in out.graph.edges] == [
+        {"customer": [MASKED]},
+        {"customer": ["ACME-1"]},
+    ]
+
+
+@pytest.mark.parametrize("several", [False, True], ids=["fetch", "several_documents"])
+async def test_a_derived_links_projected_values_from_an_unknown_end_are_withheld(
+    world: ClassedWorld, several: bool
+) -> None:
+    world.declared = [Declaration("ops", "customer", "customer_id", "facet:incidents/customer")]
+    world.value("i/9", VALUE, ns="ops")
+    out = _derived_graph(_derived_edge("i/9", [VALUE], None))
+    if several:
+        await field_masking.mask_graph(ORG, out)
+    else:
+        await field_masking.mask_document(ORG, out, ("eng", "c/1"))
+    assert out.graph is not None and out.graph.edges[0].projected is None
+
+
 async def test_the_drafts_of_an_address_that_holds_no_document_are_masked(
     world: ClassedWorld,
 ) -> None:

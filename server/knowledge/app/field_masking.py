@@ -5,7 +5,8 @@ source is registered in. To a caller whose access there does not include the cla
 (`field_access.held`), its cells read `masked`, and so does every spelling of a value the
 item holds under it, at any revision, in every content field of the answer
 (`server.operations.content`). A model nested in an answer that names another item (a
-link's node, a replacing document) is masked by that item's values. A mirrored copy is
+link's node, a replacing document) is masked by that item's values, and a derived link's
+`projected` by the item it was read from, the link's end. A mirrored copy is
 masked as its namespace's, a derived shadow as its target's. Masking runs before the
 answer is built, so nothing recorded from an answer holds a hidden value. A read whose
 masking cannot be decided refuses (`FieldClassesUnavailable`); the answer of a write that is
@@ -67,6 +68,7 @@ from server.knowledge.api.models_knowledge import (
     _KnowledgeListEntry,
     _SearchHit,
 )
+from server.knowledge.api.models_links import GraphEdge
 from server.knowledge.domain import doc_lines
 from server.knowledge.domain.docset import FacetPredicate
 from server.knowledge.domain.facets import INPUT_TEXT, INPUT_TITLE
@@ -308,8 +310,11 @@ class _Walk:
             if name in skip:
                 continue
             value = getattr(m, name)
-            cut = Cut.BOTH if name in windows else Cut.NONE
-            masked = self.value(value, item, text=name in text, cut=cut)
+            if isinstance(m, GraphEdge) and name == "projected":
+                masked = self.values_of(value, m._projected_from)
+            else:
+                cut = Cut.BOTH if name in windows else Cut.NONE
+                masked = self.value(value, item, text=name in text, cut=cut)
             if masked is not value:
                 out[name] = masked
         return out
@@ -347,6 +352,21 @@ class _Walk:
         items = [self.value(x, item, text=text, cut=cut, depth=depth + 1) for x in v]
         return v if all(a is b for a, b in zip(items, v, strict=True)) else type(v)(items)
 
+    def values_of(self, v: dict[str, list[str]] | None, at: Item | None) -> Any:
+        """`v`, the facet values of the item stored at `at` by field (a derived link's
+        `projected`), masked by that item's masking, whichever item the answer names
+        them under: a hidden field's cell reads [MASKED], each other value is masked by
+        the item's values. None, withheld, when `at` is unknown or its masking could not
+        be read (`_unread`), as what they hide is not known."""
+        if v is None:
+            return v
+        if at is None:
+            return None
+        key = self.stored.get(at, at)
+        if key not in self._by_item and self.default is not None:
+            return None
+        return self.value(v, self.at(key), text=True)
+
     def item_of(self, m: BaseModel, outer: ItemMasking | None) -> ItemMasking | None:
         """The masking of the item `m` names (`_named`), else `outer`'s."""
         named = _named(m)
@@ -378,8 +398,11 @@ def _address(m: BaseModel) -> Item | None:
 
 
 def _refs(value: Any, out: set[Item], depth: int = 0) -> None:
-    """Into `out`, the item each model nested in `value` names (`_named`)."""
+    """Into `out`, the item each model nested in `value` names (`_named`), and the item
+    a derived link's `projected` was read from."""
     if isinstance(value, BaseModel):
+        if isinstance(value, GraphEdge) and value._projected_from is not None:
+            out.add(value._projected_from)
         for name in type(value).model_fields:
             v = getattr(value, name)
             if isinstance(v, BaseModel) and (named := _named(v)) is not None:
@@ -560,11 +583,16 @@ async def mask_document(org: str, out: KnowledgeGetOutput, stored: Item) -> None
 
 async def mask_graph(org: str, out: KnowledgeGetOutput) -> None:
     """Mask the graph of an answer of several documents, whose items are masked as each is
-    read: each node by its own item, and each edge by the item of the node it is from."""
+    read: each node by its own item, and each edge by the item of the node it is from, but
+    a derived link's `projected` by the item it was read from (`_Walk.values_of`)."""
     graph = out.graph
     if graph is None:
         return
-    walk = await _page(org, [(at, n) for n in graph.nodes if (at := _named(n)) is not None])
+    walk = await _page(
+        org,
+        [(at, n) for n in graph.nodes if (at := _named(n)) is not None],
+        also=[at for e in graph.edges if (at := e._projected_from) is not None],
+    )
     if walk is None:
         return
     source = {n.address: walk.item_of(n, None) for n in graph.nodes}

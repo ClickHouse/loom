@@ -455,6 +455,10 @@ hidden value:
   replaced document, a mark's source) by that item's own values, under the namespace that
   stores it, and one that names the answer's own address by the values of the item the
   answer serves, a mirrored copy's for a copy;
+- a derived link's `projected` values by the item they were read from, the link's end,
+  under the namespace that stores it, wherever the path started: a field hidden there
+  reads `["masked"]`. A derived link whose end's masking is not known serves no
+  `projected`;
 - a draft by the values its own address holds, as a fetch of that address serves it, in
   a fetch, a list's `drafts` and a draft decision's answer; a fetch that answers a
   mirrored copy serves no draft;
