@@ -206,13 +206,13 @@ export function StewardshipDialog({
                     </>
                   )}
                 </dl>
-              ) : (
+              ) : assignReason ? (
                 <p className="m-0 text-sm">
                   {forItem
                     ? "No review owner is assigned. A namespace admin can assign one."
                     : "No backup owner is named. A namespace admin can name one."}
                 </p>
-              )}
+              ) : null}
               {assignReason ? (
                 <p className="m-0 text-sm text-text-muted">{assignReason}</p>
               ) : (

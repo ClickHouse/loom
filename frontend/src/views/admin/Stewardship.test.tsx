@@ -732,14 +732,12 @@ describe("the stewardship item dialog", () => {
     const changed = vi.fn();
     await userEvent.click(await drawer({ ...SHARED, agent }, changed));
     const box = await screen.findByRole("dialog", { name: "Owner & review date · refund-window" });
-    expect(
-      await within(box).findByText("No review owner is assigned. A namespace admin can assign one."),
-    ).toBeVisible();
+    const steward = await within(box).findByRole("combobox", { name: "Review owner" });
+    expect(within(box).queryByText(/A namespace admin can assign one/)).toBeNull();
     const target = { kind: "memory", key: "refund-window", agent };
     expect(vi.mocked(getStewardship).mock.calls[0].slice(0, 2)).toEqual([SCOPE, target]);
     expect(within(box).getByText(/The first review is due immediately/)).toBeVisible();
-    const steward = within(box).getByRole("combobox", { name: "Review owner" });
-    expect(steward).toHaveAccessibleDescription(/People with a writer or admin grant on this namespace/);
+    expect(steward).toHaveAccessibleDescription(/Choose a writer or admin from Members/);
     await userEvent.type(steward, "ana@example.com");
     await userEvent.click(within(box).getByRole("button", { name: "Save" }));
     await waitFor(() =>
