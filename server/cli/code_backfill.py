@@ -461,6 +461,7 @@ async def _backfill(args: argparse.Namespace) -> int:
 async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitStack) -> int:
     from server.code.store.index import CodeRepo
     from server.core.ch import get_client, set_query_tag
+    from server.embedding.embedder import get_embedder, served_model_label
 
     if refused := _repair_refusal(args):
         print(refused, file=sys.stderr)
@@ -470,6 +471,10 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
     if args.phase == "embed":
         if (args.workers or 1) > 1:
             print("--workers applies to --phase index", file=sys.stderr)
+            return 2
+        # Before the phase reads its first page: a run refused for its embedder records nothing.
+        if refused := _fake_embedder_refusal(args, get_embedder()):
+            print(refused, file=sys.stderr)
             return 2
         return await _backfill_embed(CodeRepo(), *_identity(args), args)
     if (worker := getattr(args, "backfill_worker", None)) is not None:
@@ -486,20 +491,13 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
         print(f"git dir {git_dir} missing — {init_hint(args)}", file=sys.stderr)
         return 2
 
-    from server.embedding.embedder import get_embedder, served_model_label
     from server.settings import settings
 
     # Before the lease: a run refused for its embedder does not wait for a refresh first.
     embedder = get_embedder() if args.embed else None
     if embedder is not None:
-        if "fake" in embedder.model_name and not getattr(args, "allow_fake_embedder", False):
-            print(
-                f"refusing to backfill with the fake embedder {embedder.model_name!r}: "
-                "the vectors would be unusable. Set LOOM_EMBEDDING_MODEL to a real "
-                "embedder (local, or a hosted model with its key) "
-                "or pass --allow-fake-embedder for a dev run.",
-                file=sys.stderr,
-            )
+        if refused := _fake_embedder_refusal(args, embedder):
+            print(refused, file=sys.stderr)
             return 2
         if refused := await _refused_credential(embedder, org, ns):
             print(
@@ -805,6 +803,20 @@ def _repair_refusal(args: argparse.Namespace) -> str:
             "drop --paths-file and --limit"
         )
     return ""
+
+
+def _fake_embedder_refusal(args: argparse.Namespace, embedder: Any) -> str:
+    """Why the run does not embed with `embedder`, or "": the fake embedder's vectors
+    rank by character overlap, so a run stores them only under `--allow-fake-embedder`.
+    `--embed` and `--phase embed` both ask here, so the two answer alike."""
+    if "fake" not in embedder.model_name or getattr(args, "allow_fake_embedder", False):
+        return ""
+    return (
+        f"refusing to backfill with the fake embedder {embedder.model_name!r}: "
+        "the vectors would be unusable. Set LOOM_EMBEDDING_MODEL to a real "
+        "embedder (local, or a hosted model with its key) "
+        "or pass --allow-fake-embedder for a dev run."
+    )
 
 
 def _is_repair(args: argparse.Namespace) -> bool:
