@@ -232,7 +232,7 @@ export function SessionTimelinePage({
   const [receiptError, setReceiptError] = useState<unknown>(null);
   // The half on screen that the last read of the receipt came without.
   const [stale, setStale] = useState("");
-  // Read for the first time, or again at Try again: a half that is missing is then on its way.
+  // While the receipt is read, a half that is missing is on its way.
   const [reading, setReading] = useState(true);
   const memoriesVersion = useStore((s) => s.memoriesVersion);
   // Whether the list still waits for the later of the first two answers.
@@ -315,10 +315,19 @@ export function SessionTimelinePage({
     [org, key, codeReads],
   );
 
+  // What the last read of the receipt failed at or lacked is on its way again. A server
+  // without the op stays one without it, or each read would draw the toggle and the cost.
+  const receiptOnItsWay = () => {
+    setReceiptError((e: unknown) => (isOpAbsent(e) ? e : null));
+    setStale("");
+    setReading(true);
+  };
+
   // A change made in the drawer (`memoriesVersion`) reads the receipt again: a memory it
   // changed reads "changed since". The answer on screen stays until the new one lands.
   useAbortableEffect(
     (signal, live) => {
+      receiptOnItsWay();
       return sessionReceipt({ org, session_id: session, since_hours: hours }, { signal }).then(
         (answer) => {
           if (!live()) return;
@@ -535,9 +544,7 @@ export function SessionTimelinePage({
     setCodeReads((n) => n + 1);
   };
   const rereadReceipt = () => {
-    setReceiptError(null);
-    setStale("");
-    setReading(true);
+    receiptOnItsWay();
     setReceiptReads((n) => n + 1);
   };
   const failed = shown === null && receipt === null && settled;
@@ -869,13 +876,14 @@ function EmptyTimeline({
   onLookBack: () => void;
 }) {
   const lookBack = hours < TIMELINE_MAX_HOURS ? { label: "Look back 180 days", onClick: onLookBack } : undefined;
+  const andMemory = (description: string) => (noMemory ? `${description} ${noMemory}` : description);
   if (reason === "trace_log_off") {
     const [title, description] = EMPTY_WORDS.trace_log_off;
     return (
       <EmptyState
         icon="history"
         title={title}
-        description={noMemory ? `${description} ${noMemory}` : description}
+        description={andMemory(description)}
         // Only a memory step can be further back.
         action={noMemory ? lookBack : undefined}
       />
@@ -885,7 +893,9 @@ function EmptyTimeline({
     <EmptyState
       icon="history"
       title="No code lookups to show"
-      description={`Nothing is recorded for this session in the repositories you can read in the last ${windowWords(hours)}. You see your own sessions; a repository's maintainers see everyone's.`}
+      description={andMemory(
+        `Nothing is recorded for this session in the repositories you can read in the last ${windowWords(hours)}. You see your own sessions; a repository's maintainers see everyone's.`,
+      )}
       action={lookBack}
     />
   );

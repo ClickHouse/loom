@@ -1099,6 +1099,44 @@ describe("the memory steps and the cost", () => {
     expect(screen.getByText("9 memory steps added.")).toBeInTheDocument();
   });
 
+  it("a wider window reads a failed receipt again, and says that it is being read", async () => {
+    const user = userEvent.setup();
+    const again = pending<SessionReceipt>();
+    vi.mocked(codeSessionTimeline).mockResolvedValue(timeline([]));
+    vi.mocked(sessionReceipt)
+      .mockRejectedValueOnce(new ApiError({ status: 500, message: "boom" }))
+      .mockReturnValueOnce(again.promise);
+    show();
+    expect(await screen.findByText(/^Couldn't load the memory steps: /)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Look back 180 days" }));
+    expect(await screen.findByText("Loading the memory steps")).toBeInTheDocument();
+    expect(screen.getByText("Reading the cost…")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    await again.land(receiptOf(READS));
+    expect(screen.getByText("9 memory steps added.")).toBeInTheDocument();
+    expect(rows(steps())).toHaveLength(9);
+  });
+
+  it("a change in the drawer after a failed re-read drops the failure and keeps the receipt", async () => {
+    const again = pending<SessionReceipt>();
+    vi.mocked(sessionReceipt)
+      .mockResolvedValueOnce(receiptOf(READS))
+      .mockRejectedValueOnce(new ApiError({ status: 500, message: "boom" }))
+      .mockReturnValueOnce(again.promise);
+    show();
+    await screen.findByText("13 steps", { exact: false });
+    act(() => useStore.getState().bumpMemoriesVersion());
+    await screen.findByText(/^Showing the last read; /);
+    act(() => useStore.getState().bumpMemoriesVersion());
+    await waitFor(() => expect(screen.queryByText(/^Showing the last read; /)).toBeNull());
+    expect(sessionReceipt).toHaveBeenCalledTimes(3);
+    expect(kindsSaid()).toEqual(["All 13", "Code 4", "Memory 9"]);
+    expect(rows(steps())).toHaveLength(13);
+    expect(screen.getByText("Cost $4.16: agent model $4.12, Loom $0.04.")).toBeInTheDocument();
+    await again.land(receiptOf(READS.slice(0, 8)));
+    expect(kindsSaid()).toEqual(["All 12", "Code 4", "Memory 8"]);
+  });
+
   it("is the person's the code steps name, whoever else called in it", async () => {
     vi.mocked(codeSessionTimeline).mockResolvedValue(
       timeline(STEPS, { own: false, actor: "alice", unattributed: [lane] }),
@@ -1294,9 +1332,11 @@ describe("the memory steps and the cost", () => {
     vi.mocked(sessionReceipt).mockResolvedValue(noReceipt());
     show();
     expect(await screen.findByText("No code lookups to show")).toBeInTheDocument();
+    // With no toggle to find it under, the page itself says whose memory steps the reader sees.
+    expect(screen.getByText(/ You see no memory step or cost of this session\. You see those of /)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Look back 180 days" })).toBeInTheDocument();
     expect(screen.queryByRole("group", { name: "Steps shown" })).toBeNull();
-    expect(screen.queryByText(/cost/i)).toBeNull();
+    expect(screen.queryByText(/what this session cost|Reading the cost/)).toBeNull();
   });
 
   it("opens the cost by line, with what it leaves out", async () => {
@@ -1387,10 +1427,18 @@ describe("the memory steps and the cost", () => {
     vi.mocked(sessionReceipt).mockRejectedValue(absent());
     show(`/repositories?session=${SESSION}&show=memory`);
     expect(await screen.findByText("4 steps", { exact: false })).toBeInTheDocument();
-    expect(names()).toEqual(["c0", "c1", "c2", "c3"]);
-    expect(screen.queryByRole("group", { name: "Steps shown" })).toBeNull();
-    expect(screen.queryByText(/cost/i)).toBeNull();
-    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    const asToday = () => {
+      expect(names()).toEqual(["c0", "c1", "c2", "c3"]);
+      expect(screen.queryByRole("group", { name: "Steps shown" })).toBeNull();
+      expect(screen.queryByText(/cost/i)).toBeNull();
+      expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    };
+    asToday();
+    // Asked again, it is still that page while the answer is out.
+    vi.mocked(sessionReceipt).mockReturnValue(pending<SessionReceipt>().promise);
+    await act(async () => useStore.getState().bumpMemoriesVersion());
+    expect(sessionReceipt).toHaveBeenCalledTimes(2);
+    asToday();
   });
 
   it("closing the drawer returns the focus to the key", async () => {
