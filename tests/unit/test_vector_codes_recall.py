@@ -222,7 +222,9 @@ def test_a_rejected_codes_flag_stops_the_run_without_an_exact_retry(capsys: Any)
     assert not any("cosineDistance" in c[0] for c in ch.calls[first + 1 :])
 
 
-def test_each_statement_orders_by_a_bare_distance_with_final_as_the_read_reads(capsys: Any) -> None:
+def test_each_statement_orders_by_a_bare_distance_with_final_where_the_read_resolves_versions(
+    capsys: Any,
+) -> None:
     ch = FakeCH()
     for read in vcr.CODED_READS:
         counting(ch, read.table_for("fake-ngram-3072"))

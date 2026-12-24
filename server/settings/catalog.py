@@ -1355,6 +1355,10 @@ class ClickHouseSettings(BaseModel):
     # view stopped, for a refresh still running on any replica; past it the file
     # fails unrecorded and the view stays stopped until a retry.
     migrate_view_drain_timeout_s: int = 900
+    # Seconds `loom doctor --rollback-to` waits for each of its scans: the bot writers' reads
+    # of the request ledger and the audit rows, and the labelled state's read of every row of
+    # each labelled table. Past it the line fails; raise it where a scan runs longer.
+    doctor_rollback_scan_timeout_s: float = Field(default=600.0, gt=0, allow_inf_nan=False)
 
     # --- vector search ---
     # Send `vector_search_use_quantized_codes = 1` on vector-ranked reads whose
