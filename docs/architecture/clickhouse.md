@@ -968,9 +968,9 @@ the table's parts, and a revision written meanwhile is in both or in neither.
 
 The statement sends `use_query_condition_cache = 0`. The cache skips granules by part name,
 and the filter holds sets that subqueries build (the head test among them), whose rows
-change while the parts do not. On 26.12 the reduced read below returned the same rows with
-the cache off as with it on, and its median was at most 4 ms higher, on every layout of the
-table but the 63-part one; the table was measured with the cache on.
+change while the parts do not. On ClickHouse 26.12 the reduced read returned the same rows
+with the cache off as with it on, its median at most 4 ms higher, on every layout below but
+the 63-part one; the medians below were measured with the cache on.
 
 Two cases differ from `FINAL`:
 
