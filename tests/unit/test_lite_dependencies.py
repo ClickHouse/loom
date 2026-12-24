@@ -109,6 +109,16 @@ def test_a_job_that_installs_the_local_embedder_installs_pillows_headers_first()
     assert unprepared == []
 
 
+def test_a_chdb_driver_refusal_names_the_locked_driver_release() -> None:
+    """Fails when uv.lock moves clickhouse-connect and the refusal of a driver without the
+    summary Lite wraps still names the old release."""
+    from server.core import chdb
+
+    lock = tomllib.loads((paths.REPO_ROOT / "uv.lock").read_text())
+    (driver,) = [pkg for pkg in lock["package"] if pkg["name"] == "clickhouse-connect"]
+    assert chdb.LOCKED_CLICKHOUSE_CONNECT == driver["version"]
+
+
 def test_lite_checks_both_pypi_pins_before_publication(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:

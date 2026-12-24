@@ -735,8 +735,34 @@ def test_a_driver_without_the_summary_lite_wraps_is_refused_naming_the_release(
 ) -> None:
     """Fails when a clickhouse-connect release whose chDB client lacks the summary Loom
     wraps stops Lite with a bare AttributeError, which the preflight does not catch."""
-    with pytest.raises(chdb.ChdbUnavailable, match="install clickhouse-connect 1.14.0"):
+    with pytest.raises(chdb.ChdbUnavailable) as refused:
         chdb._count_rows_written(client)
+    assert f"install clickhouse-connect {chdb.LOCKED_CLICKHOUSE_CONNECT}," in str(refused.value)
+
+
+def test_the_wrapped_summary_keeps_the_drivers_keys_and_adds_the_rows_written() -> None:
+    """Without chDB: the wrap keeps what the driver's summary maps and adds the result's
+    `rows_written()` as a server's summary carries it, a string. Fails when the wrap drops
+    the read counts or reads the count from anything but the result."""
+
+    class _Backend:
+        @staticmethod
+        def _summary(result: Any) -> dict[str, Any]:
+            return {"read_rows": str(result.read), "elapsed_ns": "5"}
+
+    class _Result:
+        read = 3
+
+        def rows_written(self) -> int:
+            return 7
+
+    client = types.SimpleNamespace(_backend=_Backend())
+    chdb._count_rows_written(client)
+    assert client._backend._summary(_Result()) == {
+        "read_rows": "3",
+        "elapsed_ns": "5",
+        "written_rows": "7",
+    }
 
 
 @_REAL_ENGINE

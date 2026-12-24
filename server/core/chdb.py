@@ -49,6 +49,10 @@ log = logging.getLogger(__name__)
 # stemming functions the schema uses (lowerUTF8, stem).
 MIN_CHDB_CORE = "26.11.2"
 
+# The clickhouse-connect release uv.lock holds, which Lite installs: its chDB client has the
+# summary `_count_rows_written` wraps (tests/unit/test_lite_dependencies.py ties the two).
+LOCKED_CLICKHOUSE_CONNECT = "1.14.0"
+
 # The system logs Loom reads (system.query_log, system.part_log), kept as long as the
 # server keeps them (deploy/clickhouse-config/system_logs.xml). chDB enables none
 # without a configuration file. `loom_` custom settings carry the statement id
@@ -90,9 +94,9 @@ _temp_dir: Path | None = None
 
 class ChdbUnavailable(RuntimeError):
     """chDB cannot do what Loom asks: it is missing or older than `MIN_CHDB_CORE`, lacks
-    what Loom uses, another process holds the data directory, or a statement names a login,
-    which its one user would ignore. `reason` is the message, in Loom's words: it quotes no
-    engine text."""
+    what Loom uses, another process holds the data directory, the clickhouse-connect
+    release lacks the summary Loom wraps, or a statement names a login, which its one user
+    would ignore. `reason` is the message, in Loom's words: it quotes no engine text."""
 
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
@@ -171,8 +175,8 @@ def _count_rows_written(client: Any) -> None:
     except AttributeError:
         raise ChdbUnavailable(
             "this clickhouse-connect's chDB client has no ChdbBackend._summary, which Loom "
-            "wraps to count the rows a statement wrote: install clickhouse-connect 1.14.0, "
-            "the release Loom is locked to"
+            "wraps to count the rows a statement wrote: install clickhouse-connect "
+            f"{LOCKED_CLICKHOUSE_CONNECT}, the release Loom Lite installs"
         ) from None
 
     def with_written(result: Any) -> dict[str, Any]:
