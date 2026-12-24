@@ -153,6 +153,7 @@ _CHANGED = (
 )
 # The last line of a dry run the server judged: the call was sent, and stored nothing.
 _STORE_HINT = "dry run: nothing was stored; re-run with --apply to store it"
+_SAME_HINT = "dry run: nothing was stored, and --apply would change nothing"
 _WOULD_REFUSE = "nothing was stored, and --apply would be refused:"
 _NOT_JUDGED = (
     "this server does not judge an assignment before it is stored, so nothing was sent. "
@@ -675,13 +676,16 @@ async def _assign_preview(args: argparse.Namespace, agent: Any) -> int:
         # A replica of an older build answered: it ignored `dry_run` and made the write.
         return _refuse(args, _MADE, _command(args, "show"), code=2)
     except LoomError as e:
-        # A refusal of `dry_run` itself is of the field, and says nothing of `--apply`.
-        if _refusal_status(e.status) and e.code != _UNKNOWN_ARGUMENT:
+        # A refusal of `dry_run` itself is of the field, and a 404 of the route is of a
+        # replica without the operation: neither says anything of `--apply`.
+        of_the_call = e.code == _UNKNOWN_ARGUMENT or cli_output.op_not_served(e)
+        if _refusal_status(e.status) and not of_the_call:
             # The error is reported as any refused call's; this line says what it is of.
             print(f"loom stewardship assign: {_WOULD_REFUSE}", file=sys.stderr)
         raise
+    hint = _STORE_HINT if judged.get("changed") else _SAME_HINT
     if args.json:
-        return _print(args, judged, [], [], after=[_STORE_HINT])
+        return _print(args, judged, [], [], after=[hint])
     got: dict[str, Any] = await agent.call(GET_OP, _target_fields(args))
     held = got.get("item") if got.get("found") else None
     left = judged.get("item")
@@ -697,7 +701,7 @@ async def _assign_preview(args: argparse.Namespace, agent: Any) -> int:
         was = f"every {days} days" if days else "none"
         new = f"every {every} days" if every else "none: stewardship of the item ends"
         lines.append(_fact("interval", _change(was, new, kept=every == days)))
-    return _print(args, judged, lines, [judged, got], after=[_STORE_HINT])
+    return _print(args, judged, lines, [judged, got], after=[hint])
 
 
 async def _review(args: argparse.Namespace, agent: Any) -> int:

@@ -67,6 +67,7 @@ LIST, GET = cli_stewardship.LIST_OP, cli_stewardship.GET_OP
 ASSIGN, REVIEW = cli_stewardship.ASSIGN_OP, cli_stewardship.REVIEW_OP
 # The last line of a dry run the server judged.
 STORE_HINT = "dry run: nothing was stored; re-run with --apply to store it"
+SAME_HINT = "dry run: nothing was stored, and --apply would change nothing"
 # The request fields of each stewardship operation, as `ops.capabilities` lists them.
 INPUTS: dict[str, type[BaseModel]] = {
     LIST: StewardshipListInput,
@@ -815,9 +816,10 @@ def test_assign_without_apply_prints_the_change(
         assert code == 0 and out.split("\n")[1] == f"  steward      ana@example.com -> {stored}"
     # A value the call names and the target already holds is kept, not changed.
     code, out, _ = _run(capsys, "assign", *MEMORY, "--steward", "ana@example.com", "--every", "90")
-    assert code == 0 and out.split("\n")[1:3] == [
+    assert code == 0 and out.split("\n")[1:4] == [
         "  steward      ana@example.com (kept)",
         "  interval     every 90 days (kept)",
+        SAME_HINT,
     ]
     # Each dry run is the write's own call with `dry_run`, then a read of what is stored,
     # and none of them is a write.
@@ -943,6 +945,18 @@ def test_a_refusal_of_the_dry_run_field_is_not_said_to_be_a_refusal_of_the_assig
         said = f"loom stewardship: [UNKNOWN_ARGUMENT] {refusal['message']}"
         assert err.split("\n")[0] == said and "--apply would be refused" not in err
         assert server.ops() == [ASSIGN]
+
+
+def test_a_replica_without_the_operation_is_not_said_to_refuse_the_assignment(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the 404 of a replica that does not serve `stewardship.assign`, which
+    answers a dry run during a rolling upgrade, is printed as the refusal `--apply` would
+    get: it refuses the route and judges no assignment."""
+    server.refusals = {ASSIGN: (404, {"code": "UNKNOWN_OP", "message": "no such operation"})}
+    code, out, err = _run(capsys, "assign", *MEMORY, "--steward", "bo@example.com")
+    assert (code, out) == (1, "") and "--apply would be refused" not in err
+    assert server.ops() == [ASSIGN]
 
 
 def test_assign_apply_sends_only_the_flags_given(

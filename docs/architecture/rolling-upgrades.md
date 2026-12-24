@@ -1670,7 +1670,11 @@ in ClickHouse as before.
     does: it sends nothing to any other server and exits 2, and when a replica of an
     older build stores the assignment in its place, the SDKs raise their not-applied
     error on that answer (`stewardship.assign` in `APPLIED_FIELDS`) and the command says
-    that a server of an older build made the assignment.
+    that a server of an older build made the assignment. A keyed `stewardship.assign`
+    resent to the other build under the same idempotency key answers 409
+    `IDEMPOTENT_CONFLICT` and writes nothing, because the key's hash is of the validated
+    input, which holds `dry_run` on N alone; `stewardship.get` says whether the first
+    send was stored.
     No row exists before the fleet is on N,
     so a roll forward leaves nothing for N-1's erasure to miss. After a rollback, an
     erasure N-1 runs leaves the namespace's rows, or the user as steward and actor on
