@@ -763,6 +763,14 @@ _LEFT_BEHIND = (
     ),
     # Their catalogues and identity streams write them again.
     ("entity_records", "loom.entity_records FINAL", "state = 'live'"),
+    # The target's suggestion pass proposes pairs again from those records; a pair's person
+    # keys are hashed under the source's entity hash key, which no erasure on the target
+    # computes. Counted: open suggestions and decisions in force, the rows the reads serve.
+    (
+        "entity_pairs",
+        "loom.entity_pairs FINAL",
+        "((decision_id = '' AND state = 'open') OR (decision_id != '' AND revoked_at IS NULL))",
+    ),
     # Settings, for the owners to set up again
     ("extraction_policies", "loom.extraction_policies FINAL", "deleted = 0"),
     ("conflict_allowlist", "loom.conflict_allowlist FINAL", "tombstoned_at IS NULL"),

@@ -1927,12 +1927,10 @@ async def test_the_left_behind_counts_take_each_namespaces_live_rows() -> None:
         "entity_types": ("memory_id", held, gone),
         "dataset_approvals": ("approved_at", "now64(3)", "NULL"),
         "entity_records": ("state", "'live'", "'retired'"),
+        "entity_pairs": ("state", "'open'", "'dropped'"),
     }
 
-    def create(name: str) -> str:  # an empty embedding fits no Quantized column's size
-        return re.sub(r" CODEC\(Quantized\([^)]*\)\)", "", ddl(name))
-
-    setup = [create(t) for t in ("code_repos", "knowledge_sources", "documents", "memory")]
+    setup = _left_behind_tables()
     # The memory row of each namespace's type row, which names it by its identity.
     setup.append(
         "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
@@ -1944,7 +1942,6 @@ async def test_the_left_behind_counts_take_each_namespaces_live_rows() -> None:
     counted = [k for k in exp._LEFT_BEHIND if not k[0].startswith("documents_")]
     for kind, table, _ in counted:
         name = table.removesuffix(" FINAL")
-        setup.append(create(name.removeprefix("loom.")))
         col, live, dead = marks.get(kind, ("tombstoned_at", "NULL", "now()"))
         rows = [("n", live), ("other", live)] + ([("gone", dead)] if dead else [])
         if kind == "extraction_policies":
@@ -1960,20 +1957,76 @@ async def test_the_left_behind_counts_take_each_namespaces_live_rows() -> None:
         )
         setup.append(f"INSERT INTO {name} (org, namespace, {col}{extra}) VALUES {values}")
 
-    class Local:
-        async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
-            # A count as the server's client reads it, a number: JSON quotes 64-bit ones.
-            return run(setup, f"{sql} SETTINGS output_format_json_quote_64bit_integers = 0", params)
-
     def got(only: dict[str, list[str]] | None) -> list[tuple[str, str, int]]:
         return [(r["kind"], r["namespace"], r["n"]) for r in left[str(only)]["rows"]]
 
-    left = {str(o): await exp._left_behind(Local(), ["o"], o) for o in (None, {"o": ["n"]})}
+    left = {
+        str(o): await exp._left_behind(_Counting(setup), ["o"], o) for o in (None, {"o": ["n"]})
+    }
     own = [("extraction_policies", "", 1)]
     assert got(None) == sorted(
         own + [(k, ns, 1) for k, _, _ in counted for ns in ("n", "other")]
     ), got(None)
     assert got({"o": ["n"]}) == sorted(own + [(k, "n", 1) for k, _, _ in counted])
+
+
+def _left_behind_tables(*more: str) -> list[str]:
+    """The `CREATE TABLE` of each table `_left_behind` reads and of `more`, as schema.sql
+    has them, with no Quantized codec: an empty embedding fits no such column's size."""
+    from server.cli import instance_export as exp
+
+    names = {"code_repos", "knowledge_sources", "memory", *more}
+    names |= {t.removesuffix(" FINAL").removeprefix("loom.") for _, t, _ in exp._LEFT_BEHIND}
+    return [re.sub(r" CODEC\(Quantized\([^)]*\)\)", "", ddl(n)) for n in sorted(names)]
+
+
+class _Counting:
+    """clickhouse-local over `setup`, answering a count as the server's client reads it, a
+    number: JSON quotes 64-bit ones."""
+
+    def __init__(self, setup: list[str]) -> None:
+        self.setup = setup
+
+    async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+        return run(
+            self.setup, f"{sql} SETTINGS output_format_json_quote_64bit_integers = 0", params
+        )
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_the_export_counts_the_entity_pairs_it_leaves_behind() -> None:
+    """No bundle section carries `loom.entity_pairs`, so the manifest counts each exported
+    namespace's open suggestions and decisions in force among what the export leaves
+    behind; a closed suggestion and a revoked decision are not counted."""
+    from server.cli import instance_export as exp
+
+    setup = _left_behind_tables("entity_pairs")
+    # (left end, decision id, state, revoked_at): a pair's suggestion row has decision id
+    # '', each of its decisions its own id.
+    pairs = [
+        ("a", "", "open", "NULL"),
+        ("b", "", "decided", "NULL"),
+        ("b", "d1", "same", "NULL"),
+        ("c", "", "dropped", "NULL"),
+        ("d", "d2", "different", "now64(3)"),
+    ]
+    values = ", ".join(
+        f"('o', '{ns}', 'person', 'entity:person/{end}', 'entity:person/z', '{d}', "
+        f"'record_record', '{state}', {revoked})"
+        for ns in ("n", "other")
+        for end, d, state, revoked in pairs
+    )
+    setup.append(
+        "INSERT INTO loom.entity_pairs (org, namespace, kind, left_address, right_address, "
+        f"decision_id, pair_kind, state, revoked_at) VALUES {values}"
+    )
+
+    async def counted(only: dict[str, list[str]] | None) -> list[tuple[str, int]]:
+        left = await exp._left_behind(_Counting(setup), ["o"], only)
+        return [(r["namespace"], r["n"]) for r in left["rows"] if r["kind"] == "entity_pairs"]
+
+    assert await counted(None) == [("n", 2), ("other", 2)]
+    assert await counted({"o": ["n"]}) == [("n", 2)]
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
