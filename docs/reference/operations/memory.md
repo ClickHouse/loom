@@ -201,7 +201,7 @@ Make a memory kept for one session, branch or person apply everywhere, as a new 
 | `namespace` | `str` | The namespace that holds the memory; '' when not found. |
 | `scope_before` | `str` | Where the memory applied before the call (`fact_scope`); '' when not found. |
 | `scope_after` | `str` | Where it applies after the call; the same as `scope_before` when nothing was written. |
-| `fact_branch` | `str` | The branch of the branch scope the call removed or restored, or of the one the memory keeps when nothing was written; '' for any other scope. |
+| `fact_branch` | `str` | The branch of the branch scope the call removed or restored, or of the one the memory keeps when nothing was written, as memory.get serves it; '' for any other scope and for a tag that is no branch name in a line's form. |
 | `new_version` | `int \| None` | The written version; None when nothing was written. |
 | `content_sha256` | `str` | The SHA-256 of the written version's value; '' when nothing was written. |
 | `conflict_verdict` | `str \| None` | The conflict verdict of the written version, as memory.update_by_id answers it; None when nothing was written. |
@@ -313,7 +313,7 @@ Ask a question and get a grounded answer synthesized from the caller's recalled 
 | `identifier_chase_added` | `int` | Memories the identifier-chase hops added to the window. |
 | `premise_conflict` | `str` | The question's premise checked against PINNED or human-VERIFIED memories in the window (LOOM_MEMORY_ASK_PREMISE_CHECK). |
 | `premise_note` | `str` | One line naming the presupposition and what the trusted memory records; empty when no conflict was found. |
-| `premise_verdict` | `str` | The synthesizer's premise verdict (supported / unsupported / ""). |
+| `premise_verdict` | `str` | The verdict on the question's premise (supported / unsupported / ""), written by the synthesis call whose answer is served. |
 | `attribution_note` | `str` | "fired" when the computed attribution note rode the synthesis call, "" otherwise. |
 | `depth` | `Literal['', 'excerpt', 'raw']` | Reading depth that produced the answer: "excerpt" = fact excerpts only, "raw" = the source turns behind the selected facts were opened too. |
 | `deep_fired` | `bool` | True when the deep-evidence pass ran (see `deep_reason`), even if it opened no source text. |
@@ -1495,7 +1495,7 @@ WHAT: Fetch one memory by exact `memory_key`.
 | `stage` | `Literal['', 'decided', 'undecided']` | decided \| undecided \| "" (memory_stage.stage_of): undecided is an idea put forward and never decided, which automatic recall (session start, prompts, file edits, the stack) leaves out; "" for a row outside coding captures and decisions. |
 | `kept_tags` | `list[str]` | The tags to write in place of `tags` when a person decides this row, which reads undecided by its tags (memory_stage.adopted_tags(tags, ("user",))). [] for any other row. |
 | `fact_scope` | `Literal['everywhere', 'session', 'branch', 'person']` | Where the row applies, from its tags (`fact_scope`): `session`, `branch` or `person` for a row kept for one session, branch or person. |
-| `fact_branch` | `str` | The branch a branch row is kept for; left out on any other row. |
+| `fact_branch` | `str` | The branch a branch row is kept for, its `branch:` tag as stored when that is a branch name in the form a line names one; left out on any other row and tag, whose label reads `(applies to one branch)` (`fact_scope.wire_of`). |
 | `fact_scope_label` | `str` | Whose a person row is: `(applies to you)` for the caller's, `(applies to <writer>)` when its last writer is its person, else `(applies to one person)`; left out on any other row. |
 | `lock_mode` | `str` | Lock in force (memory.lock). '' = unlocked or lapsed. |
 | `lock_reason` | `str` | Why the lock was set, as the locker gave it; '' when unlocked. |
@@ -2263,7 +2263,7 @@ WHAT: Save a standing fact and protect it.
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
 | `derived_from_run` | `str` | `''` | A run whose recorded reads this write derives from; they join its label. |
 | `labels` | `list[str] \| None` | `None` | Source namespaces beyond the run's reads; [] for content from outside Loom. |
-| `derived_from_complete` | `bool` | `False` | Declares that derived_from and labels name every source; refused 422 declares_derivation_required. |
+| `derived_from_complete` | `bool` | `False` | From a bot registered to declare derivations: build the label from derived_from and labels alone; refused 422 declares_derivation_required from any other writer. |
 | `memory_key` | `str` | required | The key to write; a write to a key that already holds a row adds a new version. |
 | `memory_type` | `str` | `'semantic'` | Coarse classification axis (drives procedural memory + tag_registry policy lookups). |
 | `value` | `dict[str, Any] \| list[Any] \| str \| int \| float \| bool` | required | The fact itself: plain text, or a JSON object, list or scalar. |
@@ -3068,7 +3068,7 @@ Save a durable fact to Loom, which teammates and the user's other tools share.
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
 | `derived_from_run` | `str` | `''` | A run whose recorded reads this write derives from; they join its label. |
 | `labels` | `list[str] \| None` | `None` | Source namespaces beyond the run's reads; [] for content from outside Loom. |
-| `derived_from_complete` | `bool` | `False` | Declares that derived_from and labels name every source; refused 422 declares_derivation_required. |
+| `derived_from_complete` | `bool` | `False` | From a bot registered to declare derivations: build the label from derived_from and labels alone; refused 422 declares_derivation_required from any other writer. |
 | `memory_key` | `str` | required | The key to write; a write to a key that already holds a row adds a new version. |
 | `memory_type` | `str` | `'semantic'` | Coarse classification axis (drives procedural memory + tag_registry policy lookups). |
 | `value` | `dict[str, Any] \| list[Any] \| str \| int \| float \| bool` | required | The fact itself: plain text, or a JSON object, list or scalar. |

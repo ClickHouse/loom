@@ -34,6 +34,7 @@ from server.memory.app.decision_trust import (
 from server.memory.app.event_ref_reads import guidance_event_flags
 from server.memory.app.for_file import current_file_rows
 from server.memory.app.read_receipts import document_item, note_document, note_selected
+from server.memory.app.search import dispute_mark
 from server.memory.app.serve_line import current_serve_line, line_scope_label
 from server.memory.app.stack_knowledge import StackKnowledge
 from server.memory.app.upstream import row_flags
@@ -110,11 +111,14 @@ class RecallGuidance(NamedTuple):
     trust: list[TrustFields | None]
 
 
-async def recall_guidance_with_events(org: str, rows: list[dict[str, Any]]) -> RecallGuidance:
+async def recall_guidance_with_events(
+    org: str, rows: list[dict[str, Any]], *, namespace: str = ""
+) -> RecallGuidance:
     """`recall_guidance_for_rows`, the event flag of each row that is out of date
     (`guidance_event_flags`), the newest change of each row a memory it rests on changed
     (`upstream.row_flags`), and each decision's trust fields, read beside them, which
-    its guidance is decided with and its listed line serves."""
+    its guidance is decided with and its listed line serves. `namespace` is the one a
+    listing addresses: a definition saved for the whole of it reads its dispute too."""
     return await _recall_guidance(
         org,
         rows,
@@ -122,6 +126,7 @@ async def recall_guidance_with_events(org: str, rows: list[dict[str, Any]]) -> R
         guidance_event_flags(org, rows),
         row_flags(org, rows, op="memory.stack"),
         trust_fields(org, rows, want=GUIDANCE_WIRE),
+        namespace,
     )
 
 
@@ -137,13 +142,18 @@ async def _recall_guidance(
     event_read: Awaitable[list[EventFlag | None]],
     upstream_read: Awaitable[list[tuple[str, UpstreamFlag | None]] | list[None]],
     trust_read: Awaitable[dict[str, TrustFields]],
+    namespace: str = "",
 ) -> RecallGuidance:
-    code_states, source_states, flags, upstream, trust = await asyncio.gather(
+    """`namespace`: the one the listing addresses, whose definitions saved for the whole
+    of it read their dispute beside the other reads (`dispute_mark.row_marks`); with
+    none, a definition reads `unknown`."""
+    code_states, source_states, flags, upstream, trust, marks = await asyncio.gather(
         guidance_code_states(org, rows),
         guidance_source_states(org, rows),
         event_read,
         upstream_read,
         trust_read,
+        dispute_mark.row_marks(org, namespace, rows),
     )
     statuses = (
         procedure_statuses
@@ -153,20 +163,23 @@ async def _recall_guidance(
     notes = [u or ("not_applicable", None) for u in upstream]
     trusted = [trust.get(str(row.get("memory_id") or "")) for row in rows]
     guidance = [
-        guidance_for_row(
-            row,
-            code_state=code,
-            source_state=source,
-            procedure_status=status,
-            event_state="closed" if flag else "not_applicable",
-            upstream_state=note[0],
-            pursuit=record_kinds.state_value(
-                str(row.get("memory_type") or ""), row.get("tags") or ()
+        dispute_mark.marked(
+            guidance_for_row(
+                row,
+                code_state=code,
+                source_state=source,
+                procedure_status=status,
+                event_state="closed" if flag else "not_applicable",
+                upstream_state=note[0],
+                pursuit=record_kinds.state_value(
+                    str(row.get("memory_type") or ""), row.get("tags") or ()
+                ),
+                discussion=facts_of(t),
             ),
-            discussion=facts_of(t),
+            mark,
         )
-        for row, code, source, status, flag, note, t in zip(
-            rows, code_states, source_states, statuses, flags, notes, trusted, strict=True
+        for row, code, source, status, flag, note, t, mark in zip(
+            rows, code_states, source_states, statuses, flags, notes, trusted, marks, strict=True
         )
     ]
     return RecallGuidance(guidance, flags, [note[1] for note in notes], trusted)
@@ -440,6 +453,22 @@ async def _stack_recent(ch: Any, input: MemoryStackInput, fill: _StackFill) -> s
     return most_recent_excerpt
 
 
+async def _mark_definitions(input: MemoryStackInput, fill: _StackFill) -> None:
+    """Decide again, with its dispute, the guidance of each definition among the pinned
+    and recent rows the stack serves that is saved for the whole of its namespace. One
+    comparison for both sections: the stack locates the namespace's definitions once
+    and carries the bodies one comparison may. A stack whose recent section withholds
+    `medium` rows lists no other claim labelled `medium`. Under a pack's deadline the
+    comparison takes at most half of what the section has left (`dispute_mark.row_marks`):
+    a late one reads `unknown` and leaves the reads after it the other half."""
+    marks = await dispute_mark.row_marks(input.org, input.namespace, [row for _, row in fill.rows])
+    if not recent_recall_admits_medium(str(getattr(input, "seed_query", "") or "")):
+        marks = [dispute_mark.without_medium_claims(mark) for mark in marks]
+    for (entry, _row), mark in zip(fill.rows, marks, strict=True):
+        if entry.use_guidance is not None:
+            entry.use_guidance = dispute_mark.marked(entry.use_guidance, mark)
+
+
 async def _stack_procedures(input: MemoryStackInput, fill: _StackFill) -> None:
     """Section 4 (optional): matched procedures via procedure.match. Only when
     seed_query is set — the recall-excerpt fallback is too vague for
@@ -620,6 +649,8 @@ async def run_checked_stack(input: MemoryStackInput, plan: ReadPlan) -> CheckedS
             await _stack_profile(input, fill)
             await _stack_pinned(ch, input, fill)
             most_recent_excerpt = await _stack_recent(ch, input, fill)
+            # With the listing's own reads, outside the claim on the org's scan slots.
+            await _mark_definitions(input, fill)
             seed = (input.seed_query or "").strip() or most_recent_excerpt
             # The procedures fill the stack and the knowledge is rendered after them; the
             # two read nothing of each other, so they are collected together. Both search:

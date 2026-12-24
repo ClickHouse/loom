@@ -18,9 +18,10 @@ name and aliases as stated, and its inverse with the ends swapped.
 A write folds a forward alias into its verb's stored form (`fold_for_write`), so the
 verb's facts share one form; an inverse spelling is stored as stated.
 
-Pure. `namespace_ontology` builds one map per ontology snapshot from the namespace's own
-relation verbs, so a seed relation counts only once the namespace registers it, and the
-register builds the claims from the rows it read under the scope's claim.
+Pure. `ontology_layers.derive` builds one map per ontology snapshot from the namespace's
+own relation verbs and the seed relations memory facts use that are not hidden
+(`Terms.memory_fact_defs`), and the register builds the claims from the rows it read under
+the scope's claim.
 """
 
 from __future__ import annotations

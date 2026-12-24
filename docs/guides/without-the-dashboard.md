@@ -661,6 +661,60 @@ draft's document with the reviewer as its `actor`. The draft is closed and reads
 `rewritten` in `learnings.list` with `status=rejected`; its own text is never served
 ([one decision](../architecture/curator.md#one-decision)).
 
+## Preview and apply a team review
+
+Run `loom curator run --namespace support` as an administrator of a shared memory
+namespace. Use it when you want to decide which proposals to keep, shorten the
+startup context, or find questions the team could answer better. The **Curator**
+tab in the **Review queue** has the command for the namespace you are looking at.
+
+```sh
+loom curator run --namespace support
+umask 077
+loom curator run --namespace support --choose --apply --json > receipt.json
+```
+
+The first command prints a preview. The second shows the guide, then the text of
+each candidate and the reason for the change in the terminal. Enter skips a
+change. Answer yes only after reading it. Check for secrets and personal data
+before accepting a fact. The command checks your choices again, then writes a
+receipt to the file. Keep plans and receipts private. The server still checks
+your role, review policy and required tests. No pass accepts a proposal on its own.
+
+| Finding                 | What to check                                                                                                                                                                                                                                                                      |
+| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Accept, reject or trial | Check that a fact that passed its graded runs belongs in the guide's scope. A preference, sensitive entry, repeated text or failed proposal may warrant rejection. A trial stays open. Use **Proposals** for a different decision.                                                 |
+| Expire                  | Confirm that a preference, event or direct write really is disposable. Direct writes need a complete history without a proposal. The sweep skips pinned, verified and file-bound rows. A selected row gets a 14-day expiry with demotion.                                          |
+| Pin                     | A verified proposal reached at least three distinct sessions in seven days. At five pins the preview names a less used pin to remove. Run counts use the last 30 days of recorded reads by key and the run's start time. Missing history or ambiguous keys can exclude candidates. |
+| Convert                 | A fact pinned for at least 30 days still reached readers. Choose file paths, a repository tag or a single line for the guide's `## Gotchas` section. Confirm the destination before lifting the pin. The command allows ten lines of gotchas and fewer than 40 lines in the guide. |
+| Merge                   | Add `--weekly AGENT` to preview groups for one agent. This can call the model and incur cost even during preview. Check that the summary preserves the same fact before retiring the members.                                                                                      |
+| Gaps                    | The latest 1,000 searches in seven days can show repeated misses, abstentions or results scoring below 0.5. Use `--questions --json` to include available text locally. A capture setting can withhold the text.                                                                   |
+
+For a file review, save `--json` output, change `selected` to `true` on the
+items you checked, and pass that file to `--plan`. For a conversion, set
+`destination` to one of `{"files":["src/read.py"]}`, `{"repo":"repo:aa6c006e85"}` or
+`{"gotcha":"Retry only idempotent reads."}`. Copy the actual tag from a fact in the target checkout.
+Check the preview, then add `--apply`. A plan expires after one day. Use a different file for the receipt.
+
+```sh
+loom curator run --namespace support --recover receipt.json
+loom curator run --namespace support --recover receipt.json --apply
+```
+
+Recovery reopens rejected proposals and clears pending expiries within 14 days
+when the saved versions still match. Erasure, retention and later edits can
+prevent recovery. Other actions stay in place. Writes are separate calls. If a
+row says `check`, inspect it before retrying. Run one review at a time since
+concurrent pin changes can affect the cap.
+
+For nightly reporting, schedule the first command in a local job at the desired
+hour. Use a weekly job for the model step. Give the job a session scoped to that
+team. Keep `--apply` out of both jobs. To send counts on either run, set
+`LOOM_CURATOR_WEBHOOK_URL` in the job's secret store and add `--post`. This sends
+one HTTPS request with a `text` field even on a preview. No question text, memory
+keys or values leave through that report. A failed delivery returns a nonzero
+exit code and leaves the receipt available.
+
 ## What a namespace needs from a person
 
 `loom curator status` reports, for a namespace you administer, whether the curator's

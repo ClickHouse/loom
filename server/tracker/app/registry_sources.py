@@ -112,7 +112,7 @@ def _stored_audience(raw: Any, *, org: str, name: str, ns: str) -> dict[str, Any
 
 _COLUMNS = (
     "org, name, host, port, secure, database, user, password_enc, namespaces_json, created_by, "
-    "mapping_json, created_at"
+    "mapping_json, created_at, store, store_spec"
 )
 
 
@@ -152,6 +152,8 @@ def row_to_source(r: dict[str, Any]) -> DbSource:
         created_at=r.get("created_at") if isinstance(r.get("created_at"), datetime) else None,
         password_enc=sealed,
         password_waits=waits,
+        store=str(r.get("store") or "external"),
+        store_spec_json=str(r.get("store_spec") or ""),
     )
 
 
@@ -248,7 +250,12 @@ async def _read(*, force: bool, ch: Any | None) -> bool:
                 # A plain read replaced the newer rows, and its statement can lag.
                 raise Overtaken("a later forced read landed first, then a plain read")
             return True
-        read = [row_to_source(r) for r in rows if r.get("name") and r.get("host")]
+        # A binding on Loom's store has no host
+        read = [
+            row_to_source(r)
+            for r in rows
+            if r.get("name") and (r.get("host") or r.get("store") == "loom")
+        ]
         _warn_of_unopened(read)
         sources.set_registered(read)
         _LOADED_AT, _HELD_FORCED = now, force
@@ -327,6 +334,8 @@ def _row(src: DbSource, *, password: str | None, active: bool, now: Any) -> dict
         "namespaces_json": json.dumps(src.namespaces, sort_keys=True),
         "created_by": src.created_by,
         "mapping_json": src.mapping_json,
+        "store": src.store,
+        "store_spec": src.store_spec_json,
         "active": active,
         "created_at": src.created_at or now,
         "updated_at": now,

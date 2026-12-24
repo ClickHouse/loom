@@ -384,6 +384,19 @@ async def _forget_recorded_reads(org: str) -> None:
     await grant_cache.changed(org, kind=ERASED_KIND)
 
 
+async def _step_delete_label_sets_by_user(org: str, user_id: str) -> int:
+    """The label sets that hold a person entry of the user, plain or in a bot's form, under
+    any spelling the directory ties to the user."""
+    return await label_steps.delete_label_sets_by_user(org, await folded_spellings(org, user_id))
+
+
+async def _step_delete_pg_label_sets_by_user(org: str, user_id: str) -> int:
+    """`_step_delete_label_sets_by_user` under the Postgres authority."""
+    return await pg_steps.delete_pg_label_sets_by_user(
+        org, user_id, await folded_spellings(org, user_id)
+    )
+
+
 async def _step_recompute_kinds_of_user(org: str, user_id: str) -> int:
     """The status of the hypotheses the user's experiments assessed, set again once the
     user's rows are tombstoned: those experiments no longer count. As the process, over
@@ -2424,8 +2437,8 @@ USER_STEPS: tuple[UserStep, ...] = (
     # row back, and the user's later calls write a new one.
     ("subject_last_seen.delete", memory_steps.delete_last_seen_by_user),
     *_LATE_STEPS_USER,
-    ("label_state.delete", label_steps.delete_label_sets_by_user),
-    ("pg_label_state.delete", pg_steps.delete_pg_label_sets_by_user),
+    ("label_state.delete", _step_delete_label_sets_by_user),
+    ("pg_label_state.delete", _step_delete_pg_label_sets_by_user),
     # The saga runs it after the external backends too: it fails while a read after its
     # last rewrite still finds a name, so only the removal from a pre-copy, the record
     # of held documents and the census stand behind it. Every run of the saga runs it,

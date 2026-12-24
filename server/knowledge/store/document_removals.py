@@ -86,7 +86,8 @@ _FINISHED: Final = (
     "(state IN ('purged', 'cancelled')"
     " OR (kind = 'restorable' AND state IN ('candidate', 'removed')))"
 )
-# The optional predicates of removals_where, fixed text: a value is only ever bound.
+# The optional predicates of removals_where and count_candidates, fixed text: a value is
+# only ever bound.
 _WHERE_FILTERS: Final = {
     "kind": "kind = {kind:String}",
     "cause": "cause = {cause:String}",
@@ -101,6 +102,13 @@ _WHERE_PARAMS: Final = {
 }
 
 Key = tuple[str, str]  # (address_sha256, removal_id)
+
+
+def _filtered(**given: str) -> tuple[str, dict[str, str]]:
+    """The `_WHERE_FILTERS` predicates of the non-empty values `given`, and their
+    parameters; an empty value applies no filter."""
+    filters = "".join(f" AND {_WHERE_FILTERS[k]}" for k, v in given.items() if v)
+    return filters, {_WHERE_PARAMS[k]: v for k, v in given.items() if v}
 
 
 def removal(row: Mapping[str, Any]) -> Removal:
@@ -236,9 +244,9 @@ async def removals_where(
     order; an empty filter applies none. At most `WHERE_MAX` a page."""
     if not 0 < limit <= WHERE_MAX:
         raise ValueError(f"removals_where answers 1 to {WHERE_MAX} records a page")
-    given = {"kind": kind, "cause": cause, "change_id": change_id, "source_name": source_name}
-    filters = "".join(f" AND {_WHERE_FILTERS[k]}" for k, v in given.items() if v)
-    params = {_WHERE_PARAMS[k]: v for k, v in given.items() if v}
+    filters, params = _filtered(
+        kind=kind, cause=cause, change_id=change_id, source_name=source_name
+    )
     with own_write_reads():
         rows = await (ch or _default_client()).query_all(
             f"SELECT {_COLUMNS} FROM {TABLE} FINAL WHERE {_NS}"
@@ -256,6 +264,27 @@ async def removals_where(
             },
         )
     return [removal(r) for r in rows]
+
+
+async def count_candidates(
+    org: str,
+    namespace: str,
+    *,
+    cause: str,
+    change_id: str,
+    source_name: str,
+    ch: _CHClient | None = None,
+) -> int:
+    """How many `candidate` records of the source's change `change_id` and `cause` the
+    namespace holds, by the filters `removals_where` pages them with: a decision
+    statement, since the count decides whether they are removed."""
+    filters, params = _filtered(cause=cause, change_id=change_id, source_name=source_name)
+    with own_write_reads(), decision_reads():
+        row = await (ch or _default_client()).query_one(
+            f"SELECT count() AS n FROM {TABLE} FINAL WHERE {_NS} AND state = 'candidate'{filters}",
+            {"org": org, "ns": namespace, **params},
+        )
+    return int((row or {}).get("n") or 0)
 
 
 async def deferred_uris(

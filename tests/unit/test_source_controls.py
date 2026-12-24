@@ -277,8 +277,21 @@ class TestStateDelta:
             "retention_pending": 3,
             "retention_pending_held": 0,
             "retention_unknown_time": 0,
+            "store_deleted_held": 0,
         }
         assert sc.counts_of({"counts": {"retention_pending": True}})["retention_pending"] == 0
+
+    def test_a_delta_replaces_the_counts_it_gives_and_keeps_the_others(self) -> None:
+        """A recount of retention after a controls change leaves the store deletions a
+        pass held as they were."""
+        row = sc.apply_state_delta(
+            None, "", SID, StateDelta(counts={"retention_pending": 3, "store_deleted_held": 4})
+        )
+        row = sc.apply_state_delta(row, SID, SID, StateDelta(counts={"retention_pending": 1}))
+        assert sc.counts_of(row)["retention_pending"] == 1
+        assert sc.counts_of(row)["store_deleted_held"] == 4
+        row = sc.apply_state_delta(row, SID, SID, StateDelta(counts={"store_deleted_held": 0}))
+        assert sc.counts_of(row)["store_deleted_held"] == 0
 
     def test_where_the_retention_leg_stopped_holds_for_its_controls_version(self) -> None:
         after = (NOW, "https://a/1")

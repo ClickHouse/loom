@@ -790,10 +790,11 @@ namespace, so the transport first requires the writer role there and refuses a c
 without it as it refuses any namespace the caller cannot write; past that gate every
 failure is one answer, 409 `CLAIM_LOST`: a missing source, another subject's source, a
 claim that is not current. A namespace writer who is not the worker subject cannot
-commit, and nobody claims a source assigned to another subject. `stored`, `put` and
-`renew` are answered as a commit is: the writer role on the namespace they name, then
-the assignment and a current claim, and 409 `CLAIM_LOST` for anything else, with nothing
-written. A token with a narrowed read scope is refused all five ops.
+commit, and nobody claims a source assigned to another subject. `stored`, `put`,
+`put_identities` and `renew` are answered as a commit is: the writer role on the
+namespace they name, then the assignment and a current claim, and 409 `CLAIM_LOST` for
+anything else, with nothing written. A token with a narrowed read scope is refused all
+six ops.
 
 **One turn per source.** A turn is the lease every source's sync turn takes
 (`knowledge-source-sync:` and the source's key, in the Keeper-backed lease table),
@@ -1166,16 +1167,16 @@ shows, or `copies: none` when it holds no copy. A resume answers `copies: kept`.
 `profile_digest`, `selection` and `changed_since` to the subject that assigned it, in
 `assignment`.
 
-The five ops have their own rate classes, apart from the knowledge buckets a reader
-draws from: `source.worker.poll` for `claim`, `stored` and `renew` (20 burst, 2 per
-second per namespace; 200 and 40 per org) and `source.worker.write` for `commit` and `put` (40
-burst, one per two seconds per namespace; 200 and 20 per org), so a fleet of agents that
-each poll one namespace is bounded by the org and never by one agent's readers. A claim
-names no namespace, so its handler draws the poll's buckets before it reads anything.
-An agent's claim draws the namespace bucket on the agent's own namespace. The claim of
-a subject that is no agent's draws a slot of the caller's own in its place, keyed on
-the token's org and subject, so one worker's polls spend no other's. The other three
-ops are drawn by the transport, as for any op that names a namespace.
+The six ops have their own rate classes, apart from the knowledge buckets a reader draws
+from: `source.worker.poll` for `claim`, `stored` and `renew` (20 burst, 2 per second per
+namespace; 200 and 40 per org) and `source.worker.write` for `commit`, `put` and
+`put_identities` (40 burst, one per two seconds per namespace; 200 and 20 per org), so a
+fleet of agents that each poll one namespace is bounded by the org and never by one
+agent's readers. A claim names no namespace, so its handler draws the poll's buckets
+before it reads anything. An agent's claim draws the namespace bucket on the agent's own
+namespace. The claim of a subject that is no agent's draws a slot of the caller's own in
+its place, keyed on the token's org and subject, so one worker's polls spend no other's.
+The other five ops are drawn by the transport, as for any op that names a namespace.
 
 ### Removing an assigned source
 
@@ -2917,29 +2918,33 @@ charge. HTTP checks once the body is parsed, before the body is checked or valid
 MCP checks after resolving the operation and before
 content validation, identity defaults, history, replay or implicit session runs. Its fixed `SESSION_PROTECTION_REQUIRED` refusal is HTTP 409 and is not
 retryable without changing the client or completing the documented cleanup. It answers
-a latch that was read as set, and a proof that failed in any way but the two below. Under
+a latch that was read as set, and a proof that failed in any way but those below. Under
 the ClickHouse authority that is one that distrusts what it read (a wrong engine, a
-changed Keeper identity, a nonce mismatch, a missing row), a connection failure, a lost
-coordination session, a statement that met its own memory limit, and a state of the
-latch's own store that may need an operator (Keeper unreachable or its session expired, a
-read-only table, an insert of unknown status); under the Postgres authority, a missing
-table, a statement Postgres refused (a data or privilege error) and a row of the wrong
-shape. A request under an analyst identity or inside a coordination session is refused
-this way in both.
+changed Keeper identity, a nonce mismatch, a missing row), a statement that met its own
+memory limit, and any other statement ClickHouse refused; under the Postgres authority, a
+missing table, a statement Postgres refused (a data or privilege error) and a row of the
+wrong shape. A request under an analyst identity or inside a coordination session is
+refused this way in both.
 
 A proof that ran past its 5-second deadline, or one of whose statements the store could
-not run, ended without a decision about the latch, whichever statement of the proof met
-it. Under the ClickHouse authority that is ClickHouse short of the memory its queries
-share or at its limit of simultaneous queries, or, for the latch write a process sends
-between its two sessions, every pooled connection of the process in use. Under the
-Postgres authority it is Postgres unavailable: a lost or refused connection, a retryable
-SQLSTATE (a statement timeout, a read-only node), a server short of a resource or in
-recovery, or a standby wait cancelled or failed; a connection failure therefore answers
-503 there. So did a request that waited 5 seconds from its arrival without an answer. The
+not answer, ended without a decision about the latch, whichever statement of the proof met
+it. Under the ClickHouse authority that is what `retry_may_pass`
+(`server/core/ch_errors.py`) names: ClickHouse not answering (a refused or dropped
+connection, a statement past the client's deadline), ClickHouse in a state of its own that
+clears by itself (short of the memory its queries share, at its limit of simultaneous
+queries, Keeper unreachable or its session expired, a read-only table, an insert of
+unknown status), or, for the latch write a process sends between its two sessions, every
+pooled connection of the process in use. Under the Postgres authority it is Postgres
+unavailable: a lost or refused connection, a retryable SQLSTATE (a statement timeout, a
+read-only node), a server short of a resource or in recovery, or a standby wait cancelled
+or failed. So did a proof under the ClickHouse authority whose coordination session ended
+because the process's client reconnected while it ran (the next proof opens a session of
+its own), and a request that waited 5 seconds from its arrival without an answer. The
 gate refuses that request too, before the body is validated, with 503 `BACKEND_UNAVAILABLE`,
 `Retry-After: 5` and `retryable: true`; over MCP it is a JSON-RPC error with the same
 code and class. The answers differ because their remedies do: a 409 resent unchanged
-cannot pass, while a busy store clears and the same request can then be admitted. The
+cannot pass, while a store that is busy or does not answer recovers and the same request
+can then be admitted. The
 hint is the proof's own deadline, because a resend waits for a whole new proof. Neither
 answer admits the request or is kept for a later one. Worker setup and a live source read,
 which require the same protection inside their handlers, answer the 503 for the same
@@ -3096,7 +3101,7 @@ covers answers the 503 above to a caller whose process must run a proof, the cod
 reads that send no Postgres statement included
 ([failure](storage-authority.md#failure)); a declared caller with the switch off runs no
 proof. Under the ClickHouse authority the same callers depend on Keeper instead, and an
-unreachable Keeper refuses them with the 409.
+unreachable Keeper refuses them with the same 503.
 
 A deployment upgraded from 1.4, or moved from the ClickHouse authority, may hold the latch
 set in its KeeperMap row, which no build writes or deletes under the Postgres authority. A
@@ -4056,18 +4061,20 @@ it once the reaction was cleared, and keeps it waiting while the controls cannot
 
 ### Archive import
 
-An archive import loads a Slack workspace export, held as upload parts, into the
-addresses live sync writes. A namespace admin records one as a job with
+An archive import loads a Slack workspace export, held as upload parts of at most
+`knowledge_upload_max_bytes` each, into the addresses live sync writes. A namespace admin records one as a job with
 `knowledge.source.import_archive` and its dry run, and the source's sync turns preview it:
 what the import would write, and why each message or day file it leaves out is left out.
-A previewed job writes nothing yet, and no turn takes a confirmed one on. The op writes a
-job, and a turn reads one, only once every live process runs the migration that brings
-the job table, the rule that reads a job's state, the hold on a job's upload parts and
-the guard that keeps live sync off an imported copy.
+A previewed job writes nothing until a namespace admin confirms its preview; the source's
+turns then import it, writing each planned document at the address live sync writes. The
+op writes a job, and a turn reads one, only once every live process runs the migration
+that brings the job table, the rule that reads a job's state, the hold on a job's upload
+parts and the guard that keeps live sync off an imported copy.
 
-**The op.** `server/knowledge/app/archive_import.py` serves two modes, `dry_run` with
-`upload_ids` and `cancel_job`; a call sends exactly one (`MODE_REQUIRED`,
-`MODES_CONFLICT`). It refuses before it writes anything, in this order:
+**The op.** `server/knowledge/app/archive_import.py` serves three modes, `dry_run` with
+`upload_ids`, `confirm` with `preview_sha256`, and `cancel_job`; a call sends exactly one
+(`MODE_REQUIRED`, `MODES_CONFLICT`), and a confirm or a cancel nothing else. It refuses
+before it writes anything, in this order:
 
 1. The fleet gate: 503 `rollout_incomplete` until every live process runs the job table's
    migration.
@@ -4093,7 +4100,20 @@ on a previewing, previewed, queued or running job of the source, asks for a turn
 worker must stop it (a previewing or running job), and audits
 `knowledge.source.archive_import.cancel`; a job in any other state is answered as it is.
 A job of another source, an earlier source of the name or another namespace answers as an
-unknown id. `knowledge.source.inspect` lists a chat source's newest five jobs in
+unknown id.
+
+A confirm names the source in `confirm`, else 422 `CONFIRM_REQUIRED` with the job, and
+sends the `preview_sha256` of the source's newest previewed job. Another hash, none, or a
+preview that expired, was superseded or was cancelled answers 409 `preview_stale` with
+the job as it reads now, its current counts included, and writes nothing. Under the org's
+claim and the sources lease the confirm checks the hash again, the source's other jobs
+(409 `IMPORT_IN_PROGRESS`, as for an undo under way) and the org's cap, which the job
+counts toward from its confirm. It then writes the `confirm` decision with the deciding
+principal and the hash, asks the source for a turn and audits
+`knowledge.source.archive_import.confirm` with the preview's documents and messages. The
+job reads `queued`, and the answer carries `confirmed_by` and `confirmed_at`. A confirm of
+a hash already confirmed, two sent at once included, answers the job again with no row,
+turn or audit. `knowledge.source.inspect` lists a chat source's newest five jobs in
 `archive_imports` to the namespace's admins, and `[]` to anyone else. A source's removal
 writes a `cancel` with reason `source_removed` on each of its open and previewed jobs
 under the sources lease. A job in a state this build knows then reads ended at once and
@@ -4160,8 +4180,9 @@ Each planned document meets, in order:
   thread such an author started keeps the replies others wrote);
 - the source's refuse policy on its render (`secret_refused`); a detector failure holds
   the text, as a write's screen does, so the item stays planned;
-- the room the source's document bound and the org's documents limit leave
-  (`source_full`), the org's count read once a leg.
+- the room the source's document bound (`knowledge_source_max_documents`, less the
+  copies it holds) and the org's documents limit leave (`source_full`), the org's count
+  read once a leg.
 
 A reply whose root the export lacks is `root_not_in_archive`, and so is a reply on another
 day than a root in a day file past the reader's bounds. A name a rule compares that cannot
@@ -4181,6 +4202,51 @@ and an expiry 24 hours later, while the job holds its parts. Other endings and s
 - a cancel stops it at the next day file, its counts kept;
 - a channel whose status changed since the walk stopped in it starts the preview over;
 - a new pause asks for one more turn, so an error that passes costs a request gap.
+
+**The import.** A turn's leg takes the source's oldest job that reads `previewing`,
+`queued` or `running`. A queued job starts first: its row reads `running`, with its counts
+and position reset, so the import's figures are its own beside the preview's. The import
+walks the export as the preview does, in the same order (the channel-days each day file
+plans, then the threads rooted on that day), under the same rules, and writes each
+document they keep by live sync's own write of a thread or channel-day
+(`_ArchiveSide.write`): class
+`imported`, the sync worker's actor, the source's tag, the names the export holds and the
+job's id in `source_import_job`. Each write reads the address's head first, under either
+storage authority: a copy this job wrote counts as written with no second write, which
+makes a resumed day file exact; any other copy holds the address (`exists_live`,
+`already_imported`), and a copy another writer holds refuses it (`write_refused`). A
+write the source's refuse policy stops counts as `secret_refused`, one the store or the
+source's rules refuse as `write_refused`, and one past the org's documents limit as
+`source_full`, and the import goes on. The leg saves after each day file it wrote from,
+so the checkpoint names the last day file whose writes all returned. A killed process or
+a failed turn walks again the day files since the last save, and writes none of them
+twice, since each write reads the address's head first. A turn's leg writes at most `ARCHIVE_DOCUMENTS_PER_TURN`
+(2,000) documents, checked at each day file, an allowance of its own beside its leg time:
+it never takes from the pass's document bound, which the live legs and the request turns
+share. It then asks for the next turn. The import ends `done`, with `changed_channels`
+naming the channels whose skip reason moved since the preview; a cancel ends it at the
+next day file, and what it wrote stays. A cancel can read a job queued, and answer it
+cancelled, while a leg starts it, so the leg reads the decisions again once its row reads
+`running`, and the import's first day file reads them too: a cancel found then ends the
+job before it writes.
+
+Every end of a job (`done`, `cancelled`, `failed`, `refused`) is audited as
+`knowledge.source.archive_import.ended` with its state, error and counts, and counted in
+`loom.knowledge.archive_import.jobs` and `loom.knowledge.archive_import.job_seconds`.
+An import counts the messages each save of its job row adds, by outcome and skip reason
+(`loom.knowledge.archive_import.messages`), and the documents it wrote
+(`loom.knowledge.archive_import.documents_written`), so a day file walked again after a
+stop that saved nothing is counted once; a walk started over, for a resumed channel whose
+status changed, counts its day files again. A source whose latest job failed in
+the last seven days, with no decision on the source since, is among `ops.incidents`'
+failing sources as `archive_import_failed`, listed to the namespace's admins alone, as
+`knowledge.source.inspect` lists jobs; a new dry run clears it. The org's failures are
+read at most every 30 seconds per process, a failed read held as long
+(`archive_import.failed_in`), with the source registry and the namespace directory read
+once each, so a source no longer registered, registered again since or in a deactivated
+namespace raises none; the admin filter then runs for each caller
+(`archive_import.administered`). An export this does not read ends `refused`, never
+`failed`, so the person's own file raises no incident.
 
 One leg runs in a process at a time, whichever concurrent sync or request worker turns
 ask, so a process holds one leg's memory at most: two upload parts, one day file and its
@@ -4215,7 +4281,8 @@ on the decisions they made (`archive_imports.delete`).
 **Upload parts.** The originals sweep keeps the upload parts of a job that is
 previewing, previewed and unexpired, queued, running or cancelling
 (`archive_imports.ARCHIVE_HELD_SQL`, in both storage modes, since the job table is
-ClickHouse's), so a job outlives its uploads' expiry. The hold ends when the job ends, or
+ClickHouse's), so a job outlives its uploads' expiry: `knowledge_upload_ttl_seconds`
+bounds only the time from an upload to its dry run. The hold ends when the job ends, or
 once it has not moved for seven days.
 
 **Archived copies and live sync.** A copy an archive import wrote carries the job's id
@@ -4928,7 +4995,11 @@ gathered in `kinds.SPECS`. It is pure data and functions, with no I/O:
   walk; for `github`, the start of the repository's last listing that reached its end,
   for a pull request the last such listing that read its pull requests with no backfill
   under way; for every other kind, the end of the source's last turn that completed
-  without an error (`last_complete_at` in the sync state's detail).
+  without an error (`last_complete_at` in the sync state's detail);
+- how its addresses name numbered items (`numbered`), which a
+  [tracker binding on Loom's store](../features/tracker/loom-store.md) reads as its items:
+  the address root, and whether the container is lower-cased. Only `github` has one: an
+  item address ends in the number, under `github://`, with the repository lower-cased.
 
 **What a write stamps.** `source_sync.write_document` stamps `source_created_at`,
 `source_author` and `source_item_type` from what each kind's listing says of the item
@@ -5473,8 +5544,8 @@ suppression first:
   `copy_counts.withheld_sources`
   ([copies of a connection nobody verified](#copies-of-a-connection-nobody-verified)).
   `knowledge.source.import_archive` records a chat source's archive import as a dry run
-  job, or cancels one, for a namespace admin over HTTP or an SDK, and `inspect` lists the
-  source's jobs to its admins ([archive import](#archive-import)).
+  job, confirms its preview or cancels one, for a namespace admin over HTTP or an SDK,
+  and `inspect` lists the source's jobs to its admins ([archive import](#archive-import)).
   Python and TypeScript SDKs are regenerated.
 - **CLI.** `loom knowledge source add|update|list --namespace <ns> --link <url>...`
   (`--credential-file`, `--connected`), `loom knowledge source assign` (`--dry-run`
@@ -5731,7 +5802,10 @@ statements and census keys against these, and its tests pin each one:
 - Audit rows: `add`, `update`, `rotate`, `remove`, `sync_now` as today, plus `update`'s
   item changes; `connect` and `disconnect` (subject, kind, scopes, never a credential);
   a crawl's subjects (as keyed hashes), granted scopes and member count; a SCIM-driven
-  stop names the sources it stopped.
+  stop names the sources it stopped; an [archive import](#archive-import)'s `preview`,
+  `confirm`, `cancel` and `ended`, which hold the source, the job and its counts and
+  codes, never message text, with the deciding principal as the actor of a decision and
+  the sync worker as that of an end.
 
 ## Rolling upgrades
 
@@ -5831,6 +5905,10 @@ statements and census keys against these, and its tests pin each one:
   the share in a turn. The observations a turn has carried are counted under the turn's
   id, so a commit of the same turn answered by a build without the rule leaves no count
   for the next turn.
+- **Archive import.** A confirm needs no migration (rule 510 of
+  [rolling upgrades](rolling-upgrades.md)): a build with the import op but no confirm
+  refuses a confirm with `UNKNOWN_ARGUMENT` and writes nothing, and its turns preview
+  only, leaving a queued or running job to a turn of a build that imports.
 - **Revalidation.** The rotation is a key of a state row both builds write, so it needs no
   migration: a build without the pass runs none and writes the key back as it read it,
   so the rotation pauses on that build's turns
@@ -5871,27 +5949,27 @@ and pins this section's N-1 behaviour with a test that runs today's `check`, `ro
 
 ## Settings
 
-| Setting                                              | Default     | Meaning                                                                                                    |
-| ---------------------------------------------------- | ----------- | ---------------------------------------------------------------------------------------------------------- |
-| `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`            | 3600        | a source's listing or group members row older than this admits nobody                                      |
-| `LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS`                | 500000      | a source's stored documents plus the new ones a turn writes; at it a turn tries no new file                |
-| `LOOM_KNOWLEDGE_SOURCE_ARCHIVE_MAX_BYTES`            | 21474836480 | the upload parts of one archive import together; past it a dry run is refused                              |
-| `LOOM_KNOWLEDGE_SOURCE_ARCHIVE_JOBS_MAX_PER_ORG`     | 2           | an org's archive import jobs previewing, queued, running, waiting to undo or undoing at once               |
-| `LOOM_KNOWLEDGE_CONNECTED_SOURCES_MAX_PER_PERSON`    | 8           | a person's connected and worker sources in one namespace                                                   |
-| `LOOM_KNOWLEDGE_CONNECTED_SOURCES_MAX_PER_NAMESPACE` | 64          | a namespace's connected and worker sources                                                                 |
-| `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED`            | false       | mirrored sources may be added; set once every Loom client and hook honours `mirrored: true`                |
-| `LOOM_KNOWLEDGE_SOURCE_SYNC_DOCUMENTS_PER_TURN`      | 500         | documents one turn of a namespace source fetches, writes and retires; every turn has its own               |
-| `LOOM_KNOWLEDGE_SOURCE_SYNC_CONCURRENCY`             | 4           | sync turns one process that runs them runs at once; 1 to 64                                                |
-| `LOOM_KNOWLEDGE_SOURCE_MIRROR_DOCUMENTS_PER_PASS`    | 40          | documents a pass fetches, writes and retires for mirrored sources, apart from the namespace sources' bound |
-| `LOOM_KNOWLEDGE_PAGE_SIZE_FLOOR`                     | 1           | the smallest page a GitHub listing asks for after a page failed with a server error or no answer           |
-| `LOOM_KNOWLEDGE_PAGE_RETRIES`                        | 6           | times a failing listing page is asked again at half the size before the listing is stuck; 0: at once       |
-| `LOOM_KNOWLEDGE_SOURCE_ABSENT_SHARE_MAX`             | 0.10        | the share of an assigned source's copies one full turn may retire as `absent`; above it none is retired    |
-| `LOOM_KNOWLEDGE_SOURCE_REVOKED_PURGE_DAYS`           | 10          | days a Slack token may stay revoked before its source's copies are deleted for good; 1 to 14               |
-| `LOOM_KNOWLEDGE_REVALIDATE_ITEMS_PER_PASS`           | 1000        | copies one [revalidation pass](#revalidation) hands its kind's revalidator; 0 turns the pass off           |
-| `LOOM_KNOWLEDGE_REVALIDATE_AGE_DAYS`                 | 7           | days after its last check or write before the revalidation pass re-reads a copy                            |
-| `LOOM_CONNECT_GDRIVE_CLIENT_ID`, `_SECRET`           | unset       | the shared-folder store's OAuth client; unset, those connections are off                                   |
-| `LOOM_CONNECT_NOTION_CLIENT_ID`, `_SECRET`           | unset       | the page store's public integration                                                                        |
-| `LOOM_CONNECT_LINEAR_CLIENT_ID`, `_SECRET`           | unset       | the project tracker's OAuth application                                                                    |
+| Setting                                              | Default     | Meaning                                                                                                                                                                                                          |
+| ---------------------------------------------------- | ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`            | 3600        | a source's listing or group members row older than this admits nobody                                                                                                                                            |
+| `LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS`                | 500000      | a source's stored documents plus the new ones a turn writes; at it a turn tries no new file                                                                                                                      |
+| `LOOM_KNOWLEDGE_SOURCE_ARCHIVE_MAX_BYTES`            | 21474836480 | the upload parts of one archive import together; past it a dry run is refused                                                                                                                                    |
+| `LOOM_KNOWLEDGE_SOURCE_ARCHIVE_JOBS_MAX_PER_ORG`     | 2           | an org's archive import jobs previewing, queued, running, waiting to undo or undoing at once                                                                                                                     |
+| `LOOM_KNOWLEDGE_CONNECTED_SOURCES_MAX_PER_PERSON`    | 8           | a person's connected and worker sources in one namespace                                                                                                                                                         |
+| `LOOM_KNOWLEDGE_CONNECTED_SOURCES_MAX_PER_NAMESPACE` | 64          | a namespace's connected and worker sources                                                                                                                                                                       |
+| `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED`            | false       | mirrored sources may be added; set once every Loom client and hook honours `mirrored: true`                                                                                                                      |
+| `LOOM_KNOWLEDGE_SOURCE_SYNC_DOCUMENTS_PER_TURN`      | 500         | documents one turn of a namespace source fetches, writes and retires; every turn has its own                                                                                                                     |
+| `LOOM_KNOWLEDGE_SOURCE_SYNC_CONCURRENCY`             | 4           | sync turns one process that runs them runs at once; 1 to 64                                                                                                                                                      |
+| `LOOM_KNOWLEDGE_SOURCE_MIRROR_DOCUMENTS_PER_PASS`    | 40          | documents a pass fetches, writes and retires for mirrored sources, apart from the namespace sources' bound                                                                                                       |
+| `LOOM_KNOWLEDGE_PAGE_SIZE_FLOOR`                     | 1           | the smallest page a GitHub listing asks for after a page failed with a server error or no answer                                                                                                                 |
+| `LOOM_KNOWLEDGE_PAGE_RETRIES`                        | 6           | times a failing listing page is asked again at half the size before the listing is stuck; 0: at once                                                                                                             |
+| `LOOM_KNOWLEDGE_SOURCE_ABSENT_SHARE_MAX`             | 0.10        | the share of an assigned source's copies one full turn may retire as `absent`, and of a recording source's copies its store deletions may remove while it follows the store; above it none is retired or removed |
+| `LOOM_KNOWLEDGE_SOURCE_REVOKED_PURGE_DAYS`           | 10          | days a Slack token may stay revoked before its source's copies are deleted for good; 1 to 14                                                                                                                     |
+| `LOOM_KNOWLEDGE_REVALIDATE_ITEMS_PER_PASS`           | 1000        | copies one [revalidation pass](#revalidation) hands its kind's revalidator; 0 turns the pass off                                                                                                                 |
+| `LOOM_KNOWLEDGE_REVALIDATE_AGE_DAYS`                 | 7           | days after its last check or write before the revalidation pass re-reads a copy                                                                                                                                  |
+| `LOOM_CONNECT_GDRIVE_CLIENT_ID`, `_SECRET`           | unset       | the shared-folder store's OAuth client; unset, those connections are off                                                                                                                                         |
+| `LOOM_CONNECT_NOTION_CLIENT_ID`, `_SECRET`           | unset       | the page store's public integration                                                                                                                                                                              |
+| `LOOM_CONNECT_LINEAR_CLIENT_ID`, `_SECRET`           | unset       | the project tracker's OAuth application                                                                                                                                                                          |
 
 The redirect URI to register with each store is
 `<LOOM_PUBLIC_BASE_URL>/v1/connect/<kind>/callback`.

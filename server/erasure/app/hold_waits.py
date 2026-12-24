@@ -530,7 +530,10 @@ RELEASE_RUNNERS: dict[str, ReleaseRunner] = {
     "user_id": ReleaseRunner(run=_run_user_docs),
 }
 # Modules whose import adds a runner of their own scope type to RELEASE_RUNNERS.
-RUNNER_MODULES: tuple[str, ...] = ("server.erasure.app.speaker_saga",)
+RUNNER_MODULES: tuple[str, ...] = (
+    "server.erasure.app.speaker_saga",
+    "server.erasure.app.speaker_derived",
+)
 _loaded = False
 
 

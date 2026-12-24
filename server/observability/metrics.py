@@ -113,6 +113,10 @@ _ontology_notes: Any = None
 _ontology_fold: Any = None
 _governance_removed: Any = None
 _governance_deferred: Any = None
+_archive_messages: Any = None
+_archive_documents: Any = None
+_archive_jobs: Any = None
+_archive_job_seconds: Any = None
 _store_check_checked: Any = None
 _access_withheld: Any = None
 _access_stale_sources: Any = None
@@ -151,6 +155,8 @@ _run_reads_recorded: Any = None
 _run_reads_label_fallback: Any = None
 _write_derivation_missing: Any = None
 _write_label_declared_empty: Any = None
+_write_token_run_excluded: Any = None
+_write_derivation_declared_complete: Any = None
 _op_cost: Any = None
 _op_tokens: Any = None
 _llm_fallback: Any = None
@@ -669,6 +675,7 @@ def _init_document_instruments(meter: Any) -> None:
     plane records."""
     _init_anchor_instruments(meter)
     _init_governance_instruments(meter)
+    _init_archive_import_instruments(meter)
     _init_access_instruments(meter)
     _init_catalog_instruments(meter)
     _init_source_field_instruments(meter)
@@ -738,6 +745,33 @@ def _init_governance_instruments(meter: Any) -> None:
         name="loom.knowledge.store_check.checked",
         description="Stored transcripts the store check asked the store about, by mode and verdict",
         unit="1",
+    )
+
+
+def _init_archive_import_instruments(meter: Any) -> None:
+    """The instruments of chat archive imports."""
+    global _archive_messages, _archive_documents, _archive_jobs, _archive_job_seconds
+    _archive_messages = meter.create_counter(
+        name="loom.knowledge.archive_import.messages",
+        description="Archive messages an import job handled, by outcome (written, skipped) "
+        "and skip reason",
+        unit="1",
+    )
+    _archive_documents = meter.create_counter(
+        name="loom.knowledge.archive_import.documents_written",
+        description="Documents archive import jobs wrote",
+        unit="1",
+    )
+    _archive_jobs = meter.create_counter(
+        name="loom.knowledge.archive_import.jobs",
+        description="Archive import jobs that ended, by state (done, cancelled, failed, "
+        "refused); a preview that ends previewed is not counted",
+        unit="1",
+    )
+    _archive_job_seconds = meter.create_histogram(
+        name="loom.knowledge.archive_import.job_seconds",
+        description="Seconds from an archive import job's start to its end, by state",
+        unit="s",
     )
 
 
@@ -1107,6 +1141,7 @@ def _init_run_instruments(meter: Any) -> None:
     global _code_why_verdicts, _question_events
     global _run_label_refusals, _run_reads_incomplete, _run_reads_recorded
     global _run_reads_label_fallback, _write_derivation_missing, _write_label_declared_empty
+    global _write_token_run_excluded, _write_derivation_declared_complete
     # The parts of each run.progress call (its live state, its checks, its commits and pull
     # request), by whether they were applied: a rising share not applied means clients
     # report on runs that are closed, not theirs or without a repository, or past a run's
@@ -1212,6 +1247,19 @@ def _init_run_instruments(meter: Any) -> None:
     _write_label_declared_empty = meter.create_counter(
         name="loom.write.label_declared_empty",
         description="Writes stored as content from outside Loom, by op and declaration",
+        unit="1",
+    )
+    # Bot writes whose token run read namespaces the label leaves out because the write's
+    # run recorded reads (audited as `token_run_excluded`), by op.
+    _write_token_run_excluded = meter.create_counter(
+        name="loom.write.token_run_excluded",
+        description="Bot writes whose token run read namespaces the label leaves out, by op",
+        unit="1",
+    )
+    # Writes labelled from their declarations alone (`derived_from_complete`), by op.
+    _write_derivation_declared_complete = meter.create_counter(
+        name="loom.write.derivation_declared_complete",
+        description="Writes labelled from their declarations alone, by op",
         unit="1",
     )
 
@@ -3455,6 +3503,32 @@ def record_change_request_written() -> None:
         pass
 
 
+def record_archive_import(*, outcome: str, reason: str, messages: int, documents: int = 0) -> None:
+    """Count an import's messages by `outcome` (`written`, `skipped`) and skip `reason`
+    ('' when written), and the documents it wrote."""
+    if _archive_messages is None:
+        return
+    try:
+        if messages:
+            _archive_messages.add(messages, attributes={"outcome": outcome, "reason": reason})
+        if documents and _archive_documents is not None:
+            _archive_documents.add(documents)
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def record_archive_job(*, state: str, seconds: float) -> None:
+    """Count an import job's end by `state`, and how long it ran."""
+    if _archive_jobs is None:
+        return
+    try:
+        _archive_jobs.add(1, attributes={"state": state})
+        if _archive_job_seconds is not None:
+            _archive_job_seconds.record(max(seconds, 0.0), attributes={"state": state})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
 def record_document_purge(*, purged: int, left: int) -> None:
     """Count one purge batch's documents by outcome."""
     if _document_purge is None:
@@ -3830,6 +3904,28 @@ def count_write_label_declared_empty(op: str, declaration: str) -> None:
         return
     try:
         _write_label_declared_empty.add(1, attributes={"op": op, "declaration": declaration})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def count_write_token_run_excluded(op: str) -> None:
+    """Count one bot write whose token run read namespaces its label leaves out."""
+    if _write_token_run_excluded is None:
+        return
+    try:
+        _write_token_run_excluded.add(1, attributes={"op": op})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def count_write_derivation_declared_complete(op: str) -> None:
+    """Count one write labelled from its declarations alone."""
+    if _write_derivation_declared_complete is None:
+        return
+    try:
+        _write_derivation_declared_complete.add(1, attributes={"op": op})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

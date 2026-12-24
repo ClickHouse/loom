@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple
 
 from clickhouse_connect.driver.exceptions import ClickHouseError
 
-from server.auth import fail_closed, identity_index, machines, namespace_rows
+from server.auth import fail_closed, identity_index, machines, namespace_labels, namespace_rows
 from server.auth.aliases import lowered, subject_aliases, verified_owner
 from server.auth.claim_codes import CLAIMED_TAG
 from server.auth.grant_claims import account_change, retention_clauses_change
@@ -1184,14 +1184,16 @@ async def handle_namespace_register(
 
         if existing is not None:
             # Only an admin reads the attribution opt-out list (`namespace.get`), so only
-            # an admin changes it: the owner completing the registration may not.
+            # an admin changes it, or whether people's writes here are labelled: the owner
+            # completing the registration may not.
             await require_admin_of_existing(
                 existing,
                 input.org,
                 input.namespace,
                 caller,
                 visibility=input.visibility,
-                owner_may_complete=not attribution_settings.changes(input),
+                owner_may_complete=not attribution_settings.changes(input)
+                and input.label_person_writes is None,
             )
             # The check admitted the caller on this namespace: its history rules judge the
             # update before a row is written, and the call's ledger row is filed there. A
@@ -1285,6 +1287,15 @@ async def handle_namespace_register(
                 or clean_up_was is not None
                 or opt_out is not None,
             )
+        if input.label_person_writes is not None:
+            # Its stored label settings with this one changed, every other kept; under the
+            # account lock, so two setting changes never drop each other's.
+            await namespace_labels.put_settings(
+                input.org,
+                input.namespace,
+                set_by=writer_actor(caller) or "",
+                label_person_writes=input.label_person_writes,
+            )
         await _record_rule_changes(
             input,
             existing,
@@ -1319,6 +1330,7 @@ async def handle_namespace_register(
         clean_up_auto=clean_up_auto_of(row["clean_up_auto"]),
         document_rules=await _document_rules_set(input, change, setter),
         attribution_preview=opt_out.preview() if opt_out is not None else None,
+        label_person_writes=input.label_person_writes,
     )
 
 
@@ -1383,6 +1395,7 @@ def _dry_run(
         memory_protection=review_policy.served(stored.get("memory_protection")),
         clean_up_auto=clean_up_auto_of(stored.get("clean_up_auto")),
         attribution_preview=opt_out.preview() if opt_out is not None else None,
+        label_person_writes=input.label_person_writes,
     )
 
 

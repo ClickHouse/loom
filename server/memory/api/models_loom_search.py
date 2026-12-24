@@ -103,6 +103,7 @@ from server.memory.domain.search_types import RecentNote
 from server.memory.domain.use_guidance import UseGuidance
 from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
+from server.operations.read_projection import wire_names
 from server.operations.reply_shape import ReplyChars
 
 # The corpora `search.query` searches; the live sources are asked for by `live`.
@@ -307,9 +308,9 @@ class SearchInput(ReplyChars, PerItemInput, AudienceInput):
     recheck_permissions: RecheckPermissions = 0
     # Only these hit fields, by name, in every section; each hit also keeps what
     # addresses it (a document's `source_uri`, a memory's `memory_key`), its `namespace`,
-    # `ref`, `next` and `source_class`. An unknown name is refused (reason
-    # `unknown_field`). Unset = every field but a knowledge hit's `facets`, which are read
-    # only when named.
+    # `ref`, `next` and `source_class`, and a knowledge hit its label (`audience_label`,
+    # `machine_authored`, `_meta`). An unknown name is refused (reason `unknown_field`).
+    # Unset = every field but a knowledge hit's `facets`, which are read only when named.
     fields: list[FieldName] | None = Field(default=None, max_length=FIELDS_MAX)
     # table: each section's `results` as `columns`, `rows` (one array per hit, null where
     # a hit lacks the field) and `constants` (the columns equal on every hit). Default
@@ -843,10 +844,11 @@ SEARCH_HIT_MODELS: tuple[type[BaseModel], ...] = (
     LiveSearchHit,
     CatalogSearchHit,
 )
-# The hit fields `fields` may name: those of a hit of any section but the profile's, and
-# not those only the live section's `op_results` carry, which `fields` leaves whole.
+# The hit fields `fields` may name, as they are served (`_meta`): those of a hit of any
+# section but the profile's, and not those only the live section's `op_results` carry,
+# which `fields` leaves whole.
 SEARCH_HIT_FIELDS: frozenset[str] = frozenset().union(
-    *(m.model_fields for m in SEARCH_HIT_MODELS),
+    *(wire_names(m) for m in SEARCH_HIT_MODELS),
     SearchSectionHit.__annotations__,
     TRACKER_HIT_FIELDS,
 )
