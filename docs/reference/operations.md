@@ -386,7 +386,7 @@ Fields for every `credentials` op: [operations/credentials.md](operations/creden
 
 | Operation | Summary | Role | Kind | Listed under `all` | Audit |
 | --- | --- | --- | --- | --- | --- |
-| [`credentials.list`](operations/credentials.md#credentialslist) | List the credentials the caller answers for, cut to its view, with each one's age and uses and never its value. | admin | idempotent | hidden |  |
+| [`credentials.list`](operations/credentials.md#credentialslist) | List the credentials the caller answers for, cut to its view, with each one's age and uses and never its value. | admin | idempotent, no replay | hidden |  |
 
 ### curator
 
@@ -422,7 +422,7 @@ Fields for every `delegation` op: [operations/delegation.md](operations/delegati
 | [`delegation.consent_link`](operations/delegation.md#delegationconsent_link) | Ask for a link a person opens to approve this bot reading as them. | viewer | idempotent, no replay | no | yes |
 | [`delegation.grant`](operations/delegation.md#delegationgrant) | Approve the consent a bot's link asks for, from the person's own sign-in session. | viewer | write, no replay | hidden | yes |
 | [`delegation.list`](operations/delegation.md#delegationlist) | List the live consents that let bots read as people, each cut to the caller's view of the org: the caller's own, or as an org admin every person's. | viewer | read | no |  |
-| [`delegation.revoke`](operations/delegation.md#delegationrevoke) | End a consent: the bot no longer reads as the person under it. | viewer | idempotent | no | yes |
+| [`delegation.revoke`](operations/delegation.md#delegationrevoke) | End a consent: the bot no longer reads as the person under it. | viewer | idempotent, no replay | no | yes |
 
 ### deployment
 

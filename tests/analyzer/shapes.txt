@@ -2360,6 +2360,7 @@
 5cd728321bc3	SELECT namespace, session_id, toString(role) AS said, toString(content_sha256) AS sha, toTimeZone(observed_at, ?) AS ts, writer, toFloat32(?) AS lexical, toUInt32(?) AS matched FROM loom.memory_eviden
 5cf30f231b6f	SELECT DISTINCT source_uri, revision FROM loom.discussion_turns WHERE org = {org:String} AND namespace = {namespace:String} AND source_uri IN {uris:Array(String)}
 5cf63b2bcb8e	DELETE FROM loom.memory_doc_stats WHERE org = {org:String} AND namespace = {ns:String} AND agent = {agent:String} AND user_id = {user:String} AND session_id = {session:String} AND memory_key IN {keys:
+5cf752cf66b1	SELECT DISTINCT toString(memory_id) AS mid FROM loom.memory_usage_events WHERE org = {org:String} AND namespace = {ns:String} AND memory_id IN {ids:Array(UUID)} AND event_type = ? AND agent = {agent:S
 5cf834159fea	SELECT count() AS n FROM loom.documents FINAL WHERE (org = {org:String} AND user_id = {uid:String} AND blob_path != ? AND blob_erased_at IS NULL) AND namespace NOT IN {f_ns:Array(String)}
 5cf8ccde36e4	SELECT tag, count() AS rows FROM (SELECT arrayJoin(tags) AS tag FROM loom.memory FINAL WHERE org = {org:String} AND (namespace = {ls_t0:String}) AND tombstoned_at IS NULL AND user_id = {scope_uid:Stri
 5d02416cb6ab	SELECT memory_id, org, namespace, agent, user_id, session_id, memory_key, memory_type, if(length(toString(value_json)) > ?, ifNull(toString(accurateCastOrNull(value, ?)), toString(value_json)), value)

@@ -770,6 +770,7 @@ impl Client {
                                     (error.status, error.code.as_str()),
                                     (400, "IDENTITY_INCOMPLETE")
                                         | (403, "AUTH_INSUFFICIENT" | "POLICY_FORBIDDEN")
+                                        | (422, "UNKNOWN_ARGUMENT")
                                 ))
                     }) {
                         if let Some(submission) = &submission {

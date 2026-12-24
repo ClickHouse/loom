@@ -49,6 +49,7 @@ NO_REPLAY_WRITES = {
     "grants.invite": "an invite link",
     "grants.accept_invite": "the role its caller holds now",
     "delegation.grant": "a consent's code",
+    "delegation.revoke": "whether the consent was live at this call",
     "org.scim.issue": "a token, kept out of every store",
     "assistant.ask": "a read under the caller's access now",
     "instance.export": "other orgs' rows",
@@ -73,6 +74,7 @@ def test_a_write_whose_answer_must_not_be_stored_runs_again(name: str) -> None:
 # ...); this set does not list them.
 NO_REPLAY_READS = {
     "compliance.export": "a read under the caller's access now",
+    "credentials.list": "a read under the caller's access now",
     "entity.suggestions": "a read under the caller's access now",
     "knowledge.source.push_status": "a pending challenge",
     "knowledge.source.worker_assign_preview": "a read under the caller's access now",

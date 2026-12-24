@@ -48,7 +48,7 @@ from server.knowledge.domain.card_tag_state import OwnerState, source_state_key,
 from server.knowledge.domain.catalog_card import CardFields, LintFinding
 from server.knowledge.domain.contract_choice import CardContract
 from server.knowledge.domain.source_links import KIND_HOSTS
-from server.knowledge.domain.sources import KnowledgeSource
+from server.knowledge.domain.sources import LINEAR_LIFECYCLE_MIGRATION, KnowledgeSource
 from server.knowledge.store import catalog as catalog_store
 from server.knowledge.store import sources as store
 from server.knowledge.store.catalog import CARD_DEFAULTS, CardRow
@@ -333,10 +333,16 @@ def require_card_alone(input: KnowledgeSourceUpdateInput) -> None:
         )
 
 
-async def require_cards_fleet() -> None:
+async def require_cards_fleet(sent: Mapping[str, Any] | None = None) -> None:
     """A card write waits for every live replica to run the card table's migration, so
-    every build that erases a namespace deletes its cards."""
-    if not await machines.fleet_at(ch.get_client(), CATALOG_CARDS_MIGRATION):
+    every build that erases a namespace deletes its cards. One whose `sent` fields give a
+    tracker team's item tags waits for every replica to key a tracker copy by its team
+    (`LINEAR_LIFECYCLE_MIGRATION`): an older one would stamp the team's copies without
+    them under the card's digest, which a newer one then takes as applied."""
+    item_tags = (sent or {}).get("item_tags") or {}
+    teams = any(tags and key.startswith(card.TEAM_ITEM) for key, tags in item_tags.items())
+    at = LINEAR_LIFECYCLE_MIGRATION if teams else CATALOG_CARDS_MIGRATION
+    if not await machines.fleet_at(ch.get_client(), at):
         raise OverloadedError(
             machines.ROLLOUT_INCOMPLETE, retry_after_s=30, reason="rollout_incomplete"
         )
@@ -771,8 +777,8 @@ async def update_card(
 
     require_card_alone(input)
     await _require_card_admin(input.org, input.namespace)
-    await require_cards_fleet()
     sent = card_fields_sent(input)
+    await require_cards_fleet(sent)
     advice = check_card(sent, origins=await origins_for(src, linked_hosts(sent)))
     async with sources_lease(input.org, input.namespace):
         with sequential_reads():
@@ -830,7 +836,7 @@ async def check_add_card(
     names = await _source_names(org, namespace) if _needs_names(sent) else frozenset()
     archive = lifecycle_columns(namespace, name, sent, names)
     if not dry_run:
-        await require_cards_fleet()
+        await require_cards_fleet(sent)
     fields = card.merge_card(CardFields(), **{f: sent[f] for f in _TEXT_FIELDS if f in sent})
     summary = summary_for(fields, admin=True, items=True, advice=advice)
     summary.lifecycle = await lifecycle.card_lifecycle(namespace, archive, reach_of(org))

@@ -185,6 +185,12 @@ LINEAR_ISSUES_MIGRATION = 346
 # added or rotated in only once every live process runs it: an older build would send the
 # JSON object to the tracker as an API key.
 LINEAR_APP_CREDENTIAL_MIGRATION = 348
+# The migration whose build first reads a tracker source's `archived`, `private_teams` and
+# `private_teams_attested` options and syncs a shared tracker source with MIRRORED_ACCESS
+# into its namespace's mirror. Such a source is added or changed only once every live
+# process runs it: an older build would rewrite the row without its options, and would not
+# sync a mirrored tracker source at all.
+LINEAR_LIFECYCLE_MIGRATION = 387
 # The migration whose build first reads a Slack source's `propose` item and the entries of
 # the channels it offers. An older build's sync drops the offers, takes the channels read
 # from one as followed ones or retires their copies, and clears `follow_confirmed` on a
@@ -1016,10 +1022,16 @@ def data_sets(src: KnowledgeSource) -> tuple[str, ...]:
     return tuple(d for d in LINEAR_DATA_SETS if d in named)
 
 
+def names_teams(items: Iterable[Mapping[str, Any]]) -> bool:
+    """Whether tracker `items` name a team or the workspace, whose issues a turn reads,
+    rather than projects."""
+    return any(i.get("type") in ("team", "workspace") for i in items)
+
+
 def reads_issues(src: KnowledgeSource) -> bool:
     """Whether `src` is a tracker source of team or workspace items, whose turn reads its
     teams' issues and the other data sets they name, rather than projects' documents."""
-    return src.kind == "linear" and any(i.get("type") in ("team", "workspace") for i in src.items)
+    return src.kind == "linear" and names_teams(src.items)
 
 
 def channel_ids(values: Iterable[str]) -> list[str]:
@@ -1418,14 +1430,15 @@ def mines(src: KnowledgeSource) -> bool:
 
 def mirror_synced(src: KnowledgeSource) -> bool:
     """Whether the sync worker writes `src` into its namespace's mirror: a mirrored
-    folder-store source, a person's connected page/project source, or a chat source whose
-    private channels are read for their members."""
+    folder-store source, a person's connected page/project source, a chat source whose
+    private channels are read for their members, or a tracker source whose private teams
+    are read for their members."""
     if is_worker_source(src):
         return False
     return src.access == MIRRORED_ACCESS and (
         (src.kind == "gdrive" and src.credential_mode in {"shared", "connected", "crawl"})
         or (src.credential_mode == "connected" and src.kind in {"notion", "linear"})
-        or (src.kind == "slack" and src.credential_mode == "shared")
+        or (src.kind in ("slack", "linear") and src.credential_mode == "shared")
     )
 
 
@@ -1435,18 +1448,29 @@ def slack_mirrored(src: KnowledgeSource) -> bool:
     return src.kind == "slack" and mirror_synced(src)
 
 
+def linear_mirrored(src: KnowledgeSource) -> bool:
+    """Whether `src` is a tracker source holding its own credential whose copies live in
+    the namespace's mirror, each private team's read by the team's members."""
+    return src.kind == "linear" and src.credential_mode == "shared" and mirror_synced(src)
+
+
+# The option that names who reads a kind's private containers' copies.
+_PRIVATE_OPTION = {"slack": "private_channels", "linear": "private_teams"}
+
+
 def private_access(kind: str, options: Mapping[str, Any]) -> str:
-    """Who reads the copies of a Slack source's private channels, from its
-    `private_channels` option (`members` or `namespace`); '' for a source that reads
-    none."""
-    private = options.get("private_channels") if kind == "slack" else None
+    """Who reads the copies of a Slack source's private channels or a tracker source's
+    private teams, from its `private_channels` or `private_teams` option (`members` or
+    `namespace`); '' for a source that reads none."""
+    key = _PRIVATE_OPTION.get(kind)
+    private = options.get(key) if key else None
     return str(private.get("access") or "") if isinstance(private, Mapping) else ""
 
 
 def private_slack(src: KnowledgeSource) -> bool:
     """Whether `src` is a Slack source that reads private channels, whoever reads their
     copies."""
-    return bool(private_access(src.kind, src.kind_options))
+    return src.kind == "slack" and bool(private_access(src.kind, src.kind_options))
 
 
 def turn_mapped(src: KnowledgeSource) -> bool:
@@ -2329,6 +2353,7 @@ __all__ = [
     "LINEAR_DEFAULT_INCLUDE",
     "LINEAR_ISSUES_MIGRATION",
     "LINEAR_ITEM_BOUNDS",
+    "LINEAR_LIFECYCLE_MIGRATION",
     "MAX_DEPTH",
     "MAX_DOCUMENTS_MIGRATION",
     "MAX_FOLDERS",
@@ -2424,6 +2449,7 @@ __all__ = [
     "item_key",
     "items_from_config",
     "json_object",
+    "linear_mirrored",
     "mapped_groups",
     "mapped_users",
     "meeting_id_of",
@@ -2433,6 +2459,7 @@ __all__ = [
     "mirror_uri",
     "mirror_uri_suffix",
     "named_count",
+    "names_teams",
     "normalize_name",
     "notion_item_rules",
     "options_in",

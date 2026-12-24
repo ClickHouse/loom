@@ -9,7 +9,7 @@ test_notion_source_sync."""
 from __future__ import annotations
 
 import asyncio
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -27,6 +27,7 @@ from server.knowledge.domain.kinds import github
 from server.knowledge.domain.kinds import linear as linear_kind
 from server.knowledge.domain.kinds.issues import IgnoreLists, compose_issue
 from tests.unit import test_notion_source_sync as page_store
+from tests.unit.clock_fake import ManualClock
 from tests.unit.github_issues_fake import FakeGitHub, at
 from tests.unit.linear_fake import ORG_ID, FakeTracker, uid
 from tests.unit.source_claims_fake import FakeLeases
@@ -35,6 +36,7 @@ from tests.unit.test_knowledge_source_sync import world as world  # the fixture
 from tests.unit.test_knowledge_source_sync_github import _github, _item, _listings
 from tests.unit.test_knowledge_source_sync_github import key as key  # the fixture
 from tests.unit.test_linear_teams_turn import _team, _teams_source
+from tests.unit.test_linear_teams_turn import clock as clock  # the fixture
 from tests.unit.test_linear_teams_turn import tracker as tracker  # the fixture
 from tests.unit.test_notion_source_sync import (
     PAGE,
@@ -330,6 +332,24 @@ def test_a_kept_out_tracker_commenter_is_left_out_of_the_full_listing_s_fetch(
     _sync()
     content = _written(world, uri)
     assert "Cy says it is not." in content and "Ben says" not in content
+
+
+def test_a_kept_out_tracker_commenter_is_left_out_of_the_comment_reconcile_s_write(
+    world: _World, tracker: FakeTracker, clock: ManualClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    uri = _tracker_issue(world, tracker)
+    tracker.comment(1, 3, updated=13, body="Deleted later.")
+    _sync()
+    assert "Ben says" in world.docs[uri]["content"]
+    # A deleted comment moves nothing: the team's reconcile fetches the issue again.
+    del tracker.comments[uid(1)][2]
+    _keep_out(monkeypatch, _entry(uids=(f"linear:{KEPT_OUT}",)))
+    clock.t += timedelta(days=8).total_seconds()
+    world.upserts.clear()
+    _sync()
+    content = _written(world, uri)
+    assert "Cy says it is not." in content
+    assert "Ben says" not in content and "Deleted later." not in content
 
 
 def test_a_project_update_writing_the_person_s_form_at_an_erased_address_is_held(

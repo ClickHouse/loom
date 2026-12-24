@@ -886,8 +886,8 @@ Python an event emitter, a signal, an observer's method, a list of callbacks. A 
 reached only that way has no caller in `code_edges`. The rows are kept apart from the edges
 because an edge counts in callers, impact, test selection and risk, and which function such
 a call reaches is not in the text: two rows that share a key say only that it can be that
-one. `code.symbol` and `code.callers` read them
-([registrations in an answer](#registrations-in-an-answer)).
+one. `code.symbol`, `code.callers`, `code.impact`, `code.verify` and `code.edit_context` read
+them ([registrations in an answer](#registrations-in-an-answer)).
 
 C and C++:
 
@@ -1018,10 +1018,13 @@ carry them, and this deployment has no mirror to read them from.
 
 `code.symbol`, for the first definition it serves, and `code.callers`, for the first five
 functions of its name, list the `table`, `on` and `list_add` rows that name the function as
-`registrations`, each with a sentence and its place. In an answer about several functions
-the sentence starts with the one that is registered. The certain registrations come first,
-and before the others those in the function's own file. Registrations are in no count, so
-fan-in, impact, test selection and risk are what they are without them
+`registrations`, each with a sentence and its place. `code.impact` with the verdict
+`no_static_callers` and `code.verify` for an `unused` claim without a caller edge list them
+for the first five functions too, and `code.edit_context` for a name that resolved to one
+definition whose `callers` counts none. In an answer about several functions the sentence
+starts with the one that is registered. The certain registrations come first, and before the
+others those in the function's own file. Registrations are in no count, so fan-in, impact,
+test selection and risk are what they are without them
 (`tests/unit/test_registrations_count_nowhere.py`).
 
 A row names a function that its file defines in full, and any other by its bare name. So
@@ -1083,9 +1086,10 @@ pair is not measured, and so not served. A change of one of these rules needs a 
 
 A function without a registration costs one statement, by the bloom filter on `symbol`; one
 with registrations at most four: the rows at its keys, and the definitions of its name when
-a row has the bare name. `code.callers` sends them beside its walk. All of them have
-0.25 s together, and a read that fails or takes longer leaves the block out of the answer
-(`registrations_unread`). In a file whose text the request sends, the facts are those of
+a row has the bare name. `code.callers` sends them beside its walk and `code.edit_context`
+beside its callers; `code.impact` and `code.verify` send them once they found no caller. All
+of them have 0.25 s together, and a read that fails or takes longer leaves the block out of
+the answer (`registrations_unread`). In a file whose text the request sends, the facts are those of
 that text, unless they cannot be read from it: then the rows of the index stay, and an
 answer that looked registrations up names it in `degraded`
 (`overlay_registrations_unread`). The same holds for a file a pull request's head
@@ -2791,7 +2795,8 @@ The hook is one policy and a thin adapter per client:
   whose changes cannot be told, a hook turned off, a list over the op's 5,000 paths, a
   caller's `changed_paths` that is not a list of strings (the input model refuses it)
   and a list holding a path the op refuses (`changed_paths()` in
-  `server/code/app/rename/handler.py`, which refuses the whole call) run as sent.
+  `server/code/app/rename/handler.py`, which refuses the whole call) run as sent, as does
+  a plan asked through `loom_op`, which this hook does not see.
 - The spool (`lib/code-events.mjs`) keeps the events before the verdict returns, and a
   detached flusher posts them to `code.hook_events` (below).
 
@@ -3103,8 +3108,9 @@ same commit, so a fetch that moves it recomputes the base. The server's lists ar
 the same way per server, namespace and commit pair (`code-changed`). `git status` runs on
 every call, so an edit is seen at once and no cached answer lags it.
 
-`loom-code-note` reads the same state after a Loom code answer, to name the files whose
-lines are not the checkout's (`lib/code-note.mjs`). By default it makes no request: with `offline`,
+`loom-code-note` reads the same state after a Loom code answer, also one asked through
+`loom_op`, to name the files whose lines are not the checkout's (`lib/code-note.mjs`).
+By default it makes no request: with `offline`,
 a base that only the server can compare counts when an earlier call left its list in the
 cache, and is otherwise `unknown` with cause `not_asked`, which is not cached, so the next
 read still asks. The state's `mine` lists the files that changed on the checkout's side
@@ -3112,7 +3118,8 @@ since the two histories parted (`git diff asOf...HEAD`, or the local diff from t
 base), so the hook calls those newer and the rest another version. `mine` is null where git
 cannot tell the two apart, as in a shallow clone without the commit where they parted; the
 hook then says that it cannot compare the checkout. It takes `asOf` from
-the answer's `as_of.commit`. `code.symbol`, `code.callers`, `code.callees` and
+the answer's `as_of.commit`, or from `as_of` itself in a diagram and a rename plan, which
+give the commit as text. `code.symbol`, `code.callers`, `code.callees` and
 `code.impact` name no commit, so for them it is the repository entry's, and for up to ten
 minutes after the index moved on a line can name a file that no longer differs, or miss
 one that does.

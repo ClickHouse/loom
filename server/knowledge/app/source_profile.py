@@ -55,7 +55,13 @@ from server.knowledge.api.models_sources import (
     ProfileAnswer,
     ProfilePreview,
 )
-from server.knowledge.app import anchoring, copy_freshness, facet_dictionaries, source_publication
+from server.knowledge.app import (
+    anchoring,
+    copy_freshness,
+    facet_dictionaries,
+    hidden_reads,
+    source_publication,
+)
 from server.knowledge.domain import (
     extraction,
     facets,
@@ -1405,14 +1411,16 @@ async def preview(src: KnowledgeSource, sent: SourceProfile) -> ProfilePreview:
     remove, the machine blocks its block rules read, and whether only a fetch makes the
     item whole under it. All of it is planned over the text a read serves
     (`_as_served`), spans being offsets into that text: a passage a read leaves out gives
-    no match, link, key, facet value, strip, block or count. The write derives links over
-    the stored text, so for an item with such a passage the preview may list fewer links
-    than the write adds, and list as removed a stored link only the passage states, which
-    the write keeps; and a match across the place a passage was cut can show a link, key
-    or facet value the write does not give. An item the caller may not read is neither
-    listed nor counted, nor read by a range check, and a stored row this build cannot
-    read refuses the preview (`_stored`), as does an extractor version given to another
-    rule (`check_versions`). Each listed item is noted at the revision read
+    no match, link, key, facet value, strip, block or count. Its links and facet values
+    are those a write's derive gives, which reads the same text
+    (`item_links_write.served_text`), and its keys those a write gives, read over that
+    text with no passage shown (`key_outputs.key_text`). The write reads machine blocks
+    over the stored text, which keeps a block written as an HTML comment though no read
+    serves it, so for an item with one the preview may list fewer block links and facet
+    values than the write gives. An item the caller may not read is neither listed nor
+    counted, nor read by a range check, and a stored row this build cannot read refuses
+    the preview (`_stored`), as does an extractor version given to another rule
+    (`check_versions`). Each listed item is noted at the revision read
     (`note_document`), for the receipts of the update op's dry run. A deployment's rules
     read at most `extraction.DEPLOYMENT_SCAN_CHARS` of each item, which bounds the
     preview's scans. The update op's gate admits a writer of the namespace: a writer
@@ -1480,7 +1488,7 @@ async def preview(src: KnowledgeSource, sent: SourceProfile) -> ProfilePreview:
             compiled_facets(stored, source=src.source_id),
         )
         async with contextlib.aclosing(_texts(src, namespace, checked)) as chunks:
-            async for rows, cuts in chunks:
+            async for rows, served in chunks:
                 p, keys = await item_links_write.preview_plan(
                     src.namespace,
                     rows,
@@ -1488,7 +1496,7 @@ async def preview(src: KnowledgeSource, sent: SourceProfile) -> ProfilePreview:
                     ext,
                     notes=PREVIEW_MATCHES_PER_ITEM,
                     beside=key_outputs.rows_matcher(stored, rows) if keying else None,
-                    cuts=cuts,
+                    served=served,
                 )
                 strips = await _strips(rows, strip)
                 for i, (row, o) in enumerate(zip(rows, p.owners, strict=True)):
@@ -1577,11 +1585,11 @@ async def _readable(src: KnowledgeSource, namespace: str) -> dict[str, int]:
 
 async def _texts(
     src: KnowledgeSource, namespace: str, checked: Mapping[str, int]
-) -> AsyncGenerator[tuple[list[DocumentRow], dict[str, tuple[tuple[int, int], ...]]]]:
+) -> AsyncGenerator[tuple[list[DocumentRow], dict[str, hidden_text.Served]]]:
     """The first PREVIEW_ITEMS of `checked` still stored at the version its visibility
     check read, a chunk at a time, so a preview plans each chunk before it reads the next
-    text, each with the ranges of its stored text a read leaves out, by address, for
-    those that have any (`_as_served`). An item written again since is left out: its new
+    text, each with what a read serves of its stored text, by address, for those it cuts
+    ranges out of (`_as_served`). An item written again since is left out: its new
     row was not checked. A mirrored copy written again also fails its proof, which
     refuses the whole answer."""
     # served: hidden_text.served — each row is read as a read serves it (`_as_served`)
@@ -1599,32 +1607,38 @@ async def _texts(
         ]
         if served:
             kept += len(served)
-            yield [r for r, _ in served], {r.source_uri: cut for r, cut in served if cut}
+            yield [r for r, _ in served], {r.source_uri: s for r, s in served if s is not None}
         if kept >= PREVIEW_ITEMS:
             return
 
 
-def _as_served(row: DocumentRow) -> tuple[DocumentRow, tuple[tuple[int, int], ...]]:
-    """`row` with the text a read serves (`hidden_text.served`) and the spans of the
-    passages that text keeps, at their offsets there: a preview's matches, links, keys and
-    counts come from no passage a read leaves out, and its key step still gives no key in
-    a kept passage, as a write gives none. Stored spans that do not verify serve the
-    stored text, as a read does. With it, the ranges of the stored text left out, which
-    carry what else holds offsets into that text, such as a turn map, onto the served
-    one."""
+def _as_served(row: DocumentRow) -> tuple[DocumentRow, hidden_text.Served | None]:
+    """`row` with the text a read serves, counted as a read of the update op
+    (`hidden_reads.served`), and the spans of the passages that text keeps, at their
+    offsets there: what a write's derive reads of the stored row
+    (`item_links_write.served_text`). A preview's matches, links, keys and counts come
+    from no passage a read leaves out, and its key step still gives no key in a kept
+    passage, as a write gives none. Stored spans that do not verify serve the stored
+    text, as a read does. With it, what the read served, whose `cuts`, the ranges of the
+    stored text left out, carry what else holds offsets into that text, such as a turn
+    map, onto the served one, and give the places no facet value spans
+    (`item_links_write.preview_plan`); None when the read cuts nothing, so the row is its
+    stored one."""
     if not row.hidden_json:
-        return row, ()
-    s = hidden_text.served(row.content, row.hidden_json, row.hidden_visible)
+        return row, None
+    s = hidden_reads.served(
+        row.content, row.hidden_json, row.hidden_visible, op="knowledge.source.update"
+    )
     if not s.omitted:
-        return row, ()
+        return row, None
     kept = [
         hidden_text.HiddenSpan(p.passage_sha256, p.reason, p.place, p.start, p.end)
         for p in s.passages
     ]
-    served = row.model_copy(
+    served_row = row.model_copy(
         update={"content": s.text, "hidden_json": hidden_text.spans_json(kept, checked=True)}
     )
-    return served, s.cuts
+    return served_row, s
 
 
 async def _strips(rows: Sequence[DocumentRow], strip: Strip | None) -> list[list[PreviewStrip]]:
