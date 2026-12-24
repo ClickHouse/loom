@@ -8141,8 +8141,9 @@ filters count.
 `fields` and the namespaces (`denied_in`), and each of those namespaces gets an audit
 row, whether or not the field's class is hidden from you. A filter on one person still
 works there: `facets: {"assignee": "<address>"}` keeps that person's items, and the other
-fields are counted. A filter on a field whose class is hidden from you is refused 403
-`field_class_not_granted` before the person-grouping check and writes no audit row.
+fields are counted. A filter that compares the values of a field whose class is hidden
+from you is refused 403 `field_class_not_granted` before the person-grouping check and
+writes no audit row.
 
 `knowledge.source.list` answers `facet_fields`, each field the namespace's active
 sources declare with its declared `types` and `masked: true` when its class is one your
