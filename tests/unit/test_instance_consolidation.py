@@ -1834,8 +1834,8 @@ _LABELLED = {
     "reach_removed": "[]",
     "derived_from_run": "'run-1'",
 }
-# Those of a write whose label names no namespace and drops none, but cites its run: stored
-# in its target (`labels.store_namespace`).
+# Those of a write whose label is empty and drops nothing, but cites its run: stored in its
+# target (`labels.store_namespace`).
 _CITED_RUN = {"derived_from_run": "'run-1'"}
 
 
@@ -2117,9 +2117,9 @@ async def test_an_account_brought_for_its_grant_leaves_its_shadow_unprobed(
 async def test_a_row_of_the_namespace_that_cites_its_run_refuses_the_export(
     row: str, named: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A write whose label names no namespace and drops none is stored in its target with
-    the run it cites, which the bundle does not carry: the export refuses, naming the run,
-    and removes what it wrote."""
+    """A write whose label is empty and drops nothing is stored in its target with the run
+    it cites, which the bundle does not carry: the export refuses, naming the run, and
+    removes what it wrote."""
     client, _ = _shadow_export(monkeypatch, [row])
     out = tmp_path / "bundle"
     refused = (
@@ -2132,9 +2132,9 @@ async def test_a_row_of_the_namespace_that_cites_its_run_refuses_the_export(
 
 
 async def test_the_probe_reads_where_the_write_path_stores_a_labelled_row() -> None:
-    """A write whose label names a namespace is stored where the export probes; one whose
-    label only removes namespaces or cites a run stays in its target with label columns,
-    which `refuse_labelled` refuses there."""
+    """A write whose label holds an entry, a namespace or a person, is stored where the
+    export probes; one whose label only removes namespaces or cites a run stays in its
+    target with label columns, which `refuse_labelled` refuses there."""
     from server.cli import instance_export as exp
     from server.core import label_scope
     from server.memory.app import labels
@@ -2148,8 +2148,11 @@ async def test_the_probe_reads_where_the_write_path_stores_a_labelled_row() -> N
             return []
 
     await exp.refuse_labelled_shadows(Recording(), {"acme": ["notes"]})
-    named = LabelSet(("finance#0",), (), "bot", "registered_bot")
-    assert set(probed) == {labels.store_namespace("notes", named)}
+    for named in (
+        LabelSet(("finance#0",), (), "bot", "registered_bot"),
+        LabelSet(("user:ana@example.com/helper",), (), "bot", "registered_bot"),
+    ):
+        assert set(probed) == {labels.store_namespace("notes", named)}
     for kept in (
         LabelSet((), ("finance#0:drop",), "bot", "registered_bot"),
         LabelSet((), (), "bot", "registered_bot", derived_from_run="run-1"),

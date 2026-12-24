@@ -552,10 +552,10 @@ def _count(counts: Counts, org: str, ns: str, section: str) -> None:
 def refuse_labelled(row: Mapping[str, Any], org: str, ns: str, kind: str) -> None:
     """A memory or document that carries a label, a removal or a cited run refuses the
     export: the bundle carries none of them, so the target would serve the row to readers
-    the source refuses it, or without the run it was derived in. A write whose label names
-    no namespace is stored in its target, with its removals and the run it cites; one whose
-    label names a namespace is stored in the target's derived shadow, which
-    `refuse_labelled_shadows` checks (`labels.store_namespace`)."""
+    the source refuses it, or without the run it was derived in. A write whose label is
+    empty is stored in its target, with its removals and the run it cites; one whose label
+    holds an entry, a namespace or a person, is stored in the target's derived shadow,
+    which `refuse_labelled_shadows` checks (`labels.store_namespace`)."""
     if label_scope.is_labelled(row):
         raise TransferRefused(
             f"{org}/{ns} holds a {kind} with a label, a removal or a cited run, which a "
@@ -583,8 +583,8 @@ _NAMESPACE_SCOPES = ("identity", "erased_identity", "namespace")
 
 class _ShadowProbe(NamedTuple):
     """A read of a derived shadow's rows of one kind: those of `table` whose `column` names
-    the shadow and that `live` keeps, and under the Postgres authority those of `pg_table`
-    that `pg_live` keeps. Every such row refuses, an end user's document and a synced copy
+    the shadow and that `where` keeps, and under the Postgres authority those of `pg_table`
+    that `pg_where` keeps. Every such row refuses, an end user's document and a synced copy
     included. The bundle leaves those behind when the namespace itself holds them, and the
     manifest counts them for it (`_LEFT_BEHIND`); no count names them for the namespace
     whose shadow holds them."""
@@ -592,9 +592,9 @@ class _ShadowProbe(NamedTuple):
     kind: str
     column: str
     table: str
-    live: str
+    where: str
     pg_table: str
-    pg_live: str
+    pg_where: str
 
 
 _IN_NAMESPACE_SCOPES = "scope_kind IN ({})".format(", ".join(f"'{s}'" for s in _NAMESPACE_SCOPES))
@@ -603,29 +603,29 @@ _SHADOW_PROBES = (
         kind="memory",
         column="namespace",
         table="loom.memory FINAL",
-        live="tombstoned_at IS NULL",
+        where="tombstoned_at IS NULL",
         pg_table="loom.memory_current",
-        pg_live="row->>'tombstoned_at' IS NULL",
+        pg_where="row->>'tombstoned_at' IS NULL",
     ),
     _ShadowProbe(
         kind="document",
         column="namespace",
         table="loom.documents FINAL",
-        live="superseded_at IS NULL",
+        where="superseded_at IS NULL",
         pg_table="loom.knowledge_heads",
-        pg_live="NOT deleted",
+        pg_where="NOT deleted",
     ),
-    # A deleted labelled row's refusal is recorded under its shadow, and so are those a
-    # namespace or user erasure records of the shadow's rows: each keeps a deleted value from
-    # being written there again. The scopes are those `_deletion_refusals` reads for the
+    # A deleted labelled memory's refusal is recorded under its shadow, and so are those a
+    # namespace or user erasure records of the shadow's memories: each keeps a deleted value
+    # from being written there again. The scopes are those `_deletion_refusals` reads for the
     # namespace itself.
     _ShadowProbe(
         kind="deletion refusal",
         column="scope_value",
         table="loom.memory_refusals",
-        live=_IN_NAMESPACE_SCOPES,
+        where=_IN_NAMESPACE_SCOPES,
         pg_table="loom.memory_refusals",
-        pg_live=_IN_NAMESPACE_SCOPES,
+        pg_where=_IN_NAMESPACE_SCOPES,
     ),
 )
 
@@ -659,14 +659,14 @@ async def _holds(ch: Any, org: str, namespace: str, probe: _ShadowProbe) -> bool
     if pg.enabled():
         found = await pg.fetch_rows(
             f"SELECT 1 FROM {probe.pg_table} WHERE org = $1 AND {probe.column} = $2 "
-            f"AND {probe.pg_live} LIMIT 1",
+            f"AND {probe.pg_where} LIMIT 1",
             org,
             namespace,
         )
         return bool(found)
     rows = await ch.query_all(
         f"SELECT 1 FROM {probe.table} WHERE org = {{org:String}} "
-        f"AND {probe.column} = {{ns:String}} AND {probe.live} LIMIT 1",
+        f"AND {probe.column} = {{ns:String}} AND {probe.where} LIMIT 1",
         params={"org": org, "ns": namespace},
         settings=decision_settings(),
     )

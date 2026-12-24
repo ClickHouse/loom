@@ -83,8 +83,8 @@ writes such a row back without its label.
 
 The instance export's bundle carries no label either, and the export reads each namespace
 it carries by name. It would leave the namespace's shadow behind: the labelled writes
-stored there, and the deletion refusals recorded there when such a row is deleted or an
-erasure removes it, which keep a deleted value from being written there again. So when
+stored there, and the deletion refusals recorded there when such a memory is deleted or
+an erasure removes it, which keep a deleted value from being written there again. So when
 the shadow of a namespace whose content the export carries holds a live memory or
 document, or such a refusal, the export refuses before it writes anything and names each
 such namespace (`instance_export.refuse_labelled_shadows`, which reads the Postgres tables
