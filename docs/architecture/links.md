@@ -1578,20 +1578,22 @@ The graph is fitted in what the reply budget leaves (`answer_graph`, `Room`), so
 transport never cuts the answer again, which would drop the page's own `next`. A read
 of one document measures every other field it keeps first, and with text the least
 page of it (`fetch_page.PAGE_MIN_CHARS`), so the graph never leaves the text no room;
-the page is then fitted with the graph in place. A read of several fits its items beside
-the least graph the answer serves, the items read and no link with the `reply_budget`
-cut and its `next`, and the graph then takes what the items leave. A graph cut to the
-budget serves the items read and the most links that fit; one that fits not even the
-items read is refused with `ReplyBudgetTooSmallError`, as a graph alone that fits no
-link is. The graph is kept whatever `fields` names. A read with `links` whose `fields`
-name `source_uri` alone, as each graph's `next` does, asks for the graph alone and reads
-no document: of one item, it finds the item as a read of several finds each (`seed_refs`)
-and answers `found` and the graph. Any other `fields` read the document whole
-(`item_links_read.graph_only`). Where it finds no live
-item the reader may read, as before every live replica reads the link tables, and for a
-read that asks for a draft or reads its source (`fresh`), the whole read answers, so a
-renamed address keeps `replaced_by` and a document held as a draft its drafts. The
-`cut.next` of a page of the text sends no `links`.
+the page is then fitted with the graph in place. The graph is measured as dumped, with
+each continuation in it as the reply names it (`item_links_read.graph_chars`): over MCP
+a continuation names a tool, and through `loom_op` it is longer than its dump. A read of
+several fits its items beside the least graph the answer serves, the items read and no
+link with the `reply_budget` cut and its `next`, and the graph then takes what the items
+leave. A graph cut to the budget serves the items read and the most links that fit; one
+that fits not even the items read is refused with `ReplyBudgetTooSmallError`, as a graph
+alone that fits no link is. The graph is kept whatever `fields` names. A read with
+`links` whose `fields` name `source_uri` alone, as each graph's `next` does, asks for
+the graph alone and reads no document: of one item, it finds the item as a read of
+several finds each (`seed_refs`) and answers `found` and the graph. Any other `fields`
+read the document whole (`item_links_read.graph_only`). Where it finds no live item the
+reader may read, as before every live replica reads the link tables, and for a read that
+asks for a draft or reads its source (`fresh`), the whole read answers, so a renamed
+address keeps `replaced_by` and a document held as a draft its drafts. The `cut.next` of
+a page of the text sends no `links`.
 
 Three bounds are read once a request (`WalkLimits`): `knowledge_links_traverse_max_hops`
 clamps `depth` and is named in `applied`; `knowledge_links_traverse_max_nodes` caps the

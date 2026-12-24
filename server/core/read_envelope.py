@@ -1014,6 +1014,10 @@ class ReplyBudget:
     # Whether the transport fences copied text and adds the note on the markers (MCP, for
     # every client); a handler that fits its own answer measures it fenced only then.
     fences_copied_text: bool = False
+    # Whether the transport writes the coverage sentence of an answer at another time on a
+    # line before its JSON (MCP's text block, every read); a handler that fits its own
+    # answer counts that line only then.
+    writes_coverage_line: bool = False
     # How the transport writes an answer's JSON-mode dump before it sends it (`as_sent`):
     # MCP's, with the empty values it leaves out dropped, for a call that does not keep the
     # full output; None for an answer sent with every null (HTTP, `explain`).
@@ -1028,13 +1032,23 @@ class ReplyBudget:
         from the request (`sent_adds`) and the clamp of the call's `reply_chars`
         (`with_clamp`). What a handler that fits its own answer measures. Only a whole
         answer: whether MCP drops an answer's empty values turns on all of it, so a part
-        measured apart is measured as dumped, which is never shorter."""
+        measured apart is measured by `part_as_sent`."""
         out = answer if self.sent_form is None else self.sent_form(answer)
         if not isinstance(out, dict):
             return out
         if self.sent_adds is not None:
             out = self.sent_adds(out)
         return out if self.clamped_from is None else with_clamp(out, self)
+
+    def part_as_sent(self, key: str, part: Any) -> Any:
+        """`part`, the JSON-mode dump of what an answer holds at `key`, measured apart from
+        the rest of the answer: as dumped, which the sent form only shortens, with each
+        continuation in it as the transport names it (`sent_adds`). MCP names a tool
+        there, so a continuation can be longer than its dump: 34 characters through
+        `loom_op`. What the transport adds beside the answer goes to other keys."""
+        if self.sent_adds is None:
+            return part
+        return self.sent_adds({key: part})[key]
 
     @property
     def cut_reason(self) -> BudgetCutReason:

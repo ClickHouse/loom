@@ -468,7 +468,7 @@ async def test_the_read_s_time_is_taken_when_the_walk_ends(
         return now[0]
 
     def measure(graph: Any) -> int:
-        return item_links_read.graph_chars(graph, "", fenced=False)
+        return item_links_read.graph_chars(graph, "", ReplyBudget())
 
     def slow_measure(graph: Any) -> int:
         now[0] += 1.0
@@ -709,6 +709,68 @@ async def test_over_mcp_a_meeting_page_leaves_its_graph_the_room_the_reply_sends
     assert payload["cut"]["next"]["arguments"]["reply_offset"] == len(payload["content"])
     sent = units.reply_chars(answer_as_sent(KnowledgeGetOutput, payload))
     assert sent <= chars < units.reply_chars(payload)
+
+
+async def test_over_mcp_a_graph_s_continuations_are_measured_as_loom_op_names_them(
+    world: LinkWorld,
+) -> None:
+    """Fails when the graph room measures a continuation in the graph as dumped: through
+    `loom_op` the reply writes each one 34 characters longer (`render_nexts`), so a graph
+    of 30 node cuts whose edges keep their attributes and validity leaves its page less
+    than the least page and the read is refused. The page is served with the graph, and
+    the answer as sent fits the budget with the room a page keeps."""
+    from server.knowledge.domain import fetch_page
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import mcp_outcome
+    from server.transport.lean_results import sent_form
+    from server.transport.mcp_op import LOOM_OP_TOOL_NAME
+    from server.transport.next_render import Listing
+    from server.transport.reply_budget import reply_budget
+    from tests.fixtures.links.link_world import AT
+
+    held: dict[str, Any] = {"attributes": {"why": "named in the notes"}, "valid_from": AT}
+    world.doc(ISSUE)
+    for i in range(30):
+        mid = f"m/{i:02d}.md"
+        world.doc(mid)
+        world.link(ISSUE, ISSUE, mid, **held)
+        for j in range(31):
+            world.doc(f"t/{i:02d}-{j:02d}.md")
+            world.link(mid, mid, f"t/{i:02d}-{j:02d}.md", **held)
+    text = "".join(f"Line {n} of the release notes.\n" for n in range(2000))
+    chars = 40_000
+    links = {"depth": 2, "limit": 30}
+    inp = KnowledgeGetInput(
+        org=ORG, namespace="pub", source_uri=ISSUE, links=links, reply_chars=chars
+    )
+    out = KnowledgeGetOutput(
+        found=True, source_uri=ISSUE, doc_id="d-1", body_total=len(text), line_count=2000
+    )
+    out._served = hidden_text.Served(text, 0, (), False)
+    listing = Listing("mcp", frozenset({LOOM_OP_TOOL_NAME}), writes=False)
+    call = SimpleNamespace(
+        op=OPERATIONS_BY_NAME["knowledge.get"],
+        arguments={"source_uri": ISSUE, "links": links},
+        listing=lambda: listing,
+        source=None,
+    )
+    budget = reply_budget(
+        chars,
+        None,
+        mcp=True,
+        sent_form=sent_form(KnowledgeGetOutput, {}),
+        sent_adds=mcp_outcome.reply_adds(call),
+    )
+
+    with bind_budget(budget):
+        await document_reads._fit_answer(inp, world.seed_row(ISSUE), out)
+
+    payload = out.model_dump(mode="json")
+    sent = budget.as_sent(payload)
+    cuts = [n["cut"] for n in sent["graph"]["nodes"] if "cut" in n]
+    assert len(cuts) == 30 and cuts[0]["next"]["tool"] == LOOM_OP_TOOL_NAME
+    assert payload["cut"]["next"]["arguments"]["reply_offset"] == len(payload["content"])
+    assert units.reply_chars(sent) + fetch_page.PAGE_MARGIN_CHARS <= chars
 
 
 @pytest.mark.parametrize("mcp", [False, True], ids=["http", "mcp"])

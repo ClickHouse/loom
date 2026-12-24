@@ -207,7 +207,9 @@ async def handle_items(
     max_items = settings.knowledge_fetch_max_items
     reading = items[:max_items]
     try:
-        served = await _served(input, budget, items, max_items, walk, one, partial(one, fresh=True))
+        served = await _served(
+            input, budget, items, reading, max_items, walk, one, partial(one, fresh=True)
+        )
     finally:
         holders.release()
     if persons_read and not input.fresh:  # a deferred item's read made its lookup too
@@ -227,20 +229,20 @@ async def _served(
     input: KnowledgeGetInput,
     budget: ReplyBudget,
     items: Sequence[FetchItem],
+    reading: Sequence[FetchItem],
     max_items: int,
     walk: LinkWalk | None,
     read: ReadItem,
     read_fresh: ReadItem,
 ) -> list[Read]:
-    """The reads of the call's `items` the answer serves, by `read`, or by `read_fresh` for
-    a call with `fresh`: with no budget every one of the first `max_items`, a few at a
-    time; else the first that fit `budget` beside the rest held as deferred (`_held`,
+    """The reads the answer serves of `reading`, the call's first `max_items` `items`, by
+    `read`, or by `read_fresh` for a call with `fresh`: with no budget every one, a few at
+    a time; else the first that fit `budget` beside the rest held as deferred (`_held`,
     `_fitted`). Each item is measured as dumped, every null with it, on MCP too: whether
     MCP drops an answer's empty values turns on the depth of every item it serves
     (`lean_results.answer_as_sent`), which no item's read knows. What the reply adds
     beside the answer (`ReplyBudget.sent_adds`, a clamp of `reply_chars`) is held once,
     by the room `_held` keeps, and not again by each item."""
-    reading = items[:max_items]
     if budget.chars is None:  # nothing but the items past the bound is deferred
         at_once = len(reading) if input.fresh else _ITEM_READS_AT_ONCE
         return await _a_few_at_a_time(read_fresh if input.fresh else read, reading, at_once)
@@ -288,7 +290,7 @@ def _graph_room(out: KnowledgeGetOutput, budget: ReplyBudget) -> item_links_read
     rest = budget.chars - _sent_size(bare, fenced=fenced) - PAGE_MARGIN_CHARS
     return item_links_read.Room(
         rest + units.reply_chars(empty.model_dump(mode="json")),
-        lambda graph: item_links_read.graph_chars(graph, None, fenced=fenced),
+        lambda graph: item_links_read.graph_chars(graph, None, budget),
         budget.cut_reason,
     )
 

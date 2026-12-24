@@ -189,6 +189,27 @@ async def test_a_budget_too_small_for_any_text_names_the_least_that_serves(
     assert page.content and page.cut is not None and _measure(page) <= least
 
 
+async def test_a_budget_that_leaves_less_than_the_least_page_is_refused(
+    reads: dict[str, Any],
+) -> None:
+    """Fails when a budget that leaves the text less room than the least page
+    (`fetch_page.PAGE_MIN_CHARS`) serves a page of a few words, which takes a call for
+    each. It is refused with the least budget that serves the least page, and a text that
+    fits the room it leaves is served whole."""
+    from server.knowledge.domain.fetch_page import PAGE_MIN_CHARS
+
+    with pytest.raises(ReplyBudgetTooSmallError) as raised:
+        await _read(400, reply_chars=400)
+    least = raised.value.extra["min_reply_chars"]
+    short = least - PAGE_MIN_CHARS + 100  # 100 characters for the text
+    with pytest.raises(ReplyBudgetTooSmallError) as refused:
+        await _read(short, reply_chars=short)
+    assert refused.value.extra["min_reply_chars"] == least
+    reads["own"] = _row(TEXT[:60])
+    whole = await _read(short, reply_chars=short)
+    assert (whole.content, whole.cut, whole.complete) == (TEXT[:60], None, True)
+
+
 async def test_ten_thousand_lines_are_served_a_page_at_a_time(reads: dict[str, Any]) -> None:
     reads["own"] = _row("".join(f"line {n}\n" for n in range(1, 12_001)))
     first = await _read(48_000, reply_chars=48_000, lines=LineRange(start=1, end=10_000))
