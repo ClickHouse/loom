@@ -836,7 +836,7 @@
             "^\\W*REDIS_URL\\W+(?:(?:unused|unnecessary|left ?over)\\b(?!.*\\bunit\\b)|no\\b(?! \\w))"
           ],
           "except": [
-            "\\bREDIS_URL\\b.*\\b(?:except|unless)\\b(?! (?:(?:\\w+ ){0,3}[*`]*(?:DATABASE_URL|memory|memories)|(?:please )?note\\b.*\\bDATABASE_URL|(?:an?|the|one|your) (?:(?!docs )\\w+ ){0,2}[*`]*note|(?:(?:the|your|some|old|older|outdated|stale|obsolete|earlier|previous|saved|setup|Redis) ){0,3}[*`]*notes)\\b)"
+            "\\bREDIS_URL\\b.*\\b(?:except|unless)\\b(?! (?:(?:\\w+ ){0,3}[*`]*(?:DATABASE_URL|memory|memories)|(?:please )?note\\b.*\\bDATABASE_URL|(?:for|in|inside|by|from) (?:\\w+ ){0,3}[*`]*notes?|(?:(?:perhaps|maybe) )?(?:(?:an?|the|one|your) (?:(?!docs )\\w+ ){0,2}[*`]*note|(?:(?:the|your|our|some|this|that|old|older|outdated|stale|obsolete|earlier|previous|saved|setup|Redis) ){1,3}[*`]*notes?|[*`]*notes))\\b)"
           ]
         }
       },
