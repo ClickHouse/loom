@@ -221,6 +221,9 @@ type BacklinkRelated = wire.BacklinkRelated
 // BacklinkVersion is a model used by Loom operations.
 type BacklinkVersion = wire.BacklinkVersion
 
+// BackportRule is a model used by Loom operations.
+type BackportRule = wire.BackportRule
+
 // BindingIn is a model used by Loom operations.
 type BindingIn = wire.BindingIn
 

@@ -823,6 +823,30 @@ clear, and both read the stored row only. A worker's copy, at an assigned source
 address, derives with `link_edges` off: its source takes no profile, and its items are
 its worker's.
 
+**Kind rules.** A source kind may ship default rules (`KindSpec.default_profile`), which
+a derive applies under the source's own (`source_profile.with_defaults`, never stored),
+and its own derive (`KindSpec.derive_extra`), a contributor of the `links` class under
+`field:` asserters that may also assert aliases. `kind_rules` builds that derive for the
+source's applied profile on the event loop, before the wave's contributors run in a
+worker thread, so what it reads past its input, a setting or a compiled pattern, is read
+there, as the facet rules' patterns are. A digest comparison, such as the re-derivation
+pass's or a dry run's of the stored profile, reads the applied profile alone
+(`applied_profile`), which builds no derive. The default rules and the kind's own derive
+both change what a derive writes, so a kind's default field rules, trust entries,
+extractors and container rule, and its own derive, apply only once every live replica
+runs the kind's `links_gate` (`source_profile.kind_gate`, read once a wave and given to
+`kind_rules` for both); before that a derive applies the kind's facet rules alone,
+without the profile's backport rules, under the class digests the previous build
+computes, so the two builds do not retract each other's links. The `keys` class is
+digested under the source's own profile, which a write keys its chunks under
+(`key_outputs.key_profile`), never with the kind's defaults, so a default container rule
+moves only the derive's classes. While the fleet cannot be read, a wave with an item of
+the kind fails before it writes, its records read `pending`, and the re-derivation pass
+marks none of the kind's sources due: a derive under either answer would retract what
+the other asserts. The `github` kind's own derive aliases a synced pull request's
+commits to it (`external_key`) and asserts its backport link
+([a GitHub source](document-sources.md#a-github-source)).
+
 **Trust.** Each contributor builds a link's origin with `trust_policy.origin_of` (the
 rule id, the field, the item's canonical address and its stored author) and asks
 `trust_policy.decide`, which answers `strong` and the id of the first entry whose set
@@ -889,7 +913,7 @@ stored copy again. `behind` marks a copy whose record's digest differs from the 
 profile's for the classes this build derives (`derive_classes`), so a profile change
 derives unchanged copies again from their stored rows; a class another build runs is not
 compared, nor the `keys` class, which a derive from a stored row cannot bring current
-(`applied_classes` holds both, and the re-derivation brings `keys` current, as
+(`applied_digests` holds both, and the re-derivation brings `keys` current, as
 [re-deriving after a profile change](#re-deriving-after-a-profile-change) says), and a
 build that runs no class marks none behind. A
 profile row that does not decode, or a read of the profiles that fails, fails the wave,
@@ -1214,8 +1238,7 @@ mirror ([the reader's scope](#the-readers-scope)); a plan that binds another sou
 same mirror admits none of them. A call whose plan does not bind them, as under an
 `include_per_item` of `false` or `"own"` or an audience, reads no sample and draws none,
 so it moves no arm. A label of one of the source's samples then answers as a missing
-sample, as
-`knowledge.get` answers a copy its read plan does not serve.
+sample, as `knowledge.get` answers a copy its read plan does not serve.
 
 The sample records the match's characters and the owner's revision. Drawn rows carry
 version 1 and every label a later one, so a draw repeated by a concurrent call never
@@ -1792,7 +1815,7 @@ lap starts (`domain.item_derive.due`):
 - as a backfill, when the profile's version passes the version the last lap targeted:
   an apply that changed the profile;
 - as a catch-up, while no lap runs, when the class digests this build applies
-  (`applied_classes`: `links`, `extractors`, `facets`, `blocks` and `keys`) differ from
+  (`applied_digests`: `links`, `extractors`, `facets`, `blocks` and `keys`) differ from
   those the last lap targeted: the first lap once the link writers run, a build that
   applies a new class, a new version of a shipped extractor, or the `text` part once
   every replica derives from the text a read serves
@@ -2171,10 +2194,11 @@ anywhere in it is `block_malformed`, as are a YAML anchor and YAML nested past d
 A fenced block in a passage the text hides is not read; a block written as an HTML
 comment, which the text hides by its form, is, unless it overlaps a passage hidden for
 another reason, such as invisible text (`machine_blocks._in_hidden`): the stored spans
-merge overlapping passages into one named by the first, so only a comment passage that
-lies within the block is its own. An ingested file's screen marks the whole block that
-holds a comment (`screening._block_mark`), so there a comment block is read only when its
-block is the comment alone. The screen ends a comment at `-->` alone, so a block closed
+merge overlapping passages into one named by a held secret's placeholder among them, else
+by the first (`hidden_text.merged`), so only a comment passage that lies within the block
+is its own. An ingested file's screen marks the whole block that holds a comment
+(`screening._block_mark`), so there a comment block is read only when its block is the
+comment alone. The screen ends a comment at `-->` alone, so a block closed
 by `--!>` lies in a span that runs past it and is not read. A block's author is the turn
 that holds it, by its participant's name, email, store id and upstream id, or the item's
 author by name without a turn map; in a discussion with no map (its write deferred) no
@@ -2203,14 +2227,17 @@ missing required key or a value outside its `enums`), `block_untrusted` and
 lookup that fails raises before anything is written, so the wave is tried again.
 
 A `stack_signature` facet rule hashes the first frames of a section or a fenced block,
-each normalised by one linear scan. A `dictionary` facet rule names the codes another
-field holds through a dataset stored in the source's registration namespace: after the
-contributors return, the derive asks `facet_dictionaries.lookup_many` once a namespace
-for every code of the wave, one catalog read and one keyed read of the served
-snapshot's rows per dataset (`SELECT ... ORDER BY row_id LIMIT 1 BY k`, so a code two
-rows hold takes the first name, a row whose name cell is empty passed over, its slot
-columns sent as `Identifier` parameters), both cached a minute. A dataset with no served
-snapshot is not cached, so the next apply or wave after its ingest reads it.
+each normalised by one linear scan. A line a passage was cut out of is no frame. The
+value's span runs from the first frame line read to the last, so a passage cut out
+between them gives no value, and one cut out elsewhere in the section leaves it. A
+`dictionary` facet rule names the codes another field holds through a dataset stored in
+the source's registration namespace: after the contributors return, the derive asks
+`facet_dictionaries.lookup_many` once a namespace for every code of the wave, one
+catalog read and one keyed read of the served snapshot's rows per dataset
+(`SELECT ... ORDER BY row_id LIMIT 1 BY k`, so a code two rows hold takes the first
+name, a row whose name cell is empty passed over, its slot columns sent as `Identifier`
+parameters), both cached a minute. A dataset with no served snapshot is not cached, so
+the next apply or wave after its ingest reads it.
 
 A profile's `boilerplate` rules run in the sync's `write_document`, before the upsert
 input is built: the stored text holds none of it, hidden passages and the turn map are

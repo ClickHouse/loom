@@ -12667,6 +12667,7 @@ export interface SourceProfile {
   blocks?: BlockRule[];
   boilerplate?: BoilerplateRule[];
   unresolvable_schemes?: string[];
+  backports?: BackportRule[];
 }
 
 export interface LinkFieldRule {
@@ -12902,6 +12903,14 @@ export interface BoilerplateRule {
   id: string;
   heading?: string | null;
   pattern?: string | null;
+}
+
+export interface BackportRule {
+  name: string;
+  head_branch?: string | null;
+  title?: string | null;
+  labels?: string[];
+  reference: "head_branch" | "title";
 }
 
 export interface KnowledgeSourceAddInput {
