@@ -1158,12 +1158,17 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
             draft_id=input.draft_id,
         )
     )
+    # Beside the mirrors' plan, which only a missing own document needs (`_fetched`).
+    own_task = asyncio.create_task(_ordinary_get_row(input))
+    held_task: asyncio.Task[dict[str, HeldSet]] | None = None
     try:
         plan = await source_access.prepare(input.org, [input.namespace])
-        row, output, mirrored = await _fetched(input, plan)
+        row, output, mirrored = await _fetched(input, plan, await own_task)
         _price_turn_read(input, row)
         # A stale cursor is refused here, before any read the gather or `fresh` starts.
         start = discussion_hits.turns_start(row, input.turns_cursor) if row is not None else 0
+        if row is not None and row.namespace == input.namespace:  # a mirrored copy is held by none
+            held_task = asyncio.create_task(legal_holds.admin_held_sets(input.org, [row.namespace]))
         reads = None if mirrored else await _draft_reads(drafts_task)  # a copy holds none
         # The turn map is read beside the marks or the replacers, and a live document's
         # source evidence beside the marks, not after them.
@@ -1197,14 +1202,19 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
             output.replaced_by = links_read.replaced_by_out(replacers.get(key))
         if not mirrored:  # a mirrored copy holds no drafts
             await _drafts(input.org, output, row, reads)
-        if row is not None and row.namespace == input.namespace:  # a mirrored copy is held by none
-            await legal_holds.fill_document_rows(input.org, [output], namespace=row.namespace)
+        if held_task is not None:
+            output.on_hold, output.hold_ids = legal_holds.document_hold_fields(
+                (await held_task).get(input.namespace), output.source_uri, output.tags or ()
+            )
         output._projection = keep  # before the graph and the page are measured
         return await _fit_answer(input, row, output)
     finally:
         _drop(marks_task)
         _drop(rules_task)
         _drop(drafts_task)
+        _drop(own_task)
+        if held_task is not None:
+            _drop(held_task)
 
 
 async def _past_answer(input: KnowledgeGetInput, keep: frozenset[str] | None) -> KnowledgeGetOutput:
@@ -1327,18 +1337,18 @@ def _graph_room(
 
 
 async def _fetched(
-    input: KnowledgeGetInput, plan: ReadPlan
+    input: KnowledgeGetInput, plan: ReadPlan, own: DocumentRow | None
 ) -> tuple[DocumentRow | None, KnowledgeGetOutput, bool]:
-    """The row `knowledge.get` answers and its output: the namespace's own document, else,
-    where a mirror is marked, the source's admitted copy; and whether it is a copy. With
-    `fresh`, a copy is read from its source before it is retained or receipted, and one
-    the source no longer lets its reader open answers as no document (the namespace's
-    own document is read from its source beside the reads that fill its answer,
-    `_verify_own`). The own document is noted; a copy is receipted from the answer
+    """The row `knowledge.get` answers and its output: `own`, the namespace's own document
+    (`_ordinary_get_row`), else, where a mirror is marked, the source's admitted copy; and
+    whether it is a copy. With `fresh`, a copy is read from its source before it is retained
+    or receipted, and one the source no longer lets its reader open answers as no document
+    (the namespace's own document is read from its source beside the reads that fill its
+    answer, `_verify_own`). The own document is noted; a copy is receipted from the answer
     (`_source_copy`)."""
     from server.knowledge.app import source_documents
 
-    row = await _ordinary_get_row(input)
+    row = own
     if row is not None or not plan.marked:
         if row is not None:
             note_document(
