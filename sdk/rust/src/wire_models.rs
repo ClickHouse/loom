@@ -48553,6 +48553,12 @@ pub struct ErasureExportInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub last_cursor: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub include_per_item: Option<Option<IncludePerItem>>,
@@ -48572,6 +48578,7 @@ impl ErasureExportInput {
             include_tombstoned: None,
             section_limit: None,
             cursor: None,
+            last_cursor: None,
             include_per_item: None,
         }
     }
@@ -48597,6 +48604,10 @@ impl ErasureExportInput {
     }
     pub fn cursor(mut self, cursor: impl Into<String>) -> Self {
         self.cursor = Some(cursor.into());
+        self
+    }
+    pub fn last_cursor(mut self, last_cursor: impl Into<String>) -> Self {
+        self.last_cursor = Some(last_cursor.into());
         self
     }
     pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {

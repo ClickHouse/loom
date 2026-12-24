@@ -3,8 +3,9 @@ docs/architecture/speaker-erasure.md#exporting-a-person).
 
 The scope value is the request a preview's answer builds, whose `preview_id` names the
 record the preview wrote. Who may preview its namespaces may export it
-(`speaker_preview.authorized_namespaces`), and every page asks again. The record decides
-what is exported, as the requester reads it now:
+(`speaker_preview.authorized_namespaces`), and every page asks again; a request naming an
+identifier the record's person row does not hold is refused. The record decides what is
+exported, as the requester reads it now:
 
 - `items`: each document the preview listed and the request keeps, with only the person's
   passages, the turns the record lists read from the current text, as the request
@@ -17,24 +18,32 @@ what is exported, as the requester reads it now:
   `speaker_added.exported` reads them; a row the preview's selection covers is an item
   already.
 
-Each section walks the record in (namespace, key) order, a page at a time. A namespace of
-the request the record no longer holds is `unchecked`. The person's upstream ids are
-answered as hashes with their steps, never in clear, and the fixed words of the
-requester's view close the export, the same bytes whatever the person holds.
+Each section walks the record in (namespace, key) order (`_walk`). A page holds
+`section_limit` served rows, or ends at the row whose text passes the export's byte
+budget (`erasure_export_conversation_max_bytes`); a recorded row that serves nothing (left
+out, unreadable, gone since) takes no place on it, so only a walk's last page is short,
+and it can be empty. Text is loaded `LOAD_PAGE` rows at a time, and of a document only
+the passages are kept. A namespace of the request the record no longer holds is
+`unchecked`. The person's Loom user ids are resolved on the first page (`loom_users`) and
+carried by its cursors. The person's upstream ids are answered as hashes with their
+steps, never in clear, and the fixed words of the requester's view close the export, the
+same bytes whatever the person holds.
 """
 
 from __future__ import annotations
 
 import json
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
+from contextlib import aclosing
 from dataclasses import dataclass
+from functools import partial
 from itertools import groupby
 from typing import Any, Final, cast
 
 from server.auth import aliases, authz
 from server.auth.jwt import AuthInfo
 from server.core import label_scope
-from server.core.errors import PreconditionFailedError
+from server.core.errors import PreconditionFailedError, ValidationError
 from server.core.naming import is_shadow, shadow_of, target_of
 from server.erasure.api.erasure import ExportMatchedId, ExportPersonScope
 from server.erasure.app import speaker_added, speaker_preview
@@ -45,19 +54,32 @@ from server.erasure.domain.scope_sentences import (
     USER_ERASURE_SENTENCE,
     View,
 )
-from server.erasure.domain.scopes import SpeakerScope, parse_speaker_scope
-from server.erasure.domain.speaker_match import DERIVED_KINDS, turn_body, turn_sha256
+from server.erasure.domain.scopes import SpeakerScope, hashed_identifiers, parse_speaker_scope
+from server.erasure.domain.speaker_match import (
+    DERIVED_KINDS,
+    HashedPerson,
+    turn_body,
+    turn_sha256,
+)
 from server.erasure.store import derived_rows, speaker_items
-from server.erasure.store.speaker_items import Item, key_of
+from server.erasure.store.speaker_items import key_of
 from server.knowledge.app import speaker_documents as docs
 from server.knowledge.domain.discussion import normalize_name
 from server.memory.domain.lineage import MemoryKey
 from server.operations.base import Role
+from server.settings import settings
 
-LOAD_PAGE: Final = 20  # not a setting: documents one head read loads, as the preview does
+LOAD_PAGE: Final = 20  # not a setting: rows whose text one read loads, as the preview does
+# not a setting: recorded rows one read of the record carries, one past them saying more
+# follow
+_BATCH: Final = speaker_items.WRITE_PAGE - 1
 _GONE: Final = (
     "This preview's record holds none of these namespaces: a preview is kept 90 days. "
     "Preview the person again and export from that preview."
+)
+_MISMATCH: Final = (
+    "The request names an identifier this preview was not asked for; build the request "
+    "from the preview answer."
 )
 # What an added row's label says when the preview's selection covers it: an item already.
 _COVERED: Final = "covered_by_selection"
@@ -73,8 +95,10 @@ class Person:
     unchecked: tuple[str, ...]  # those it no longer holds
     view: View
     org_wide: bool
-    loom_users: tuple[str, ...]  # the person's emails a Loom principal holds
     forms: Mapping[str, FormKind]  # how each form the identifier search reads writes the person
+    # The person's Loom user ids (`loom_users`), which the first page resolves and its
+    # cursors carry.
+    loom_users: tuple[str, ...] = ()
 
     @property
     def preview_id(self) -> str:
@@ -93,46 +117,71 @@ def _view(org: str, caller: AuthInfo | None) -> View:
     return "org_admin" if authz.org_wide_admin(caller, org) else "namespace_admin"
 
 
+def _recorded_person(org: str, scope: SpeakerScope, person: HashedPerson) -> bool:
+    """Whether the record's person row holds every identifier the request names: a request
+    edited to name someone else exports nothing of them."""
+    ids = hashed_identifiers(org, scope)
+    return (
+        set(ids["emails"]) <= person.emails
+        and set(ids["slack_user_ids"]) <= person.slack_ids
+        and set(ids["speaker_names"]) <= person.names
+    )
+
+
 async def person(org: str, scope_value: str, caller: AuthInfo | None) -> Person:
-    """The export's person: the caller authorized on every namespace of the request as a
-    preview of them is, then the record read for the namespaces it still holds. A record
-    that holds none of them refuses `preview_stale`. A directory or principal check that
-    cannot be read raises: the export never guesses who is a Loom user."""
+    """The export's person, its Loom user ids not read (`loom_users`): the caller
+    authorized on every namespace of the request as a preview of them is, then the record
+    read for the namespaces it still holds, in one statement, and its person row, each
+    while a saga could still copy the record. A record that holds none of them, or no
+    person row, refuses `preview_stale`; a request naming an identifier the person row
+    does not hold refuses `preview_mismatch`."""
     scope = parse_speaker_scope(scope_value)
     await speaker_preview.authorized_namespaces(org, scope.namespaces, caller)
-    held: list[str] = []
-    unchecked: list[str] = []
-    for ns in sorted(scope.namespaces):
-        marker = await speaker_items.preview_marker(
-            org, scope.preview_id, ns, younger_than=speaker_items.PREVIEW_COPYABLE
+    held = await speaker_items.preview_markers(
+        org, scope.preview_id, scope.namespaces, younger_than=speaker_items.PREVIEW_COPYABLE
+    )
+    record = None
+    if held:
+        record = await speaker_added.person_record(
+            org, scope.preview_id, younger_than=speaker_items.PREVIEW_COPYABLE
         )
-        (held if marker is not None else unchecked).append(ns)
-    if not held:
+    if record is None:
         raise PreconditionFailedError(_GONE, reason="preview_stale")
-    record = await speaker_added.person_record(org, scope.preview_id)
-    loom_users = [
-        e for e in dict.fromkeys(scope.emails) if await aliases.held_by_loom_principal(org, e)
-    ]
+    if not _recorded_person(org, scope, record.person):
+        raise ValidationError(_MISMATCH, reason="preview_mismatch")
     return Person(
         org=org,
         scope=scope,
-        namespaces=tuple(held),
-        unchecked=tuple(unchecked),
+        namespaces=tuple(sorted(held)),
+        unchecked=tuple(sorted(set(scope.namespaces) - held)),
         view=_view(org, caller),
         org_wide=caller is None or authz.org_wide_admin(caller, org),
-        loom_users=tuple(loom_users),
-        forms=record.forms if record is not None else {},
+        forms=record.forms,
     )
+
+
+async def loom_users(org: str, scope: SpeakerScope) -> tuple[str, ...]:
+    """The person's Loom user ids: each email a Loom principal holds
+    (`aliases.held_by_loom_principal`), as the user id its rows are written under
+    (`aliases.canonical_subject`: an account's login handle where a verified email ties
+    one). A false answer reads the org's whole ledger, so an export reads them on its
+    first page alone. A directory or principal check that cannot be read raises: the
+    export never guesses who is a Loom user."""
+    users: list[str] = []
+    for email in dict.fromkeys(scope.emails):
+        if await aliases.held_by_loom_principal(org, email):
+            users.append(await aliases.canonical_subject(org, email))
+    return tuple(dict.fromkeys(users))
 
 
 async def receipt_people(p: Person) -> list[str]:
     """The values read receipts name the person by, lower-cased as `audit.reads` matches
     them: each email, each chat member id and email as an unmapped id, and every spelling
-    the directory ties to a Loom user's email, their user id among them."""
+    the directory ties to a Loom user id of theirs, the id among them."""
     out = {e.lower() for e in p.scope.emails}
     out |= {f"unmapped:{v}".lower() for v in (*p.scope.emails, *p.scope.slack_user_ids)}
-    for email in p.loom_users:
-        out |= {s.lower() for s in await aliases.spellings(p.org, email)}
+    for user in p.loom_users:
+        out |= {s.lower() for s in await aliases.spellings(p.org, user)}
     return sorted(out)
 
 
@@ -177,31 +226,70 @@ async def matched_ids(p: Person) -> list[ExportMatchedId]:
 # ============================================================
 
 Page = tuple[list[dict[str, Any]], dict[str, Any] | None]
+# A recorded row as a section walks it: its namespace, key and value.
+Recorded = tuple[str, str, Mapping[str, Any]]
+Position = tuple[str, str] | None
+# The rows a section serves of a batch of recorded rows, each with its index in the batch,
+# in batch order.
+Served = AsyncGenerator[tuple[int, dict[str, Any]], None]
 
 
 async def page(p: Person, section: str, after: Mapping[str, Any] | None, limit: int) -> Page:
     """One page of a person section from `after` (None: its first): its rows, and the
     position of the next page (None on the last)."""
     position = None if after is None else (str(after["ns"]), str(after["key"]))
+    read: Callable[[Position, int], Awaitable[Sequence[Recorded]]]
+    serve: Callable[[Sequence[Recorded]], Served]
     if section == "items":
-        return await _items(p, position, limit)
-    if section == "added_rows":
-        return await _added(p, position, limit)
-    return await _derived(p, section, position, limit)
+        read, serve = partial(_record_rows, p, speaker_items.PREVIEW_DOC), partial(_items, p)
+    elif section == "added_rows":
+        read = partial(speaker_added.recorded_page, p.org, p.preview_id)
+        serve = partial(_added, p)
+    else:
+        read = partial(_record_rows, p, speaker_items.PREVIEW_DERIVED)
+        serve = partial(_derived, p, section, _admin_check(p), _Shadows(p.org))
+    return await _walk(read, serve, position, limit)
 
 
-def _next(
-    rows: Sequence[tuple[Any, ...]], more: bool, ns_at: int, key_at: int
-) -> dict[str, Any] | None:
-    return {"ns": rows[-1][ns_at], "key": rows[-1][key_at]} if more and rows else None
+async def _walk(
+    read: Callable[[Position, int], Awaitable[Sequence[Recorded]]],
+    serve: Callable[[Sequence[Recorded]], Served],
+    after: Position,
+    limit: int,
+) -> Page:
+    """A page of a section: the rows `serve` makes of the recorded rows `read` answers
+    past `after`, until the page holds `limit` rows or its text reaches the byte budget
+    with the row that crosses it, the position at the recorded row of the last row
+    served."""
+    budget = settings.erasure_export_conversation_max_bytes
+    out: list[dict[str, Any]] = []
+    size = 0
+    while True:
+        batch = list(await read(after, _BATCH + 1))
+        more = len(batch) > _BATCH
+        del batch[_BATCH:]
+        async with aclosing(serve(batch)) as served:
+            async for i, row in served:
+                out.append(row)
+                size += _text_bytes(row)
+                if len(out) >= limit or size >= budget:
+                    rest = more or i + 1 < len(batch)
+                    return out, ({"ns": batch[i][0], "key": batch[i][1]} if rest else None)
+        if not more:
+            return out, None
+        after = (batch[-1][0], batch[-1][1])
 
 
-async def _record_rows(
-    p: Person, kind: str, after: tuple[str, str] | None, want: int
-) -> list[Item]:
+def _text_bytes(row: Mapping[str, Any]) -> int:
+    """The bytes of text a served row carries: its passages' or its own."""
+    texts = [str(x["text"]) for x in row.get("passages") or ()] or [str(row.get("text") or "")]
+    return sum(len(t.encode()) for t in texts)
+
+
+async def _record_rows(p: Person, kind: str, after: Position, want: int) -> list[Recorded]:
     """Up to `want` record rows of `kind`, in (namespace, key) order over the exported
     namespaces, after `after`."""
-    out: list[Item] = []
+    out: list[Recorded] = []
     for ns in p.namespaces:
         if after is not None and ns < after[0]:
             continue
@@ -209,24 +297,13 @@ async def _record_rows(
         while len(out) < want:
             n = min(want - len(out), speaker_items.WRITE_PAGE)
             rows = await speaker_items.preview_page(p.org, p.preview_id, kind, ns, key, n)
-            out += rows
+            out += [(ns, k, json.loads(value or "{}")) for _kind, _ns, k, value in rows]
             if len(rows) < n:
                 break
             key = rows[-1][2]
         if len(out) >= want:
             break
     return out
-
-
-async def _items(p: Person, after: tuple[str, str] | None, limit: int) -> Page:
-    rows = await _record_rows(p, speaker_items.PREVIEW_DOC, after, limit + 1)
-    more = len(rows) > limit
-    rows = rows[:limit]
-    out: list[dict[str, Any]] = []
-    for ns, group in groupby(rows, key=lambda r: r[1]):
-        recorded = {key: json.loads(value or "{}") for _k, _n, key, value in group}
-        out += await _namespace_items(p, ns, recorded)
-    return out, _next(rows, more, 1, 2)
 
 
 def _selected(p: Person, ns: str, uri: str) -> frozenset[str] | None:
@@ -236,49 +313,54 @@ def _selected(p: Person, ns: str, uri: str) -> frozenset[str] | None:
     return None if chosen is None else frozenset(normalize_name(c) for c in chosen)
 
 
-async def _namespace_items(
-    p: Person, ns: str, recorded: Mapping[str, Mapping[str, Any]]
-) -> list[dict[str, Any]]:
-    """The namespace's recorded documents the request keeps, each with the person's
-    passages in its current text; a document the store no longer holds is left out."""
+async def _items(p: Person, batch: Sequence[Recorded]) -> Served:
+    """The batch's documents the request keeps, each with the person's passages in its
+    current text, `LOAD_PAGE` loaded at a time and only their passages kept; a document
+    the store no longer holds is left out."""
     # person-only: an admin's export of a person serves the person's turns in the text
-    kept = [u for u in recorded if _selected(p, ns, u) != frozenset()]
-    loaded: dict[str, docs.LoadedDoc] = {}
-    for deleted in (False, True):
-        uris = [u for u in kept if bool(recorded[u].get("deleted")) is deleted]
+    kept = [(i, r) for i, r in enumerate(batch) if _selected(p, r[0], r[1]) != frozenset()]
+    for start in range(0, len(kept), LOAD_PAGE):
+        chunk = kept[start : start + LOAD_PAGE]
+        loaded = await _loaded(p, [r for _i, r in chunk])
+        for i, (ns, uri, v) in chunk:
+            if (d := loaded.get((ns, uri))) is not None:
+                yield i, _item(p, ns, uri, v, d)
+
+
+async def _loaded(p: Person, rows: Sequence[Recorded]) -> dict[tuple[str, str], docs.LoadedDoc]:
+    """(namespace, address) -> each recorded document's head: the live one, or the
+    tombstone of one the record lists as deleted."""
+    out: dict[tuple[str, str], docs.LoadedDoc] = {}
+    group = sorted(rows, key=lambda r: (r[0], bool(r[2].get("deleted"))))
+    for (ns, deleted), same in groupby(group, key=lambda r: (r[0], bool(r[2].get("deleted")))):
         load = docs.load_deleted if deleted else docs.load_current
-        for i in range(0, len(uris), LOAD_PAGE):
-            loaded.update(await load(p.org, ns, uris[i : i + LOAD_PAGE]))
-    out: list[dict[str, Any]] = []
-    for uri in kept:
-        d = loaded.get(uri)
-        if d is None:
-            continue
-        v = recorded[uri]
-        hashes = {str(t.get("hash")) for t in v.get("turns") or ()}
-        labels = _selected(p, ns, uri)
-        passages = []
-        for t in d.turn_map.turns:
-            body = turn_body(d.text, t)
-            if turn_sha256(t.speaker, body) not in hashes:
-                continue
-            if labels is not None and normalize_name(t.speaker) not in labels:
-                continue
-            passages.append({"speaker": t.speaker, "said_at": t.said_at, "text": body})
-        out.append(
-            {
-                "namespace": ns,
-                "source_uri": uri,
-                "title": d.row.title,
-                "source_name": d.source_name,
-                "item_type": d.item_type,
-                "item_time": d.item_time,
-                "revision": d.row.revision,
-                "deleted": bool(v.get("deleted")),
-                "passages": passages,
-            }
-        )
+        found = await load(p.org, ns, [uri for _ns, uri, _v in same])
+        out.update(((ns, uri), d) for uri, d in found.items())
     return out
+
+
+def _item(p: Person, ns: str, uri: str, v: Mapping[str, Any], d: docs.LoadedDoc) -> dict[str, Any]:
+    hashes = {str(t.get("hash")) for t in v.get("turns") or ()}
+    labels = _selected(p, ns, uri)
+    passages = []
+    for t in d.turn_map.turns:
+        body = turn_body(d.text, t)
+        if turn_sha256(t.speaker, body) not in hashes:
+            continue
+        if labels is not None and normalize_name(t.speaker) not in labels:
+            continue
+        passages.append({"speaker": t.speaker, "said_at": t.said_at, "text": body})
+    return {
+        "namespace": ns,
+        "source_uri": uri,
+        "title": d.row.title,
+        "source_name": d.source_name,
+        "item_type": d.item_type,
+        "item_time": d.item_time,
+        "revision": d.row.revision,
+        "deleted": bool(v.get("deleted")),
+        "passages": passages,
+    }
 
 
 def _admin_check(p: Person) -> Callable[[str], Awaitable[bool]]:
@@ -295,36 +377,43 @@ def _admin_check(p: Person) -> Callable[[str], Awaitable[bool]]:
     return may
 
 
-async def _derived(p: Person, section: str, after: tuple[str, str] | None, limit: int) -> Page:
-    """The derived rows (`derived_rows`) or the quoting decisions (`decisions`) the
-    record found, each under the first exported namespace whose items it was found from,
-    so a row is served once."""
-    rows = await _record_rows(p, speaker_items.PREVIEW_DERIVED, after, limit + 1)
-    more = len(rows) > limit
-    rows = rows[:limit]
+# A recorded derived row the requester reaches: its index in the batch, key and value.
+_Reached = tuple[int, str, Mapping[str, Any]]
+
+
+async def _derived(
+    p: Person,
+    section: str,
+    may: Callable[[str], Awaitable[bool]],
+    shadows: _Shadows,
+    batch: Sequence[Recorded],
+) -> Served:
+    """The derived rows (`derived_rows`) or the quoting decisions (`decisions`) of the
+    batch, each under the first exported namespace whose items it was found from, so a
+    row is served once, its text read `LOAD_PAGE` rows at a time."""
     holders = await speaker_items.preview_holders(
-        p.org, p.preview_id, speaker_items.PREVIEW_DERIVED, [key for _k, _n, key, _v in rows]
+        p.org, p.preview_id, speaker_items.PREVIEW_DERIVED, [key for _n, key, _v in batch]
     )
     exported = set(p.namespaces)
-    wanted: list[tuple[str, dict[str, Any]]] = []
-    for _k, ns, key, value in rows:
+    reached: list[_Reached] = []
+    for i, (ns, key, v) in enumerate(batch):
         if min(exported.intersection(holders.get(key, ())), default=ns) != ns:
             continue
-        v = json.loads(value or "{}")
         kind, basis = str(v.get("kind") or ""), str(v.get("basis") or "")
         if section == "decisions":
-            if kind == "decision" and basis == "quotes":
-                wanted.append((key, v))
-        elif kind in DERIVED_KINDS and basis in ("quotes", "names"):
-            wanted.append((key, v))
-    may = _admin_check(p)
-    reached = [(key, v) for key, v in wanted if await may(_target(key, v))]
-    out = (
-        await _decision_rows(p, reached)
-        if section == "decisions"
-        else await _derived_rows(p, reached)
-    )
-    return out, _next(rows, more, 1, 2)
+            wanted = kind == "decision" and basis == "quotes"
+        else:
+            wanted = kind in DERIVED_KINDS and basis in ("quotes", "names")
+        if wanted and await may(_target(key, v)):
+            reached.append((i, key, v))
+    for start in range(0, len(reached), LOAD_PAGE):
+        chunk = reached[start : start + LOAD_PAGE]
+        if section == "decisions":
+            rows = await _decision_rows(p, chunk)
+        else:
+            rows = await _derived_rows(p, chunk, shadows)
+        for served in rows:
+            yield served
 
 
 def _target(key: str, v: Mapping[str, Any]) -> str:
@@ -335,46 +424,44 @@ def _target(key: str, v: Mapping[str, Any]) -> str:
 
 
 async def _decision_rows(
-    p: Person, reached: Sequence[tuple[str, Mapping[str, Any]]]
-) -> list[dict[str, Any]]:
+    p: Person, reached: Sequence[_Reached]
+) -> list[tuple[int, dict[str, Any]]]:
     # person-only: an admin's export of a person serves the decisions that quote them
-    keys = [key_of(key) for key, _v in reached]
+    keys = [key_of(key) for _i, key, _v in reached]
     heads = await derived_rows.memory_heads_at(p.org, keys)
-    out: list[dict[str, Any]] = []
-    for (_key, v), k in zip(reached, keys, strict=True):
+    out: list[tuple[int, dict[str, Any]]] = []
+    for (i, _key, v), k in zip(reached, keys, strict=True):
         h = heads.get(k)
         if h is None or h.gone:
             continue
-        out.append(
-            {
-                "namespace": k[0],
-                "key": k[4],
-                "memory_id": h.memory_id,
-                "basis": "quotes",
-                "sources": list(v.get("source_keys") or ()),
-                "text": h.value,
-            }
-        )
+        row = {
+            "namespace": k[0],
+            "key": k[4],
+            "memory_id": h.memory_id,
+            "basis": "quotes",
+            "sources": list(v.get("source_keys") or ()),
+            "text": h.value,
+        }
+        out.append((i, row))
     return out
 
 
 async def _derived_rows(
-    p: Person, reached: Sequence[tuple[str, Mapping[str, Any]]]
-) -> list[dict[str, Any]]:
+    p: Person, reached: Sequence[_Reached], shadows: _Shadows
+) -> list[tuple[int, dict[str, Any]]]:
     """Each reached derived row with its current text; a shadow row only where the
     requester reads every namespace of its label, one gone since never."""
     # person-only: an admin's export of a person serves the derived rows that quote them
-    parsed = [(derived_rows.parse_key(key)[1], v) for key, v in reached]
-    memories = [cast(MemoryKey, parts) for parts, v in parsed if v.get("kind") != "document"]
+    parsed = [(i, derived_rows.parse_key(key)[1], v) for i, key, v in reached]
+    memories = [cast(MemoryKey, parts) for _i, parts, v in parsed if v.get("kind") != "document"]
     heads = await derived_rows.memory_heads_at(p.org, memories)
     pages: dict[str, list[str]] = {}
-    for parts, v in parsed:
+    for _i, parts, v in parsed:
         if v.get("kind") == "document":
             pages.setdefault(parts[0], []).append(parts[1])
     documents = {ns: await docs.derived_heads(p.org, ns, uris) for ns, uris in pages.items()}
-    shadows = _Shadows(p.org)
-    out: list[dict[str, Any]] = []
-    for parts, v in parsed:
+    out: list[tuple[int, dict[str, Any]]] = []
+    for i, parts, v in parsed:
         common = {
             "kind": v.get("kind"),
             "basis": v.get("basis"),
@@ -384,30 +471,16 @@ async def _derived_rows(
             row = documents.get(parts[0], {}).get(parts[1])
             if row is None:
                 continue
-            out.append(
-                {
-                    **common,
-                    "namespace": parts[0],
-                    "key": parts[1],
-                    "title": row.title,
-                    "text": row.content,
-                }
-            )
+            served = {"namespace": parts[0], "key": parts[1], "title": row.title}
+            out.append((i, {**common, **served, "text": row.content}))
             continue
         h = heads.get(cast(MemoryKey, parts))
         if h is None or h.gone:
             continue
         if is_shadow(h.namespace) and not await shadows.reads(h.namespace, h.label_set_id):
             continue
-        out.append(
-            {
-                **common,
-                "namespace": target_of(h.namespace),
-                "key": h.memory_key,
-                "memory_id": h.memory_id,
-                "text": h.value,
-            }
-        )
+        served = {"namespace": target_of(h.namespace), "key": h.memory_key}
+        out.append((i, {**common, **served, "memory_id": h.memory_id, "text": h.value}))
     return out
 
 
@@ -427,17 +500,28 @@ class _Shadows:
         return label_set_id in self._ids[target]
 
 
-async def _added(p: Person, after: tuple[str, str] | None, limit: int) -> Page:
-    rows = await speaker_added.recorded_page(p.org, p.preview_id, after, limit + 1)
-    more = len(rows) > limit
-    rows = rows[:limit]
+async def _added(p: Person, batch: Sequence[Recorded]) -> Served:
+    """The batch's added rows the request keeps, as `speaker_added.exported` reads them
+    `LOAD_PAGE` at a time."""
     left = set(p.scope.added_left_out)
     kept = [
-        (ns, key, v)
-        for ns, key, v in rows
-        if f"{ns}/{key}" not in left and v.get("label") != _COVERED
+        (i, r)
+        for i, r in enumerate(batch)
+        if f"{r[0]}/{r[1]}" not in left and r[2].get("label") != _COVERED
     ]
-    return await speaker_added.exported(p.org, kept, p.forms), _next(rows, more, 0, 1)
+    for start in range(0, len(kept), LOAD_PAGE):
+        chunk = kept[start : start + LOAD_PAGE]
+        at = {(ns, key): i for i, (ns, key, _v) in chunk}
+        for row in await speaker_added.exported(p.org, [r for _i, r in chunk], p.forms):
+            yield at[(row["namespace"], row["key"])], row
 
 
-__all__ = ["Person", "fields", "matched_ids", "page", "person", "receipt_people"]
+__all__ = [
+    "Person",
+    "fields",
+    "loom_users",
+    "matched_ids",
+    "page",
+    "person",
+    "receipt_people",
+]

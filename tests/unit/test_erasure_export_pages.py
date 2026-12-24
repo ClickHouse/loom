@@ -9,6 +9,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
+from pydantic import ValidationError as PydanticError
 
 from server.auth.context import set_current_auth
 from server.core.errors import ValidationError
@@ -22,6 +23,7 @@ from server.insights.store.receipts import ReadsScope
 
 ORG = "acme"
 AS_OF = datetime(2026, 5, 6, 7, 8, 9, tzinfo=UTC)
+PREVIEW = "6f1c0f8e-2b4a-4c1e-9a57-0d3e5b7c9a10"
 SCOPE = ep.cursor_scope("ops@example.com", ORG, "user_id", "u1", "ops@example.com", 10, True)
 
 
@@ -46,6 +48,46 @@ def test_a_cursor_reads_back_under_its_own_scope_alone() -> None:
     ):
         with pytest.raises(ValidationError):
             ep.decode(text, other, now=1000, ttl_s=60)
+
+
+def test_a_cursor_carries_a_long_key_as_utf8_with_no_cap_of_its_own() -> None:
+    """A position holds the last row's whole key: a long non-ASCII address costs its UTF-8
+    bytes, not six a character, and the request takes the cursor whatever its length."""
+    key = "doc://" + "議事録" * 700
+    cursor = ep.Cursor("knowledge", {"k": ["ns", key, 3]}, AS_OF, 1000, ("ana",))
+    text = ep.encode(SCOPE, cursor)
+    assert len(text) < 4 * len(key.encode())
+    assert ep.decode(text, SCOPE, now=1000, ttl_s=60) == cursor
+    sent = ErasureExportInput(
+        org=ORG, scope_type="user_id", scope_value="u1", requester="ops@example.com",
+        cursor=text,
+    )  # fmt: skip
+    assert sent.cursor == text
+
+
+def test_the_walks_last_cursor_keeps_a_later_sections_cursor_alive() -> None:
+    """A cursor from the first page, sent long after it, lives while the walk's call
+    before was recent; a last cursor of another walk or another scope is not issued."""
+    first = ep.encode(SCOPE, ep.Cursor("audit_log", {}, AS_OF, 1000))
+    recent = ep.encode(SCOPE, ep.Cursor("memory", {}, AS_OF, 1900))
+    with pytest.raises(ValidationError) as expired:
+        ep.decode(first, SCOPE, now=1950, ttl_s=60)
+    assert expired.value.to_detail()["reason"] == "page_expired"
+    assert ep.decode(first, SCOPE, now=1950, ttl_s=60, last=recent).section == "audit_log"
+    with pytest.raises(ValidationError) as idle:
+        ep.decode(first, SCOPE, now=1961, ttl_s=60, last=recent)
+    assert idle.value.to_detail()["reason"] == "page_expired"
+    later = AS_OF + timedelta(seconds=1)
+    other_walk = ep.encode(SCOPE, ep.Cursor("memory", {}, later, 1900))
+    other = ep.cursor_scope("ops@example.com", ORG, "user_id", "u2", "ops@example.com", 10, True)
+    for last in (other_walk, ep.encode(other, ep.Cursor("memory", {}, AS_OF, 1900))):
+        with pytest.raises(ValidationError) as refused:
+            ep.decode(first, SCOPE, now=1950, ttl_s=60, last=last)
+        assert refused.value.to_detail().get("reason") != "page_expired"
+    with pytest.raises(PydanticError, match="last_cursor"):
+        ErasureExportInput(
+            org=ORG, scope_type="user_id", scope_value="u1", requester="r", last_cursor=recent
+        )
 
 
 def test_a_cursor_past_its_ttl_is_expired_and_one_naming_no_section_not_issued() -> None:
@@ -183,26 +225,76 @@ async def test_a_cursor_of_another_scope_is_not_issued(held: dict[str, Any]) -> 
         await h.handle_erasure_export(other)
 
 
-async def test_a_per_user_section_walks_each_subject_in_turn(held: dict[str, Any]) -> None:
-    """A person's per-user sections read each Loom user id in turn: a subject's last page
-    hands on to the next subject's first."""
-    x = h._Export(
-        _input(), store_exports.Shown(), AS_OF.replace(tzinfo=None),
-        (("user_id", "u1"), ("user_id", "u2")),
-    )  # fmt: skip
-    rows, after = await h._user_page(x, "memory", None)
+async def test_a_walk_that_keeps_reading_keeps_its_first_cursors_alive(
+    held: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A cursor the first page issued is expired once the TTL passes, unless the call
+    names the cursor of the walk's call before: the TTL then runs from that page."""
+    ttl = h.settings.search_page_ttl_s
+    clock = {"now": 1000.0}
+    monkeypatch.setattr(h.time, "time", lambda: clock["now"])
+    first = await h.handle_erasure_export(_input())
+    assert first.memory is not None and first.memory.next is not None
+    from_first = first.memory.next.arguments
+    clock["now"] += ttl - 10
+    second = await h.handle_erasure_export(ErasureExportInput(**from_first))
+    assert second.memory is not None and second.memory.next is not None
+    assert "last_cursor" not in second.memory.next.arguments
+    clock["now"] += 20  # past the first page's TTL, within the second's
+    with pytest.raises(ValidationError) as expired:
+        await h.handle_erasure_export(ErasureExportInput(**from_first))
+    assert expired.value.to_detail()["reason"] == "page_expired"
+    again = ErasureExportInput(**from_first, last_cursor=second.memory.next.arguments["cursor"])
+    page = await h.handle_erasure_export(again)
+    assert page.memory is not None and page.as_of == first.as_of
+
+
+def _person_export() -> h._Export:
+    """An org-wide export of a person who is two Loom users."""
+    from server.erasure.app.person_export import Person
+    from server.erasure.domain.scopes import parse_speaker_scope
+
+    scope = parse_speaker_scope(
+        json.dumps(
+            {"preview_id": PREVIEW, "namespaces": ["ns"], "identifiers": {"emails": ["a@x"]}}
+        )
+    )
+    person = Person(ORG, scope, ("ns",), (), "org_admin", True, {}, ("u1", "u2"))
+    subjects = (("user_id", "u1"), ("user_id", "u2"))
+    return h._Export(_input(), store_exports.Shown(), AS_OF.replace(tzinfo=None), subjects, person)
+
+
+async def test_a_per_user_section_walks_each_user_in_turn_by_their_id(
+    held: dict[str, Any],
+) -> None:
+    """A person's per-user sections read each Loom user id in turn, the position naming
+    the user by id: a user's last page hands on to the next user's first."""
+    export = _person_export()
+    rows, after = await h._user_page(export, "memory", None)
     assert len(rows) == 10 and after == {
-        "u": 0,
+        "u": "u1",
         "k": store_exports.as_json(("ns", "a", "u1", "-", "k09")),
     }
-    rows, after = await h._user_page(x, "memory", {"u": 0, "k": ["ns", "a", "u1", "-", "k19"]})
-    assert len(rows) == 5 and after == {"u": 1, "k": []}
+    rows, after = await h._user_page(
+        export, "memory", {"u": "u1", "k": ["ns", "a", "u1", "-", "k19"]}
+    )
+    assert len(rows) == 5 and after == {"u": "u2", "k": []}
     held["reads"].clear()
-    rows, after = await h._user_page(x, "memory", after)
+    rows, after = await h._user_page(export, "memory", after)
     assert held["reads"] == [("user_id", "u2", None)] and after == {
-        "u": 1,
+        "u": "u2",
         "k": ["ns", "a", "u1", "-", "k09"],
     }
+    with pytest.raises(ValidationError):
+        await h._user_page(export, "memory", {"u": "u3", "k": []})
+
+
+async def test_a_scopes_own_section_names_no_user(held: dict[str, Any]) -> None:
+    export = h._Export(
+        _input(), store_exports.Shown(), AS_OF.replace(tzinfo=None), (("user_id", "u1"),)
+    )
+    rows, after = await h._user_page(export, "memory", None)
+    assert len(rows) == 10 and after == {"k": ["ns", "a", "u1", "-", "k09"]}
 
 
 # ---- read receipts ----

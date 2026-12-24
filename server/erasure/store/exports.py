@@ -12,6 +12,7 @@ from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from itertools import groupby
 from typing import Any, cast
 
 from server.core import pg
@@ -386,12 +387,15 @@ async def export_conversations(
     or past `max_bytes` of text were left out. Only turns stamped no later than `as_of`
     (the export's first page) are read.
 
-    A turn has no size cap, so the rows stop once the text before a row reaches
-    `max_bytes`. The first statement finds where they stop from the text lengths
-    alone, and also returns the first row past the budget, which says more rows
-    exist. The second reads the text of the rows up to that point. Neither reads a
-    turn appended after `as_of`; one written meanwhile with an earlier stamp of its
-    own can still be read, and is dropped, as the first statement never measured it.
+    The copies of one turn tie on the key (a tombstone beside the row it deletes), so a
+    page holds a turn's copies together: the next page reads past the key. A turn has no
+    size cap, so the rows stop at the turn whose copies start once the text before them
+    reaches `max_bytes`, and at the last whole turn within `limit` rows; a turn with more
+    copies than `limit` is served whole. The first statement finds where they stop from
+    the text lengths alone, `limit + 1` rows `WITH TIES`, and counts what it read, which
+    says more rows exist. The second reads the text of the rows up to that point. Neither
+    reads a turn appended after `as_of`; one written meanwhile with an earlier stamp of
+    its own can still be read, and is dropped, as the first statement never measured it.
     A measured turn missing from the read (pushed out by such a write, or deleted
     meanwhile) marks the section truncated, so the page can then even be empty."""
     ch = ch or _default_client()
@@ -427,35 +431,43 @@ async def export_conversations(
         **shown_params,
         **after_params,
     }
-    # A row's sums depend only on the rows before it, so the windows need only the
-    # rows the page can hold, plus one.
+    # A turn's sums depend only on the rows before it, so the windows need only the rows
+    # the page can hold, plus the turn past them. The default frame of an ordered window
+    # runs to the last row tying with the current one, so `group_before` is the text
+    # before the turn's first copy.
     sizes = await ch.query_all(
         f"""
-        SELECT namespace, thread_id, ts, msg_id, row_bytes, bytes_before
+        SELECT namespace, thread_id, ts, msg_id, row_bytes, rows_read
         FROM (
             SELECT namespace, thread_id, ts, msg_id, row_bytes,
-                   sum(row_bytes) OVER (ORDER BY {_CONVERSATION_ORDER}
-                       ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS bytes_before,
-                   sum(row_bytes) OVER (ORDER BY {_CONVERSATION_ORDER}
-                       ROWS BETWEEN UNBOUNDED PRECEDING AND 2 PRECEDING) AS bytes_before_previous
+                   sum(row_bytes) OVER (ORDER BY {_CONVERSATION_ORDER})
+                     - sum(row_bytes) OVER (PARTITION BY {_CONVERSATION_ORDER}) AS group_before,
+                   count() OVER () AS rows_read
             FROM (
                 SELECT namespace, thread_id, ts, msg_id, {_CONVERSATION_BYTES} AS row_bytes
                 FROM {source}
                 WHERE {where}
                 ORDER BY {_CONVERSATION_ORDER}
-                LIMIT {{lim:UInt64}}
+                LIMIT {{lim:UInt64}} WITH TIES
             )
         )
-        WHERE bytes_before_previous < {{max_bytes:UInt64}}
+        WHERE group_before < {{max_bytes:UInt64}}
         ORDER BY {_CONVERSATION_ORDER}
         """,
-        # One row past `limit` says more exist; its text is never read.
         params={**params, "lim": int(limit) + 1, "max_bytes": int(max_bytes)},
         settings=read_settings,
     )
-    kept = [s for s in sizes if int(s["bytes_before"]) < max_bytes][:limit]
+    kept: list[dict[str, Any]] = []
+    for _turn, copies in groupby(sizes, key=CONVERSATION_KEY.of):
+        turn = list(copies)
+        if kept and len(kept) + len(turn) > limit:
+            break
+        kept += turn
     if not kept:
         return [], False
+    # A turn with more copies than a page leaves no row past it in the read: another page
+    # may follow.
+    more = len(kept) < int(sizes[0]["rows_read"]) or len(kept) > limit
     last = kept[-1]
     rows = await ch.query_all(
         f"""
@@ -487,8 +499,7 @@ async def export_conversations(
         if measured[key] > 0:
             measured[key] -= 1
             served.append(r)
-    left_out = len(kept) < len(sizes) or measured.total() > 0
-    return cast("list[ConversationExportRow]", served), left_out
+    return cast("list[ConversationExportRow]", served), more or measured.total() > 0
 
 
 def _turn_key(row: dict[str, Any]) -> tuple[Any, ...]:

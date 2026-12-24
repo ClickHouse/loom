@@ -1,0 +1,172 @@
+"""Run on clickhouse-local: each section read of `erasure.export` walked a page at a time
+past its last key (`Key.after`), one row past the page `WITH TIES` and cut by `page_cut`,
+holds every row once, in its key's order, a tie group on one page."""
+
+from __future__ import annotations
+
+import asyncio
+import re
+from collections.abc import Awaitable, Callable, Sequence
+from datetime import datetime
+from typing import Any
+
+import pytest
+
+from server.erasure.store import exports
+from server.erasure.store.exports import Key, Shown, page_cut
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+
+pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+
+ORG = "acme"
+Read = Callable[[Sequence[Any] | None, int], Awaitable[list[Any]]]
+
+
+def _walk(read: Read, key: Key, limit: int) -> list[list[Any]]:
+    """Every page of a read: each asks `limit + 1` rows past the last key served."""
+    pages: list[list[Any]] = []
+    after: Sequence[Any] | None = None
+    while len(pages) < 20:
+        rows = asyncio.run(read(after, limit + 1))
+        kept, after = page_cut(rows, limit, key)
+        pages.append(kept)
+        if after is None:
+            return pages
+    raise AssertionError("the walk did not end")
+
+
+@pytest.mark.parametrize("limit", [1, 2, 5])
+def test_memory_pages_through_the_users_rows_in_key_order(limit: int) -> None:
+    rows = [
+        ("ops", "a", "k1", "1", 1),
+        ("eng", "b", "k2", "2", 1),
+        ("eng", "a", "k3", "3", 1),
+        ("eng", "a", "k1", "4", 1),
+        ("eng", "a", "k1", "5", 2),  # a later version of the row before: FINAL keeps one
+        ("ops", "a", "k0", "6", 1),
+    ]
+    values = ", ".join(
+        f"('{ORG}', '{ns}', '{agent}', 'u1', '-', '{key}', generateUUIDv4(), '\"{v}\"', {version})"
+        for ns, agent, key, v, version in rows
+    )
+    ch = LocalCH(
+        ddl("memory"),
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
+        f" memory_id, value, version) VALUES {values}",
+    )
+
+    async def read(after: Sequence[Any] | None, n: int) -> list[Any]:
+        return await exports.export_memory(
+            ORG, "user_id", "u1", include_tombstoned=True, limit=n, after=after, ch=ch
+        )
+
+    pages = _walk(read, exports.MEMORY_KEY, limit)
+    served = [(r["namespace"], r["agent"], r["memory_key"], r["value"]) for p in pages for r in p]
+    assert served == [
+        ("eng", "a", "k1", '"5"'),
+        ("eng", "a", "k3", '"3"'),
+        ("eng", "b", "k2", '"2"'),
+        ("ops", "a", "k0", '"6"'),
+        ("ops", "a", "k1", '"1"'),
+    ]
+    assert all(len(p) <= limit for p in pages)
+
+
+@pytest.mark.parametrize("limit", [1, 2, 3])
+def test_knowledge_serves_a_chunks_copies_on_one_page(limit: int) -> None:
+    """A chunk embedded by two models is two rows of one key: they share a page, even a
+    page of one."""
+    chunks = [
+        ("doc-a", 0, "m1"),
+        ("doc-a", 0, "m2"),
+        ("doc-a", 1, "m1"),
+        ("doc-a", 1, "m2"),
+        ("doc-b", 0, "m1"),
+    ]
+    values = ", ".join(
+        f"('{ORG}', 'eng', '{uri}', {idx}, 'text {uri} {idx}', '{model}')"
+        for uri, idx, model in chunks
+    )
+    # The production table less its vector codec, which refuses the empty vector these
+    # rows carry.
+    ch = LocalCH(
+        re.sub(r" CODEC\(Quantized\([^)]*\)\)", "", ddl("chunks")),
+        "INSERT INTO loom.chunks (org, namespace, source_uri, chunk_idx, content,"
+        f" embedding_model) VALUES {values}",
+    )
+
+    async def read(after: Sequence[Any] | None, n: int) -> list[Any]:
+        return await exports.export_knowledge(ORG, "namespace", "eng", limit=n, after=after, ch=ch)
+
+    pages = _walk(read, exports.KNOWLEDGE_KEY, limit)
+    served = sorted(
+        (r["source_uri"], r["chunk_idx"], r["embedding_model"]) for p in pages for r in p
+    )
+    assert served == sorted(chunks)
+    for page in pages:
+        keys = [(r["source_uri"], r["chunk_idx"]) for r in page]
+        for key in set(keys):
+            assert keys.count(key) == 2 or key == ("doc-b", 0)
+
+
+@pytest.mark.parametrize("limit", [1, 2])
+def test_threads_page_through_their_latest_versions(limit: int) -> None:
+    values = ", ".join(
+        f"('{ORG}', 'eng', 'bot', '{tid}', '{title}', 'u1', '2026-01-01', '{updated}', NULL)"
+        for tid, title, updated in [
+            ("t2", "old", "2026-01-01"),
+            ("t2", "new", "2026-01-02"),
+            ("t1", "one", "2026-01-01"),
+            ("t3", "three", "2026-01-01"),
+        ]
+    )
+    ch = LocalCH(
+        ddl("conversation_threads"),
+        "INSERT INTO loom.conversation_threads (org, namespace, agent, thread_id, title,"
+        f" user_id, created_at, updated_at, tombstoned_at) VALUES {values}",
+    )
+
+    async def read(after: Sequence[Any] | None, n: int) -> list[Any]:
+        return await exports.export_conversation_threads(
+            ORG, "user_id", "u1", include_tombstoned=True, limit=n, after=after, ch=ch
+        )
+
+    pages = _walk(read, exports.THREAD_KEY, limit)
+    served = [(r["thread_id"], r["title"]) for p in pages for r in p]
+    assert served == [("t1", "one"), ("t2", "new"), ("t3", "three")]
+
+
+@pytest.mark.parametrize("limit", [1, 2, 3])
+def test_the_audit_log_pages_newest_first_a_requests_rows_together(limit: int) -> None:
+    """Rows newest first; two rows one request wrote at one instant tie, and a row after
+    `as_of` is in no page."""
+    rows = [
+        ("2026-01-01 00:00:01", "r1", "a"),
+        ("2026-01-01 00:00:02", "r2", "b"),
+        ("2026-01-01 00:00:02", "r2", "c"),
+        ("2026-01-01 00:00:03", "r3", "d"),
+        ("2026-03-01 00:00:00", "r9", "later"),
+    ]
+    values = ", ".join(
+        f"('{ts}', '{ORG}', 'eng', 'memory.set', '{{\"k\":\"{tag}\"}}', '{rid}')"
+        for ts, rid, tag in rows
+    )
+    ch = LocalCH(
+        ddl("audit_log"),
+        "INSERT INTO loom.audit_log (ts, org, namespace, event_type, subject, request_id)"
+        f" VALUES {values}",
+    )
+
+    async def read(after: Sequence[Any] | None, n: int) -> list[Any]:
+        got = await exports.export_audit_namespaces(
+            ORG, ["eng"], limit=n, shown=Shown(), after=after, as_of=datetime(2026, 2, 1), ch=ch
+        )
+        return [{**r, "ts": datetime.fromisoformat(str(r["ts"]))} for r in got]
+
+    pages = _walk(read, exports.EVENT_KEY, limit)
+    served = [r["subject"] for p in pages for r in p]
+    assert sorted(served[1:3]) == ['{"k":"b"}', '{"k":"c"}']
+    assert [served[0], served[3]] == ['{"k":"d"}', '{"k":"a"}'] and len(served) == 4
+    for page in pages:
+        tied = [r for r in page if r["request_id"] == "r2"]
+        assert len(tied) in (0, 2)

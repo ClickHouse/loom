@@ -20,6 +20,7 @@ from typing import Any, Literal
 
 from server.core import pg
 from server.core.ch import decision_reads, sequential_reads
+from server.core.ch_params import one_of
 from server.core.datetimes import naive_utc_now
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.erasure.domain.scopes import IdentifiedHashes
@@ -541,6 +542,28 @@ async def read_identified(
     return IdentifiedHashes(frozenset(by_kind["slack_id"]), frozenset(by_kind["uid"]))
 
 
+async def preview_markers(
+    org: str,
+    preview_id: str,
+    namespaces: Sequence[str],
+    *,
+    younger_than: timedelta,
+    ch: _CHClient | None = None,
+) -> set[str]:
+    """Of `namespaces`, those whose marker row a preview record holds, written less than
+    `younger_than` ago: `preview_marker` of every one in one statement."""
+    if not namespaces:
+        return set()
+    term, params = one_of("namespace", sorted(set(namespaces)), "markers")
+    with sequential_reads():
+        found = await (ch or _default_client()).query_all(
+            f"SELECT namespace, value FROM {TABLE} FINAL WHERE org = {{org:String}}"
+            f" AND erasure_id = {{id:UUID}} AND kind = {{kind:String}} AND {term}",
+            {"org": org, "id": preview_id, "kind": PREVIEW_NAMESPACE, **params},
+        )
+    return {str(r["namespace"]) for r in found if _younger(str(r["value"]), younger_than)}
+
+
 async def preview_person(
     org: str, preview_id: str, *, younger_than: timedelta, ch: _CHClient | None = None
 ) -> dict[str, Any] | None:
@@ -672,10 +695,11 @@ __all__ = [
     "loads",
     "outside_item",
     "page",
+    "preview_holders",
     "preview_holds",
     "preview_keys",
     "preview_marker",
-    "preview_holders",
+    "preview_markers",
     "preview_page",
     "preview_person",
     "preview_values",

@@ -19758,6 +19758,7 @@ class ErasureExportInput(TypedDict, total=False):
     include_tombstoned: NotRequired[bool]
     section_limit: NotRequired[int]
     cursor: NotRequired[str]
+    last_cursor: NotRequired[str]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -19770,10 +19771,13 @@ class ErasureExportBody(TypedDict, total=False):
     include_tombstoned: NotRequired[bool]
     section_limit: NotRequired[int]
     cursor: NotRequired[str]
+    last_cursor: NotRequired[str]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class ErasureExportOutput(TypedDict, total=False):
+    "One page of an export. A first page holds every section of its scope; a"
+
     audience: NotRequired[Optional[str]]
     exported_at: Required[str]  # date-time as ISO-8601 text
     as_of: Required[str]  # date-time as ISO-8601 text

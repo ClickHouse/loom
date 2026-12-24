@@ -8,16 +8,18 @@ namespaces, or what a saved preview found of one person, as one JSON file.
 Both call erasure.export and follow each section's next page to its last, writing every
 page to FILE.partial as it arrives: one JSON object holding the first page's fields, each
 section's rows in one array, and `counts`, the rows written per section. FILE takes the
-name once the last page is written, readable by you only. A refused page, a page answered
-by a server that does not page the export, or an interrupt deletes FILE.partial and exits
-1 naming the page, so no FILE is ever incomplete. Exit 0 once every page is written, 1 when
-the server refuses or does not answer, 2 on a usage error.
+name once the last page is written, readable by you only, never replacing a file made
+there meanwhile. A refused or expired page, a page answered by a server that does not
+page the export, or an interrupt deletes FILE.partial and exits 1 naming the page, so no
+FILE is ever incomplete. Exit 0 once every page is written, 1 when the server refuses or
+does not answer, 2 on a usage error.
 """
 
 from __future__ import annotations
 
 import argparse
 import asyncio
+import errno
 import json
 import os
 import sys
@@ -31,6 +33,11 @@ from loom.cli_docs import _escaped
 from loom.errors import LoomError, NotAppliedError
 
 SECTION_LIMIT: Final = 10_000
+# Said when a later page outlived its continuation: the partial file was deleted.
+EXPIRED: Final = (
+    "This export's pages expired before it finished, so the file was incomplete and has "
+    "been discarded."
+)
 _EXPORT_HELP: Final = (
     "Write what Loom holds for a user id or namespaces (erasure.export) into one JSON file, "
     "every page of every section: memory, knowledge, conversations and their threads, the "
@@ -107,6 +114,14 @@ def _sections(answer: Mapping[str, Any]) -> list[str]:
     ]
 
 
+def _write_rows(f: IO[str], rows: list[Any], n: int) -> int:
+    """Write `rows` into a section's array that holds `n` rows; the count it then holds."""
+    for row in rows:
+        f.write(("," if n else "") + json.dumps(row, default=str))
+        n += 1
+    return n
+
+
 async def write_pages(client: Any, first: Mapping[str, Any], f: IO[str], walk: _Walk) -> None:
     """Write the export the answer `first` opens into `f`: the first page's fields, then
     each section's rows, its later pages read as they are written (one page held at a
@@ -115,22 +130,15 @@ async def write_pages(client: Any, first: Mapping[str, Any], f: IO[str], walk: _
     head = {k: v for k, v in first.items() if k not in sections and k != "counts"}
     f.write("{" + json.dumps(head, default=str)[1:-1])
     sep = "," if head else ""
+    pages = client.export_pages(first)
     for name in sections:
         f.write(f"{sep}{json.dumps(name)}:[")
         sep = ","
-        n = 0
-        rows: list[Any] = first[name]["rows"]
-        pages = client.export_section_pages(first, name)
-        while True:
-            for row in rows:
-                f.write(("," if n else "") + json.dumps(row, default=str))
-                n += 1
-            walk.section = name
-            page = await anext(pages, None)
-            if page is None:
-                break
+        n = _write_rows(f, first[name]["rows"], 0)
+        walk.section = name
+        async for page in pages.section(name):
             walk.pages += 1
-            rows = (page.get(name) or {}).get("rows") or []
+            n = _write_rows(f, (page.get(name) or {}).get("rows") or [], n)
         f.write("]")
         walk.rows[name] = n
     f.write(f'{sep}"counts":{json.dumps(walk.rows)}}}')
@@ -141,6 +149,22 @@ def _open_new(path: str) -> IO[str]:
     refused, never followed or overwritten."""
     flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0)
     return os.fdopen(os.open(path, flags, 0o600), "w", encoding="utf-8")
+
+
+def _publish(partial: str, out: str) -> None:
+    """Name the finished `partial` file `out`, never replacing a file made at `out` while
+    the pages were read: a hard link, or on a file system that makes none, a rename after
+    a last look. `partial` is gone either way; a taken `out` raises FileExistsError
+    naming it."""
+    try:
+        os.link(partial, out)
+    except OSError as e:
+        if isinstance(e, FileExistsError) or os.path.lexists(out):
+            os.remove(partial)
+            raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), out) from None
+        os.rename(partial, out)
+    else:
+        os.remove(partial)
 
 
 async def _export(
@@ -163,7 +187,7 @@ async def _export(
                 f.close()
                 os.remove(partial)
                 raise
-    os.replace(partial, args.out)
+    _publish(partial, args.out)
     if not args.json:
         cli_output.print_notes(first)
 
@@ -192,8 +216,15 @@ def _run(args: argparse.Namespace, base_url: str | None, body: dict[str, Any]) -
         print(f"loom erasure: {walk.at()}: nothing was written", file=sys.stderr)
         return 1
     except LoomError as e:
-        message = str(e.detail.get("message") or e)
-        print(f"loom erasure: {walk.at()}: {e.code}: {_line(message)}", file=sys.stderr)
+        if e.detail.get("reason") == "page_expired":
+            message = EXPIRED
+        else:
+            message = f"{e.code}: {_line(str(e.detail.get('message') or e))}; nothing was written"
+        print(f"loom erasure: {walk.at()}: {message}", file=sys.stderr)
+        return 1
+    except FileExistsError as e:
+        taken = _escaped(str(e.filename or args.out))
+        print(f"loom erasure: {taken} exists: nothing was written", file=sys.stderr)
         return 1
     except OSError as e:
         print(f"loom erasure: {_line(e)}", file=sys.stderr)
