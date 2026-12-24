@@ -13,7 +13,7 @@ from server.memory.app.retrieval import fact_sql, vector_search
 from server.memory.domain.search_types import SearchQuery
 from tests.unit.clickhouse_local import CLICKHOUSE, EMBEDDINGS, FACT_READ, RecordedCH, ddl
 
-_SINCE = datetime(2025, 1, 1, tzinfo=UTC)
+_DAY = datetime(2025, 1, 1, tzinfo=UTC)
 # The columns of a row's identity, without the alias.
 _IDENTITY = {c.strip().removeprefix("e.") for c in fact_sql._ROW_IDENTITY.split(",")}
 
@@ -92,14 +92,14 @@ _NARROWED = [
     ),
 ]
 _WHOLE = pytest.param({"agent": "*"}, (), id="whole namespace")
-# The read's other filters, none of them of a row's identity
+# The read's other filters, on a row's state or on other tables
 _FILTERED = pytest.param(
     {
         "run_id": "r",
         "memory_type": "decision",
         "tags": ["t"],
-        "since": _SINCE,
-        "until": _SINCE,
+        "since": _DAY,
+        "until": _DAY,
         "reviewed_only": True,
         "category": "c",
     },
@@ -133,6 +133,8 @@ async def test_the_head_set_tests_identity_columns_alone(
     await vector_search(_q(**narrowed), ch=ch)  # type: ignore[arg-type]
     head_set = _head_set_prewhere(_fact_leg(ch))
     assert "e.org = {org:String}" in head_set
+    assert "SELECT" not in head_set  # no other table's rows, such as a category's
+    assert all(test in head_set for test in tests)
     columns = set(re.findall(r"\be\.(\w+)", head_set))
     assert columns <= {"org", *_IDENTITY}, columns - {"org", *_IDENTITY}
     if not tests:
@@ -204,3 +206,24 @@ async def test_a_search_serves_each_row_s_head_whatever_parts_hold_its_versions(
     assert sorted((r["memory_key"], r["version"]) for r in read) == sorted([*heads, ("twice", 1)])
     assert sorted((h.memory_key, h.version) for h in hits) == heads
     assert {h.memory_key: h.content_excerpt for h in hits}["revised"] == "new"
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
+async def test_of_two_identities_with_one_hash_the_one_with_the_newer_head_is_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Here every row of the namespace takes one hash: the identity whose newest version is
+    the highest is read, and no version of the other, its head or one it superseded."""
+    monkeypatch.setattr(fact_sql, "_ROW_IDENTITY", "e.namespace")
+    ch = RecordedCH(
+        *EMBEDDINGS,
+        "SYSTEM STOP MERGES loom.memory_embeddings",
+        _version("older", 1),
+        _version("older", 2),
+        _version("newer", 3),
+    )
+
+    hits = await vector_search(_q(query_vec=[0.1] * 3072), ch=ch)
+
+    assert [(h.memory_key, h.version) for h in hits] == [("newer", 3)]

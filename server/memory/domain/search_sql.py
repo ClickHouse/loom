@@ -172,10 +172,16 @@ def read_bounds(q: SearchQuery, params: dict[str, Any], alias: str = "e") -> lis
     return bounds
 
 
-# The fact leg's tests of a row's agent and vector model, columns of its identity that the
-# head set takes too, with `identity_bounds`.
-AGENT_TEST = "e.agent = {agent:String}"
-MODEL_TEST = "e.embedding_model = {model:String}"
+# The fact leg's tests of a row's agent and vector model, columns of its identity
+# (`identity_tests`).
+_AGENT_TEST = "e.agent = {agent:String}"
+_MODEL_TEST = "e.embedding_model = {model:String}"
+
+
+def identity_tests(q: SearchQuery) -> set[str]:
+    """The terms of `_build_where` that test columns of a row's identity, the same for
+    every version of it: those the fact leg's head set takes (`fact_sql.head_test_sql`)."""
+    return {_AGENT_TEST, _MODEL_TEST, *identity_bounds(q, {})}
 
 
 def _build_where(q: SearchQuery, *, ranked: bool = True) -> tuple[list[str], dict[str, Any]]:
@@ -183,7 +189,7 @@ def _build_where(q: SearchQuery, *, ranked: bool = True) -> tuple[list[str], dic
     False leaves out what only ranking a vector needs (its model and dimension, the query
     vector): the rows the leg would serve, whatever their vectors. With `q.as_of_set` the
     WHERE is the identity, the vector's model and the semi-join on that set."""
-    vector = (MODEL_TEST, "e.embedding_dim > 0") if ranked else ()
+    vector = (_MODEL_TEST, "e.embedding_dim > 0") if ranked else ()
     # `ns` stays bound for the tables the legs read beside the rows (categories, digests).
     params: dict[str, Any] = {"org": q.org, "ns": q.namespace, "scope": q.scope}
     identity = ["e.org = {org:String}", names_sql(q, params), "e.scope = {scope:String}"]
@@ -236,7 +242,7 @@ def _build_where(q: SearchQuery, *, ranked: bool = True) -> tuple[list[str], dic
     # value, so filtering on it returns zero real rows (same convention as
     # memory.list).
     if q.scope == "private" and q.agent not in ("*", "-"):
-        where.append(AGENT_TEST)
+        where.append(_AGENT_TEST)
         params["agent"] = q.agent
     if q.memory_type:
         where.append("e.memory_type = {type:String}")

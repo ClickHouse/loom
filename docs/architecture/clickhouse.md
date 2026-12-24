@@ -358,7 +358,8 @@ before the columns existed computes them on read until a merge writes them
 ([rolling upgrades](rolling-upgrades.md#the-rules), the rule on a document's source
 link and source date).
 
-Two query rules keep `FINAL` correct:
+Two query rules keep `FINAL` correct. The first holds for the fact leg's head test too,
+which reads without it ([the fact leg's head test](#the-fact-legs-head-test)):
 
 - Filter identity columns in `PREWHERE` or before `FINAL`; keep row-state predicates
   (`tombstoned_at`, `status`, expiry, validity) in `WHERE` after `FINAL`. A state
@@ -966,11 +967,10 @@ stays as it is, under a step that builds the set. The statement sends
 the table's parts, and a revision written meanwhile is in both or in neither.
 
 The statement sends `use_query_condition_cache = 0`. The cache keeps granules by part name,
-and the filter holds sets a subquery builds (the head test, a hard category, bm25_hybrid's
-neighbour test), whose rows change while the parts the read took do not. On 26.12 the
-statement read the same rows with the cache off as with it on, and its median was at most
-4 ms higher, on every layout of the table below but the 63-part one; the table was measured
-with the cache on.
+and the filter holds sets a subquery builds (the head test, bm25_hybrid's neighbour test),
+whose rows change while the parts the read took do not. On 26.12 the reduced read below read
+the same rows with the cache off as with it on, and its median was at most 4 ms higher, on
+every layout of the table but the 63-part one; the table was measured with the cache on.
 
 Two cases differ from `FINAL`:
 
@@ -3900,10 +3900,11 @@ Postgres authority):
 | the active rows a host's sweeps list                            | the mirrors, checkouts and caches the sweeps keep                                                                                                                                                     |
 | the namespaces the registry or the directory classes restricted | `loom sql-access` refuses a grant whose scope names one                                                                                                                                               |
 
-Other reads keep the cache: a sequential read is not a decision read, so the mirror
-candidate stream, whose every candidate still passes the permission check, keeps what the
-cache skips. Two registry reads keep it too: the repository counts of a quota report and
-the join policy the retirement row of an operator entry keeps.
+Other reads keep the cache, except the fact leg's statement, which turns it off for a reason
+of its own ([the fact leg's head test](#the-fact-legs-head-test)). A sequential read is not
+a decision read, so the mirror candidate stream, whose every candidate still passes the
+permission check, keeps what the cache skips. Two registry reads keep it too: the repository
+counts of a quota report and the join policy the retirement row of an operator entry keeps.
 Of the reads of legal holds that only fill an answer, those with a statement of their
 own keep it (the holds an admin's document and source reads show, a hold's counts by
 source and by repository, the pages of the hold ops, the head tags of the document
@@ -3924,7 +3925,8 @@ or the JSON default of `LOOM_CH_SETTINGS_BY_TRAFFIC_CLASS`
   rows addressed by a global id (`erasure_requests`, `oauth_state`) and tables with no
   tenant columns (caches, `idempotency`, `revoked_tokens`, `worker_status`).
 - A `ReplacingMergeTree` version row carries every persisted column; row-state predicates
-  run after `FINAL`.
+  run after version resolution: `FINAL`, or the fact leg's head test, whose set takes
+  identity tests alone ([the fact leg's head test](#the-fact-legs-head-test)).
 - No expression is aliased with the name of a column its `WHERE` filters on.
 - Vector statements order by a bare ascending distance with one sort key and no `JOIN`,
   window or `LIMIT BY`; every vector leg filters `embedding_dim > 0`.

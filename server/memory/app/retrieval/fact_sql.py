@@ -14,9 +14,7 @@ from server.memory.app.retrieval.fact_rank import (
     token_or_neighbour,
 )
 from server.memory.domain.search_sql import (
-    AGENT_TEST,
-    MODEL_TEST,
-    identity_bounds,
+    identity_tests,
     names_key_sql,
     reads_whole_namespace,
 )
@@ -76,18 +74,18 @@ _ROW_IDENTITY = (
 )
 
 
-def head_test_sql(identity_tests: list[str]) -> str:
-    """The WHERE test that keeps each identity's highest version among the rows
-    `identity_tests` select: the row FINAL would keep. They test identity columns alone, the
-    same for every version, so the set holds each identity's whole history. A statement that
-    uses it sends `enable_shared_storage_snapshot_in_query = 1`, so the set and the read see
-    the same parts. Rows that tie on the highest version all pass, and the leg keeps the
-    better ranked hit of the row (`search._merge_leg_hits`). How this differs from FINAL:
-    docs/architecture/clickhouse.md, "The fact leg's head test"."""
+def head_test_sql(tests: list[str]) -> str:
+    """The WHERE test that keeps each identity's highest version among the rows `tests`
+    select: the row FINAL would keep. They test identity columns alone, the same for every
+    version, so the set holds each identity's whole history. A statement that uses it sends
+    `enable_shared_storage_snapshot_in_query = 1`, so the set and the read see the same
+    parts, and `use_query_condition_cache = 0`. Rows that tie on the highest version all
+    pass, and the leg keeps the better ranked hit of the row (`search._merge_leg_hits`). How
+    this differs from FINAL: docs/architecture/clickhouse.md, "The fact leg's head test"."""
     return f"""(sipHash128({_ROW_IDENTITY}), e.version) IN (
             SELECT sipHash128({_ROW_IDENTITY}) AS identity_hash, max(e.version)
             FROM loom.memory_embeddings AS e
-            PREWHERE {" AND ".join(identity_tests)}
+            PREWHERE {" AND ".join(tests)}
             GROUP BY identity_hash)"""
 
 
@@ -212,7 +210,7 @@ async def _fact_leg_sql(
     prewhere_keys = {"e.org = {org:String}", "e.scope = {scope:String}"}
     prewhere_clauses = [w for w in where if w in prewhere_keys]
     prewhere_clauses.insert(1, names_key_sql(q, params))
-    narrowing = {AGENT_TEST, MODEL_TEST, *identity_bounds(q, {})}
+    narrowing = identity_tests(q)
     rest_clauses = [head_test_sql(prewhere_clauses + [w for w in where if w in narrowing])]
     rest_clauses += [w for w in where if w not in prewhere_keys]
 
@@ -273,8 +271,8 @@ async def _fact_leg_sql(
             -- revision written meanwhile is in both or in neither. The default, sent so a
             -- profile cannot turn it off.
             enable_shared_storage_snapshot_in_query = 1,
-            -- The filter holds sets a subquery builds (the head test, a hard category, the
-            -- neighbour test), whose rows change while the parts it read do not.
+            -- The filter holds sets a subquery builds (the head test, the neighbour test),
+            -- whose rows change while the parts the read took do not.
             use_query_condition_cache = 0,
             use_statistics_cache = 1,
             allow_statistics_optimize = 1,
