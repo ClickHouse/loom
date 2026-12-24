@@ -813,8 +813,8 @@ async def _set_check_if_match(w: _SetWrite) -> None:
         heads = [h for h in (existing, *others) if not _absent(h)]
     else:
         heads = [existing] if existing is not None else others
-    for other in heads:
-        if await label_scope.hides(input.org, input.namespace, other):
+    for h in heads:
+        if await label_scope.hides(input.org, input.namespace, h):
             raise hidden_head_refusal()
     served = _served_first(heads)
     current_sha = served_sha256(served)
@@ -1105,12 +1105,19 @@ async def _memory_set_phases(input: MemorySetInput) -> MemorySetOutput:
 
 async def _verdict_generations(w: _SetWrite) -> dict[tuple[str, str], int]:
     """The generations a Postgres-authority verdict is reached at: the check must see
-    every commit through them. A verdict judged alone (a definition, requirement,
-    hypothesis or experiment) reads no peer, so it captures only the policy's: no commit
-    to the namespace in between can move it."""
+    every commit through them, in the target and, for a write stored apart, in the shadow,
+    whose rows of the write's own label set are its peers too (`label_scope.beside_write`);
+    the commit judges both. A verdict judged alone (a definition, requirement, hypothesis
+    or experiment) reads no peer, so it captures only the policy's: no commit to the
+    namespace in between can move it."""
     if judged_alone(w.input):
         return dict(w.policy)
-    captured = await pg_admission.capture(w.input.org, w.input.namespace)
+    namespaces = dict.fromkeys((w.input.namespace, w.stored_in))
+    captured: dict[tuple[str, str], int] = {}
+    for generations in await gather_or_cancel(
+        *(pg_admission.capture(w.input.org, ns) for ns in namespaces)
+    ):
+        captured |= generations
     return {**captured, **w.policy}
 
 

@@ -779,12 +779,14 @@ def present_answer(answer: Any, shadows: Collection[str]) -> Any:
 
 
 def _as_stored(name: Any, value: Any) -> bool:
-    """Whether `value`, under the field `name`, is what a row's writer wrote: a text, or a
-    list of texts, of a field of `STORED_TEXT_FIELDS` or whose name ends in one of
-    `STORED_ID_SUFFIXES`."""
-    if not isinstance(name, str) or not (
-        name in STORED_TEXT_FIELDS or name.endswith(STORED_ID_SUFFIXES)
-    ):
+    """Whether `value`, under the field `name`, is what a row's writer wrote: any value of
+    a field of `STORED_TEXT_FIELDS`, whatever its shape (a memory's value is any JSON), and
+    a text, or a list of texts, of a field whose name ends in one of `STORED_ID_SUFFIXES`."""
+    if not isinstance(name, str):
+        return False
+    if name in STORED_TEXT_FIELDS:
+        return True
+    if not name.endswith(STORED_ID_SUFFIXES):
         return False
     texts = value if isinstance(value, (list, tuple)) else (value,)
     return all(isinstance(v, str) for v in texts)

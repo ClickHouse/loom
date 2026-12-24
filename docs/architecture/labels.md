@@ -94,7 +94,8 @@ same on builds with and without them.
 
 `label_sets` and `label_removals` have Postgres twins with the same keys; the first boot
 under the Postgres memory authority copies the rows ClickHouse holds into them
-(`label_state_boot`). The last two hold no content. All four are `ReplacingMergeTree(version)`; the
+(`label_state_boot`). The last two hold no content. All four are
+`ReplacingMergeTree(version)`; the
 [storage layout](storage-layout.md#the-clickhouse-tables) places them.
 
 `run_reads` holds each namespace a run's content reads served, with its incarnation, and
@@ -536,26 +537,33 @@ Everything else the write decides runs on the target: its blacklist, conflict ch
 dedupe, policies and checks. A pin or a conditional `memory.set` holds the key lock where
 the row lands, as an unpin or a retirement of that row takes it, and a conditional
 `memory.set` stored apart holds the target's key lock too, the two taken in name order.
-Under Postgres its commit is held to the target's head it read, and judges the target's
-generation, so a head created there since sends it back. The conflict check and
-dedupe weigh a write against the rows of its own readers (`label_scope.beside_write`): an
-unlabelled write against the target's rows alone, and a labelled one against those and the
-shadow rows of its own label set, so no write folds into, duplicates or is refused by a row
-some of its readers cannot see; a `knowledge.upsert` is judged by the target's review rules
-and required suites, and keeps the source tags the target's legal holds cover
-(`legal_holds.assert_tags_kept` with `holds_of`). What would derive from the row in the
-target's own tables is not written: a row in a shadow flags, retires and refines no row of
-the target, projects no entity edge or stated relation, and runs no restate probe. Its
-`refines` verdict keeps the shadow rows of its own label set alone, which it retires in
-the shadow as any write does, and with none of them left the write is clear. Its
-`conflict` verdict is clear and flags no row (`set_commit._within_shadow`): no operation
-settles a pair stored in a shadow, since `conflicts.resolve` reads its rows in the target,
-so both rows stay served as they were written. The conflict resolver judges no shadow row,
-and a labelled write leaves none owed a judgement: a shadow holds rows of several label
-sets whose readers differ, and the resolver reads a row's cluster with no label set, so it
-would judge one set's row against another's. A labelled write that
-merges into a target row adds that row no evidence and links none of its relations to it,
-since the row's readers may not read what the write was derived from.
+Under Postgres its commit is held to the target's head it read and, when it read none,
+judges the target's generation, so a head created there since sends it back. The conflict
+check and dedupe weigh a write against the rows of its own readers
+(`label_scope.beside_write`): an unlabelled write against the target's rows alone, and a
+labelled one against those and the shadow rows of its own label set, so no write folds
+into, duplicates or is refused by a row some of its readers cannot see. Under Postgres a
+labelled write's verdict is reached at the generations of both the target and the shadow,
+and its commit judges both, so what either committed since is checked as commits to a
+written namespace are (`write._verdict_generations`, `pg_memory._judged_scopes`). A
+`knowledge.upsert` is judged by the target's review rules and required suites, and keeps
+the source tags the target's legal holds cover (`legal_holds.assert_tags_kept` with
+`holds_of`). What would derive from the row in the target's own tables is not written: a
+row in a shadow flags, retires and refines no row of the target, projects no entity edge
+or stated relation, and runs no restate probe. Its `refines` verdict keeps the shadow rows
+of its own label set alone, which it retires in the shadow as any write does, one of
+higher standing aside, and with none of them left the write is clear. Its `conflict`
+verdict is clear and flags no row (`set_commit._within_shadow`), and so is a `refines`
+verdict that a row of higher standing turned into one as it landed: that row stays live
+and its refusal is recorded. No shadow row is ever flagged
+(`conflicts.mark_peers_conflicted`): no operation settles a pair stored in a shadow, since
+`conflicts.resolve` reads its rows in the target, so both rows stay served as they were
+written. The conflict resolver judges no shadow row, and a labelled write leaves none owed
+a judgement: a shadow holds rows of several label sets whose readers differ, and the
+resolver reads a row's cluster with no label set, so it would judge one set's row against
+another's. A labelled write that merges into a target row adds that row no evidence and
+links none of its relations to it, since the row's readers may not read what the write was
+derived from.
 
 A shadow holds one row per key or address, of whichever label set wrote it last. A write
 reads that head in the shadow alone, and continues it only when its own label set wrote it
@@ -690,11 +698,11 @@ The migration that adds the columns refuses to run while a namespace whose name 
 serves, no request reaches such a namespace, and an erasure of the name before `~derived`
 would erase it too ([rolling upgrades](rolling-upgrades.md), rule 671).
 
-During an upgrade a build that does not know the columns writes version rows without
-them. Before any build writes a removal entry or a default label, every live build carries
-the columns and reads the settings (`label_scope.LABEL_READER_MIGRATION`), so an older
-build refuses a namespace with a default label instead of serving it. A write whose label
-names a namespace waits until every live build runs the run-reads migration
+During an upgrade a build that does not know the columns writes version rows without them.
+Before any build writes a removal entry or a default label, every live build carries the
+columns and reads the settings (`label_scope.LABEL_READER_MIGRATION`), so an older build
+refuses a namespace with a default label instead of serving it. A write whose label names
+a namespace waits until every live build runs the run-reads migration
 (`label_scope.LABEL_MIGRATION`); until then it is refused 503 `OVERLOADED` with reason
 `rollout_incomplete` and `retry_after_s` 30, and nothing is stored. A write whose label
 only removes namespaces waits for the reader migration the same way. The build before this
@@ -706,9 +714,9 @@ reads it. Its answer has no `label_checked`, so the SDKs report the fields as no
 (`server/operations/applied_fields.py`). It serves no shadow row, since it leaves every
 shadow out of each read, so a row this build stored labelled stays hidden from it. Its
 conflict resolver, which skips no shadow, finds no shadow row to judge, since this build
-flags none and leaves none owed. Its copy back-fill, which does not know shadows, may begin a walk on one; this build walks no
-shadow, counts none as a build in flight, and empties the copy row of a shadow it meets
-(`vector_copy_backfill._clear_shadows`).
+flags none and leaves none owed. Its copy back-fill, which does not know shadows, may
+begin a walk on one; this build walks no shadow, counts none as a build in flight, and
+empties the copy row of a shadow it meets (`vector_copy_backfill._clear_shadows`).
 
 `ops.capabilities` and `GET /v1/whoami` answer `write_labels: "enforced"` once every
 live build stores labelled writes, that is once each runs this build's migration

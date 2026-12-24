@@ -386,8 +386,8 @@ class _SetWrite:
         derive from it in the target's own tables (entity edges, stated relations, the
         retirement or flag of the target's rows it would supersede, refine, contradict or
         restate) is not written, so no reader of the target meets it. Rows of its own label
-        set, stored beside it, it retires as any write does, and flags none
-        (`_within_shadow`)."""
+        set, stored beside it, it retires as any write does, one of higher standing aside,
+        and it flags none (`_within_shadow`)."""
         return self.stored_in != self.input.namespace
 
 
@@ -446,7 +446,12 @@ async def commit_set_rows(
         else:  # the memory.set's own key
             held(head)
 
-    admission = Admission(generations=dict(w.generations), recheck=recheck, head_keys=tuple(guard))
+    admission = Admission(
+        generations=dict(w.generations),
+        recheck=recheck,
+        head_keys=tuple(guard),
+        absent_keys=tuple(k for k, head in guard.items() if head is None),
+    )
     if semantic and w.peer_rows is not None:
         admission.gap_check = pg_admission.set_gap_check(
             memory_type=w.input.memory_type,
@@ -495,7 +500,8 @@ def _target_guard(w: _SetWrite) -> dict[IdentityKey, Any]:
     """The target's live head a conditional write stored apart checked its precondition
     against, by its key (None: no live head): the commit holds the write to it as an
     unlabelled conditional write of the key is held, so a row created or changed there
-    since sends the write back. Empty for any other write."""
+    since sends the write back. With no head read the commit judges the target's
+    generation too (`Admission.absent_keys`). Empty for any other write."""
     if not (w.input.if_match_sha256 and w.stored_apart):
         return {}
     return {identity_key({**w.memory_row, "namespace": w.input.namespace}): w.target_head}
@@ -1060,7 +1066,8 @@ def _within_shadow(result: ConflictResult, shadow: str) -> ConflictResult:
     with no such peer left: a retirement of a row of the target would show a reader of the
     target alone a change made from what it may not read. A `conflict` is clear and flags
     no row, since no operation settles a pair stored in a shadow and the conflict resolver
-    judges none."""
+    judges none, and so is the `conflict` a `refines` verdict lands as when a peer of
+    higher standing stays live (`apply_refines`, `refused_refines`)."""
     if result.verdict not in ("conflict", "refines"):
         return result
     refined = [p for p in result.refined_peers if p.namespace == shadow]
@@ -1394,7 +1401,7 @@ async def _set_dual_write(w: _SetWrite, ch: Any, _cfg: Any, conflict_result: Any
 
     # Post-insert (so the new row's UUID exists for the cross-link): flag
     # both the new row and every close-but-different peer as conflicted. A write stored
-    # apart flags none (`_within_shadow`).
+    # apart flags none (`_within_shadow`, `mark_peers_conflicted`).
     if conflict_result.verdict == "conflict":
         with traced("conflicts.mark_peers", peers=len(conflict_result.peers)):
             landed = await mark_peers_conflicted(
@@ -1429,6 +1436,8 @@ async def _set_dual_write(w: _SetWrite, ch: Any, _cfg: Any, conflict_result: Any
                 flagged=w.flagged,
             )
         conflict_result = refused_refines(conflict_result, refused)
+        if w.stored_apart:
+            conflict_result = _within_shadow(conflict_result, w.stored_in)
     return conflict_result
 
 

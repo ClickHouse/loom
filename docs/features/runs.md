@@ -1357,14 +1357,15 @@ What every reader of the target reaches anyway is dropped. A write whose label i
 empty is stored and answers `label_checked: true`. A write whose label names a namespace
 is stored in the target's derived shadow, served only to a reader of every namespace it
 names, under the target's name; its answer lists them in `input_namespaces`
-([labels](../architecture/labels.md#storing-a-labelled-write)). A bot's write that declares nothing after a run that read nothing
-is stored unchecked on `memory.set` (`label_checked: false`) and refused 422
-`derivation_required` on `memory.pin` and `knowledge.upsert`. A bot's write that declares
-`labels: []` after its run read another namespace is refused 422 `derivation_required` on
-every op. Until every live replica records runs' reads, and while an older release serves
-again, a bot's write that declares nothing after a run that read nothing is stored
-unchecked on every op. A record, grant or item that cannot be read refuses the write 503
-`derivation_pending`; retry after `Retry-After`.
+([labels](../architecture/labels.md#storing-a-labelled-write)). A bot's write that
+declares nothing after a run that read nothing is stored unchecked on `memory.set`
+(`label_checked: false`) and refused 422 `derivation_required` on `memory.pin` and
+`knowledge.upsert`. A bot's write that declares `labels: []` after its run read another
+namespace is refused 422 `derivation_required` on every op. Until every live replica
+records runs' reads, and while an older release serves again, a bot's write that declares
+nothing after a run that read nothing is stored unchecked on every op. A record, grant or
+item that cannot be read refuses the write 503 `derivation_pending`; retry after
+`Retry-After`.
 
 ## What a run read
 

@@ -196,26 +196,131 @@ async def test_a_conditional_set_stored_apart_commits_over_the_targets_head(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # Under Postgres the commit holds a conditional write stored apart to the target's head
-    # it checked, by the target's key, and judges the target's namespace though it writes
-    # no row there: a head created at the target's key since sends the write back.
+    # it checked, by the target's key. With no head read there, nothing holds that key, so
+    # the commit judges the target's generation too; a head read is held by its row lock.
     w = _state()
     w.memory_row = {**vars(_row()), "namespace": "n~derived"}
     target_key = identity_key(vars(_row()))
-    committed: list[Any] = []
+    absent: list[Any] = []
 
     async def commit(rows: Any, *, admission: Any, **kwargs: Any) -> None:
         assert tuple(admission.head_keys) == (target_key,)
         admission.recheck(identity_key(rows[0]), None)  # the shadow's key, empty as read
-        admission.recheck(target_key, None)  # the target's, empty as read
+        admission.recheck(target_key, None if w.target_head is None else vars(_row()))
         with pytest.raises(HeadMoved):
             admission.recheck(target_key, vars(_row(version=2)))
-        committed.append(pg_memory._judged_scopes(sorted([identity_key(rows[0]), target_key])))
+        absent.append(tuple(admission.absent_keys))
 
     monkeypatch.setattr(set_commit.pg_publish, "commit", commit)
     await set_commit.commit_set_rows(w, [w.memory_row], 0)
-    assert committed == [[("o", "n"), ("o", "n~derived")]]
+    w.target_head = _row()
+    await set_commit.commit_set_rows(w, [w.memory_row], 0)
+    assert absent == [(target_key,), ()]
     # A write stored in its target holds no second head.
     assert set_commit._target_guard(_state()) == {}
+
+
+class _JudgedConn:
+    """A Postgres connection that answers a commit's statements: each `_JUDGE` with the
+    next answer of `judged`, and each `_WRITE` as a write that missed, its parameters
+    kept in `writes`."""
+
+    def __init__(self, judged: list[list[dict[str, Any]]]) -> None:
+        self.judged = iter(judged)
+        self.writes: list[pg_memory._WriteArgs] = []
+
+    async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
+        from server.core import content_keys
+        from tests.unit.memory_rows import CONTENT_KEY
+
+        if sql == content_keys._READ_KEYS:
+            return [
+                {"org": o, "namespace": n, "key_id": k, "key": CONTENT_KEY}
+                for o, n, k in zip(*args, strict=True)
+            ]
+        if sql == pg_memory._JUDGE:
+            return next(self.judged)
+        if sql == pg_memory._WRITE:
+            self.writes.append(pg_memory._WriteArgs(*args[: len(pg_memory._WriteArgs._fields)]))
+            return [{"written": False}]
+        return []
+
+    async def fetchval(self, sql: str, *args: Any) -> bool:
+        return "pg_try_advisory" in sql
+
+    async def execute(self, sql: str, *args: Any) -> None:
+        pass
+
+
+async def test_a_head_created_at_the_targets_key_after_the_judgement_sends_the_write_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The target's key has no head when the commit judges it, and a commit creates one
+    # there before the write: the target's generation moved, so the write misses, judges
+    # again and meets that head. The write advances the shadow by its row, the target by
+    # none.
+    from contextlib import asynccontextmanager
+
+    from server.core import pg
+    from server.memory.domain import protection
+    from tests.unit.memory_rows import CONTENT_KEY, sealed
+
+    w = _state()
+    w.memory_row = memory_repo.build_memory_version_row(
+        _row(), namespace="n~derived", memory_id="22222222-2222-2222-2222-222222222222"
+    )
+    created = pg_memory.encode_row(memory_repo.build_memory_version_row(_row()))
+    head = {**created, "row": sealed(created), "content_key": CONTENT_KEY, "seq": 6}
+    conn = _JudgedConn(
+        [
+            # (o, n) and (o, n~derived), in order: no head at either key.
+            [{"generations": [5, 5], "row": None}],
+            [{**head, "generations": [6, 5]}],
+        ]
+    )
+
+    @asynccontextmanager
+    async def transaction() -> Any:
+        yield conn
+
+    async def commit(rows: Any, *, admission: Any, **kwargs: Any) -> Any:
+        return await pg_memory.commit_versions(
+            rows,
+            [{}],
+            writer="human:alice",
+            rules={},
+            protection=protection.NONE,
+            admission=admission,
+        )
+
+    monkeypatch.setattr(pg, "transaction", transaction)
+    monkeypatch.setattr(set_commit.pg_publish, "commit", commit)
+    with pytest.raises(HeadMoved):
+        await set_commit.commit_set_rows(w, [w.memory_row], 0)
+    (missed,) = conn.writes
+    assert (missed.scopes, missed.judged, missed.advances) == (
+        ["n", "n~derived"],
+        [5, 5],
+        [0, 1],
+    )
+
+
+def test_a_commit_judges_a_namespace_it_writes_no_row_of_only_where_a_check_reads_it() -> None:
+    # A guard key read with a head (the team memory a move retires a note behind) is held
+    # by its row lock, so its namespace is not judged. A guard key read with none, and a
+    # namespace whose rows the verdict read (the target of a write stored apart), are
+    # judged as the written one is; a policy scope is checked apart.
+    written = {("o", "n"): 1}
+    team = ("o", "team", "a", "u", "s", "k")
+    policy = dict.fromkeys(pg_memory.policy_scopes("o"), 3)
+    judged = pg_memory._judged_scopes
+    assert judged(written, None) == [("o", "n")]
+    held = pg_memory.Admission(generations=policy, head_keys=(team,))
+    assert judged(written, held) == [("o", "n")]
+    absent = pg_memory.Admission(head_keys=(team,), absent_keys=(team,))
+    assert judged(written, absent) == [("o", "n"), ("o", "team")]
+    read = pg_memory.Admission(generations={**policy, ("o", "c"): 7})
+    assert judged(written, read) == [("o", "c"), ("o", "n")]
 
 
 @pytest.mark.parametrize("guard,dry_run", [("pin", False), ("lock", False), ("pin", True)])

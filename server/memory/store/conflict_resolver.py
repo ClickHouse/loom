@@ -72,8 +72,9 @@ ERASING_ORGS_SQL = f"""
 # and due a retry (its saga deletes what the resolver would write a new version of),
 # the namespaces in `capped` (over their daily cost cap, read by the worker), and a
 # derived shadow's rows: it holds rows of several label sets, whose readers differ, and a
-# cluster is read with no label set, so a row would be judged against another set's. A
-# labelled write flags no row there and leaves none owed (`set_commit._within_shadow`).
+# cluster is read with no label set, so a row would be judged against another set's. No
+# row there is flagged (`conflicts.mark_peers_conflicted`) or left owed
+# (`conflicts.same_key_mark`).
 _NOT_SKIPPED = f"""(org, namespace) NOT IN (
               SELECT org, namespace FROM loom.namespaces FINAL WHERE NOT active)
           AND org NOT IN ({ERASING_ORGS_SQL})

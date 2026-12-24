@@ -401,9 +401,9 @@ narrowed request its op answered or its audience cut, alike over HTTP and MCP.
 A write built from reads of namespaces its target's readers may not hold is stored in the
 target's derived shadow, `<namespace>~derived`, with a label naming those namespaces. A
 read that names the target serves such a row only when the request, and under an audience
-the audience too, reads every namespace the label names, and answers it under the
-target's name; an org-wide read never serves one. Under an audience the caller alone could
-read it through, the row is withheld, never served ([labels](labels.md#storing-a-labelled-write)).
+the audience too, reads every namespace the label names, and answers it under the target's
+name; an org-wide read never serves one. Under an audience the caller alone could read it
+through, the row is withheld, never served ([labels](labels.md#storing-a-labelled-write)).
 
 ## Field classes
 

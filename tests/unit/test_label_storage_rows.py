@@ -814,30 +814,28 @@ def test_a_labelled_write_retires_rows_of_its_own_set_alone_and_flags_none() -> 
     assert _within_shadow(merge, "c~derived") is merge
 
 
-async def test_two_contradicting_writes_of_one_label_set_flag_no_row(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The second of two contradicting writes of one label set meets the first in the
-    shadow, and a row of the target too: the write is clear, names neither and flags
-    neither, so no pair waits in the shadow for a settlement no operation makes."""
+async def _land_labelled(monkeypatch: pytest.MonkeyPatch, judged: ConflictResult) -> Any:
+    """A labelled memory.set the conflict check judges `judged`, through its verdict and its
+    write, ClickHouse-only: the verdict it answers before the write (`verdict`, `peers`) and
+    once its row landed (`landed`), the flags it asked for (`marked`: namespace, peer ids),
+    where it asked whether the row is owed the resolver (`owed_in`), and the write (`w`)."""
     from server.memory.app import conflicts, set_commit
 
     async def check(**kw: Any) -> ConflictResult:
         assert kw["label_set_id"] == LABELLED.label_set_id
-        return ConflictResult(verdict="conflict", peers=[MINE, THEIRS])
+        return judged
 
     async def config() -> Any:
         return SimpleNamespace(check_kwargs=dict, policy="")
 
-    marked: list[tuple[str, list[str]]] = []
-    owed_in: list[str] = []
+    run = SimpleNamespace(marked=[], owed_in=[])
 
     async def mark(*, new_memory_id: str, peer_ids: list[str], namespace: str, **_: Any) -> str:
-        marked.append((namespace, peer_ids))
+        run.marked.append((namespace, peer_ids))
         return "conflict"
 
     async def owed(result: ConflictResult, *, namespace: str, **_: Any) -> None:
-        owed_in.append(namespace)
+        run.owed_in.append(namespace)
 
     async def nothing(*_: Any, **__: Any) -> None:
         return None
@@ -850,7 +848,7 @@ async def test_two_contradicting_writes_of_one_label_set_flag_no_row(
     monkeypatch.setattr(conflicts, "check_on_commit", check)
     monkeypatch.setattr(conflicts, "same_key_mark", owed)
     monkeypatch.setattr(conflicts, "mark_peers_conflicted", mark)
-    w = _SetWrite(
+    run.w = _SetWrite(
         input=_body(LABELLED),
         version=7,
         retyped_from="",
@@ -858,15 +856,86 @@ async def test_two_contradicting_writes_of_one_label_set_flag_no_row(
         expires_at=None,
         serialized_value='"v"',
     )
-    memory_write._set_build_memory_row(w)
-    w.embedder = SimpleNamespace(model_name="m")
-    w.excerpt, w.embedding, w.key_embedding, w.key_text = "v", [0.0, 1.0], [0.0, 0.0], ""
-    cfg, result, peers, dry = await set_commit._set_conflict_verdict(w, config())
-    assert dry is None and (result.verdict, peers) == ("clear", [])
-    landed = await set_commit._set_dual_write(w, None, cfg, result)
-    assert landed.verdict == "clear" and marked == []
+    memory_write._set_build_memory_row(run.w)
+    run.w.embedder = SimpleNamespace(model_name="m")
+    run.w.excerpt, run.w.embedding = "v", [0.0, 1.0]
+    run.w.key_embedding, run.w.key_text = [0.0, 0.0], ""
+    cfg, run.verdict, run.peers, dry = await set_commit._set_conflict_verdict(run.w, config())
+    assert dry is None
+    run.landed = await set_commit._set_dual_write(run.w, None, cfg, run.verdict)
+    return run
+
+
+async def test_two_contradicting_writes_of_one_label_set_flag_no_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The second of two contradicting writes of one label set meets the first in the
+    shadow, and a row of the target too: the write is clear, names neither and flags
+    neither, so no pair waits in the shadow for a settlement no operation makes."""
+    run = await _land_labelled(
+        monkeypatch, ConflictResult(verdict="conflict", peers=[MINE, THEIRS])
+    )
+    assert (run.verdict.verdict, run.peers) == ("clear", [])
+    assert run.landed.verdict == "clear" and run.marked == []
     # Whether the row is owed the resolver is asked where it is stored.
-    assert owed_in == ["c~derived"]
+    assert run.owed_in == ["c~derived"]
+
+
+async def test_a_row_of_its_own_set_that_outranks_the_write_stays_live_and_unflagged(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A labelled write refines a row of its own set whose standing is above its own: the
+    retirement in the shadow leaves that row live (`apply_refines`), no row is flagged, and
+    the write is clear, not a conflict that no operation settles."""
+    from server.memory.app import conflicts
+
+    refined_in: list[str] = []
+
+    async def apply_refines(
+        *, namespace: str, refined_peers: list[ConflictPeer], refused: list[str], **_: Any
+    ) -> int:
+        refined_in.append(namespace)
+        refused.extend(p.memory_id for p in refined_peers)  # each outranks the write
+        return 0
+
+    monkeypatch.setattr(conflicts, "apply_refines", apply_refines)
+    judged = ConflictResult(verdict="refines", peers=[MINE, THEIRS], refined_peers=[MINE, THEIRS])
+    run = await _land_labelled(monkeypatch, judged)
+    assert (run.verdict.verdict, run.verdict.refined_peers) == ("refines", [MINE])
+    assert refined_in == ["c~derived"]
+    assert (run.landed.verdict, run.landed.peers) == ("clear", [])
+    assert run.marked == [] and run.w.flagged == set()
+
+
+async def test_a_postgres_verdict_of_a_write_stored_apart_captures_the_shadow_too(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The shadow rows of the write's own label set are its peers too: the generations its
+    verdict is reached at are the target's and the shadow's, so the commit sees what either
+    committed since. A write stored in its target captures the target's alone."""
+    from server.memory.app import pg_admission
+    from server.memory.store import pg_memory
+
+    async def capture(org: str, namespace: str) -> dict[tuple[str, str], int]:
+        return {(org, namespace): len(namespace)}
+
+    monkeypatch.setattr(pg_admission, "capture", capture)
+    policy = dict.fromkeys(pg_memory.policy_scopes("acme"), 3)
+    for label, captured in (
+        (LABELLED, {("acme", "c"): 1, ("acme", "c~derived"): 9}),
+        (None, {("acme", "c"): 1}),
+    ):
+        w = _SetWrite(
+            input=_body(label),
+            version=7,
+            retyped_from="",
+            existing=None,
+            expires_at=None,
+            serialized_value='"v"',
+            policy=policy,
+        )
+        memory_write._set_build_memory_row(w)
+        assert await memory_write._verdict_generations(w) == {**captured, **policy}
 
 
 # --- the key lock and the label state of a memory write -----------------------------------

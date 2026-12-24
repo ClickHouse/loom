@@ -1053,9 +1053,9 @@ async def apply_refines(
     `follows` for the caller to follow once its relations are in.
 
     A peer whose standing is above the new row's (`server.memory.domain.standing`) is
-    not retired: the pair is flagged for review and recorded
-    (`auto_resolution.refuse_outranked`), its id is added to `refused`, and the new row's
-    id to `flagged` when the flag landed on it. With
+    not retired: the pair is flagged for review, unless stored in a derived shadow, and
+    recorded (`auto_resolution.refuse_outranked`), its id is added to `refused`, and the
+    new row's id to `flagged` when the flag landed on it. With
     `by_decision` (a writer's keep in review of the rows it was shown it replaces),
     standing is not read: no row outranks a writer's decision. A pin, a lock or a row
     judged alone (a definition, requirement, hypothesis or experiment) still refuses."""
@@ -1262,8 +1262,13 @@ async def mark_peers_conflicted(
     at its read version + 1. Returns
     `conflict` when flagged; `moved` when the new row was not (replaced, retired, or
     under `expected_sha256` no longer the judged write), and no peer is touched;
-    `clear` when no peer was live."""
+    `clear` when no peer was live, and for a derived shadow's rows, which are never
+    flagged: no operation settles a pair stored there and the conflict resolver reads
+    none."""
     import server.memory.store as memory_repo
+
+    if is_shadow(namespace):
+        return "clear"
 
     def _merged(existing: list[str], additions: list[str]) -> list[str]:
         out: list[str] = []

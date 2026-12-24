@@ -200,6 +200,23 @@ def test_a_rows_stored_text_is_sent_as_its_writer_wrote_it() -> None:
     assert (shown_hit.namespace, shown_hit.value) == ("c", "c~derived")
 
 
+def test_a_structured_value_is_sent_as_its_writer_wrote_it() -> None:
+    """A memory's value may be any JSON: a mapping or a list that names the shadow, in a
+    text or as a key, reads as stored, so a client that writes it back under
+    `if_match_sha256` stores the same value."""
+    value = {"from": "c~derived", "c~derived": ["memory:c~derived/k1", {"in": "c~derived"}]}
+    answer = {
+        "namespace": "c~derived",
+        "value": value,
+        "results": [{"namespace": "c~derived", "value": [value]}],
+    }
+    assert label_scope.present_answer(answer, ["c~derived"]) == {
+        "namespace": "c",
+        "value": value,
+        "results": [{"namespace": "c", "value": [value]}],
+    }
+
+
 def test_a_key_or_uri_that_spells_the_shadow_is_sent_as_its_writer_chose_it() -> None:
     """Only a namespace is presented: a key, URI, path or tag its writer chose, in its own
     field or inside a reference, reads as stored, so a follow-up call with it finds the
