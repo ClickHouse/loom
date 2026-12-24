@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 
 from server.core import request_work
-from server.insights.app import mentor
+from server.insights.app import mentor, mentor_rules
 from server.memory.api.models_context import ContextPackInput, ContextPackOutput
 from server.memory.api.models_search import MemorySearchOutput, _MemorySearchHit
 from server.memory.app import context_pack
@@ -192,6 +192,7 @@ async def test_the_pack_waits_for_an_advisory_section_only_while_its_other_secti
 
     assert _sections(out) == ["memories", "procedures"]
     assert (out.partial, out.partial_reason) == (False, "")
+    assert out.coverage is not None and out.coverage.complete is False
     assert sorted(advice.stopped) == ["mentor", "namespace_health"]
     assert _legs(out) == [
         ("namespace_health", "cut_off", "not_ready"),
@@ -231,29 +232,49 @@ async def test_a_pack_that_asks_for_the_advice_alone_waits_for_it(
     assert advice.stopped == []
 
 
-async def test_a_mentor_read_the_pack_stops_waiting_for_goes_on_as_a_warm_up(
+async def test_the_mentor_read_a_pack_stops_waiting_for_is_served_to_the_next_pack(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The agent's read is shared and goes on by itself; the token's part of it would be
-    cancelled with the section."""
+    """The token's profile is read on after the first pack answers, once."""
     legs = _Legs(monkeypatch)
     for released in legs.release.values():
         released.set()
-    warmed: list[tuple[str, str, str]] = []
+    usage, facts = {"memory.set": 43}, {"every_agent_reads": 0}
+    profile = mentor_rules.MentorProfile(
+        org="o",
+        namespace="ns",
+        agent="a",
+        window_seconds=mentor.WINDOW_SECONDS_DEFAULT,
+        usage=usage,
+        sessions=3,
+        facts=facts,
+        hints=tuple(mentor_rules.evaluate_rules(usage, 3, facts, agent="a")),
+    )
+    told, tellings = asyncio.Event(), []
 
-    async def mentor_profile(*_: Any, **__: Any) -> None:
-        await asyncio.Event().wait()
+    async def agent_read(identity: tuple[str, str, str], window_seconds: int) -> Any:
+        read = mentor._AgentRead(profile, set())
+        mentor._reads.put((*identity, window_seconds), read)
+        return read
 
-    def warm_profile(org: str, namespace: str, agent: str, *, auth: Any) -> None:
-        warmed.append((org, namespace, agent))
+    async def for_caller(read: Any, auth: Any) -> Any:
+        tellings.append(auth)
+        await told.wait()
+        return read, True
 
-    monkeypatch.setattr(mentor, "mentor_profile", mentor_profile)
-    monkeypatch.setattr(mentor, "warm_profile", warm_profile)
+    monkeypatch.setattr(mentor, "_agent_read", agent_read)
+    monkeypatch.setattr(mentor, "_for_caller", for_caller)
+    pack = _advised("mentor", "memories", "decisions", "procedures")
 
-    out = await handle_context_pack(_advised("mentor", "memories", "decisions", "procedures"))
+    first = await handle_context_pack(pack)
+    told.set()
+    await mentor.mentor_profile("o", "ns", "a", auth=None)  # joins the first pack's read
+    second = await handle_context_pack(pack)
 
-    assert _legs(out)[0] == ("mentor", "cut_off", "not_ready")
-    assert warmed == [("o", "ns", "a")]
+    assert _legs(first)[0] == ("mentor", "cut_off", "not_ready")
+    assert _legs(second)[0] == ("mentor", "searched", None)
+    assert "writes_never_read" in second.section_meta["mentor"]["codes"]
+    assert tellings == [None]
 
 
 async def test_a_deadline_cuts_an_advisory_section_as_it_cuts_the_others(

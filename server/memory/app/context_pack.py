@@ -357,13 +357,9 @@ async def _advisory_mentor(
 
     if not _runs(wanted, input, "mentor"):
         return
-    agent, auth = input.agent or "-", current_auth()
-    try:
-        profile = await _mentor_svc.mentor_profile(input.org, input.namespace, agent, auth=auth)
-    except asyncio.CancelledError:
-        # The pack stopped waiting (`_ADVISORY`): the read goes on, for the next pack.
-        _mentor_svc.warm_profile(input.org, input.namespace, agent, auth=auth)
-        raise
+    profile = await _mentor_svc.mentor_profile(
+        input.org, input.namespace, input.agent or "-", auth=current_auth()
+    )
     # The section's budget, as `_PackState.put` reads it: a hint the budget has no room
     # for is left out whole, so `shown` names the hints the pack's section holds.
     budget = _section_budget(
@@ -2614,9 +2610,10 @@ async def _pack_runs(st: _PackState) -> None:
 # reads take no slot, as outside a pack; a search one runs (the stack's procedure match and
 # knowledge layer) counts on the pack's claim.
 _SEARCHES = frozenset({"memories", "procedures", "knowledge", "conversations"})
-# The sections that advise, read from a cache their namespace's packs share. A pack that
-# runs other sections waits for them only while those run: on a cold cache the read goes on
-# without it (`SingleFlight.run`, the mentor's `warm_profile`), for the packs after it.
+# The sections that advise, each read once and cached for the packs that share its answer:
+# the namespace's, the token's. A pack that runs other sections waits for them only while
+# those run; on a cold cache the read goes on without it (`SingleFlight.run`), for the packs
+# after it.
 _ADVISORY = frozenset({"namespace_health", "mentor"})
 
 
@@ -2661,7 +2658,7 @@ async def _sections_by(
     sections: dict[str, Awaitable[Any]],
     cut: list[str],
     unready: list[str],
-    advisory: Collection[str] = (),
+    advisory: Collection[str],
 ) -> list[Any]:
     """Each section's result, in the dict's order, once every section but the `advisory`
     ones has finished, or at loop time `until`. A section still running then yields None
@@ -2676,8 +2673,12 @@ async def _sections_by(
     try:
         held = [task for name, task in tasks.items() if name not in advisory]
         left = None if until is None else max(0.0, until - loop.time())
-        _, running = await asyncio.wait(held, timeout=left)
-        (cut if running else unready).extend(n for n, task in tasks.items() if not task.done())
+        _, late = await asyncio.wait(held, timeout=left)
+        stopped = [name for name, task in tasks.items() if not task.done()]
+        if late:
+            cut.extend(stopped)
+        else:
+            unready.extend(stopped)
         return [task.result() if task.done() else None for task in tasks.values()]
     finally:
         for task in tasks.values():
@@ -3182,10 +3183,11 @@ def _pack_coverage(st: _PackState, *, empty: bool) -> Coverage:
 
 def _pack_leg(st: _PackState, name: str) -> LegCoverage:
     """Section `name`'s leg: skipped when `reviewed_only` left it out (`filtered_out`) or
-    its producer did not run it (`_skip_reason`); cut off when the deadline stopped it;
-    unavailable with the code of the error its producer or renderer raised; partly
-    searched when the knowledge section's source states could not be read
-    (`sources_unread`); else searched."""
+    its producer did not run it (`_skip_reason`); cut off when the deadline stopped it, or
+    when it is advice the other sections finished before (`not_ready`); unavailable with
+    the code of the error its producer or renderer raised; partly searched when the
+    knowledge section's source states could not be read (`sources_unread`); else
+    searched."""
     if st.section_meta.get(name, {}).get("skipped") == "reviewed_only":
         return LegCoverage(leg=name, state="skipped", reason="filtered_out")
     if (reason := _skip_reason(st.input, name)) is not None:

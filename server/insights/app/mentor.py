@@ -62,6 +62,7 @@ from typing import Any
 from server.auth import org_host
 from server.auth.context import current_auth, org_quota_key
 from server.auth.jwt import AuthInfo
+from server.core import ch
 from server.core.background import create_deferred_task
 from server.core.diagnostics import public_diagnostics
 from server.core.errors import BackendUnavailableError
@@ -159,6 +160,12 @@ _reading: SingleFlight[tuple[str, str, str, int], _AgentRead] = SingleFlight()
 # entry ends with the read it was built from.
 _cache: TtlCache[tuple[str, str, str, int, AuthInfo | None, str], _Kept] = TtlCache(
     lambda: settings.mentor_ttl_seconds, name="insights.mentor_profiles", maxsize=8192
+)
+# The token's profile while it is read, under `_cache`'s key: callers that overlap wait for
+# the one read, and one that stops waiting (a pack done with its other sections) leaves it
+# to fill `_cache`.
+_telling: SingleFlight[tuple[str, str, str, int, AuthInfo | None, str], MentorProfile | None] = (
+    SingleFlight()
 )
 # (org, namespace, caller, user, session key) -> the per-call channel's state: the codes
 # shown, the hints sent and, for at most `SET_KEYS_MAX` keys, how often each was set,
@@ -615,6 +622,17 @@ async def mentor_profile(
     hit = _kept(*identity, auth, window_seconds)
     if hit is not None:
         return hit.profile
+    return await _telling.run(
+        (*identity, window_seconds, auth, org_host.current()),
+        lambda: _told(identity, auth, window_seconds),
+        context=ch.shared_context(),
+    )
+
+
+async def _told(
+    identity: tuple[str, str, str], auth: AuthInfo | None, window_seconds: int
+) -> MentorProfile | None:
+    """Read the profile as `auth` is told it, and keep it in `_cache`. Never raises."""
     read = await _agent_read(identity, window_seconds)
     started = time.monotonic()
     profile, decided = None, read.profile is None

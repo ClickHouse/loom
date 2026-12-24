@@ -384,11 +384,11 @@ class ContextPackOutput(HoldsPrivateNotes, AudienceEcho):
     # Slot 1 of the plugins' "Loom: needs attention" section: set only on a startup pack
     # that sets `attention_slot` and carries an X-Loom-Repo header; null otherwise.
     out_of_date: OutOfDateSlot | None = None
-    # What the pack covers, in the summary view: one leg per section the request asked
-    # for, in pack order (`searched`, `cut_off` by the deadline, `unavailable` with the
-    # error code, or skipped by the request), the sources of the namespaces its knowledge
-    # section read and how current each is, the copies it left out for their state, and
-    # one sentence.
+    # What the pack covers, in the summary view: one leg per section the request asked for,
+    # in pack order (`searched`, `cut_off` by the deadline or as advice not ready yet,
+    # `unavailable` with the error code, or skipped by the request), the sources of the
+    # namespaces its knowledge section read and how current each is, the copies it left out
+    # for their state, and one sentence.
     coverage: Coverage | None = None
     # Startup with vocabulary_manifest: the compiled team vocabulary for local matching;
     # null when the namespace delivers no entry or delivery is off.
