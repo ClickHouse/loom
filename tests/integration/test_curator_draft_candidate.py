@@ -322,8 +322,7 @@ def test_a_human_admin_promotes_by_hash_and_the_fact_is_served(
     again = space.ok(space.alice, "learnings.review", **review, approved_sha256=sha)
     assert again["new_status"] == "promoted" and len(space.facts(ch_client)) == 1
 
-    # A direct write cannot supply the review's evidence. Check the refusal and
-    # what a successful write stores separately.
+    # memory.set rejects evidence arguments and ignores grounding arguments.
     direct = dict(
         agent="support-bot",
         memory_key="forged",
