@@ -20,6 +20,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    PrivateAttr,
     SerializerFunctionWrapHandler,
     model_serializer,
 )
@@ -191,6 +192,9 @@ class GraphEdge(_Sparse):
     via: list[str] | None = None
     # A derived link: the rule's facet field and the linked item's values of it.
     projected: Annotated[dict[str, list[str]], CONTENT] | None = None
+    # Where the item `projected` was read from is stored: its field-class masking reads
+    # that item's values, not those of the item the link is from (`field_masking`).
+    _projected_from: tuple[str, str] | None = PrivateAttr(default=None)
 
 
 class DerivedWarning(BaseModel):
@@ -277,6 +281,9 @@ class GraphNode(_Sparse):
     truncated: bool | None = None
     # Why its links were cut, and the call that serves the rest.
     cut: NodeCut | None = None
+    # Where the item is stored, a mirror's name and a copy's suffix kept: its field-class
+    # masking reads the values stored there (`field_masking`). None for an entity.
+    _stored_at: tuple[str, str] | None = PrivateAttr(default=None)
 
 
 class Graph(_Sparse):

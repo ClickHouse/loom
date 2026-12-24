@@ -92,6 +92,7 @@ from server.knowledge.app import (
     document_checks,
     document_rules,
     extractors,
+    field_masking,
     ingest_jobs,
     inspect_living,
     links_read,
@@ -1721,6 +1722,8 @@ def _check_combination(input: KnowledgeInspectInput) -> Key | None:
 
 async def handle_knowledge_inspect(input: KnowledgeInspectInput) -> KnowledgeInspectOutput:
     after = _check_combination(input)
+    # Its titles, samples and findings quote many items, none of them masked.
+    await field_masking.refuse_hidden(input.org, [input.namespace], "knowledge.inspect")
     if input.decisions_of:
         return await _effects_inspect(input)
     if input.check_texts:

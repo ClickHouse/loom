@@ -3790,6 +3790,11 @@
           "type": "string",
           "description": "What facts.traverse's per-hop trim ranks by: `co_occur` (most co-mentioned pairs), `specificity` (via_co_occur / degree; request option only, it fills hop 1 with singletons) or `cosine` (via_co_occur / sqrt(degree))."
         },
+        "field_classes_custom": {
+          "default": "",
+          "type": "string",
+          "description": "Comma-separated custom field classes, beside the built-in contact, customer_id and security_posture: lowercase letters, digits and _, starting with a letter, at most 64 characters and 64 names. A facet or grant naming a class defined in neither is refused (422). Removing a name refuses new uses only: stored ones still mask and unmask."
+        },
         "git_history": {
           "default": "local",
           "enum": [
