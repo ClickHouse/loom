@@ -3,7 +3,8 @@
 // save on a list another change moved names what it put back or took away; Public is a dry
 // run on the list stored now and its confirm, offered by publicGrantAllowed; a restricted
 // repository takes groups only from an org admin with a grant of their own and is never
-// public; a configured list is read-only; a server a release behind stores nothing.
+// public; a configured list is read-only; a server a release behind stores nothing; a refusal
+// reads the repositories again.
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { type CodeRepoSetAudienceResult, type CodeRepoSummary, setCodeRepoAudienceGrants } from "../api";
@@ -79,12 +80,14 @@ function answer(over: Partial<CodeRepoSetAudienceResult> = {}): CodeRepoSetAudie
   };
 }
 
-const onSaved = vi.fn();
+const reread = vi.fn();
+const card = (over: Partial<CodeRepoSummary> = {}) => (
+  <RepoAudienceGrants trunk={trunk(over)} busy={false} reread={reread} />
+);
 const view =
   (over: Partial<CodeRepoSummary> = {}) =>
-  () => {
-    return <RepoAudienceGrants trunk={trunk(over)} busy={false} onSaved={onSaved} />;
-  };
+  () =>
+    card(over);
 
 /** Signs in as `role`, its token covering the trunk as the gate asks: a claim role's names
  *  every namespace, so its viewer grant there caps nothing. `org_admin_maintainer`: an org
@@ -171,7 +174,7 @@ describe("RepoAudienceGrants: a maintainer who is not an org admin", () => {
     render(view({ audience_grants: ["group:eng"] })());
     await user.type(screen.getByRole("textbox", { name: "Group" }), "group:ops");
     await user.click(screen.getByRole("button", { name: "Add group" }));
-    await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(reread).toHaveBeenCalledTimes(1));
     expect(set).toHaveBeenCalledTimes(1);
     expect(set).toHaveBeenCalledWith(ORG, ROLE_NAMESPACE, ["group:eng", "group:ops"], {});
     expect(toast).toHaveBeenCalledWith("Saved the audience grants", "ok");
@@ -221,7 +224,40 @@ describe("RepoAudienceGrants: a maintainer who is not an org admin", () => {
     render(view()());
     await user.click(screen.getByRole("button", { name: "Remove group eng" }));
     expect(await screen.findByRole("alert")).toHaveTextContent(owned);
-    expect(onSaved).not.toHaveBeenCalled();
+    expect(reread).toHaveBeenCalledTimes(1);
+    expect(toast).not.toHaveBeenCalled();
+  });
+
+  it("reads the repositories again when the server refuses a public the save would put back", async () => {
+    const user = userEvent.setup();
+    // Read with public, which another change has since removed: the save sends it back, and
+    // the server takes public only from an org admin.
+    const refused = "adding public to code-app's audience grants needs an org admin";
+    set.mockRejectedValue(new ApiError({ status: 403, code: "AUTH_INSUFFICIENT", message: refused }));
+    render(view()());
+    await user.click(screen.getByRole("button", { name: "Remove group eng" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(refused);
+    expect(set).toHaveBeenCalledWith(ORG, ROLE_NAMESPACE, ["public"], {});
+    expect(reread).toHaveBeenCalledTimes(1);
+    expect(toast).not.toHaveBeenCalled();
+  });
+
+  it("drops a save's answer once a read lists another list, so a list that returns to the old one reads as served", async () => {
+    const user = userEvent.setup();
+    set.mockResolvedValue(
+      answer({ audience_grants: ["group:eng", "group:x"], previous_audience_grants: ["group:eng"] }),
+    );
+    const { rerender } = render(card({ audience_grants: ["group:eng"] }));
+    await user.type(screen.getByRole("textbox", { name: "Group" }), "group:x");
+    await user.click(screen.getByRole("button", { name: "Add group" }));
+    await waitFor(() => expect(reread).toHaveBeenCalledTimes(1));
+    // A read that still lists the list before the save keeps its answer.
+    rerender(card({ audience_grants: ["group:eng"] }));
+    expect(screen.getByText("group:x")).toBeInTheDocument();
+    rerender(card({ audience_grants: ["group:eng", "group:x"] }));
+    // Another maintainer removed group:x: the list is the one before the save again.
+    rerender(card({ audience_grants: ["group:eng"] }));
+    expect(screen.queryByText("group:x")).toBeNull();
   });
 
   it("names what a save put back and took away when another change had moved the list", async () => {
@@ -241,7 +277,7 @@ describe("RepoAudienceGrants: a maintainer who is not an org admin", () => {
       "Another change had moved the list since it was read: this save restored group:a, and removed group:c.",
     );
     expect(set).toHaveBeenCalledWith(ORG, ROLE_NAMESPACE, ["group:eng", "group:a", "group:b"], {});
-    expect(onSaved).toHaveBeenCalledTimes(1);
+    expect(reread).toHaveBeenCalledTimes(1);
   });
 
   it("reports a change an older server refused as not applied, a failure", async () => {
@@ -264,7 +300,7 @@ describe("RepoAudienceGrants: a maintainer who is not an org admin", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(NOT_APPLIED);
     expect(screen.getByText("group:eng")).toBeInTheDocument();
     expect(toast).not.toHaveBeenCalled();
-    expect(onSaved).not.toHaveBeenCalled();
+    expect(reread).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -295,9 +331,9 @@ describe("RepoAudienceGrants: Public, a dry run and its confirm", () => {
       expect(within(step).getByRole("heading", { name: "Make this readable outside the org?" })).toBeInTheDocument();
       expect(within(step).getByText("Code chunks: 1,200")).toBeInTheDocument();
       expect(within(step).getByText(`Namespaces: ${ROLE_NAMESPACE} and team-26-x`)).toBeInTheDocument();
-      expect(onSaved).not.toHaveBeenCalled();
+      expect(reread).not.toHaveBeenCalled();
       await user.click(within(step).getByRole("button", { name: "Confirm" }));
-      await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect(reread).toHaveBeenCalledTimes(1));
       expect(set).toHaveBeenLastCalledWith(ORG, ROLE_NAMESPACE, ["group:eng", "public"], {
         previewSha256: "a".repeat(64),
       });
@@ -338,9 +374,9 @@ describe("RepoAudienceGrants: Public, a dry run and its confirm", () => {
       [["group:ops", "public"], { dryRun: true }],
     ]);
     expect(screen.getByText("group:ops")).toBeInTheDocument();
-    expect(onSaved).not.toHaveBeenCalled();
+    expect(reread).not.toHaveBeenCalled();
     await user.click(within(step).getByRole("button", { name: "Confirm" }));
-    await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(reread).toHaveBeenCalledTimes(1));
     expect(set).toHaveBeenLastCalledWith(ORG, ROLE_NAMESPACE, ["group:ops", "public"], {
       previewSha256: "c".repeat(64),
     });
@@ -418,7 +454,7 @@ describe("RepoAudienceGrants: Public, a dry run and its confirm", () => {
     expect(screen.queryByText("Public: readable outside the org")).toBeNull();
     expect(screen.getByRole("button", { name: "Grant readable outside the org…" })).toBeInTheDocument();
     expect(toast).not.toHaveBeenCalled();
-    expect(onSaved).not.toHaveBeenCalled();
+    expect(reread).toHaveBeenCalledTimes(1);
   });
 
   it("reports a dry run an older server refused as not applied", async () => {

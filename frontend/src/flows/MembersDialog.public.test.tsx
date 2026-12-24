@@ -139,7 +139,9 @@ describe("Grant readable outside the org… in the Share dialog", () => {
     expect(within(step).getByText("12 items become readable outside the org.")).toBeInTheDocument();
     expect(within(step).getByText("Sources that write into it: handbook-wiki and policies.")).toBeInTheDocument();
     expect(
-      within(step).getByText("About 4 rows in Team notes stay withheld from readers outside the org."),
+      within(step).getByText(
+        "About 4 rows in Team notes stay withheld from readers outside the org: 4 written from places shared with everyone in the org.",
+      ),
     ).toBeInTheDocument();
     expect(onChanged).not.toHaveBeenCalled();
     await user.click(within(step).getByRole("button", { name: "Confirm" }));
@@ -199,6 +201,26 @@ describe("Grant readable outside the org… in the Share dialog", () => {
     expect(screen.queryByRole("region", { name: TITLE })).toBeNull();
   });
 
+  it("reports a dry run a server a release behind refused as not applied, and opens no confirm", async () => {
+    signIn("admin_org_admin");
+    const user = userEvent.setup();
+    vi.mocked(api.createGrant).mockRejectedValue(
+      new ApiError({
+        status: 422,
+        code: "UNKNOWN_ARGUMENT",
+        message: "This server does not know `dry_run` on grants.create; nothing was changed.",
+        detail: { ignored_args: ["dry_run"] },
+      }),
+    );
+    render(dialog());
+    await user.click(await screen.findByRole("button", { name: ACTION }));
+    const said = await screen.findByText(
+      "Not applied by this server: a grant readable outside the org. Try again after the upgrade.",
+    );
+    expect(said.closest('[role="alert"]')).not.toBeNull();
+    expect(screen.queryByRole("region", { name: TITLE })).toBeNull();
+  });
+
   it("sends nothing for public typed into the add field, and points to its own control", async () => {
     signIn("admin_org_admin");
     const user = userEvent.setup();
@@ -254,6 +276,18 @@ describe("publicPreviewLines", () => {
     expect(lines).toContain("More places hold such rows than shown.");
     expect(lines).toContain("docs opened: 3");
     expect(lines).toContain("2 rows written from places the public does not read stay withheld.");
+  });
+
+  it("splits a place's withheld rows by the rule each was written under", () => {
+    const place = { namespace: "team-notes", rows: 5, counted: false, by_rule: { everyone: 3, org_readable: 2 } };
+    const later = { namespace: "ops", rows: 0, counted: false, by_rule: { everyone: 0, default_label: 0 } };
+    const named = { namespace: "eng", rows: 2, counted: true, by_rule: { default_label: 2 } };
+    const lines = publicPreviewLines({ ...COUNTS, lapsed_withheld: [place, later, named] }, (ns) => ns);
+    expect(lines).toContain(
+      "At least 5 rows in team-notes stay withheld from readers outside the org: 3 written from places shared with everyone in the org and 2 written from code everyone in the org reads.",
+    );
+    expect(lines).toContain("Some rows in ops stay withheld from readers outside the org.");
+    expect(lines).toContain("About 2 rows in eng stay withheld from readers outside the org: 2 by rule default label.");
   });
 
   it("words a count of one in the singular", () => {

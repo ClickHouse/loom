@@ -421,7 +421,8 @@ export interface CodeActions {
   /** The repository's trackers in order, primary first ([] unlinks all). */
   onSetSource?: (facet: CodeFacet, tracker_namespaces: string[]) => void;
   /** The card stored a repository option (its Markdown files as documents, its PR decision
-   *  switches, its audience grants): read the repositories again. */
+   *  switches, its audience grants), or the server refused an audience grants save: read the
+   *  repositories again. */
   onRepoOptionChanged?: () => void;
   /** The registered records the binding picks from, and the register dialog (absent when
    *  the deployment turned self-service off). */
@@ -1076,11 +1077,7 @@ export const RepositoryCard = memo(function RepositoryCard({
             <TrackerLine card={card} busy={anyBusy} code={code} record={record} trackerNote={trackerNote} />
             {trunk?.audience_grants && (
               <FacetRow icon="users" label="Audience grants">
-                <RepoAudienceGrants
-                  trunk={trunk}
-                  busy={anyBusy}
-                  onSaved={() => code.onRepoOptionChanged?.()}
-                />
+                <RepoAudienceGrants trunk={trunk} busy={anyBusy} reread={() => code.onRepoOptionChanged?.()} />
               </FacetRow>
             )}
             {settings && (
