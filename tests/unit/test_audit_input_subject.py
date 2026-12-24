@@ -149,9 +149,9 @@ def test_memory_apply_audit_row_keeps_the_keys_it_named(monkeypatch) -> None:
 
 def test_memory_apply_audit_row_keeps_the_rows_it_named(monkeypatch) -> None:
     """An enforcing call's audit row names each row it was asked to change: the key and
-    the version as decimal text. The default subject would hash the list whole and name
-    no key; the reason, which the rows keep as `lock_reason` or `expire_reason`, keeps its
-    length alone."""
+    the version as decimal text. The default subject would keep the list as its length
+    and name no key; the reason, which the rows keep as `lock_reason` or `expire_reason`,
+    keeps its length alone."""
     big = 2**53 + 1
     body = MemoryApplyInput(
         org="o",

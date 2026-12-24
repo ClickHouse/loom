@@ -21,7 +21,7 @@ primitive, not a compliance certification.
 
 | Source                                                                        | `event_type`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | `subject` holds                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | ----------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Any operation declared `audit=True`                                           | the op name (`memory.delete`, `grants.create`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | the op's `audit_subject` when it declares one (no credential, or a hash for text an erasure must reach), else its validated input with every non-naming text value hashed and a field named for a SHA-256 at any depth (`if_match_sha256`) or marked `LedgerWithheld` (a memory value, a document's text, a decision's) kept with lengths in place of hashes, as JSON                                                                                                                                                                                                                                                                                                                                    |
+| Any operation declared `audit=True`                                           | the op name (`memory.delete`, `grants.create`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | the op's `audit_subject` when it declares one (no credential, and no unkeyed hash of a short text), else its validated input with every value it does not name in clear (a text, a list, a free-form object, a credential, a field named for a SHA-256 or marked `LedgerWithheld`) kept as its length at any depth, as JSON                                                                                                                                                                                                                                                                                                                                                                              |
 | `memory.set` (point writes)                                                   | `memory.set`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | key, memory id, `content_sha256` (left out for a `high` row), `source_class`, verdict, `pinned`. Never the value                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `memory.update`, `memory.update_by_id`                                        | the op name                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | key, memory id, `content_sha256` (left out for a `high` row), `source_class`, version, and the conflict check's verdict before post-write marking (`duplicate` for a version written as one, empty when the revised row is not embedded: a type that is not, or a `high` value). Never the value                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `memory.bulk_set`, `memory.append_batch`                                      | the op name                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | one row per write: keys, ids and each `content_sha256`, `''` for a `high` row                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
@@ -87,29 +87,30 @@ of `memory.proposal_accept`, `memory.proposal_reject` and `memory.proposal_reope
 records the policy's mode and thresholds instead; a `memory.proposal_accept` row of a key
 a regression suite covers also holds `checks`, the suite, its revision and the state the
 acceptance read, and one of a session memory its writer kept, `self_review: true`), and
-`triple.follows_row_supersession`'s `closed` as `{"sha256", "chars"}`, whose actor is the
-writing principal or `process:loom`. A hash of a short value can be recovered by guessing,
-which is why a row built from the input keeps lengths alone. An op whose input carries a
-credential (a tracker source's password, a repository's access token) declares an
-`audit_subject` that leaves it out. Grant `loom.audit_log` like the data it describes.
+`triple.follows_row_supersession`'s `closed`, the closed fact's text, as `{"chars"}`,
+whose actor is the writing principal or `process:loom`. A hash of a short value can be
+recovered by guessing, which is why a row built from the input keeps lengths alone. An op
+whose input carries a credential (a tracker source's password, a repository's access
+token) declares an `audit_subject` that leaves it out. Grant `loom.audit_log` like the
+data it describes.
 
 The ops that change how an org's people and services sign in, its org admins and its
 default retention, and a live source's removal, declare an `audit_subject` that names the
 configuration the call changed in clear and the call's outcome. The outcome is a field of
-the op's answer under its name there, except
-`created` and `secret_changed`, which the row derives as the table says. The rows of
-`org.issuers.set` and `org.sso.set` hold the issuer or the connection as the call's own
-statement wrote it, not as the answer lists it: the answer is read after the commit, so a
-change or a delete that lands before that read is in its own row alone. `org.sso.set` is
-refused where the org's connection would not serve, so the `serving` of its row is the
-connection's switch and its `not_serving_reason` is empty. The rows of `org.domain.verify`
-and `org.scim.issue` record no outcome. The person and the address of an alias are digests.
-The rows of `org.admin.add` and `org.admin.remove` name the account as the call sent it,
-a principal like the row's actor: an add is refused for a subject with no account in the
-org, and a removal for one that never was an org admin, and a refused call writes no row.
-An add also writes an `org_admin.granted` row and a removal an `org_admin.revoked` row,
-each with the account and `changed`; a platform admin's `org.update` with `add_org_admin`
-or `remove_org_admin` writes that row too, and its outcome is read there.
+the op's answer under its name there, except `created` and `secret_changed`, which the row
+derives as the table says. The rows of `org.issuers.set` and `org.sso.set` hold the issuer
+or the connection as the call's own statement wrote it, not as the answer lists it: the
+answer is read after the commit, so a change or a delete that lands before that read is in
+its own row alone. `org.sso.set` is refused where the org's connection would not serve, so
+the `serving` of its row is the connection's switch and its `not_serving_reason` is empty.
+The rows of `org.domain.verify` and `org.scim.issue` record no outcome. An alias's person
+is kept as its length and its address as a keyed hash (below). The rows of `org.admin.add`
+and `org.admin.remove` name the account as the call sent it, a principal like the row's
+actor: an add is refused for a subject with no account in the org, and a removal for one
+that never was an org admin, and a refused call writes no row. An add also writes an
+`org_admin.granted` row and a removal an `org_admin.revoked` row, each with the account
+and `changed`; a platform admin's `org.update` with `add_org_admin` or `remove_org_admin`
+writes that row too, and its outcome is read there.
 A name that matched nothing is stored as `null`, with no hash and no length
 (`audit.named_if`): the issuer, connection id or domain of a call that deleted or removed
 nothing, a token id the org holds no token under, and the person and the address of an
@@ -138,7 +139,7 @@ below.
 | `org.domain.remove`   | `removed`, false when the org did not hold the domain, and the domain the call named: as stored when the call removed it, else `null`                                                                                                                                                                                                                                            |
 | `org.scim.issue`      | the token's id, never the token                                                                                                                                                                                                                                                                                                                                                  |
 | `org.scim.revoke`     | `revoked`, how many live tokens the call revoked, and the token id the call named: in clear when the org holds a token under it, live or revoked, empty for every token of the org, else `null`                                                                                                                                                                                  |
-| `person.alias_add`    | the person as the call named them, as `{"chars"}`, the address in lower case, as the alias is stored, as `{"sha256", "chars"}`, so an add and its removal give one digest, and `changed`, false when the person already held the alias                                                                                                                                           |
+| `person.alias_add`    | the person as the call named them, as `{"chars"}`, the address as `{"hmac"}`, a hash keyed by the root secret (below), and `changed`, false when the person already held the alias                                                                                                                                                                                               |
 | `person.alias_remove` | `removed`, false when the person held no such alias, and the person and the address: in that shape when the call removed the alias, else `null`                                                                                                                                                                                                                                  |
 | `live.source.remove`  | the source, `removed`, whether it was there, `dry_run`, true for a call that only said what it would remove, `operations`, how many approved operations it held, and `cards_retired` and `cards_kept`, how many schema cards under its name the call retired from search and kept, or a dry run says it would; an applied remove of a name no source holds retires its cards too |
 
@@ -146,18 +147,34 @@ A value named in clear is bounded. An issuer, an audience, a client id and a dom
 kept whole up to 256 characters; a longer one is `{"text", "sha256", "chars"}`, its first
 255 characters ending in `…` with the SHA-256 and length of the whole, so two values with
 one beginning read apart (`audit.named`). A key URL and a connection's issuer are kept the
-same way when they hold no userinfo, query or fragment. Those parts can carry a credential,
-which the row leaves out and does not hash: a URL with one is stored in that three-key
-shape, its `text` the scheme, host, port and path, cut at the same bound, and its SHA-256
-and length those of the scheme, host, port and path alone, so two URLs that differ only in
-the parts left out read alike (`audit.named_url`). Stored text that is no URL with a scheme
-and a host is `null` in the row, with no hash and no length: any part of it can be the
-credential. An entry of a connection's email domains that is a domain name is named as
-stored, the text a first sign-in's address is matched against: a stored `acme.example.`,
-which admits no address at `acme.example`, reads with its dot. Any other entry, such as an
-address typed there or text past 256 characters, is a digest. A list holds what the op's
-input admits: at most 20 audiences and 100 email domains. `org.domain.add` stores nothing
-and writes no row.
+same way when they hold no userinfo, query or fragment. Those parts can carry a
+credential, which the row leaves out and does not hash: a URL with one is stored in that
+three-key shape, its `text` the scheme, host, port and path, cut at the same bound, and
+its SHA-256 and length those of the scheme, host, port and path alone, so two URLs that
+differ only in the parts left out read alike (`audit.named_url`). Stored text that is no
+URL with a scheme and a host is `null` in the row, with no hash and no length: any part of
+it can be the credential. An entry of a connection's email domains that is a domain name
+is named as stored, the text a first sign-in's address is matched against: a stored
+`acme.example.`, which admits no address at `acme.example`, reads with its dot. Any other
+entry, such as an address typed there or text past 256 characters, is `{"hmac"}`, a hash
+keyed by the root secret. A list holds what the op's input admits: at most 20 audiences
+and 100 email domains. `org.domain.add` stores nothing and writes no row.
+
+An alias's address and an email-domain entry that is no domain are each held as
+`{"hmac"}`: the hex HMAC-SHA-256 of
+`json.dumps([org, value], separators=(",", ":"), ensure_ascii=False)` encoded as UTF-8,
+the alias's address in lower case as the alias is stored and the entry as stored, under a
+key that is the HMAC-SHA-256 of the label `person-alias-audit` or `org-sso-audit` under
+the root secret (`LOOM_JWT_SECRET`; `server.identity.app.person_aliases.address_hmac`,
+`server.identity.app.org_sso.entry_hmac`, `server.observability.audit.keyed`). An alias's
+add and its removal hold one value, however each call spelled the address. Without the
+secret a reader of the rows confirms a guessed address only by making the server hash it
+in that org: by adding or removing that alias, or by writing the address into a
+connection, each an org admin's call that writes a row naming that admin. The same address
+gives another value in another org, and rows written before and after a rotation of the
+root secret no longer match. The ledger rows of `person.alias_add` and
+`person.alias_remove` keep nothing of the address, which their inputs mark
+`LEDGER_HIDDEN`, and the ledger row of `org.sso.set` keeps no argument.
 
 The rows of the `org` and `person` ops above are filed under the org's `-` namespace.
 `audit.list` answers them to a platform admin and to an org admin of the org, on its own

@@ -413,7 +413,8 @@ kind (`upstream_ids` among them), the documents listed, the preview's hash and
 `person_sha256`: each identifier as
 `sha256("loom-person:v1:" + org + ":" + speaker key)`, salted by the org and a version
 string and never by a deployment secret, so rotating a secret cannot change what a later
-step compares. The default audit subject hashes inputs unsalted, so the op sets its own.
+step compares. The default audit subject keeps each identifier as its length alone, which
+no later step can compare, so the op sets its own.
 The answer names the person (emails, sample turns, titles), so the op keeps no replay
 (`replays=False`): a replay in `loom.idempotency` would outlive any erasure.
 

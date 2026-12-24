@@ -16455,32 +16455,32 @@ in ClickHouse as before.
      check N's side; the mixed-version gate does not check this rule.
 
 712. **The ledger's digest of a call leaves out a field its op marks `LEDGER_HIDDEN`** (no
-     migration, no statement; the stored form is `args['_sha256']` of a
-     `loom.agent_events` row): N builds the `args` map of a call and its digest without
-     every input field its op marks `LEDGER_HIDDEN` (the `subjects` of `grants.resolve`,
-     the `cases` of `knowledge.suites.publish`, the `case` of
-     `knowledge.suites.add_draft`, and the `crawl_options` of `knowledge.source.add` and
-     `knowledge.source.update`) and without every argument such an op does not declare,
-     except a key the transports read and the mark of a restricted namespace, which stay
-     with a value the server reads there, as rule 662 keeps them
-     (`event_args.read_args`); the row of a `policy.check` call reads the call it judges
-     the same way. N-1 digests them, so its digest of a call that sends such a field, or
-     an argument such an op does not declare, is another value; for every other call both
-     builds store the same digest. A `grants.resolve` call that sends no other argument
-     has no `_sha256` on N. Each build writes its own rows and no build rewrites one, so a
-     row N-1 wrote keeps its digest, which a reader can test a guessed value against, for
-     as long as the ledger keeps the row: the days of its namespace's `retention_days`,
-     else of its org's default (`org.set_retention`), else of
+     migration, no statement; the stored form is `args['_sha256']` of a `loom.agent_events`
+     row): N builds the `args` map of a call and its digest without every input field its op
+     marks `LEDGER_HIDDEN` (the `subjects` of `grants.resolve`, the `address` of
+     `person.alias_add` and `person.alias_remove`, the `cases` of
+     `knowledge.suites.publish`, the `case` of `knowledge.suites.add_draft`, and the
+     `crawl_options` of `knowledge.source.add` and `knowledge.source.update`) and without
+     every argument such an op does not declare, except a key the transports read and the
+     mark of a restricted namespace, which stay with a value the server reads there, as rule
+     662 keeps them (`event_args.read_args`); the row of a `policy.check` call reads the
+     call it judges the same way. N-1 digests them, so its digest of a call that sends such
+     a field, or an argument such an op does not declare, is another value; for every other
+     call both builds store the same digest. A `grants.resolve` call that sends no other
+     argument has no `_sha256` on N. Each build writes its own rows and no build rewrites
+     one, so a row N-1 wrote keeps its digest, which a reader can test a guessed value
+     against, for as long as the ledger keeps the row: the days of its namespace's
+     `retention_days`, else of its org's default (`org.set_retention`), else of
      `LOOM_RETENTION_AGENT_EVENTS_DAYS`, and forever with none of the three. One reader
      compares these digests: a history rule whose leaf names `_sha256` in `args_equal`, on
-     the gate and in `policy.check`. On N two calls that differ only in such a field are
-     one call to such a leaf, and for a call left with no `_sha256` the leaf does not hold
+     the gate and in `policy.check`. On N two calls that differ only in such a field are one
+     call to such a leaf, and for a call left with no `_sha256` the leaf does not hold
      (`skipped: args reference unresolved`), as for any call whose map keeps no argument.
-     For a call that sends such a field, such a leaf matches only the rows of the build
-     that judges the call, until every replica runs N and the leaf's window has passed.
-     Rolled back, N-1 reads the rows N wrote for such a call as rows of another call, and
-     digests the field again in the rows it writes. `tests/unit/test_ledger_keyed_args.py`
-     checks N's side; the mixed-version gate does not check this rule.
+     For a call that sends such a field, such a leaf matches only the rows of the build that
+     judges the call, until every replica runs N and the leaf's window has passed. Rolled
+     back, N-1 reads the rows N wrote for such a call as rows of another call, and digests
+     the field again in the rows it writes. `tests/unit/test_ledger_keyed_args.py` checks
+     N's side; the mixed-version gate does not check this rule.
 
 713. **`task.history` reads on from `since_seq`** (no migration): N reads a task's events
      after `since_seq` and answers `truncated` when the task has more. N-1 does not know
@@ -17290,23 +17290,28 @@ in ClickHouse as before.
      `memory.revision` receipts of a `high` row leave `content_sha256` out (`''` in a bulk
      row's list); its `memory.amend`, `decision.review` and
      `knowledge.suites.submit_results` rows keep no content hash; and its
-     `memory.user_corrections.undecline` row keeps a subject's length, and its
+     `memory.user_corrections.undecline` row keeps a subject's length, its
      `memory.cross_promote`, `memory.copy_to` and proposal rows a rationale's or a reason's,
-     in place of a digest. N-1 keeps all of these. So the two builds store another map and
-     `_sha256` for a call that sends a field N withholds, every `memory.set`, `memory.pin`,
-     `memory.lock` and `memory.apply` among them, an argument named for a SHA-256, a
-     record's text or a free-text `outcome`, a conditional text over 4 KiB included, and for
-     an answer that holds a `content_sha256` but on `skill.get`; they store the same map
-     only for a call with none of these. Their audit subjects differ for every audited call
-     that sends a value N keeps as its length. Each build writes its own rows and no build
-     rewrites one, so a row N-1 wrote, or a build before it, keeps its hash of such a text,
-     which a reader can test a guess against, until the ledger's retention removes it (the
-     window of rule 712) or, for an audit row, the audit retention. Readers change while
-     both builds serve. A history rule whose leaf names `_sha256` in `args_equal` matches
-     such a call only against the rows of the build that judges it, until every replica runs
-     N and the leaf's window has passed. A leaf whose `args_equal` reads such a key from the
-     judged call (`"value": "$args.value"`: a withheld field, `memory.set`'s `value` among
-     them, or an argument named for a SHA-256) does not hold on N
+     its `triple.follows_row_supersession` row a closed fact's and its `code.repo_group.set`
+     row a description's, in place of a digest; and its `person.alias_add`,
+     `person.alias_remove` and `org.sso.set` rows hold an address as a hash keyed by the
+     root secret and bound to the org (`audit.keyed`) in place of its digest. N-1 keeps all
+     of these. So the two builds store another map and `_sha256` for a call that sends a
+     field N withholds, every `memory.set`, `memory.pin`, `memory.lock` and `memory.apply`
+     among them, an argument named for a SHA-256, a record's text or a free-text `outcome`,
+     a conditional text over 4 KiB included, and for an answer that holds a `content_sha256`
+     but on `skill.get`; they store the same map only for a call with none of these. Their
+     audit subjects differ for every audited call that sends a value N keeps as its length
+     or keys, so an alias added on one build and removed on the other holds two values that
+     do not match. Each build writes its own rows and no build rewrites one, so a row N-1
+     wrote, or a build before it, keeps its hash of such a text, which a reader can test a
+     guess against, until the ledger's retention removes it (the window of rule 712) or, for
+     an audit row, the audit retention. Readers change while both builds serve. A history
+     rule whose leaf names `_sha256` in `args_equal` matches such a call only against the
+     rows of the build that judges it, until every replica runs N and the leaf's window has
+     passed. A leaf whose `args_equal` reads such a key from the judged call
+     (`"value": "$args.value"`: a withheld field, `memory.set`'s `value` among them, or an
+     argument named for a SHA-256) does not hold on N
      (`skipped: args reference unresolved`); on N-1 it resolves to the digest N-1 computes,
      which no row N writes holds, so there it matches only the rows N-1 wrote. One that
      compares such a key, or `out_content_sha256` on another op than `skill.get`, with a

@@ -8,9 +8,11 @@ grant or an item's access list that names the address admits the person.
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field
+
+from server.operations.base import LEDGER_HIDDEN
 
 _ORG = "The org of the person: the caller's own."
 _PERSON = "The person: their login name, or an email address their account verified."
@@ -19,6 +21,9 @@ _HOLDER = (
     "account's state."
 )
 _ADDRESS = "The alias, an email address; stored in lower case."
+# The ledger keeps nothing of an address an alias's audit rows hold as a keyed hash
+# (`person_aliases.address_hmac`).
+_KEYED_ADDRESS = Annotated[str, LEDGER_HIDDEN]
 
 
 class PersonAlias(BaseModel):
@@ -44,7 +49,7 @@ class AliasAddInput(BaseModel):
 
     org: str = Field(description=_ORG)
     person: str = Field(min_length=1, max_length=320, description=_PERSON)
-    address: str = Field(min_length=3, max_length=320, description=_ADDRESS)
+    address: _KEYED_ADDRESS = Field(min_length=3, max_length=320, description=_ADDRESS)
 
 
 class AliasAddOutput(BaseModel):
@@ -60,7 +65,7 @@ class AliasRemoveInput(BaseModel):
 
     org: str = Field(description=_ORG)
     person: str = Field(min_length=1, max_length=320, description=_HOLDER)
-    address: str = Field(min_length=3, max_length=320, description=_ADDRESS)
+    address: _KEYED_ADDRESS = Field(min_length=3, max_length=320, description=_ADDRESS)
 
 
 class AliasRemoveOutput(BaseModel):

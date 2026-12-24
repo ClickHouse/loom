@@ -10,6 +10,7 @@ the caller's own pending aliases is answered as a missing one.
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from server.auth import alias_proof, alias_rows, aliases
@@ -98,29 +99,44 @@ async def handle_confirm(input: AliasConfirmInput) -> AliasConfirmOutput:
     )
 
 
+# The label of the keyed hash an alias's audit rows hold its address as (`audit.keyed`): a
+# protocol constant, since another label gives every stored address another value.
+ALIAS_AUDIT_LABEL = b"person-alias-audit"
+
+
+def address_hmac(org: str, address: str) -> str:
+    """The keyed hash an alias's audit rows hold `address` as: `audit.keyed` of the compact
+    JSON `[org, address]`, the address in lower case as the alias is stored, so an add's
+    row and its removal's hold one value however each call spelled it. The rows are filed
+    under the org's `-` and outlive an erasure, so an unkeyed hash would let any reader
+    confirm a guessed address. The org is in the hashed value because only an org admin
+    makes the server hash a chosen address there, by adding or removing that alias, which
+    writes a row naming them; a guess hashed in another org matches no row of this one."""
+    scoped = json.dumps([org, address.lower()], separators=(",", ":"), ensure_ascii=False)
+    return audit.keyed(ALIAS_AUDIT_LABEL, scoped)
+
+
 def _alias_subject(input: Any, response: Any, outcome: str) -> dict[str, Any]:
-    """The person as the call named them, as its length (`audit.input_subject`), and the
-    address in lower case, as the alias is stored, as a digest (`loom.audit_log` outlives
-    an erasure, so it names neither in clear), and the answer's `outcome`. One address
-    gives one digest in an add's row and in its removal's, however each call spelled
-    it."""
+    """The person as the call named them, as its length (`audit.input_subject`), the
+    address as `{"hmac"}` (`address_hmac`), and the answer's `outcome`: the row names
+    neither in clear."""
     return {
         **audit.input_subject(input),
-        "address": audit.digest(input.address.lower()),
+        "address": {"hmac": address_hmac(input.org, input.address)},
         outcome: response.get(outcome),
     }
 
 
 def add_audit_subject(input: AliasAddInput, response: Any) -> dict[str, Any]:
-    """What person.alias_add's audit row records: the person's length, the address as a
-    digest and `changed`, false when the person already held the alias."""
+    """What person.alias_add's audit row records: the person's length, the address's keyed
+    hash and `changed`, false when the person already held the alias."""
     return _alias_subject(input, response, "changed")
 
 
 def remove_audit_subject(input: AliasRemoveInput, response: Any) -> dict[str, Any]:
     """What person.alias_remove's audit row records: `removed`, false when the person held
     no such alias, and the person and the address: as the add's row holds them (the
-    person's length, the address's digest) when the call removed the alias, else null.
+    person's length, the address's keyed hash) when the call removed the alias, else null.
     Together they named no alias, so each is text the caller typed, as every name that
     matched nothing is (`audit.named_if`)."""
     subject = _alias_subject(input, response, "removed")

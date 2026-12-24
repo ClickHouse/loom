@@ -4004,11 +4004,15 @@ no search leg returns it. The other reads that could serve its value follow thre
   object, a credential and an argument named for a SHA-256 (`if_match_sha256`,
   `approved_sha256`). It keeps no hash, so a `memory.apply` preview that searches for a
   `high` row's text leaves nothing a viewer below the tier can test a guess against. The
-  rows of `decision.review` and `knowledge.suites.submit_results` keep no content hash. A
-  row an earlier build wrote keeps its hash, and other audit events that name a value's
-  hash (`memory.restates_flagged`, a copy rule's run, `memory.unsupersede`, and the
-  proposal events `memory.proposal_accept`, `memory.proposal_reject` and
-  `memory.proposal_reopen`) keep it.
+  rows of `decision.review` and `knowledge.suites.submit_results` keep no content hash.
+  Rows a handler builds itself keep no unkeyed hash of a short text either: a closed
+  triple's fact (`triple.follows_row_supersession`) and a repository group's description
+  keep their length, and an alias's address and an address typed into an SSO connection's
+  email domains a hash keyed by the root secret and bound to the org (`audit.keyed`). A
+  row an earlier build wrote keeps its hash. The events whose reader compares a stored
+  row's content hash keep it: `memory.restates_flagged`, a copy rule's run,
+  `memory.unsupersede`, and the proposal events `memory.proposal_accept`,
+  `memory.proposal_reject` and `memory.proposal_reopen`.
 
 Raw evidence has no caller to label it, so the text decides (`reads_high`, whatever
 `LOOM_MEMORY_SENSITIVITY_AUTODETECT` says). A passage whose text reads as high (any
@@ -4965,34 +4969,35 @@ Task inbox webhooks and memory webhooks share one sender (`server/core/webhooks.
   a credential, so they are the same whatever such an argument holds. The digest is unkeyed
   and names no org or namespace, so the same rule leaves out every field an op marks
   `LEDGER_HIDDEN`, and every argument such an op does not declare: the addresses of a
-  `grants.resolve` call, the cases of `knowledge.suites.publish` and
-  `knowledge.suites.add_draft`, and the `crawl_options` of `knowledge.source.add` and
-  `knowledge.source.update`. The op's audit row holds such a value only as a hash keyed by
-  the root secret, and the ledger row has other readers and a longer life than the records
-  that hold the value: a namespace admin reads the row through `erasure.export` but cannot
-  read a crawl source's selectors, and an erasure keeps the row's `_sha256` after a suite's
-  cases are gone. A reader of the row tests no guess of such a value against it. A field an
-  op marks `LedgerWithheld` holds text that a secret's screen stores masked or the `high`
-  tier keeps from a reader ([Sensitivity](#sensitivity)). Where its mark withholds the text
-  sent there, the map and the digest leave the field out and keep only its length, under
-  `_withheld`, and the row keeps no `out_extract_prompt_keys`, the hashes of prompts that
-  hold the text. A document's text, title, description and bytes; every text of a call
-  whose handler writes a memory row or a decision record (a point write's value and
-  `relations`, an update's, a lock's, an expiry's or an apply's reason, a link's label,
-  explanation and evidence, a promotion's rationale, an observation's tool input and
-  output, a profile section, a procedure, a run's report and grade, a curated import, a
-  reviewer's rewrite, an answer to a question, the text of a decision, hypothesis,
-  requirement or experiment record, and a review's reason and note), but an amend's reason,
-  which its audit row keeps as sent and no row holds, and a redaction's reason and
-  redactor, which `memory.history` serves as written; a revision's, a batch's, a merge's or
-  a restore's value; a run's requirements, what its progress reports it doing, its last
-  action, checks and commits, and a declared intent's summary, which the run stores masked;
-  a question's texts, which its inbox stores masked; and the text and reason of a change an
-  agent asks a person for, which a request refuses for a `high` memory, are withheld
-  always: the screen reads the source's settings, the blacklist that empties a run's text
-  the namespace's patterns, a write that restates a held row (a refused one included) and a
-  revision keep the stored row's tier, a change request reads the memory's, and a record's
-  tier reads a statement the server composes, none of which the call tells.
+  `grants.resolve` call, the address of `person.alias_add` and `person.alias_remove`, the
+  cases of `knowledge.suites.publish` and `knowledge.suites.add_draft`, and the
+  `crawl_options` of `knowledge.source.add` and `knowledge.source.update`. The op's audit
+  row holds such a value only as a hash keyed by the root secret, and the ledger row has
+  other readers and a longer life than the records that hold the value: a namespace admin
+  reads the row through `erasure.export` but cannot read a crawl source's selectors, and
+  an erasure keeps the row's `_sha256` after a suite's cases are gone. A reader of the row
+  tests no guess of such a value against it. A field an op marks `LedgerWithheld` holds
+  text that a secret's screen stores masked or the `high` tier keeps from a reader
+  ([Sensitivity](#sensitivity)). Where its mark withholds the text sent there, the map and
+  the digest leave the field out and keep only its length, under `_withheld`, and the row
+  keeps no `out_extract_prompt_keys`, the hashes of prompts that hold the text. A
+  document's text, title, description and bytes; every text of a call whose handler writes
+  a memory row or a decision record (a point write's value and `relations`, an update's, a
+  lock's, an expiry's or an apply's reason, a link's label, explanation and evidence, a
+  promotion's rationale, an observation's tool input and output, a profile section, a
+  procedure, a run's report and grade, a curated import, a reviewer's rewrite, an answer
+  to a question, the text of a decision, hypothesis, requirement or experiment record, and
+  a review's reason and note), but an amend's reason, which its audit row keeps as sent
+  and no row holds, and a redaction's reason and redactor, which `memory.history` serves
+  as written; a revision's, a batch's, a merge's or a restore's value; a run's
+  requirements, what its progress reports it doing, its last action, checks and commits,
+  and a declared intent's summary, which the run stores masked; a question's texts, which
+  its inbox stores masked; and the text and reason of a change an agent asks a person for,
+  which a request refuses for a `high` memory, are withheld always: the screen reads the
+  source's settings, the blacklist that empties a run's text the namespace's patterns, a
+  write that restates a held row (a refused one included) and a revision keep the stored
+  row's tier, a change request reads the memory's, and a record's tier reads a statement
+  the server composes, none of which the call tells.
   `tests/unit/test_ledger_withheld_text.py` holds each place of the input, a field of a
   record the input holds included, of an op whose handler reaches `handle_memory_set`,
   `handle_decision_record`, a memory row's builder or insert, a redaction that rewrites a

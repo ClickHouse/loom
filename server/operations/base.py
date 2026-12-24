@@ -102,17 +102,18 @@ class _LedgerHidden:
 
 
 # An input field whose value the call's ledger row keeps nothing of: the addresses a
-# `grants.resolve` call asks about, a suite's cases, a crawl's people. The op's audit row
-# holds such a value only as a hash keyed by the root secret. The ledger row has other
-# readers and a longer life than the records that hold the value: a namespace admin reads
-# it through `erasure.export` but cannot read a crawl source's selectors, and an erasure
-# keeps its digest (`_sha256`) after the value is gone. That digest is unkeyed and names
-# no scope, so with the value in it such a reader tests guesses of the value offline. The
-# `args` of the row and their digest are built without the field, and without every
-# argument the input does not declare, where such a value can be sent under another name
-# (`server.observability.event_args.read_args`). Written `Annotated[T, LEDGER_HIDDEN]` on
-# a field of the input model itself, as `EXAMPLE_HIDDEN` is, and read by identity from the
-# field's metadata, so the mark changes neither validation nor the schema.
+# `grants.resolve` call asks about, an alias's address, a suite's cases, a crawl's people.
+# The op's audit row holds such a value only as a hash keyed by the root secret. The
+# ledger row has other readers and a longer life than the records that hold the value: a
+# namespace admin reads it through `erasure.export` but cannot read a crawl source's
+# selectors, and an erasure keeps its digest (`_sha256`) after the value is gone. That
+# digest is unkeyed and names no scope, so with the value in it such a reader tests
+# guesses of the value offline. The `args` of the row and their digest are built without
+# the field, and without every argument the input does not declare, where such a value can
+# be sent under another name (`server.observability.event_args.read_args`). Written
+# `Annotated[T, LEDGER_HIDDEN]` on a field of the input model itself, as `EXAMPLE_HIDDEN`
+# is, and read by identity from the field's metadata, so the mark changes neither
+# validation nor the schema.
 LEDGER_HIDDEN = _LedgerHidden()
 
 

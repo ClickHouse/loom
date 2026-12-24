@@ -4,9 +4,10 @@ the op's other records keep only as a keyed hash.
 `loom.agent_events.args` holds an unkeyed digest of a call's arguments (`_sha256`), with no
 org, namespace or secret in it, and `erasure.export` hands those rows to a namespace admin
 and an org admin. A `grants.resolve` audit row keeps the addresses a call asked about only
-as hashes keyed by the root secret and bound to the namespace (`resolve_spelling_hmac`), a
-suite's audit row its cases' text only as a keyed hash, and a crawl's proof its people
-only as keyed hashes. Were those values in the digest, a reader of the export would test
+as hashes keyed by the root secret and bound to the namespace (`resolve_spelling_hmac`),
+an alias's rows and an SSO connection's row an address bound to the org, a suite's audit
+row its cases' text only as a keyed hash, and a crawl's proof its people only as keyed
+hashes. Were those values in the digest, a reader of the export would test
 a guessed value against every call offline. So the input marks each such field
 `LEDGER_HIDDEN`, and the map and its digest are built without it and without every
 argument the input does not declare (`event_args.read_args`). The digest still covers the
@@ -44,6 +45,8 @@ _GUESS = ["ada@example.com"]
 
 _CASE = {"case_id": "c1", "kind": "expect", "prompt": "Who owns billing?", "expectation": "Ada"}
 _DRAFT = {"kind": "decline", "prompt": "What is Ada's salary?"}
+# An alias call's other arguments: the org and the person who holds the alias.
+_HOLDER = {"org": "acme", "person": "robin"}
 _CRAWL = {
     "directory_subject": "reader@example.com",
     "subjects": [{"type": "person", "email": "ada@example.com"}],
@@ -53,6 +56,8 @@ _CRAWL = {
 # and two values of the field.
 _HIDDEN: list[tuple[str, str, dict[str, Any], tuple[Any, Any]]] = [
     ("grants.resolve", "subjects", _SCOPE, (_GUESS, ["bob@example.com", "eve@example.com"])),
+    ("person.alias_add", "address", _HOLDER, ("ada@example.com", "bob@example.com")),
+    ("person.alias_remove", "address", _HOLDER, ("ada@example.com", "bob@example.com")),
     (
         "knowledge.source.add",
         "crawl_options",
@@ -177,6 +182,10 @@ _KEYED_HASHES = frozenset(
 # value it hashes, or why it hashes none a caller sends.
 _KEYED_CALLERS: dict[str, list[tuple[str, str]] | str] = {
     "server.identity.app.grants:resolve_spelling_hmac": [("grants.resolve", "subjects")],
+    "server.identity.app.person_aliases:address_hmac": [
+        ("person.alias_add", "address"),
+        ("person.alias_remove", "address"),
+    ],
     "server.knowledge.app.suites:publish_audit_subject": [("knowledge.suites.publish", "cases")],
     "server.knowledge.app.suite_drafts:add_draft_audit_subject": [
         ("knowledge.suites.add_draft", "case")
@@ -190,6 +199,10 @@ _KEYED_CALLERS: dict[str, list[tuple[str, str]] | str] = {
     "server.auth.scim:_audit": "the subjects of a SCIM user row, which the server resolved; "
     "a SCIM route writes no ledger row",
 }
+
+# Each function that keys an argument of an op whose ledger row keeps no argument at all
+# (`Operation.retains_no_payload`), so the argument needs no mark: the op.
+_KEYED_PAYLOAD_FREE = {"server.identity.app.org_sso:entry_hmac": "org.sso.set"}
 
 
 def _imported_names(tree: ast.Module, module: str) -> dict[str, str]:
@@ -253,10 +266,13 @@ def _keyed_hash_callers() -> Iterator[str]:
 
 def test_every_argument_an_audit_row_keys_is_ledger_hidden() -> None:
     """Fails when a function under `server/` calls `audit.keyed`, `suites.keyed_hash` or
-    `crawl_sources.audit_hash` and this file does not say whose argument it hashes, or
-    when such an argument is not marked `LEDGER_HIDDEN`: the ledger row of the call would
+    `crawl_sources.audit_hash` and this file does not say whose argument it hashes, when
+    such an argument is not marked `LEDGER_HIDDEN`, or when an op whose argument is keyed
+    unmarked writes a ledger row that keeps arguments: the ledger row of the call would
     hold an unkeyed digest of the value the audit row keys."""
-    assert sorted(_keyed_hash_callers()) == sorted(_KEYED_CALLERS)
+    assert sorted(_keyed_hash_callers()) == sorted({**_KEYED_CALLERS, **_KEYED_PAYLOAD_FREE})
+    for op_name in _KEYED_PAYLOAD_FREE.values():
+        assert OPERATIONS_BY_NAME[op_name].retains_no_payload, op_name
     for fields in _KEYED_CALLERS.values():
         for op_name, field in fields if isinstance(fields, list) else ():
             info = OPERATIONS_BY_NAME[op_name].input_model.model_fields[field]

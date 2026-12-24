@@ -2030,7 +2030,7 @@ class MemoryRedactInput(BaseModel):
     # The target row's version, from memory.set or memory.history. A decimal string is
     # accepted: a nanosecond version is above 2^53, which a JavaScript number rounds.
     version: int | str
-    reason: str = ""  # short justification; the audit row keeps its SHA-256 and length
+    reason: str = ""  # short justification; the audit row keeps its length alone
     redacted_by: str = ""  # actor for the audit row (caller-supplied)
 
     @field_validator("version")

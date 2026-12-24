@@ -1,11 +1,12 @@
 """What the audit rows of the org's identity ops, of its default retention and of a live
 source's removal record: the configuration the call changed, in clear; the call's outcome;
-never a secret; an alias's person only as its length and its address only as a digest; a
+never a secret; an alias's person only as its length and its address only as a keyed hash; a
 name the call sent that matched nothing stored as null, with no hash and no length.
 `loom.audit_log` outlives an erasure."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 from typing import Any
 
@@ -34,9 +35,11 @@ from server.identity.api.models_org_sso import (
     OrgSsoSetInput,
     OrgSsoSetOutput,
 )
+from server.identity.app import org_sso, person_aliases
 from server.live.api.models_sources import LiveSourceRemoveOutput
 from server.observability import audit
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
+from server.settings import settings
 from server.transport import post_rows
 
 ISSUER = "https://tokens.acme.example/users"
@@ -193,7 +196,8 @@ def _retention(changed: bool) -> OrgRetentionOutput:
 _ISSUER_ROW = {"org": "acme", "issuer": ISSUER, "jwks_url": JWKS, "audiences": ["api", "loom"]}
 # The row of a set that created the issuer.
 _CREATED_ROW = _ISSUER_ROW | {"enabled": True, "version": 1, "created": True}
-_PERSON_ROW = {"org": "acme", "person": {"chars": len(PERSON)}, "address": audit.digest(ADDRESS)}
+_PERSON_ROW = {"org": "acme", "person": {"chars": len(PERSON)}}
+_PERSON_ROW["address"] = {"hmac": person_aliases.address_hmac("acme", ADDRESS)}
 _SOURCE = {"org": "acme", "namespace": "team", "name": "events"}
 # What a removal answers, and its row records: of a source it removed, and of a name no
 # source holds with no card left under it.
@@ -209,8 +213,8 @@ _KEYED_ROW = {"jwks_url": _cut("https://keys.acme.example/jwks.json")}
 # with a trailing dot and one not in its ASCII form, which the row keeps as stored, an
 # address and text that is no domain.
 LISTED = ["acme.example", "acme.example.", "bücher.example", ADDRESS, "d" * 300]
-_LISTED_ROW = ["acme.example", "acme.example.", "bücher.example", audit.digest(ADDRESS)]
-_LISTED_ROW.append(audit.digest("d" * 300))
+_LISTED_ROW: list[Any] = ["acme.example", "acme.example.", "bücher.example"]
+_LISTED_ROW += [{"hmac": org_sso.entry_hmac("acme", text)} for text in (ADDRESS, "d" * 300)]
 # What a call that creates a connection sends, and the row of a set that created it.
 _CONNECT = {"issuer": IDP, "client_id": CLIENT, "client_secret": SECRET}
 _CONNECT |= {"admin_group": "loom-admins"}
@@ -660,3 +664,48 @@ def test_every_audited_org_and_person_op_records_an_outcome() -> None:
     for name, sent, answer, _stored in cases:
         recorded = OUTCOME & _subject(name, sent, answer).keys()
         assert bool(recorded) == (name not in NO_OUTCOME), name
+
+
+# A root secret, and the keyed hashes of `ADDRESS` in the org `acme` under it that an
+# alias's rows and an org.sso.set row store: the rows already stored hold these values.
+_PINNED_SECRET = "pinned-root-secret-for-the-identity-audit-hashes"
+_PINNED_ALIAS = "8d022d741d5b3e3ad5142c47e29d0a677ea57a97a90471afa912d7caa7533863"
+_PINNED_SSO_ENTRY = "a4984dccd298b97b8fc68aaf0119cef15470947627a04590197987d954102ca4"
+
+
+def _address_rows() -> list[dict[str, Any]]:
+    """The rows that hold `ADDRESS`: an alias's add, its removal under another spelling,
+    and a set that typed it into a connection's email domains."""
+    listed = {"connection_id": CONNECTION, "email_domains": [ADDRESS]}
+    connected = _connecting(listed, email_domains=[ADDRESS], version=3)
+    answer = _connections(_connection(email_domains=[ADDRESS], version=3))
+    return [
+        _subject("person.alias_add", _ALIAS, _alias(True)),
+        _subject(
+            "person.alias_remove",
+            _ALIAS | {"address": ADDRESS.title()},
+            AliasRemoveOutput(removed=True),
+        ),
+        _subject("org.sso.set", connected, answer),
+    ]
+
+
+def test_an_address_is_held_as_a_hash_keyed_by_the_root_secret_and_bound_to_the_org(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a row holds a hash of an address a reader computes without the root
+    secret, when an address hashed in one org or under one label gives the value of
+    another, or when the label, the hashed value or the secret's use changes: the rows
+    already stored hold the pinned values, so a change would part them from every new
+    row, and an add from its removal."""
+    monkeypatch.setattr(settings, "jwt_secret", _PINNED_SECRET)
+    added, removed, connected = _address_rows()
+    written = json.dumps([added, removed, connected])
+    unkeyed = [hashlib.sha256(a.encode()).hexdigest() for a in (ADDRESS, ADDRESS.lower())]
+    assert not [h for h in unkeyed if h in written]
+    assert added["address"] == removed["address"] == {"hmac": _PINNED_ALIAS}
+    assert connected["email_domains"] == [{"hmac": _PINNED_SSO_ENTRY}]
+    assert person_aliases.address_hmac("other", ADDRESS) != _PINNED_ALIAS
+    assert org_sso.entry_hmac("other", ADDRESS) != _PINNED_SSO_ENTRY
+    monkeypatch.setattr(settings, "jwt_secret", _PINNED_SECRET + "-rotated")
+    assert person_aliases.address_hmac("acme", ADDRESS) != _PINNED_ALIAS
