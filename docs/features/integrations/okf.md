@@ -694,9 +694,12 @@ stores nothing under such a name refuses it as a new namespace.
 
 The rows are stored with an `okf:` source trace and `source_class: imported`, unless a
 file declares `derived` or `external`, because the new machine's Loom did not see them
-written. Raw chunks and session digests travel too, under the agent `okf-import` (or
-`--agent`) rather than their facts' writer, so search does not link a chunk to its fact
-and deleting a restored fact leaves its chunks. The importing Loom embeds them again on
+written. Raw chunks and session digests travel too. A raw chunk is stored under the agent
+`okf-import` (or `--agent`) rather than its facts' writer, so search does not link a chunk
+to its fact and deleting a restored fact leaves its chunks. A session digest is stored
+under its own agent, or under `--agent` when the import names one: the importing Loom
+stores a digest only where it finds the rows the digest repeats, and a restore puts each
+row back under its writer's agent. The importing Loom embeds chunks and digests again on
 every import: pass `--no-evidence` to later imports to skip that cost. An import after a
 later pull writes the new and changed rows, and nothing for a row that has not changed. A
 restored row is the bundle's copy (an `okf:` trace), so that import also puts its file

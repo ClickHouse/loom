@@ -1206,6 +1206,25 @@ def _session_batches(chunks: list[okf_ev.ChunkRecord]) -> list[list[okf_ev.Chunk
     return batches
 
 
+def _digest_calls(
+    digests: list[okf_ev.DigestRecord], agent: str | None
+) -> list[tuple[str, list[okf_ev.DigestRecord]]]:
+    """The digests in calls of at most `okf_ev.IMPORT_MAX_ITEMS`, each with the agent it
+    is sent under: `agent` when the import names one, else the digest's own (`_NO_AGENT`
+    for a file that names none), in the order of the agents' names. The target stores a
+    digest under the agent of its call and looks there for the rows the digest repeats,
+    and an import that names no agent writes each row under its writer's."""
+    by_agent: dict[str, list[okf_ev.DigestRecord]] = {}
+    for d in digests:
+        own = d.agent if d.agent and d.agent != SENTINEL else _NO_AGENT
+        by_agent.setdefault(agent or own, []).append(d)
+    return [
+        (name, by_agent[name][i : i + okf_ev.IMPORT_MAX_ITEMS])
+        for name in sorted(by_agent)
+        for i in range(0, len(by_agent[name]), okf_ev.IMPORT_MAX_ITEMS)
+    ]
+
+
 async def _import_evidence(
     client: _Client,
     org: str,
@@ -1213,11 +1232,12 @@ async def _import_evidence(
     chunks: list[okf_ev.ChunkRecord],
     digests: list[okf_ev.DigestRecord],
 ) -> dict[str, int]:
-    """memory.import_evidence in batches; the server re-embeds. Of the `skipped`,
-    `forgotten` counts the chunks and digests the target left out for a text deleted
-    there: a decision of the target, not a failure. Each is printed with its file, as a
-    concept the target refuses for a deleted text is; where the target left out fewer
-    items than the files that hold their id, the line names those files."""
+    """memory.import_evidence in batches; the server re-embeds. Raw chunks go under
+    `--agent` or `_NO_AGENT`, session digests under the agent `_digest_calls` gives each.
+    Of the `skipped`, `forgotten` counts the chunks and digests the target left out for a
+    text deleted there: a decision of the target, not a failure. Each is printed with its
+    file, as a concept the target refuses for a deleted text is; where the target left
+    out fewer items than the files that hold their id, the line names those files."""
     totals = {
         "chunks_written": 0,
         "links_written": 0,
@@ -1273,9 +1293,12 @@ async def _import_evidence(
     batches: list[dict[str, Any]] = []
     for group in _session_batches(chunks):
         batches.append({**payload_base, "chunks": [_chunk(c) for c in group]})
-    for i in range(0, len(digests), okf_ev.IMPORT_MAX_ITEMS):
-        digest_group = digests[i : i + okf_ev.IMPORT_MAX_ITEMS]
-        batches.append({**payload_base, "digests": [_digest(d) for d in digest_group]})
+    for agent, digest_group in _digest_calls(digests, args.agent):
+        sent = [_digest(d) for d in digest_group]
+        batches.append({**payload_base, "agent": agent, "digests": sent})
+    # The ids the target left out, added up over the calls: the files that hold one id
+    # can be sent in two calls, as the digests of one session under two agents are.
+    left_out = {"forgotten_chunks": Counter[str](), "forgotten_digests": Counter[str]()}
     for body in batches:
         try:
             res = await client.post("memory.import_evidence", body)
@@ -1286,18 +1309,17 @@ async def _import_evidence(
         for k in ("chunks_written", "links_written", "digests_written", "skipped"):
             totals[k] += int(res.get(k) or 0)
         totals["edited"] += len(res.get("edited") or [])
-        for named, files in (
-            ("forgotten_chunks", chunk_files),
-            ("forgotten_digests", digest_files),
-        ):
-            for item, times in Counter(res.get(named) or []).items():
-                totals["forgotten"] += times
-                held = files.get(item) or [item]
-                # The answer names an id, not a file: one line a file when every file
-                # that holds the id is left out, else one a left-out item naming them all.
-                names = held if times >= len(held) else [f"one of {', '.join(held)}"] * times
-                for name in names:
-                    print(f"  skipped {name}: refused by a previous deletion")
+        for named, counted in left_out.items():
+            counted.update(res.get(named) or [])
+    for named, files in (("forgotten_chunks", chunk_files), ("forgotten_digests", digest_files)):
+        for item, times in left_out[named].items():
+            totals["forgotten"] += times
+            held = files.get(item) or [item]
+            # The answer names an id, not a file: one line a file when every file that
+            # holds the id is left out, else one a left-out item naming them all.
+            names = held if times >= len(held) else [f"one of {', '.join(held)}"] * times
+            for name in names:
+                print(f"  skipped {name}: refused by a previous deletion")
     return totals
 
 

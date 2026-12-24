@@ -3730,6 +3730,139 @@ def test_the_evidence_line_names_a_refused_item_once() -> None:
     )
 
 
+def _digest_calls(loom: _FakeLoom) -> list[tuple[str, list[str]]]:
+    """(the agent of the call, the sessions of its digests) of each
+    `memory.import_evidence` call that carries a digest, in the order sent."""
+    return [
+        (body["agent"], [d["session_id"] for d in body["digests"]])
+        for op, body in loom.calls
+        if op == "memory.import_evidence" and body.get("digests")
+    ]
+
+
+def _bundle_with_digests(root: Path, agents: tuple[str, ...]) -> Path:
+    """A bundle of concept `a`, a raw chunk, and a digest of session `s<n>` under each of
+    `agents` in turn; '' is a digest whose file names no agent."""
+    _bundle(root, [_entry("a")])
+    chunks = [okf_ev.ChunkRecord(session_id="s1", chunk_index=0, content="The user said so.")]
+    digests = [
+        okf_ev.DigestRecord(session_id=f"s{n}", summary_text=f"Digest {n}.", agent=agent)
+        for n, agent in enumerate(agents, 1)
+    ]
+    for rel, text in okf_ev.plan_files(chunks, digests).items():
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(text)
+    return root
+
+
+@pytest.mark.parametrize(
+    ("agents", "agent", "calls"),
+    [
+        pytest.param(
+            ("ben", "ana", "ben"),
+            None,
+            [("ana", ["s2"]), ("ben", ["s1", "s3"])],
+            id="two agents",
+        ),
+        pytest.param(("ana", "ana"), None, [("ana", ["s1", "s2"])], id="one agent"),
+        pytest.param(
+            ("ben", ""),
+            None,
+            [("ben", ["s1"]), ("okf-import", ["s2"])],
+            id="a digest that names no agent",
+        ),
+        pytest.param(
+            ("ben", "ana", "ben"),
+            "okf-sync",
+            [("okf-sync", ["s1", "s2", "s3"])],
+            id="--agent given",
+        ),
+        pytest.param((), None, [], id="no digests"),
+    ],
+)
+def test_an_import_with_no_agent_sends_each_session_digest_under_the_digests_own_agent(
+    tmp_path: Path,
+    loom: _FakeLoom,
+    capsys: pytest.CaptureFixture[str],
+    agents: tuple[str, ...],
+    agent: str | None,
+    calls: list[tuple[str, list[str]]],
+) -> None:
+    """Fails when an import with no `--agent` sends a session digest under another agent
+    than the one its file names, `okf-import` for a file that names none: the target
+    stores a digest under the agent of its call and looks there for the rows the digest
+    repeats, and such an import writes each row under its writer's agent. Fails also
+    when one agent's digests go in two calls or the calls are not in the order of the
+    agents' names, when an import with `--agent` sends a digest under another agent than
+    that one, when a bundle with no digest sends a digest call, when the raw chunk goes
+    under another agent than `okf-import` or `--agent`, or when the evidence line does
+    not count the digests of every call."""
+    root = _bundle_with_digests(tmp_path / "b", agents)
+    assert _run(root, agent=agent) == 0
+    assert _digest_calls(loom) == calls
+    bodies = [body for op, body in loom.calls if op == "memory.import_evidence"]
+    assert [body["agent"] for body in bodies if body.get("chunks")] == [agent or "okf-import"]
+    count = len(agents)
+    line = (
+        "  evidence: 1/1 raw chunks (0 links), "
+        f"{count}/{count} session digests re-embedded by the server"
+    )
+    assert line in capsys.readouterr().out.splitlines()
+
+
+def test_a_digest_call_the_target_refuses_leaves_the_other_agents_digests_sent_and_counted(
+    tmp_path: Path, loom: _FakeLoom, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when, of the digest calls an import with no `--agent` sends, one the target
+    refuses whole keeps the next agent's call from being sent, takes the digests that
+    call wrote off the evidence line, is not counted as failed, or leaves the exit
+    code 0."""
+    root = _bundle_with_digests(tmp_path / "b", ("ana", "ben", "ben"))
+    loom.refused.add("Digest 1.")
+    loom.drops_refused_evidence = False
+    assert _run(root, agent=None) == 1
+    printed = capsys.readouterr()
+    assert _digest_calls(loom) == [("ana", ["s1"]), ("ben", ["s2", "s3"])]
+    assert len([line for line in printed.err.splitlines() if "import_evidence batch" in line]) == 1
+    evidence = "1/1 raw chunks (0 links), 2/3 session digests re-embedded by the server, 1 FAILED"
+    assert f"  evidence: {evidence}" in printed.out.splitlines()
+
+
+@pytest.mark.parametrize("flag", ["--no-evidence", "--dry-run"])
+def test_an_import_with_no_agent_sends_no_evidence_call_when_told_to_skip_it_or_on_a_dry_run(
+    tmp_path: Path, loom: _FakeLoom, flag: str
+) -> None:
+    """Fails when `--no-evidence` or `--dry-run` sends a chunk or a digest of an import
+    with no `--agent`, whose digests go in a call for each agent."""
+    root = _bundle_with_digests(tmp_path / "b", ("ben", "ana"))
+    assert _run(root, flag, agent=None) == 0
+    assert [op for op, _ in loom.calls if op == "memory.import_evidence"] == []
+
+
+def test_a_digest_left_out_in_each_agents_call_is_printed_with_its_own_file(
+    tmp_path: Path, loom: _FakeLoom, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when two digest files of one session under two agents, each left out by the
+    target in its agent's call for a text deleted there, are printed as `one of` the two
+    files: the answer names a session, the import adds the names up over its calls, and
+    it prints each file once every file that holds the session was left out."""
+    root = _bundle(tmp_path / "b", [_entry("a")])
+    (root / "digests").mkdir()
+    for name, agent in (("s1", "ana"), ("s1-ben", "ben")):
+        digest = okf_ev.DigestRecord(session_id="s1", summary_text="A deleted text.", agent=agent)
+        (root / "digests" / f"{name}.md").write_text(okf_ev.digest_to_file(digest))
+    loom.refused.add("A deleted text.")
+    assert _run(root, agent=None) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert _digest_calls(loom) == [("ana", ["s1"]), ("ben", ["s1"])]
+    assert [line for line in lines if line.startswith("  skipped ")] == [
+        "  skipped digests/s1-ben.md: refused by a previous deletion",
+        "  skipped digests/s1.md: refused by a previous deletion",
+    ]
+    evidence = "0/0 raw chunks (0 links), 0/2 session digests re-embedded by the server, 2"
+    assert f"  evidence: {evidence} refused by a previous deletion" in lines
+
+
 def test_every_chunk_an_import_sends_carries_the_mark_of_its_file_and_not_the_origin_value(
     tmp_path: Path, loom: _FakeLoom
 ) -> None:

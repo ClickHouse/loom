@@ -24,7 +24,9 @@ source; the chunks and digests of
 one call under one user and under two, of which those that quote a text their own user
 deleted are left out and no other; two tenants that both write and exchange their own rows
 through a folder each (`loom export --own`), for three rounds, through each delete and each
-edit of a copy, and when one of them holds copies only; rows the target stores with other
+edit of a copy, and when one of them holds copies only; a restore of a namespace that
+holds the session digests of two agents, which stores each under its own agent with its
+keys in the order the source holds them; rows the target stores with other
 tags or another type
 than the bundle sends, which are written once; and the commands with no token on a server
 without sign-in, as Loom Lite runs."""
@@ -1732,6 +1734,53 @@ def test_a_machine_that_holds_copies_only_exports_an_empty_folder_which_the_othe
     assert a.rows()[("okf-dev-b", "b-last")] == "copy"
     assert ", 1 pruned" in a.import_from(b)
     assert a.rows() == {("ana", "plan"): "own", ("ana", "choice"): "own"}
+
+
+def test_a_restore_stores_each_session_digest_under_its_own_agent_with_its_keys_in_order(
+    control_plane_url: str, mint_test_token: Any, tmp_path: Path
+) -> None:
+    """`loom export` of a namespace, then `loom import` of the folder with no `--agent`
+    into another tenant, as a restore on a new machine runs it. The namespace holds the
+    rows of two agents and a session digest of each: one of two keys, held in an order
+    that is not the sorted one, and one of one key.
+    Fails when a digest file names its keys in another order than the source holds them,
+    when the import does not store both digests, each under its own agent with its keys
+    in that order, or when its evidence line does not count both as written. The target
+    stores a digest only where it finds the rows the digest repeats: under the agent of
+    the call, where the restore puts each row under its writer's, and with the row of
+    each key holding the key fact at the same position."""
+    url, ns = control_plane_url, f"okf-restore-{uuid.uuid4().hex[:6]}"
+    old = _Machine(url, mint_test_token, "old", "ana", ns, tmp_path)
+    new = _Machine(url, mint_test_token, "new", "ana", ns, tmp_path)
+    first = "The pager rotation for the storage team starts on Wednesday."
+    second = "The capacity review for the storage team is held in March."
+    alone = "The staging cluster for the ledger service runs three replicas."
+    old.state("b-first", first, session_id="s-two")
+    old.state("a-second", second, session_id="s-two")
+    old.state("c-alone", alone, agent="ben", session_id="s-one")
+    two = {"session_id": "s-two", "summary_text": f"{first}\n{second}"}
+    two |= {"key_facts": [first, second], "derived_from": ["b-first", "a-second"]}
+    one = {"session_id": "s-one", "summary_text": alone}
+    one |= {"key_facts": [alone], "derived_from": ["c-alone"]}
+    for agent, digest in (("ana", two), ("ben", one)):
+        stored = old.op("memory.import_evidence", agent=agent, digests=[digest])
+        assert stored["digests_written"] == 1, stored
+    held = [("ana", "-", "s-two", ["b-first", "a-second"]), ("ben", "-", "s-one", ["c-alone"])]
+    assert old.digests() == held
+
+    out = tmp_path / "bundle"
+    exported = _loom(url, old.token, "export", *old.where, "--out", str(out))
+    assert "wrote 3 concepts, 0 raw chunks, 2 session digests, " in exported
+    _chunks, files = okf_ev.parse_files(okf_lint.read_bundle(out))
+    assert sorted((d.agent, d.user_id, d.session_id, d.derived_from) for d in files) == held
+
+    imported = _loom(url, new.token, "import", str(out), *new.where)
+    assert "3 written, 0 unchanged, 0 failed (" in imported
+    evidence = "  evidence: 0/0 raw chunks (0 links), 2/2 session digests re-embedded by the server"
+    assert [line for line in imported.splitlines() if line.startswith("  evidence: ")] == [evidence]
+    assert new.digests() == held
+    copies = [("ana", "a-second"), ("ana", "b-first"), ("ben", "c-alone")]
+    assert new.rows() == dict.fromkeys(copies, "copy")
 
 
 def test_without_a_token_a_server_without_sign_in_takes_an_export_and_a_pruning_import(

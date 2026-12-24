@@ -169,14 +169,18 @@ def digest_to_file(d: DigestRecord, concept_paths: dict[str, str] | None = None)
     carries `relates_to: [{path, kind: derived_from}]` for every key in its
     `derived_from` that is in the bundle: the one evidence
     file that is a claim about concepts — it compressed them — and so the one
-    that links. Raw chunks still link to nothing."""
+    that links. Raw chunks still link to nothing.
+
+    `derived_from` keeps the order the digest holds its keys in, each key once: an
+    import sends the keys as the file names them, and the importing server compares the
+    row of each key with the key fact at the same position."""
     loom: dict[str, Any] = {
         "kind": "digest",
         "session_id": d.session_id,
         "agent": d.agent or "-",
         "user_id": d.user_id or "-",
         "key_facts": list(d.key_facts or []),
-        "derived_from": sorted({k for k in d.derived_from if k}),
+        "derived_from": list(dict.fromkeys(k for k in d.derived_from if k)),
         "valid_at": d.valid_at or "",
         "created_at": d.created_at or "",
     }

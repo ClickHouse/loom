@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from server.memory.domain import okf_evidence as ev
 
 
@@ -66,7 +68,7 @@ def test_digest_round_trips_and_other_files_are_ignored() -> None:
     assert chunks == []
     (back,) = digests
     assert back.summary_text == d.summary_text
-    assert back.derived_from == ["user_camping", "user_parade"]
+    assert back.derived_from == ["user_parade", "user_camping"]
     assert back.valid_at == "2023-05-08T00:00:00" and back.key_facts == ["parade", "camping"]
     assert ev.is_evidence_path("evidence/a/00001.md") and ev.is_evidence_path("digests/a.md")
     assert not ev.is_evidence_path("semantic/user_parade.md")
@@ -85,5 +87,33 @@ def test_digest_links_to_the_concepts_it_compressed() -> None:
     )
     assert "relates_to" not in files[_chunk().path]
     (back,) = ev.parse_files(files)[1]
-    assert back.derived_from == ["gone", "k1", "k2"] and back.summary_text == "digest"
+    assert back.derived_from == ["k1", "k2", "gone"] and back.summary_text == "digest"
     assert "relates_to" not in ev.plan_files([], [d])[d.path]
+
+
+@pytest.mark.parametrize(
+    "held",
+    [
+        pytest.param(["k-b", "k-a", "k-c"], id="an order that is not the sorted one"),
+        pytest.param(["k-b", "k-a", "k-b", "k-c"], id="a repeated key"),
+        pytest.param(["k-b", "", "k-a", "k-c"], id="an empty key"),
+    ],
+)
+def test_a_digest_file_names_the_keys_in_the_order_the_digest_holds_them(held: list[str]) -> None:
+    """Fails when a digest file names the digest's keys in another order than the digest
+    holds them, names a key twice or names an empty key. An import sends the keys as the
+    file names them, and the importing server compares the row of each key with the key
+    fact at the same position, so a digest of several keys loses its proof when its keys
+    change places. Fails also when `relates_to` names the concepts in another order."""
+    facts = ["b holds", "a holds", "c holds"]
+    d = ev.DigestRecord(
+        session_id="s1", summary_text="\n".join(facts), key_facts=facts, derived_from=held
+    )
+    paths = {key: f"semantic/{key}.md" for key in ("k-a", "k-b", "k-c")}
+    text = ev.plan_files([], [d], paths)[d.path]
+    (back,) = ev.parse_files({d.path: text})[1]
+    assert (back.derived_from, back.key_facts) == (["k-b", "k-a", "k-c"], facts)
+    edges = "".join(
+        f"- path: semantic/{key}.md\n  kind: derived_from\n" for key in back.derived_from
+    )
+    assert f"relates_to:\n{edges}" in text
