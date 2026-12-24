@@ -15,17 +15,18 @@ worker's.
 
 ## What a profile holds
 
-| Key            | Default | What it does                                                                     |
-| -------------- | ------- | -------------------------------------------------------------------------------- |
-| `link_edges`   | `true`  | Off: the profile writes no link of the source's items, from fields or text       |
-| `person_edges` | `false` | On: a field rule with `to: "person"` links an item to the people the field names |
-| `links`        | `[]`    | Field rules: the metadata fields whose values are links                          |
-| `trust`        | `[]`    | Trust entries: the origins whose links are strong                                |
-| `extractors`   | `[]`    | Reference extractors: rules that find references in each item's title and body   |
-| `container`    | `null`  | How an item's own container and number are read from its address                 |
-| `facets`       | `[]`    | Facet rules: typed field values read of each item                                |
-| `blocks`       | `[]`    | Block rules: the machine blocks, such as a bot's verdict, read of each item      |
-| `boilerplate`  | `[]`    | Strip rules: template text removed from each item before it is stored            |
+| Key                    | Default | What it does                                                                     |
+| ---------------------- | ------- | -------------------------------------------------------------------------------- |
+| `link_edges`           | `true`  | Off: the profile writes no link of the source's items, from fields or text       |
+| `person_edges`         | `false` | On: a field rule with `to: "person"` links an item to the people the field names |
+| `links`                | `[]`    | Field rules: the metadata fields whose values are links                          |
+| `trust`                | `[]`    | Trust entries: the origins whose links are strong                                |
+| `extractors`           | `[]`    | Reference extractors: rules that find references in each item's title and body   |
+| `container`            | `null`  | How an item's own container and number are read from its address                 |
+| `facets`               | `[]`    | Facet rules: typed field values read of each item                                |
+| `blocks`               | `[]`    | Block rules: the machine blocks, such as a bot's verdict, read of each item      |
+| `boilerplate`          | `[]`    | Strip rules: template text removed from each item before it is stored            |
+| `unresolvable_schemes` | `[]`    | Schemes whose link targets are never looked up: counted apart, not as unresolved |
 
 A change is a patch. Each key sent replaces that part of the stored profile, a key left
 out keeps what is stored, and `[]` clears a list. So a change of one field rule sends
@@ -104,9 +105,16 @@ of your own:
 A shipped rule runs at the version this server ships, so an upgrade that ships a new
 version derives the items again with it; `knowledge.source.list` names the shipped
 rules in `extractor_defaults`. An inline rule names its own `version`: raise it when
-you change the rule, so its counts start again. Each id is used once in the list
-(`extractor_duplicate`) and by no field rule (`rule_id_shared`), and a profile runs at
-most `knowledge_extractors_per_source_max` extractors (64 by default).
+you change the rule, so its counts and its audit labels start again. An apply that stops
+running an inline rule's version retires that version's audit samples and labels: they
+no longer count, and an erasure of the namespace, or of the person who labelled them,
+deletes them. A dry run or an apply that changes a rule and keeps its version is refused
+(`extractor_version_reused`, 422), and so is an inline rule added at a version whose audit
+samples are still stored, such as a shipped rule's. To put a shipped rule in place of an
+inline rule of its id at the same version, apply the profile without the inline rule
+first. Each id is used once in the list (`extractor_duplicate`) and by no field rule
+(`rule_id_shared`), and a profile runs at most `knowledge_extractors_per_source_max`
+extractors (64 by default).
 
 The extractors run in the order listed and share each item's
 `knowledge_extractor_matches_per_item_max` matches (500 by default), so an earlier
@@ -302,6 +310,12 @@ first value and counts each other one it reads as `multi`.
   (`dictionary_input_unknown`), whose dataset has no served snapshot in the source's
   namespace (`dictionary_dataset_missing`), or whose key or value column is not a text
   or number column of it (`dictionary_column_unknown`).
+- **Kind defaults.** A `github` source's pull requests get the facets `github-state`,
+  `github-merged_at`, `github-base_ref`, `github-head_ref` and `github-merge_commit`
+  from their metadata without a profile, and a search filters and counts those fields as
+  it does a profile's own. A rule of the source's own that takes one of those ids or
+  fields replaces that default, and the profile the source shows holds its own rules
+  alone ([a GitHub source](../architecture/document-sources.md#a-github-source)).
 - **When.** Each item's facets are derived with its links: the sync writes them for the
   items it stores, and the backfill after an apply for the stored ones. An unchanged
   item's values are not written again. An item an agent or a person writes, and a
@@ -449,6 +463,32 @@ project's items strong. A relation the registry marks as a lead stays a lead wha
 the entry says. The preview names what made each link strong: the first entry that
 matched, or `relation:<name>`.
 
+## Unresolvable schemes
+
+Loom checks whether the target of each link a source's items assert resolves to a stored
+document or entity ([target checks](../architecture/links.md#target-checks)). A link to a
+system Loom never stores, such as a retired tracker, would count as unresolved forever.
+List its scheme in `unresolvable_schemes` and those links are stored `unresolvable`,
+counted apart, and never looked up:
+
+```json
+{ "unresolvable_schemes": ["legacy", "https://intranet.example.com"] }
+```
+
+A value is a scheme as an address spells it (`legacy` for `legacy://app/42` and for
+`legacy:42`) or a web site as `https://<host>`, which covers `http` and `https` links to
+that host; a bare `http` or `https` is refused, so web links are declared one site at a
+time. Values are stored lower-cased, without a trailing `:` or `://`, sorted and each
+once, 64 at most. A value that is neither answers 422 `bad_scheme` naming its path
+(`profile.unresolvable_schemes[<i>]`). While a replica runs a build that does not read
+the key, an add that declares schemes, or an update that changes them to a non-empty
+list, answers 503 `rollout_incomplete`; retry once the rollout ends. An update that
+leaves the stored schemes as they are, or removes them, applies.
+
+A change applies to the links already checked on the worker's next visit of the
+namespace: their rows become `unresolvable`, or are looked up again when a scheme is
+removed. It derives no item again.
+
 ## Preview, then apply
 
 A dry run checks the change and previews it on a stable sample of up to 200 of the
@@ -536,21 +576,74 @@ server that cannot read a row of the stored profile, which a later release wrote
 refuses both a dry run and an apply with `profile_unreadable` (409, naming the `row`):
 change the profile from a server of that release.
 
+## Auditing extractors
+
+An extractor's links are checked by people: a namespace administrator labels samples of
+one extractor version's links correct or incorrect, and the labels decide whether the
+version's links are read as strong or as leads.
+
+| Extractor          | Its links are strong                     | Its links are leads                     |
+| ------------------ | ---------------------------------------- | --------------------------------------- |
+| A rule Loom ships  | until its labels show it below the floor | once its labels show it below the floor |
+| A rule of your own | once its labels pass                     | until then, from its first version      |
+
+A version passes once it has `knowledge_extractor_audit_min_labels` labels (50 by
+default) and the lower bound of their 95% Wilson interval reaches
+`knowledge_extractor_precision_floor` (0.95). It is below the floor once it has as many
+labels and both that bound and its share of correct labels are under the floor. At the
+defaults, 73 correct labels and none incorrect pass a version. A new version, which you
+make by raising an inline rule's `version`, starts with no labels. Removing a source
+retires its samples and labels, so a source added again under its name is audited from
+the start.
+
+Open Review queue → **Link audits**, pick the extractor and label each sample. A sample
+shows the text that matched, with the item it was found in, the relation and both ends.
+**Skip** leaves a sample for later. The header shows the counts, the interval and, while
+the version's links are leads, how many more correct labels would make them strong. A
+shipped rule below the floor needs only enough to lift its share of correct labels to
+the floor, fewer than a pass needs. A sample whose item no longer holds the
+match shows no text and offers only **Skip**, and no later draw shows it again; nor does
+one whose item was deleted. The server refuses a label of a sample whose item changed
+after the draw (409 `audit_sample_stale`): a card whose label is refused so, or whose
+sample is gone, leaves without a skip, and a later draw cuts a changed one again from the
+item's text when the match is still there. Only items you can read are sampled.
+
+Fix an extractor below the floor by narrowing its pattern or adding a validator, check
+the change with a dry run and apply it with a new `version`; a shipped rule is narrowed by
+holding it inline, under its id, at a version above the shipped one. The admins' worklist
+lists each version that serves leads (`loom worklist --kind extractor_audit_due`), and
+`knowledge.source.list` shows each extractor's `serving`, `labels`, `lower_bound` and
+`labels_to_pass` to an administrator. `sample` and `label` take a person's own
+`loom login` session; an agent's or a service token gets 403 `person_only`. From a
+terminal, read the counts, draw five samples, and label one by the `sample_id` the draw
+answered:
+
+```bash
+loom call knowledge.links.audit --namespace eng source=tickets extractor=ticket_refs
+loom call knowledge.links.audit --namespace eng source=tickets extractor=ticket_refs \
+  action=sample count=5
+loom call knowledge.links.audit --namespace eng source=tickets extractor=ticket_refs \
+  action=label sample_id=0123456789abcdef label=correct
+```
+
 ## On the dashboard
 
 Library → **Sources** → a source's details → **Content** holds **Link profile** for a
 namespace administrator: the two switches, the **Field rules**, **Trust**,
-**Extractors**, **Container** and **Facets** lists, and **Dry run** and **Apply**.
+**Extractors**, **Container** and **Facets** lists, the **Unresolvable schemes** input
+(one a line), and **Dry run** and **Apply**.
 **Add rule** opens the list's template as JSON, and a row's menu edits or removes the
 rule; in **Extractors** it also offers each rule Loom ships that the profile does not
 name, added by its id, and in **Facets** a template of each rule kind. **Container**
 holds one rule, and removing it clears the key. **Content** also lists the extractors
 the stored profile runs, with what each matched, linked and dropped since its version
-first ran, and the items its scan read in part. **Dry run** sends only the keys you
-changed, and its preview marks each match in its context with its outcome and lists each
-item's **Keys**, with "+N more" past the 20 listed, and says how many items the apply
-would re-derive; **Apply** is enabled once a dry run of exactly those changes succeeded,
-and any edit asks for a new one.
+first ran and the items its scan read in part, and for an administrator how its links
+are read, its labels, its lower bound and the correct labels it still needs, with
+**Audit links** on each one. **Dry run** sends only the keys you changed, and its
+preview marks each match in its context with its outcome and lists each item's **Keys**,
+with "+N more" past the 20 listed, and says how many items the apply would re-derive;
+**Apply** is enabled once a dry run of exactly those changes succeeded, and any edit asks
+for a new one.
 
 While a backfill runs, the source's row in the list reads `Re-deriving 1,200 / 5,000`
 when no sync progress is shown, and **Coverage** in its details shows the backfill's

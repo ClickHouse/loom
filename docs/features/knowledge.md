@@ -317,6 +317,21 @@ operation.
   Not in the dashboard yet.
   Each card shows a mirrored source's items as its copies' access lists allow
   ([catalogue](#catalogue)).
+- `knowledge.composite.set` ([reference](../reference/operations/knowledge.md#knowledgecompositeset)):
+  in the dashboard, Library → Sources → Catalogue → **Add from file**, for a namespace
+  admin; `loom call knowledge.composite.set --data @composite.json`, with `dry_run=true`
+  to check it; over MCP, through `loom_op` ([composite reads](#composite-reads)).
+- `knowledge.composite.list` ([reference](../reference/operations/knowledge.md#knowledgecompositelist)):
+  in the dashboard, Library → Sources → Catalogue, Composite reads;
+  `loom call knowledge.composite.list`; over MCP, through `loom_op`.
+- `knowledge.composite.approve` ([reference](../reference/operations/knowledge.md#knowledgecompositeapprove)):
+  in the dashboard, Library → Sources → Catalogue → **Approve**;
+  `loom call knowledge.composite.approve name=<name> digest=<digest>`. Not served over
+  MCP: only a person approves.
+- `knowledge.composite.remove` ([reference](../reference/operations/knowledge.md#knowledgecompositeremove)):
+  in the dashboard, Library → Sources → Catalogue, **Discard this version** on a pending
+  version and **Remove** on the name; `loom call knowledge.composite.remove`; over MCP,
+  through `loom_op`.
 - `knowledge.access.explain` ([reference](../reference/operations/knowledge.md#knowledgeaccessexplain)):
   a namespace admin asks why a person can or cannot read one item of the namespace's
   shared sources, and a platform admin of any item: in the dashboard, Library → Sources →
@@ -384,6 +399,12 @@ operation.
   and `--no-rate-budget`; `loom call knowledge.source.update`. Its `rate` shows in the
   Library's Rate column, `loom knowledge source inspect` and `knowledge.catalog`
   ([a source's upstream rate](#a-sources-upstream-rate)).
+- A source's unresolvable schemes (`profile.unresolvable_schemes` on
+  `knowledge.source.add` and `update`): in the dashboard, a source's details → Content →
+  Link profile → **Unresolvable schemes**, for a namespace administrator;
+  `loom call knowledge.source.update` with `profile`; over MCP, an update through
+  `loom_op`. Links to those schemes are counted apart and never looked up
+  ([unresolvable schemes](../guides/source-profiles.md#unresolvable-schemes)).
 - A Drive source's rolling window (`kind_options.rolling_days` and `rolling_rederive` on
   `knowledge.source.update`): in the dashboard, a shared Drive source's Edit items, with
   **Rolling window (days)** and **Re-derive copies within the window**;
@@ -414,18 +435,33 @@ operation.
   repositories, issues and the source's mode) whose refused line keeps Add off, and a
   private repository needs the statement ticked before Add. Edit items adds a
   repository by name, and asks for the statement when the update is refused for a
-  private one. `knowledge.source.check` answers the same checklist in `checks`. The
-  Library lists the source; each repository's state is in the `repositories` sync
+  private one. `knowledge.source.check` answers the same checklist in `checks`. A
+  repository's pull requests are read only when its item sets `pulls`: the
+  **Pull requests** switch of the add form or of Edit items, or the held item with
+  `pulls` set in `add_items` or `--item-json`, such as
+  `--item-json '{"type":"repository","id":"acme/api","owner":"acme","name":"api","ignore_labels":["wontfix"],"pulls":true}'`.
+  An added item replaces the held item of its repository, so it carries the whole item
+  as `loom knowledge source list` shows it, its ignore lists included: a field left out
+  is dropped. With `pulls`, the App needs `pull_requests: read`, without which Check
+  refuses the permissions line and a sync turn reports the repository's pull requests as
+  `missing_permission`, keeping those already stored. Without `pulls`, the repository's
+  stored pull requests are retired. A pull request's facets `state`, `merged_at`,
+  `base_ref`, `head_ref` and `merge_commit` come from the kind's default rules, and a
+  search's `facets` and `facet_counts` take them as they take a profile's own. The
+  Library lists the source; each repository's state, its pull requests' included
+  (`pulls_status`, `pull_documents`, `backfill_stamp`), is in the `repositories` sync
   block of `knowledge.source.list` and `knowledge.source.inspect`, in
   `loom knowledge source inspect` and in the source's details under **Repositories**,
-  and `ops.incidents` names the repositories of a failing source that could not be read.
-  A listing page that GitHub keeps failing with a server error or no answer, asked again
-  at smaller sizes (`LOOM_KNOWLEDGE_PAGE_SIZE_FLOOR`, `LOOM_KNOWLEDGE_PAGE_RETRIES`),
-  leaves its repository stuck there (`stuck_since`, `stuck_size`): the CLI
-  prints `stuck` and the `sync-now` command to run once the outage ends, and the details
-  show **Stuck** with what to do. An issue is retired once its
-  own lookup answers it deleted or moved to another repository, once an ignore list
-  leaves it out, or once its repository leaves the items or the installation; an issue a
+  and `ops.incidents` names the repositories of a failing source that could not be
+  read. A listing page that GitHub keeps failing with
+  a server error or no answer, asked again at smaller sizes
+  (`LOOM_KNOWLEDGE_PAGE_SIZE_FLOOR`, `LOOM_KNOWLEDGE_PAGE_RETRIES`), leaves its
+  repository stuck there (`stuck_since`, `stuck_size`): the CLI prints `stuck` and the
+  `sync-now` command to run once the outage ends, and the details show **Stuck** with
+  what to do. An issue is retired once its own lookup answers it deleted or moved to
+  another repository, once an ignore list leaves it out, or once its repository leaves
+  the items or the installation, and a pull request once an ignore list leaves it out,
+  its item no longer sets `pulls` or its repository leaves; an issue or pull request a
   failing or rate-limited read left out stays
   ([a GitHub source](../architecture/document-sources.md#a-github-source)).
 - A tracker source of teams:
@@ -491,11 +527,24 @@ operation.
   in the dashboard, the Sources section of the Documents page; `loom knowledge source list`, or
   `loom call knowledge.source.list`; over MCP through `loom_op`. An assigned source's entry
   carries the options its reader reported as `reader_options`
-  ([the reader's report](#the-readers-report)).
+  ([the reader's report](#the-readers-report)). To a namespace admin each extractor
+  carries its audit's `serving`, `labels`, `lower_bound` and `labels_to_pass`. A namespace
+  admin adds each source's report of unresolved references, the links whose target no
+  namespace the admin reads holds, by relation, scheme and container, with
+  `loom call knowledge.source.list unresolved=true`
+  ([unresolved references](../architecture/links.md#coverage-unresolved-references)).
 - `knowledge.source.list_org` ([reference](../reference/operations/knowledge.md#knowledgesourcelist_org)):
   in the dashboard, Health → Sources; `loom call knowledge.source.list_org`. Not served over
   MCP: an agent reads one namespace's sources with `knowledge.source.list`
   ([every source's health](#every-sources-health)).
+- `knowledge.links.audit` ([reference](../reference/operations/knowledge.md#knowledgelinksaudit)):
+  a namespace admin labels samples of a source extractor's links in the dashboard, Review
+  queue → Link audits, opened from an extractor's **Audit links** in a source's details →
+  **Content** or from an `extractor_audit_due` worklist entry;
+  `loom call knowledge.links.audit`. Not served over MCP: a person grades the links an
+  agent reads, so over HTTP `sample` and `label` refuse anyone but a person (403
+  `person_only`), and `status`, which answers counts, the interval and the serving state,
+  no item text, takes any namespace admin's token ([link profiles](#link-profiles)).
 - `knowledge.source.inspect` ([reference](../reference/operations/knowledge.md#knowledgesourceinspect)):
   in the dashboard, a source's row opens its details, and **Edit assignment** reads an
   assigned source; `loom call knowledge.source.inspect`; over MCP through `loom_op`.
@@ -2699,6 +2748,110 @@ release that adds them.
 - During a rolling upgrade a replica of the previous release answers no `catalog`
   section, and its `knowledge.get` of a `catalog://` address answers `found: false`.
 
+### Composite reads
+
+A composite read is a named set of reads a namespace admin declares once, with parameters,
+and a person approves before it serves. Each part runs one operation with that
+operation's own input and checks:
+
+| Part kind | Runs                                                                                                                                             |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `search`  | `search.query` over one namespace, its request's `namespace`, else the composite's, whatever the op's default scope                              |
+| `fetch`   | `knowledge.get` in its request's `namespace`, else the composite's                                                                               |
+| `query`   | `knowledge.query`, as `fetch` picks its namespace                                                                                                |
+| `live`    | one named operation of `live.query`: its request holds `op` (`<namespace>/<live source>/<operation>`) and only `params`, `fields` and `max_rows` |
+
+A part's request leaves out what each call supplies: `org`, `agent`, `user_id`,
+`session_id`, `read_scope`, `audience`, `run_id`, `deadline_ms`, `reply_chars` and
+`include_per_item`. Every part reads per-item content as the `live.query` call that runs
+it asks (`include_per_item`); a part cannot set its own. A `search` part sets no
+`namespaces` and no `namespace_scope` other than `this`, a `fetch` part's `items` name no
+`namespace` of their own, and a `live` part never names another composite read.
+
+A binding fills one field of a part's request when the composite runs. `path` is the
+field, dotted (`links.depth`), and a `name[]` segment maps a list into objects:
+`items[].source_uri` from two addresses gives two items, each with its `source_uri`. A
+binding takes `param`, a declared parameter (`string`, `integer`, `number`, `boolean` or
+`strings`, each with an optional `default`), or `part`, an earlier part, with `select`:
+`addresses` of a `search` or `fetch` part's items, or `column:<name>` of a `query` or
+`live` part's rows. A binding never fills `namespace`, `namespace_scope` or `namespaces`,
+at any depth (`items[].namespace`), so the person who approves sees the namespace each
+part reads, nor a `live` part's field other than `params`, `fields` and `max_rows`. A
+binding reads only an earlier part, so the parts run in waves: the ones bound to no part
+first, then each part once every part it reads answered.
+
+`knowledge.composite.set` checks each part's request, its bindings filled with
+placeholders, against the input of the op it runs. With `dry_run` it answers each part's
+check, the waves, the digest and the card lint's findings on the texts the card shows,
+and stores nothing. A field a column fills is checked only when the composite runs, where
+its value exists; so are the op's own limits, such as `knowledge_fetch_max_items`, and
+whether the caller reads a part's namespace. From the command line, with the declaration
+in a file:
+
+```bash
+loom call knowledge.composite.set --data @composite.json dry_run=true
+loom call knowledge.composite.set --data @composite.json
+```
+
+The file holds `name`, `description`, `params` and `parts`. A `namespace` key in it wins
+over `--namespace` and the token's namespace; `namespace=<ns>` on the command line wins
+over the file.
+
+In the dashboard, a namespace admin adds one from the same file under Library → Sources →
+Catalogue → Composite reads → **Add from file**, which refuses a file whose `namespace` is
+another than the open one: **Check** sends the dry run and lists each part's check, and
+**Save** stores the version. The section lists each approved composite read to every
+reader of the namespace, and each pending version to its admins with **Approve** and
+**Discard this version**; an approved one has **Remove**.
+
+Without `dry_run` a declaration whose parts all pass is stored as `pending` under its
+digest: the hash of its description and its declaration, without the name, so the same
+body under two names has one digest. A set of a digest that is pending or approved writes
+nothing and answers its state (`stored: false`). A name holds one pending version: a new
+one supersedes the version waiting, which stays approvable by its digest. A namespace
+holds at most 200 composite reads, counted when a set adds a name or an approval brings
+back a name with no pending or approved version (`too_many_composites`), and one declares
+at most `knowledge_composite_max_parts` parts (16 by default, at most 64).
+
+Only a person approves a version, over HTTP: in the dashboard, Library → Sources →
+Catalogue → **Approve**, which shows the description, the parameters and each part's op,
+namespace, request and bindings, and the change from the serving version, then the lint
+findings and the digest, before the approve control is enabled; or with
+`loom call knowledge.composite.approve name=<name> digest=<digest>`, which asks at the
+terminal first. An agent's token and every MCP call are refused with `person_only`: an
+agent may declare a composite read through `loom_op`, and it runs under every reader's
+authority once approved. Approval runs the card lint on each text the card shows: the
+description, each parameter's description and each string of a parameter's default. It
+refuses a text that names an operation or a `loom_` word, instructs agents, links to a
+host other than this deployment's own `public_base_url` (any link, when it is unset) or
+holds a hidden character (`description_lint`, with `field` naming the text, such as
+`params.1.description`). The approved version serves; the one approved before it is
+superseded, and a pending change leaves the approved version serving until it is
+approved itself.
+
+`knowledge.composite.remove` with a pending version's `digest` discards that version and
+leaves the serving one; without `digest` it retires the name, its pending version and its
+card, and a person who approves one of its superseded versions brings it back.
+`knowledge.composite.list` answers the approved versions with their parameters, parts and
+the call that runs them, and each text as the card serves it. A namespace admin's answer
+also holds each part's request and bindings, the texts as written with their lint
+findings and when each version was set, and `include_pending` adds the pending versions.
+Another caller's `include_pending` is answered the approved versions alone, and `applied`
+names the field.
+
+Each approved composite read is a catalogue card of type `composite`, at
+`catalog://<namespace>/composite/<name>`, with its parameter schema, its parts and the call
+that runs it, and a line of the catalogue index, so a `loom_search` for its name finds
+it. Each text is linted again at every read with the phrases and operation names in
+force: a description or a parameter's description that a refusing finding holds is left
+out, and so is a parameter's default that holds one. The card and the line serve only to
+readers of its namespace; a card whose namespace grant cannot be verified is left out,
+and the answer says so in `degraded` (`identity: composite_reach_unverified`).
+`live.query` does not run a composite read yet: a call of `<namespace>/composite/<name>`
+answers as an operation that does not exist. Each version is a row of
+`loom.knowledge_composites` that names no person: who set, approved or removed it is in
+the audit log, whose rows hold the name and digest only.
+
 ### A source's contract
 
 `knowledge.source.list`, `knowledge.source.inspect` and each catalogue card answer a
@@ -2838,6 +2991,15 @@ answers each source's `extractors`, with what each matched, linked and dropped s
 version first ran and the items it read in part, and `extractor_defaults`, the rules
 Loom ships.
 
+A namespace admin audits an extractor with `knowledge.links.audit`, on Review queue →
+Link audits: it draws samples of the version's links, each with the text that matched,
+and the admin labels each correct or incorrect. The labels' Wilson lower bound against
+`knowledge_extractor_precision_floor` decides how the version's links are read. A rule
+Loom ships serves strong links until its labels put it below the floor; a rule of your
+own serves leads until its labels pass. A new version starts with no labels
+([extractor audits](../architecture/links.md#extractor-audits),
+[auditing extractors](../guides/source-profiles.md#auditing-extractors)).
+
 `profile` on `knowledge.source.update` is a patch: each key sent replaces that part, a
 key left out keeps what is stored, and `[]` clears a list. It is sent alone, with
 `dry_run` to preview the change on a sample of up to 200 readable stored items with
@@ -2864,7 +3026,8 @@ a value wins it. The derive stores each item's values, up to
 `LOOM_KNOWLEDGE_FACETS_PER_ITEM_MAX` (64), and writes nothing for an unchanged item.
 `knowledge.get` answers them as `facets`, by field, and with `explain: "facets"` names
 each value's rule and input in `facet_explain`, with its span and an excerpt of the
-served text for a value read from the revision served. A dry run lists each sampled item's facet changes and drops; `knowledge.source.list`
+served text for a value read from the revision served. Over MCP a copied document's facet
+values and excerpts are fenced as its text is. A dry run lists each sampled item's facet changes and drops; `knowledge.source.list`
 answers each source's `facets_written`, `facets_dropped` and per-rule counts of its last
 pass ([facets](../guides/source-profiles.md#facets)).
 
@@ -5796,8 +5959,10 @@ retrieval-quality metrics record no similarity for the page. A query that matche
 document answers an empty page. A request that sends
 [`contains`](#matching-every-word-or-an-exact-string) needs no word in its query: it
 lists the documents with a chunk whose text holds the string. Nor does one that sends a
-filter: `sources`, `kinds`, `uri_prefix`, `tags`, `since` or `until`. With no word and no
-`contains` it lists every document the filters keep. `order` applies to the
+filter: `sources`, `kinds`, `uri_prefix`, `tags`, `since`, `until`, `facets`,
+`linked_to` or `not_linked`. With no word and no `contains` it lists every document the
+filters keep, and each hit's `matched_by` is `["filter"]`; `facet_counts` still count
+every readable item the filters keep, not the page. `order` applies to the
 stored documents: the `live` section of a request that
 names [`live_sources`](#searching-named-live-sources) keeps its sources' order.
 
@@ -5834,7 +5999,10 @@ key ([query shape](../architecture/clickhouse.md#vector-storage)).
 
 A request whose query holds no word, with no `contains` and no filter, is refused with 422
 `ORDER_RECENT_NEEDS_A_WORD`: `detail.admits` names the filters that let it list and
-`detail.list_op` names `knowledge.list`, which lists by date with none.
+`detail.list_op` names `knowledge.list`, which lists by date with none. `facet_counts`,
+`namespaces`, `lifecycle`, `tags_every` and the document filters (`formats`,
+`block_types`, `source_classes`, `session_ids`, `date`) list nothing alone. Without
+`order: "recent"`, a search with an empty query is ranked by relevance.
 
 On `search.query` under a [code scope](#how-do-agents-search-documents-beside-their-code),
 the scoped repository's documents do not join a search ordered by date: their search
@@ -6712,9 +6880,12 @@ they say. Agents never read a marked passage:
 - The coding plugins' file hook (`memory.for_file`) prints a covering section's text
   without it.
 - A line of the [frontmatter](#frontmatter-properties) inside it declares nothing: no
-  property, replaced document or decision, and no repository. `knowledge.get` answers
-  `properties` and `rests_on` null, and only the documents a write's `replaces` field
-  named in `replaces`, when the text it serves leaves part of the frontmatter out.
+  property, anchor, switch, replaced document or decision, and no repository.
+  `knowledge.get` reads `properties`, `rests_on` and the frontmatter's `replaces` from the
+  frontmatter of the text it serves, and the record a `knowledge.list` row and
+  `property_equals` read is parsed with every such passage blanked. A passage a person
+  shows to agents is served by `knowledge.get`, its properties with it, but stays blanked
+  in the record, which no reader's choice changes.
 - A source profile's dry run (`knowledge.source.update` with `dry_run`) plans the text
   without it: no match, link, key, facet value or count comes from it. A write still
   derives links from it, so the dry run may list fewer links than the write adds, and a
@@ -7221,8 +7392,10 @@ loom docs cat https://docs.example.com/d/plan --fresh
   which answers its state, `#<number> <title>`, link and revision. A deleted issue reads
   `gone` and one transferred to another repository `moved`; a repository no sync of the
   source has listed yet, and a private one no person's statement covers, read
-  `no_access` with nothing sent. The installation's token, minted from the App's key, is
-  kept in the server's memory for up to 30 minutes and dropped when GitHub refuses it
+  `no_access` with nothing sent, and a pull request reads `unknown` with nothing sent,
+  since its sync and the revalidation of the open ones read it again. The installation's
+  token, minted from the App's key, is kept in the server's memory for up to 30 minutes
+  and dropped when GitHub refuses it
   ([a GitHub source](../architecture/document-sources.md#a-github-source)).
 
 The Python client's `knowledge.get`, `knowledge.get_many` and `knowledge.get_pages` send
@@ -7576,7 +7749,9 @@ over a field of another type; `facet_type_conflict` for a range over a field the
 declare as two types (narrowing `sources`, `kinds` or `namespaces` to sources that
 declare it with one type clears it); `limit_exceeded` for more counted fields than the
 setting, naming it; and `facet_past_time` for either field beside `known_as_of` or
-`as_of`. A `live_sources` search refuses `facets`, which a live source cannot apply.
+`as_of`. A `live_sources` search refuses `facets`, which a live source cannot apply. A
+search whose `sources` or `kinds` select no source reads no declared field, so it refuses
+none of the first four and counts each asked field empty.
 `search.query` refuses them as `knowledge.search` does, before any section runs.
 
 **On hits.** A search whose `fields` names `facets` (`knowledge.search`, or
@@ -7603,6 +7778,69 @@ type for a field it does not count.
 loom call knowledge.search query="checkout outage" \
   facets:='{"severity": ["high", "critical"], "opened": {"gte": "2026-03-01T00:00:00Z"}}' \
   facet_counts:='["component", "severity"]'
+```
+
+### Facet aggregates
+
+`knowledge.query` reads a facets dataset, `{"kind": "facets", "fields": [...]}`, as a
+table: one row per live readable item of the namespace, and a column per named field
+(at most 32) holding the item's values of that field. `sources` and `kinds` (at most 32
+each) narrow the rows to the items of those live sources, both holding; unset, every
+source is read. A name that is no live source of the namespace, of one of `kinds` when
+it names any, is refused with `unknown_source`. The items are the count set a search
+counts facets over ([counts](#facets)), so a mirrored copy is read for a reader whose
+access plan admits its access list and counts once under its home's item.
+
+A facets dataset is read alone, with `group_by` and `aggregates`: no join, no second
+dataset and no `select`. Each field is read under the one type the selected sources
+declare for it, by its column, its filters and its coverage alike.
+
+| Aggregate           | Fields                     | Answers                                                                                |
+| ------------------- | -------------------------- | -------------------------------------------------------------------------------------- |
+| `count`             | none, or any               | the items, or with a column the items holding a value of the field                     |
+| `count_distinct`    | any                        | the distinct values                                                                    |
+| `sum`               | number, duration           | the sum, or null over no value                                                         |
+| `avg`, `min`, `max` | number, duration, datetime | the value, or null over no value                                                       |
+| `p50`, `p95`        | number, duration, datetime | the exact quantile, interpolated between the two nearest values, or null over no value |
+
+An aggregate reads every value of the items in its group, so an item with two values of
+a measured field adds both. A datetime aggregate answers a UTC instant, measured to the
+millisecond. `p50` and `p95` apply only to a facets dataset.
+
+A group reads a field's values: an item with two values of the field counts once under
+each, and an item with none under no group. A datetime field groups by its instant, or by
+`day`, `month` or `year` (in UTC) with `bucket`, which answers a date.
+
+`where` keeps the items that match every condition: `eq` and `in` compare a value as
+[facet filters](#facets) do, `lt`, `le`, `gt` and `ge` read a number, duration, datetime
+or version as a range does, and `is_null` and `not_null` keep the items without or with a
+value of the field. `order_by` names a result column; rows that tie come back in group
+order. `limit` caps the rows, and `truncated` says more groups matched.
+
+The `receipt` holds the plan, the statement and its parameters, `items`, the items read,
+and `coverage`, the share of them holding each named field, from 0 to 1. Its `snapshots`
+is empty. `complete` is false when the count set left readable items out, and `incomplete`
+says why: more access lists than `LOOM_KNOWLEDGE_FACET_COUNT_ACCESS_LISTS_MAX` to check,
+source states that could not be read, or a call that came near its deadline before every
+access list was checked. A plan that needs more rows, time or memory than one request may
+use fails with `422`, never part of an aggregate.
+
+**Refusals.** Each is a 422 `VALIDATION_FAILED` with its `reason`, before the read:
+`facet_dataset_alone` for a facets dataset beside another dataset, a join or `select`;
+`unknown_source`, with `index` and `nearest` as for a search's `sources`; `unknown_facet`
+for a field no selected source declares, with `declared` and `declared_more`;
+`facet_type_conflict` for a field the selected sources declare as two types, with `types`
+(`sources` names the ones that agree); `facet_filter_op` for a filter other than those
+above; `aggregate_type` for an aggregate over a field of a type it does not take, with
+`field` and `fn`; and `facet_value_invalid` and `facet_range_type` as for a search's facet
+filter.
+
+```bash
+loom call knowledge.query \
+  datasets:='[{"kind": "facets", "fields": ["severity", "time_to_resolve"]}]' \
+  where:='[{"column": {"column": "severity"}, "op": "in", "values": ["high", "critical"]}]' \
+  group_by:='[{"column": {"column": "severity"}}]' \
+  aggregates:='[{"fn": "count", "name": "items"}, {"fn": "p95", "column": {"column": "time_to_resolve"}, "name": "p95"}]'
 ```
 
 ## Frontmatter properties
@@ -7650,13 +7888,16 @@ document's tags or other metadata keeps its properties and its place in the filt
 `knowledge.get` reads the properties from the text it returns, a deleted document's
 included. A deleted document's list row and a copy of a source answer `null`, and so does
 a read at a past time answered with passages (`as_recorded: identified`), which returns
-no text. So does a `knowledge.get` that leaves any of the frontmatter out: a passage the
-original [hid](#hidden-text) in it, or, under `machine_authored: "exclude"`, a document a
-bot or an agent wrote, or a turn one wrote that holds it
-([text machines wrote](provenance.md#ranking-text-machines-wrote)). The record a list row
-and `property_equals` read is parsed with the hidden passages blanked, so a property a
-hidden line declares is in neither; a record parsed by an earlier build holds it until
-the document's record is parsed again.
+no text. A frontmatter line `knowledge.get` leaves out declares no property it serves:
+a passage the original [hid](#hidden-text) in it, or, under
+`machine_authored: "exclude"`, a document a bot or an agent wrote, or a turn one wrote
+that holds it ([text machines wrote](provenance.md#ranking-text-machines-wrote)). The
+record a list row and `property_equals` read is parsed with every passage a default read
+leaves out blanked, so the list and `knowledge.get` serve the same properties unless a
+person shows such a passage to agents, or the read leaves out machine-written text. A
+record an earlier build parsed holds a property a hidden line declares until the
+document's record is parsed again
+([hidden text](../architecture/living-documents.md#hidden-text)).
 
 ## Checking a quote
 
@@ -9204,7 +9445,8 @@ up to four datasets of the namespace (`source_uri`, `dataset_id`, an `alias`), f
 `starts_with`), an inner join of each dataset past the first to an earlier one (`joins`),
 groups (`group_by`, a date or date-time by `day`, `month` or `year`, in UTC) and
 aggregates (`count`, `count_distinct`, `sum`, `avg`, `min`, `max`), or the rows themselves
-(`select`, each with its `row_ids`). Every row of the live snapshots is read, never a
+(`select`, each with its `row_ids`). A facets dataset reads the items' facet values instead
+([facet aggregates](#facet-aggregates)). Every row of the live snapshots is read, never a
 sample; a decimal's sum and average keep every digit a dataset holds (an average rounded
 to nine places; a dataset's number columns past its first 24 number or duration columns
 are doubles), and a sum of no values is null. A plan that needs more rows, time or memory

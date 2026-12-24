@@ -502,6 +502,33 @@ async def test_a_derive_writes_each_facet_row_and_an_unchanged_item_writes_none(
     assert "facets" not in links.since(mark)
 
 
+async def test_a_github_copy_takes_its_kind_s_default_facets_after_the_source_s_own_field(
+    links: Store,
+) -> None:
+    """The kind's default rules (`github.DEFAULT_PROFILE`) apply with the source's own; one
+    whose field the source states is the source's to fill."""
+    state = {
+        "id": "review-state",
+        "field": "state",
+        "type": "keyword",
+        "rule": {"kind": "field", "path": "source_status"},
+    }
+    facts = {"source_change_state": "merged", "source_base_ref": "main", "team": "billing"}
+    row = _ticket_doc(source_kind="github", source_status="current", **facts)
+    _store_profile(links, _profile(facets=[TEAM, state]))
+    await item_links_write.on_wave([stored(row)])
+    assert links.live_facet_values(row.source_uri) == {
+        "base_ref": ["main"],
+        "state": ["current"],
+        "team": ["Billing"],
+    }
+    # A copy of another kind takes none of them.
+    other = _ticket_doc(source_kind="gdrive", **facts)
+    other = other.model_copy(update={"source_uri": "https://tracker.example.com/acme/42"})
+    await item_links_write.on_wave([stored(other)])
+    assert links.live_facet_values(other.source_uri) == {"team": ["Billing"]}
+
+
 async def test_a_value_a_rule_no_longer_gives_is_tombstoned_and_a_drop_counted(
     links: Store,
 ) -> None:

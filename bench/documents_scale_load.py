@@ -374,9 +374,9 @@ MIX: Final[tuple[MixEntry, ...]] = (
         lambda run, rng: {
             "org": ds.ORG,
             "namespace": NS_FACETS,
-            "datasets": [{"name": "items", "kind": "facets"}],
-            "group_by": [{"field": "kind"}, {"field": "severity"}],
-            "aggregates": [{"fn": "count"}],
+            "datasets": [{"kind": "facets", "fields": ["kind", "severity"]}],
+            "group_by": [{"column": {"column": "kind"}}, {"column": {"column": "severity"}}],
+            "aggregates": [{"fn": "count", "name": "items"}],
             "limit": 100,
         },
         3000,

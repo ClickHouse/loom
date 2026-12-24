@@ -367,7 +367,7 @@ export function Health() {
             <Section
               id="namespace"
               title="This namespace's memory"
-              about="How much of what this namespace stores is recalled, how often people correct their agents, the gates its searches use and its recent extractions. Many silent memories or a rising correction rate mean what it stores needs review."
+              about="How much of what this namespace stores is served, how often people correct their agents, the gates its searches use and its recent extractions. Many silent memories or a rising correction rate mean what it stores needs review."
               arrived={arrived("namespace")}
             >
               {namespaceReason ? (

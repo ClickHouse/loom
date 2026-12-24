@@ -62,6 +62,7 @@ _BASES = (
     "memory_list_instruction_filters",
     "curator_status",
     "scope_decisions.reads",
+    "served_excerpts",
     "review_queue",
     "undecided_pr_decisions",
 )

@@ -119,6 +119,20 @@ def test_a_tag_outside_the_kind_s_prefixes_is_refused_before_any_write(
     assert world.upserts == [] and paths == []
 
 
+@pytest.mark.parametrize("mapped", [True, False])
+def test_the_document_s_own_metadata_rides_the_write_and_takes_source_keys_alone(
+    world: _World, paths: list[str], mapped: bool
+) -> None:
+    doc = dataclasses.replace(_doc(mapped=mapped), metadata={"source_document_id": "I_12"})
+    asyncio.run(native_write.write_native(_github(), doc, extra_metadata={"text_sha256": "abc"}))
+    [(inp, _)] = world.upserts
+    assert inp.metadata["source_document_id"] == "I_12" and inp.metadata["text_sha256"] == "abc"
+    stray = dataclasses.replace(doc, metadata={"ingested_from": "elsewhere"})
+    with pytest.raises(ValueError, match="ingested_from"):
+        asyncio.run(native_write.write_native(_github(), stray))
+    assert len(world.upserts) == 1
+
+
 @pytest.mark.parametrize("store_kind", ["", "slack"])
 def test_a_participant_keyed_by_another_kind_is_refused_before_any_write(
     world: _World, paths: list[str], store_kind: str

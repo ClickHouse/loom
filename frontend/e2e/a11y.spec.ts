@@ -4,8 +4,10 @@ import {
   boxOf,
   catalogPages,
   codeReposFixture,
+  COMPOSITE_FILE,
   HEALTH_WARNING,
   installApi,
+  installComposites,
   knowledgeSourcesFixture,
   liveSourceRow,
   MIN_TARGET_PX,
@@ -152,6 +154,97 @@ for (const width of [1400, 375]) {
       for (const name of ["Keep both: profile/user_city", "Actions for profile/user_city"])
         await expect(page.getByRole("button", { name, exact: true })).toBeInViewport({ ratio: 1 });
       await page.waitForTimeout(300); // the rows' entry animation
+      expect(await violations(page)).toEqual([]);
+      expect(
+        await page.evaluate(() => {
+          const main = document.getElementById("main");
+          return Math.max(
+            document.documentElement.scrollWidth - window.innerWidth,
+            main ? main.scrollWidth - main.clientWidth : 0,
+          );
+        }),
+      ).toBeLessThanOrEqual(0);
+    });
+  });
+}
+
+// A sample of an extractor's links to label: the matched text marked in its context, the
+// item, the relation and both ends, and the card's Correct, Incorrect and Skip wrap inside
+// the window rather than past its edge.
+for (const width of [1400, 375]) {
+  test.describe(`${width} px`, () => {
+    test.use({ viewport: { width, height: 900 }, hasTouch: width === 375, isMobile: width === 375 });
+    test(`the review queue's Link audits tab with a sample to label at ${width} px`, async ({ page }) => {
+      const owner = { address: "https://tracker.example.com/acme/41", title: "Deploy fails on boot", state: "live" };
+      await installApi(page, {
+        knowledgeSources: [
+          {
+            ...knowledgeSourcesFixture()[0],
+            extractors: [
+              {
+                id: "error_codes",
+                version: 2,
+                origin: "deployment",
+                matched: 4,
+                linked: 4,
+                dropped: {},
+                serving: "lead",
+                labels: 12,
+                lower_bound: 0.7575,
+                labels_to_pass: 61,
+              },
+            ],
+          },
+        ],
+      });
+      await page.route("**/v1/knowledge.links.audit", (r) =>
+        r.fulfill({
+          json: {
+            source: "design-docs",
+            extractor: "error_codes",
+            version: 2,
+            origin: "deployment",
+            serving: "lead",
+            verdict: "undecided",
+            labels: 12,
+            correct: 12,
+            incorrect: 0,
+            unlabelled: 1,
+            lower_bound: 0.7575,
+            upper_bound: 1,
+            floor: 0.95,
+            min_labels: 50,
+            labels_to_pass: 61,
+            samples: [
+              {
+                sample_id: "00000000000000a1",
+                owner,
+                owner_revision: 3,
+                relation: "mentions",
+                from: owner,
+                to: { address: "entity:error_code/E1042", title: null, state: "unresolved" },
+                span: {
+                  start: 45,
+                  end: 56,
+                  text: "error E1042",
+                  before: "Deploy fails on boot\n\nThe service exits with ",
+                  after: " once the config loads.",
+                },
+                stale: false,
+                label: "unlabelled",
+              },
+            ],
+          },
+        }),
+      );
+      await page.goto("/admin/review_queue?tab=link_audits");
+      const card = page.getByRole("region", { name: "Sample from Deploy fails on boot" });
+      await expect(card.locator("mark").filter({ hasText: "error E1042" })).toBeVisible();
+      await expect(page.getByText("61 more correct labels to promote", { exact: false })).toBeVisible();
+      const buttons = ["Correct", "Incorrect", "Skip"].map((name) => card.getByRole("button", { name, exact: true }));
+      await buttons[2].scrollIntoViewIfNeeded();
+      for (const button of buttons) await expect(button).toBeInViewport({ ratio: 1 });
+      await page.waitForLoadState("networkidle"); // the tabs' late counts
       expect(await violations(page)).toEqual([]);
       expect(
         await page.evaluate(() => {
@@ -1058,6 +1151,31 @@ for (const width of [1400, 375]) {
       await advice.getByRole("button", { name: "Apply" }).click();
       await expect(advice.getByRole("group", { name: /^Change documents from/ })).toBeFocused();
       expect(await violations(page)).toEqual([]);
+    });
+
+    test("the Composite reads' Add from file and Approve dialogs", async ({ page }) => {
+      await installApi(page, { knowledgeRows: 4, knowledgeSources: sources });
+      await installComposites(page, catalogPages().admin);
+      await page.goto("/library?sources=open&sources_tab=catalogue");
+      const section = page.getByRole("region", { name: "Composite reads" });
+      await section.getByRole("button", { name: "Add from file" }).click();
+      const add = page.getByRole("dialog", { name: "Add a composite read from a file" });
+      await add.getByLabel("Choose a file").setInputFiles({
+        name: "blocker_fixes.json",
+        mimeType: "application/json",
+        buffer: Buffer.from(JSON.stringify(COMPOSITE_FILE)),
+      });
+      await add.getByRole("button", { name: "Check" }).click();
+      await expect(add.getByRole("list", { name: "Checked parts" })).toBeVisible();
+      expect(await violations(page), "Add from file").toEqual([]);
+      await add.getByRole("button", { name: "Save" }).click();
+      await section
+        .getByRole("region", { name: /Pending approval/ })
+        .getByRole("button", { name: "Approve" })
+        .click();
+      const approve = page.getByRole("dialog", { name: "Approve blocker_fixes" });
+      await expect(approve.getByRole("checkbox")).toBeVisible();
+      expect(await violations(page), "Approve").toEqual([]);
     });
 
     test("a source's details", async ({ page }) => {

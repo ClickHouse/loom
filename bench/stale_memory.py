@@ -92,12 +92,12 @@ from bench.bench_namespaces import (
     remember_bench_namespace,
 )
 from bench.judge_configs import fingerprint_of
-from bench.judges import ANTHROPIC_URL, achat, is_claude, openai_chat_url
+from bench.judges import ANTHROPIC_URL, achat, is_claude, openai_chat_url, price_name
 from bench.longmemeval import _lme_session_write_body
 from bench.quality import run_metadata
 from bench.raw_sessions import pct, seeded_order, share
 from server.llm.traits import is_complete_stop
-from server.observability.cost_accumulator import is_priced_for, turn_cost_usd
+from server.observability.cost_accumulator import turn_cost_usd
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / "bench/fixtures/stale_memory_cases.json"
@@ -379,13 +379,6 @@ def sessions_of(record: Record, *, full: bool, control: bool) -> list[int]:
 
 
 # --- Spend ---------------------------------------------------------------------------
-
-
-def price_name(model: str) -> str:
-    """`model` as the price table lists it, or "". A Gemini model is listed under its Vertex
-    name, whose rate is not below the Gemini API's."""
-    names = (model, f"vertex:{model}")
-    return next((n for n in names if is_priced_for(n, embedding=False)), "")
 
 
 @dataclass

@@ -288,14 +288,17 @@ async def rules_now(org: str, namespace: str, repo_ids: Sequence[str]) -> Anchor
 
 @dataclass(frozen=True)
 class _Setting:
-    """What a revision is parsed in: its stored record, its frontmatter, what decides its
-    repository scope, the scope, the anchor rules it is parsed under, and the scope's
-    repositories, all and those the writer reads. The frontmatter is read with the
-    passages the original hid blanked (`hidden_text.row_shape`), as its sections are, so
-    hidden text declares no property, link, decision or repository."""
+    """What a revision is parsed in: its stored record, its frontmatter, the ranges of its
+    hidden passages, what decides its repository scope, the scope, the anchor rules it is
+    parsed under, and the scope's repositories, all and those the writer reads. The
+    spans are verified once (`hidden_text.row_spans`): the sections are parsed with each
+    blanked, and the frontmatter is read with the ones a default read cuts blanked
+    (`hidden_text.cut_ranges`), so the record holds no property, link, decision, anchor,
+    switch or repository from text a read leaves out."""
 
     rec: ParseRow | None
     fm: Frontmatter
+    hidden: tuple[tuple[int, int], ...]
     inputs: _ScopeInputs
     scope: RepoScope
     targets: Mapping[str, AnchorTarget]
@@ -307,7 +310,9 @@ class _Setting:
         cls, row: DocumentRow, wave: WaveReads, writer_reads: WriterReads | None
     ) -> _Setting:
         org, ns = row.org, row.namespace
-        fm = await frontmatter_reads.read(hidden_text.row_shape(row))
+        spans = hidden_text.row_spans(row)
+        cut = hidden_text.cut_ranges(spans)
+        fm = await frontmatter_reads.read(hidden_text.frontmatter_text(row.content, cut))
         inputs = _ScopeInputs.of(org, ns, fm, await wave.rules(org, ns))
         scope = inputs.scope(row, fm)
         targets = await wave.targets(org, scope.repo_ids)
@@ -315,6 +320,7 @@ class _Setting:
         return cls(
             wave.record(org, ns, row.source_uri),
             fm,
+            tuple((s.start, s.end) for s in spans),
             inputs,
             scope,
             targets,
@@ -696,7 +702,7 @@ async def _parsed_and_stored(
     follow (a tombstone of an earlier one may hold its key): a document without anchors
     costs no row read."""
     rec, scope = setting.rec, setting.scope
-    parse = _parse(row, setting.fm, setting.inputs, setting.rules, rec, prior)
+    parse = _parse(row, setting, rec, prior)
     if _holds_anchors(rec):
         (parsed, text), anchors = await asyncio.gather(parse, _stored(row, rec, scope))
         return parsed, text, _Stored(anchors, marks)
@@ -751,29 +757,24 @@ class TextFacts:
 
 
 async def _parse(
-    row: DocumentRow,
-    fm: Frontmatter,
-    inputs: _ScopeInputs,
-    rules: AnchorRules,
-    rec: ParseRow | None,
-    prior: DocumentRow | None,
+    row: DocumentRow, setting: _Setting, rec: ParseRow | None, prior: DocumentRow | None
 ) -> tuple[ParsedDocument, TextFacts]:
-    """The revision's parse, the links of its text the document check follows and its
-    sizes."""
+    """The revision's parse in `setting`, the links of its text the document check
+    follows and its sizes."""
     previous = from_record(rec["sections"]) if rec is not None else []
     same_text = (
         prior is not None and rec is not None and prior.content_sha256 == rec["content_sha256"]
     )
-    hidden = hidden_text.row_ranges(row)
+    hidden, inputs = setting.hidden, setting.inputs
     kwargs: dict[str, Any] = {
         "text": row.content,
-        "frontmatter": fm,
+        "frontmatter": setting.fm,
         "source_uri": row.source_uri,
         "tags": row.tags,
         "trunk_repo": inputs.trunk_repo,
         "frontmatter_repo_id": inputs.frontmatter_repo_id,
         "repo_path": repo_path_of(row.source_uri, row.tags),
-        "rules": rules,
+        "rules": setting.rules,
         "document_flag_off": bool(row.auto_anchors_off),
         "previous_sections": previous,
         "previous_text": prior.content if same_text and prior is not None else "",

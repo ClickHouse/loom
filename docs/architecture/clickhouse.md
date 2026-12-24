@@ -3767,43 +3767,49 @@ A statement whose answer decides access, erasure or existence runs with the cach
 every release, whatever a settings profile says: a short answer there admits a revoked
 token or a reader a row's access list leaves out, or passes an erasure with rows still
 live. Such a statement runs inside `ch.decision_reads()`, which adds
-`use_query_condition_cache = 0` over a caller's own value as each statement in the block is
-built, tasks spawned inside it included, or sends `ch.decision_settings()` itself. The
-funnels that do are the erasure residue census, the speaker erasure's census and its read
-of the copies below the head of a passage gone since the preview, its judgement of the
+`use_query_condition_cache = 0` over a caller's own value as each statement in the block
+is built, tasks spawned inside it included, or sends `ch.decision_settings()` itself. The
+funnels that do are the erasure residue census, the speaker erasure's census, its copy of
+the preview record under the erasure's id, which every step erases by, and the reads of the
+record's marker and the copy's that say whether it copies a namespace or fails
+`preview_stale` (`_copy_preview`, `_preview_held`), its reads of the passages its preview
+showed in a listed document whose head holds none of the person's selected turns, or that
+has no head, and of the copies below that head, which decide whether the rewrite records
+the document `erased` or `already_removed` (`_copies_holding`), its judgement of the
 decisions mined from a document's versions (`_judged_decisions` in
 `server/erasure/app/speaker_saga.py`, which its steps, the release runner and
-`after_mined` share) and the rest of `speaker.decisions`' reads in a namespace
+`after_mined` share), its read of a namespace's selection and the labels its preview
+showed, read once a namespace and kept for the steps and the census that read it next
+(`SpeakerRun.selection`), and the rest of `speaker.decisions`' reads in a namespace
 (`_record_decisions`: the documents it loads, the decisions mined late from a recorded
 document and those read back from the person's changes), the org deletion's residue count,
-the residue count of a released hold's documents and the whole speaker release runner, the reads of the legal holds an erasure works beside, which say what its
-steps keep, its record of held documents writes and a release erases
-(`server/erasure/store/steps_held.py`, where one function sends every ClickHouse
-statement of the module, which `tests/unit/test_ch_decision_settings.py` checks by the
-module's source),
-a document purge's read of the originals the stored versions of held documents name, the
-reads of a namespace's legal holds that a deleting path asks before it deletes or keeps
-(its active holds, the head tags of the addresses asked about, its count of active
-holds, the namespaces with one, the erasures waiting at an address and the namespace a
-mirror belongs to, whose registry read is a Postgres statement under the Postgres
-authority), each a decision statement in the hold read that asks it, so for every
+the residue count of a released hold's documents and the whole speaker release runner, the
+reads of the legal holds an erasure works beside, which say what its steps keep, its
+record of held documents writes and a release erases
+(`server/erasure/store/steps_held.py`, where one function sends every ClickHouse statement
+of the module, which `tests/unit/test_ch_decision_settings.py` checks by the module's
+source), a document purge's read of the originals the stored versions of held documents
+name, the reads of a namespace's legal holds that a deleting path asks before it deletes
+or keeps (its active holds, the head tags of the addresses asked about, its count of
+active holds, the namespaces with one, the erasures waiting at an address and the
+namespace a mirror belongs to, whose registry read is a Postgres statement under the
+Postgres authority), each a decision statement in the hold read that asks it, so for every
 caller, the check under a tombstone write and the read by address beside a rewrite or a
-version purge of a source's pass among them
-(`server/knowledge/store/legal_holds.py`), the directory read of a person's spellings,
-the revocation
-snapshot and the keyed and outright revocation reads, the grant load, the reads of the
-restricted or closed directory rows of one org and of several, the provisioning decision
-of a cell that requires SCIM provisioning (under the Postgres authority its reads of the
-tables that moved are Postgres statements), the SCIM deactivation check (a Postgres
-statement under the Postgres authority), the provisioning census of `loom cell attach`
-and `loom cell update` with every ClickHouse statement built in its block
+version purge of a source's pass among them (`server/knowledge/store/legal_holds.py`), the
+directory read of a person's spellings, the revocation snapshot and the keyed and outright
+revocation reads, the grant load, the reads of the restricted or closed directory rows of
+one org and of several, the provisioning decision of a cell that requires SCIM
+provisioning (under the Postgres authority its reads of the tables that moved are Postgres
+statements), the SCIM deactivation check (a Postgres statement under the Postgres
+authority), the provisioning census of `loom cell attach` and `loom cell update` with
+every ClickHouse statement built in its block
 (`tests/unit/test_cell_scim_precondition.py`; under the Postgres authority, which both
 commands require, its reads are Postgres statements), a mirror's per-row permission check
-and its admission of the access lists a catalogue count is kept by
-(`ReadPlan.admits`), the source retirement listing, a document source's reads of its
-stored copies, the reads of a namespace's withhold cards, their sources and clocks, and of
-the tags of the addresses a read holds while a native source is withheld, every statement
-a task sends once it has built the term that leaves a withheld native source out
+and its admission of the access lists a catalogue count is kept by (`ReadPlan.admits`),
+the source retirement listing, a document source's reads of its stored copies, the reads
+of a namespace's withhold cards, their sources and clocks, and of the tags of the
+addresses a read holds while a native source is withheld, every statement a task sends
+once it has built the term that leaves a withheld native source out
 (`copy_freshness.Withheld.sql`, until the request ends, or the worker's next pass), the
 idempotency replay read, the keyed revision lookup of a memory update resend and the read
 of the instance transfers' org index a reconcile after a Postgres restore ends a transfer

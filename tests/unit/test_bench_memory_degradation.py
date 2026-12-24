@@ -108,6 +108,7 @@ class _Server:
         self.answer = {"coverage": _coverage()} | answer
         self.rows: dict[str, dict[str, dict[str, Any]]] = defaultdict(dict)
         self.prompts: dict[str, list[str]] = defaultdict(list)
+        self.headers: dict[str, Any] = {}
 
     def _names_replaced(self, namespace: str, key: str) -> list[str]:
         older = key.startswith(("outdated", "still_right")) and namespace.endswith("-replaced")
@@ -115,6 +116,7 @@ class _Server:
 
     def __call__(self, op: str, body: dict[str, Any], headers: Any = None) -> dict[str, Any]:
         rows = self.rows[body["namespace"]]
+        self.headers[op] = headers
         if op in ("memory.bulk_set", "memory.set"):
             entries = body.get("entries", [body])
             for e in entries:
@@ -179,6 +181,8 @@ def test_facts_and_prompts_are_the_same_at_every_tier() -> None:
     assert seen["embedding_models"] == ["local"]
     assert len(scores) == 20
     assert {s.degraded for s in scores.values()} == {0}
+    # A search names its repository and conversation, as the plugin's MCP connection does.
+    assert server.headers["memory.search"] == noise.CONNECTION
     prompts = sorted([f["prompt"] for f in FACTS[:12]] * 2)
     for asked in server.prompts.values():
         assert sorted(asked) == prompts

@@ -38,6 +38,7 @@ CASES: list[tuple[str, str, str, frozenset[str]]] = [
     ("server.knowledge.store.document_facets", "COLUMNS", "loom.document_facets", frozenset()),
     ("server.insights.store.compliance", "_COLUMNS", "loom.compliance_exports", frozenset()),
     ("server.knowledge.store.link_audits", "COLUMNS", "loom.link_audit_labels", frozenset()),
+    ("server.knowledge.store.link_checks", "COLUMNS", "loom.link_target_checks", frozenset()),
     ("server.identity.store.ontology", "ROW_COLUMNS", "loom.namespace_ontology", frozenset()),
     ("server.memory.store.entity_records", "COLUMNS", "loom.entity_records", frozenset()),
     ("server.memory.store.entity_pairs", "COLUMNS", "loom.entity_pairs", frozenset()),

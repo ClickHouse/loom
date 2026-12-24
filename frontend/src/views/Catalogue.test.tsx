@@ -2,11 +2,11 @@
 // of the same catalogue and what each read asks for, the empty state for each, the reads
 // again on Refresh and after an Edit card dialog closes, a failed read with its request id,
 // a server without the op, every page read through `next.cursor`, and the read again after
-// a move of a card's mode advice is applied. The pages are the server-written answers of
-// catalog.fixture.json.
+// a move of a card's mode advice is applied, and a composite read's card left to the
+// Composite reads section. The pages are the server-written answers of catalog.fixture.json.
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { KnowledgeCatalogOutput } from "../api/catalog";
+import type { CatalogCard, KnowledgeCatalogOutput } from "../api/catalog";
 import fixture from "../api/catalog.fixture.json";
 import { axeViolations } from "../test/axe";
 import { cleanup, render, screen, within } from "../test/rtl";
@@ -23,7 +23,13 @@ vi.mock("../flows/SourceCardDialog", () => ({
   ),
 }));
 
+// The section reads its own list and has its own tests: here it only has to be rendered.
+vi.mock("./CatalogueComposites", () => ({
+  CatalogueComposites: () => <section aria-label="Composite reads" />,
+}));
+
 const ADMIN: KnowledgeCatalogOutput = fixture.admin;
+const COMPOSITE: CatalogCard = fixture.composite;
 const VIEWER: KnowledgeCatalogOutput = fixture.viewer;
 const EMPTY: KnowledgeCatalogOutput = { sources: [], repository_sets: [], pushed_sets: [], summary: [], next: null };
 const WAIT = { timeout: 5000 };
@@ -183,6 +189,25 @@ describe("the Catalogue tab", () => {
       { org: "acme", namespace: "eng", lint: true, cursor: "c2" },
     ]);
     expect(screen.queryByText(CATALOGUE_CUT, { exact: false })).toBeNull();
+  });
+
+  // Fails when an approved composite read renders as a card in the grid as well as in its
+  // own section.
+  it("leaves a composite read's card to the Composite reads section", async () => {
+    answers = [page({ ...VIEWER, sources: [...VIEWER.sources, COMPOSITE] })];
+    show(false);
+    expect(await screen.findByRole("region", { name: "runbooks" }, WAIT)).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: COMPOSITE.name })).toBeNull();
+    expect(screen.getAllByRole("region", { name: "Composite reads" })).toHaveLength(1);
+  });
+
+  // Fails when a namespace whose only card is a composite read loses its empty line.
+  it("shows the empty line when the only card is a composite read", async () => {
+    answers = [page({ ...EMPTY, sources: [COMPOSITE] })];
+    show(true);
+    expect(await screen.findByText(CATALOGUE_EMPTY_TITLE, {}, WAIT)).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: COMPOSITE.name })).toBeNull();
+    expect(screen.getByRole("region", { name: "Composite reads" })).toBeInTheDocument();
   });
 
   // Fails when an admin is not told that the server sent no lint, or a viewer is.

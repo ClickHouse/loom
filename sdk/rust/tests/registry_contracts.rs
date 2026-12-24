@@ -6603,6 +6603,11 @@ fn knowledge_source_list() {
         "knowledge.source.list:sources"
     );
     assert_eq!(
+        encoded["applied"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.source.list:applied"
+    );
+    assert_eq!(
         encoded["copy_counts"],
         serde_json::from_str::<serde_json::Value>(
             "{\"expired_sources_week\":0,\"silent_sources\":0,\"withheld_sources\":0}"
@@ -7877,6 +7882,97 @@ fn knowledge_catalog() {
     );
 }
 #[test]
+fn knowledge_composite_set() {
+    let value: clickhouse_loom::CompositeSetInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"name\":\"sample\",\"description\":\"sample\",\"parts\":[]}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::CompositeSetOutput = serde_json::from_str("{\"name\":\"sample\",\"digest\":\"sample\",\"state\":\"pending\",\"stored\":false,\"parts\":[],\"waves\":[],\"lint\":[]}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+}
+#[test]
+fn knowledge_composite_list() {
+    let value: clickhouse_loom::CompositeListInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::CompositeListOutput = serde_json::from_str("{}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["coverage"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.composite.list:coverage"
+    );
+    assert_eq!(
+        encoded["applied"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.composite.list:applied"
+    );
+    assert_eq!(
+        encoded["truncated"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "knowledge.composite.list:truncated"
+    );
+    assert_eq!(
+        encoded["cut"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.composite.list:cut"
+    );
+    assert_eq!(
+        encoded["ignored_args"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.composite.list:ignored_args"
+    );
+    assert_eq!(
+        encoded["namespaces_unread_count"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.composite.list:namespaces_unread_count"
+    );
+    assert_eq!(
+        encoded["set_changed"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.composite.list:set_changed"
+    );
+    assert_eq!(
+        encoded["composites"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.composite.list:composites"
+    );
+}
+#[test]
+fn knowledge_composite_approve() {
+    let value: clickhouse_loom::CompositeApproveInput = serde_json::from_str(
+        "{\"org\":\"sample\",\"namespace\":\"sample\",\"name\":\"sample\",\"digest\":\"sample\"}",
+    )
+    .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::CompositeApproveOutput = serde_json::from_str(
+        "{\"name\":\"sample\",\"digest\":\"sample\",\"state\":\"approved\",\"changed\":false}",
+    )
+    .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["superseded"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.composite.approve:superseded"
+    );
+}
+#[test]
+fn knowledge_composite_remove() {
+    let value: clickhouse_loom::CompositeRemoveInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"name\":\"sample\"}")
+            .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::CompositeRemoveOutput =
+        serde_json::from_str("{\"name\":\"sample\",\"removed\":[]}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+}
+#[test]
 fn knowledge_access_explain() {
     let value: clickhouse_loom::KnowledgeAccessExplainInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"item\":\"sample\",\"principal\":\"sample\"}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
@@ -8017,6 +8113,45 @@ fn knowledge_legal_hold_get() {
         encoded["next_cursor"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.legal_hold.get:next_cursor"
+    );
+}
+#[test]
+fn knowledge_links_audit() {
+    let value: clickhouse_loom::KnowledgeLinksAuditInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"source\":\"sample\",\"extractor\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::KnowledgeLinksAuditOutput = serde_json::from_str("{\"source\":\"sample\",\"extractor\":\"sample\",\"version\":1,\"serving\":\"strong\",\"verdict\":\"passing\",\"labels\":1,\"correct\":1,\"incorrect\":1,\"unlabelled\":1,\"floor\":1.0,\"min_labels\":1}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["audience"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.links.audit:audience"
+    );
+    assert_eq!(
+        encoded["origin"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.links.audit:origin"
+    );
+    assert_eq!(
+        encoded["lower_bound"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.links.audit:lower_bound"
+    );
+    assert_eq!(
+        encoded["upper_bound"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.links.audit:upper_bound"
+    );
+    assert_eq!(
+        encoded["labels_to_pass"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.links.audit:labels_to_pass"
+    );
+    assert_eq!(
+        encoded["samples"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.links.audit:samples"
     );
 }
 #[test]
@@ -24558,6 +24693,26 @@ fn entity_decide() {
         serde_json::from_str::<serde_json::Value>("{}").unwrap(),
         "entity.decide:did_you_mean"
     );
+    assert_eq!(
+        encoded["address_decision"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "entity.decide:address_decision"
+    );
+    assert_eq!(
+        encoded["re_resolved"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "entity.decide:re_resolved"
+    );
+    assert_eq!(
+        encoded["re_resolved_total"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "entity.decide:re_resolved_total"
+    );
+    assert_eq!(
+        encoded["re_resolved_capped"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "entity.decide:re_resolved_capped"
+    );
 }
 #[test]
 fn entity_history() {
@@ -24609,8 +24764,88 @@ fn entity_history() {
         "entity.history:upgrade_separated_counts"
     );
     assert_eq!(
+        encoded["address_decisions"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "entity.history:address_decisions"
+    );
+    assert_eq!(
+        encoded["address_suggestions"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "entity.history:address_suggestions"
+    );
+    assert_eq!(
         encoded["next_cursor"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "entity.history:next_cursor"
+    );
+}
+#[test]
+fn entity_suggestions() {
+    let value: clickhouse_loom::EntitySuggestionsInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::EntitySuggestionsOutput = serde_json::from_str("{}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["audience"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "entity.suggestions:audience"
+    );
+    assert_eq!(
+        encoded["coverage"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "entity.suggestions:coverage"
+    );
+    assert_eq!(
+        encoded["applied"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "entity.suggestions:applied"
+    );
+    assert_eq!(
+        encoded["truncated"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "entity.suggestions:truncated"
+    );
+    assert_eq!(
+        encoded["cut"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "entity.suggestions:cut"
+    );
+    assert_eq!(
+        encoded["ignored_args"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "entity.suggestions:ignored_args"
+    );
+    assert_eq!(
+        encoded["namespaces_unread_count"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "entity.suggestions:namespaces_unread_count"
+    );
+    assert_eq!(
+        encoded["set_changed"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "entity.suggestions:set_changed"
+    );
+    assert_eq!(
+        encoded["pairs"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "entity.suggestions:pairs"
+    );
+    assert_eq!(
+        encoded["open_total"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "entity.suggestions:open_total"
+    );
+    assert_eq!(
+        encoded["dropped_total"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "entity.suggestions:dropped_total"
+    );
+    assert_eq!(
+        encoded["next_cursor"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "entity.suggestions:next_cursor"
     );
 }

@@ -1,9 +1,12 @@
-"""The user pages and the plugin's skills say what happened to a memory in the words of
-docs/glossary.md. Fenced blocks and inline code are not read: they hold names and output."""
+"""The user pages, the plugin's skills, the dashboard and the commands say what happened to a
+memory in the words of docs/glossary.md. A page's fenced blocks and inline code are not read:
+they hold names and output. Nor are the comments and field names of the code."""
 
 from __future__ import annotations
 
+import ast
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 
 import pytest
@@ -73,12 +76,15 @@ OLD = {
                 "How do I detect stale memories in",
             ),
             "docs/use-cases/index.md": ("Detecting stale memories after code changes",),
+            "docs/guides/compare-coding-agent-memory.md": (
+                "How do I detect stale memories in my coding agent",
+            ),
         },
     ),
     # "Recalled memory" stays: it names what the plugin's recall adds, in the plugin's words.
     "recalled": Old(
         rf"\b(?:{_MEMORY}|keys?|writes?) (?:is|are|was|were) (?:not )?recalled\b"
-        r"|\b(?:run|session|agent)s? recalled\b",
+        r"|\b(?:run|session|agent|read)s? (?:that )?recalled\b|\b(?:last|ever|not) recalled\b",
         "served",
     ),
     "injected": Old(
@@ -90,11 +96,52 @@ OLD = {
         "lower the confidence of",
     ),
 }
+# "Recall" alone stays: it names the feature that serves memories, and its measure.
+RECALLED_LABEL = Old(r"\brecall(?:ed|s (?:it|them))\b", "served")
+# `/*` after a letter is a glob in a string, and `//` after a colon a URL.
+_COMMENT = re.compile(r"(?<![^\s{])(?:/\*.*?\*/|//[^\n]*)", re.DOTALL)
+_TS_FIELD = re.compile(r"\.recalled\b|^\s*recalled\??:", re.MULTILINE)
 
 
-def _found(old: Old) -> list[str]:
+def _dashboard_text(source: str) -> str:
+    return " ".join(_TS_FIELD.sub("", _COMMENT.sub("", source)).split())
+
+
+def _command_text(source: str) -> str:
+    """The strings of a module, less the field names it reads with `.get`."""
+    nodes = list(ast.walk(ast.parse(source)))
+    fields = {
+        id(node.args[0])
+        for node in nodes
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "get"
+        and node.args
+    }
+    return " ".join(
+        " ".join(node.value.split())
+        for node in nodes
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in fields
+    )
+
+
+def _labels() -> dict[str, str]:
+    dashboard = {
+        path: _dashboard_text((ROOT / path).read_text())
+        for path in tracked("frontend/src")
+        if re.search(r"(?<!\.test)\.tsx?$", path) and "/test/" not in path
+    }
+    commands = {
+        path: _command_text((ROOT / path).read_text())
+        for path in tracked("sdk/python/loom", "server/cli")
+        if re.search(r"/(?:cli/.+|cli|cli_\w+|session_words)\.py$", path)
+    }
+    return dashboard | commands
+
+
+def _found(old: Old, texts: Mapping[str, str] = PAGES) -> list[str]:
     hits = []
-    for path, text in PAGES.items():
+    for path, text in texts.items():
         for part in old.allowed.get(path, ()):
             text = text.replace(part, "")
         hits += [
@@ -111,6 +158,10 @@ def test_no_page_says_a_run_relied_on_a_memory() -> None:
 @pytest.mark.parametrize("old", OLD.values(), ids=OLD)
 def test_no_page_uses_an_old_word(old: Old) -> None:
     assert not _found(old), f"write {old.instead!r}"
+
+
+def test_no_label_says_that_a_memory_was_recalled() -> None:
+    assert not _found(RECALLED_LABEL, _labels()), f"write {RECALLED_LABEL.instead!r}"
 
 
 def test_every_allowed_sentence_is_still_on_its_page() -> None:
