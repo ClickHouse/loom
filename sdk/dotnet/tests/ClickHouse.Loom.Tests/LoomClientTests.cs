@@ -226,6 +226,22 @@ public class LoomClientTests
         Assert.Single(_stub.Seen);
     }
 
+    [Theory]
+    [InlineData("true")]
+    [InlineData("Yes")]
+    [InlineData("1")]
+    [InlineData(1)]
+    public async Task AFlagTheServerReadsAsTrueCountsAsTrue(object yes)
+    {
+        _stub.Answer(200, """{"memory_id":"m-1","namespace":"team"}""");
+        var e = await Assert.ThrowsAsync<LoomException>(() => Client().SetAsync(
+            "vpn", "x", new Dictionary<string, object?> { ["private"] = yes }));
+        Assert.Equal(LoomClient.PrivateNotKept, e.Code);
+
+        var dryRun = new Dictionary<string, object?> { ["private"] = true, ["dry_run"] = yes };
+        Assert.Equal("m-1", (await Client().SetAsync("vpn", "x", dryRun)).MemoryId);
+    }
+
     [Fact]
     public async Task ASaveThatIsPrivateOrDidNotAskToBeIsReturned()
     {
@@ -234,7 +250,10 @@ public class LoomClientTests
 
         _stub.Answer(200, """{"memory_id":"m-2","namespace":"local"}""");
         Assert.Equal("m-2", (await Client().SetAsync("vpn", "x")).MemoryId);
-        Assert.Equal("m-2", (await Client().SetAsync("vpn", "x", new Dictionary<string, object?> { ["private"] = false })).MemoryId);
+        foreach (var no in new object[] { false, "false", 0 })
+        {
+            Assert.Equal("m-2", (await Client().SetAsync("vpn", "x", new Dictionary<string, object?> { ["private"] = no })).MemoryId);
+        }
         // A dry run stored nothing.
         var dryRun = new Dictionary<string, object?> { ["private"] = true, ["dry_run"] = true };
         Assert.Equal("m-2", (await Client().SetAsync("vpn", "x", dryRun)).MemoryId);

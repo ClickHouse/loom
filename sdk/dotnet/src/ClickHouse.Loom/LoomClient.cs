@@ -75,6 +75,13 @@ public sealed class LoomClient : IDisposable
         ["facts.path"] = new[] { "as_of" },
     };
 
+    // What the server reads as true in a boolean field, in any case: a caller's value can be the text of a
+    // setting or of a model's tool call, and 1 is sent as a number too.
+    private static readonly HashSet<string> TrueTexts = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "true", "1", "on", "t", "y", "yes",
+    };
+
     private readonly string _baseUrl;
     private readonly string? _token;
     private readonly string _org;
@@ -544,7 +551,7 @@ public sealed class LoomClient : IDisposable
         throw new LoomException(op, 200, PrivateNotKept, message, "dependency", false, null, requestId, answer, null);
     }
 
-    private static bool IsTrue(JsonNode? field) => field?.GetValueKind() == JsonValueKind.True;
+    private static bool IsTrue(JsonNode? field) => field is JsonValue && TrueTexts.Contains(field.ToString());
 
     private static bool HasClock(JsonElement block) =>
         block.ValueKind == JsonValueKind.Object

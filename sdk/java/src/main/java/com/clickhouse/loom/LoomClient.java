@@ -26,6 +26,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -105,6 +106,13 @@ public final class LoomClient {
           Map.entry("facts.related", List.of("as_of")),
           Map.entry("facts.traverse", List.of("as_of")),
           Map.entry("facts.path", List.of("as_of")));
+
+  /**
+   * What the server reads as true in a boolean field, in any case: a caller's value can be the
+   * text of a setting or of a model's tool call, and 1 is sent as a number too. {@code asBoolean}
+   * reads {@code "true"} alone of the texts.
+   */
+  private static final Set<String> TRUE_TEXTS = Set.of("true", "1", "on", "t", "y", "yes");
 
   /** The longest op name the op-name refusal repeats: a line of a log holds it whole. */
   private static final int MAX_OP_NAME_SHOWN = 64;
@@ -697,8 +705,8 @@ public final class LoomClient {
   private static void requirePrivate(String op, ObjectNode body, JsonNode answer, String requestId) {
     boolean asked =
         ("memory.set".equals(op) || "memory.pin".equals(op))
-            && body.path("private").asBoolean()
-            && !body.path("dry_run").asBoolean();
+            && isTrue(body.path("private"))
+            && !isTrue(body.path("dry_run"));
     if (!asked || answer.path("private").asBoolean()) {
       return;
     }
@@ -715,6 +723,10 @@ public final class LoomClient {
             + "', for everyone who reads it. Delete it there or tell the person";
     throw new LoomException(
         op, 200, PRIVATE_NOT_KEPT, message, "dependency", false, null, requestId, answer, null);
+  }
+
+  private static boolean isTrue(JsonNode field) {
+    return TRUE_TEXTS.contains(field.asText().toLowerCase(Locale.ROOT));
   }
 
   private static LoomException noAnswer(

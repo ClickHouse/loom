@@ -132,7 +132,7 @@ if errors.As(err, &e) && e.Code == loom.CodeNotApplied {
 
 `Detail` returns the `detail` object of a refusal as `json.RawMessage`, for the fields a code adds beside those `*loom.Error` holds. It is `nil` for a redirect and for an answer whose `detail` is missing or is not an object. The object can repeat text of the request, so keep it out of logs; `Error()` does not print it.
 
-An agent refused on a pinned (`PINNED_CONFLICT`) or protected (`LOCKED`) memory gets a `next` there: the `memory.suggest_change` call that [asks a person for the change](../features/memory/conflicts-and-refusal.md#asking-for-a-change). Show it to a person, or send `next.op` with `next.arguments`:
+An agent refused on a pinned (`PINNED_CONFLICT`) or protected (`LOCKED`) memory gets a `next` there: the `memory.suggest_change` call that [asks a person for the change](../features/memory/conflicts-and-refusal.md#asking-for-a-change). A text over 16,000 characters is left out of `next`: set it as `Value` before you send. A change a person already rejected has `rejected_on` and no `next`. Show `next` to a person, or send `next.op` with `next.arguments`:
 
 ```go
 _, err := client.Set(ctx, "release_window", "Releases go out on Friday.", nil)
@@ -144,7 +144,7 @@ if errors.As(err, &e) {
 			Arguments loom.MemorySuggestChangeInput `json:"arguments"`
 		} `json:"next"`
 	}
-	if json.Unmarshal(e.Detail(), &refusal) == nil && refusal.Next != nil {
+	if json.Unmarshal(e.Detail(), &refusal) == nil && refusal.Next != nil && refusal.Next.Op == "memory.suggest_change" {
 		_, err = client.Memory.SuggestChange(ctx, loom.WithInput(refusal.Next.Arguments))
 	}
 }

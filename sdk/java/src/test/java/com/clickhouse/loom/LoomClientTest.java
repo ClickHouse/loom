@@ -324,13 +324,29 @@ class LoomClientTest {
   }
 
   @Test
+  void aFlagTheServerReadsAsTrueCountsAsTrue() {
+    answer(200, "{\"memory_id\":\"m-1\",\"namespace\":\"team\"}");
+    for (Object yes : List.of("true", "Yes", "1", 1)) {
+      LoomException e =
+          assertThrows(
+              LoomException.class, () -> client(null).set("vpn", "x", Map.of("private", yes)));
+      assertEquals(LoomClient.PRIVATE_NOT_KEPT, e.code());
+
+      Map<String, ?> dryRun = Map.of("private", true, "dry_run", yes);
+      assertEquals("m-1", client(null).set("vpn", "x", dryRun).memoryId());
+    }
+  }
+
+  @Test
   void aSaveThatIsPrivateOrDidNotAskToBeIsReturned() {
     answer(200, "{\"memory_id\":\"m-1\",\"namespace\":\"personal-ann\",\"private\":true}");
     assertEquals("m-1", client(null).set("vpn", "x", Map.of("private", true)).memoryId());
 
     answer(200, "{\"memory_id\":\"m-2\",\"namespace\":\"local\"}");
     assertEquals("m-2", client(null).set("vpn", "x").memoryId());
-    assertEquals("m-2", client(null).set("vpn", "x", Map.of("private", false)).memoryId());
+    for (Object no : List.of(false, "false", 0)) {
+      assertEquals("m-2", client(null).set("vpn", "x", Map.of("private", no)).memoryId());
+    }
     // A dry run stored nothing.
     Map<String, ?> dryRun = Map.of("private", true, "dry_run", true);
     assertEquals("m-2", client(null).set("vpn", "x", dryRun).memoryId());

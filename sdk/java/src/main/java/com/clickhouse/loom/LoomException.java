@@ -4,7 +4,8 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 
 /**
- * A non-2xx answer from Loom, or a call that got no answer.
+ * A non-2xx answer from Loom, a call that got no answer, or a 2xx answer the client refuses, such
+ * as {@link LoomClient#PRIVATE_NOT_KEPT}, where the write was stored.
  *
  * <p>Match on {@link #code()} (for example {@code NOT_FOUND} or {@code RATE_LIMITED}), never on
  * the message. {@link #category()} says whose move it is ({@code input}, {@code auth}, {@code
@@ -118,7 +119,9 @@ public final class LoomException extends RuntimeException {
     return status;
   }
 
-  /** The server's {@code detail.code}; empty when the answer named none. */
+  /**
+   * The server's {@code detail.code}, or the client's own code; empty when the answer named none.
+   */
   public String code() {
     return code;
   }
