@@ -550,7 +550,7 @@ def test_a_hit_whose_code_changed_names_its_state_and_commit_on_both_channels(
     stale, fresh, plain = result["structuredContent"]["memory"]["results"]
     assert (stale["code_state"], stale["code_changed_since"]) == ("changed", _COMMIT)
     # a hit that names no code reads as it did, without the fields; the lean result keeps
-    # the `agent` of a row that has a key, an empty one too
+    # an empty `agent` on a row that has a key
     unlinked = {
         "agent": "",
         "memory_key": "plain_fact",
