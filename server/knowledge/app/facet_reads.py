@@ -442,10 +442,11 @@ def predicates(
     return tuple(out)
 
 
-def count_fields(fields: Sequence[str], known: DeclaredFields) -> tuple[str, ...]:
+def count_fields(fields: Sequence[str], known: DeclaredFields | None) -> tuple[str, ...]:
     """The fields to count, each once in the order asked. More than
     `knowledge_facet_count_max_fields` refuses with `limit_exceeded`, a field no source in
-    scope declares with `unknown_facet`."""
+    scope declares with `unknown_facet`; with `known` None, for a search that reads
+    nothing, no field is compared with the declared ones."""
     asked = tuple(dict.fromkeys(fields))
     limit = settings.knowledge_facet_count_max_fields
     if len(asked) > limit:
@@ -457,9 +458,10 @@ def count_fields(fields: Sequence[str], known: DeclaredFields) -> tuple[str, ...
             limit=limit,
             count=len(asked),
         )
-    for field in asked:
-        if field not in known:
-            raise unknown_facet(field, known)
+    if known is not None:
+        for field in asked:
+            if field not in known:
+                raise unknown_facet(field, known)
     return asked
 
 
@@ -482,14 +484,17 @@ async def resolve(
     values: int | None,
     *,
     sources: Collection[tuple[str, str]] | None = None,
+    selects_nothing: bool = False,
 ) -> FacetAsk:
     """A request's `facets`, `facet_counts` and `facet_values` resolved against the fields
     the sources of `namespaces` declare, those a source filter selected (`sources`) when
     it sent one, read once and only when either of the first two is set. Refuses (422)
-    before any search read."""
+    before any search read. For a search whose source filter `selects_nothing`, no
+    declared field is read: it keeps no condition, and each asked field counts empty
+    (`counts`)."""
     if not facets and not fields:
         return FacetAsk()
-    known = await declared(org, namespaces, sources=sources)
+    known = None if selects_nothing else await declared(org, namespaces, sources=sources)
     ceiling = settings.knowledge_facet_count_max_values
     applied: tuple[Applied, ...] = ()
     if fields and values is not None and values > ceiling:
@@ -502,7 +507,7 @@ async def resolve(
             ),
         )
     return FacetAsk(
-        filters=predicates(facets, known) if facets else (),
+        filters=predicates(facets, known) if facets and known is not None else (),
         count_fields=count_fields(fields, known) if fields else (),
         count_values=min(values or ceiling, ceiling),
         applied=applied,

@@ -774,7 +774,8 @@ class KnowledgeSearchInput(ReplyChars, PerItemInput, AudienceInput):
     # change, one unscored hit per document; it reads by words alone, so it serves
     # `search_mode` as lexical with no reranker and no `narrow_spans`, each named in
     # `applied`. With no word in the query it needs `contains` or a filter (`sources`,
-    # `kinds`, `uri_prefix`, `tags`, `since`, `until`). Default relevance: hits best first.
+    # `kinds`, `uri_prefix`, `tags`, `since`, `until`, `facets`, `linked_to`,
+    # `not_linked`). Default relevance: hits best first.
     order: Literal["relevance", "recent"] = "relevance"
     # The `next_cursor` of the page before, to read the next page of a search with
     # `order: "recent"`; send it with the same query and filters (`top_k` may change).

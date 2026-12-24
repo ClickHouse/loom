@@ -9124,6 +9124,8 @@ pub enum KnowledgeSearchHitMatchedByItem {
     Key,
     #[serde(rename = "title")]
     Title,
+    #[serde(rename = "filter")]
+    Filter,
     #[serde(other)]
     Unknown,
 }
@@ -135257,6 +135259,8 @@ pub enum CatalogSearchHitMatchedByItem {
     Key,
     #[serde(rename = "title")]
     Title,
+    #[serde(rename = "filter")]
+    Filter,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

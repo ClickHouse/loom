@@ -862,7 +862,7 @@ does.
 
 | Option                | Listed | Does                                                                                              |
 | --------------------- | ------ | ------------------------------------------------------------------------------------------------- |
-| `query`               | yes    | Words or a question; empty lists documents newest first under `contains` or a filter.             |
+| `query`               | yes    | Words or a question; empty lists the items matching `contains` or a filter, newest first.         |
 | `top_k`               | yes    | Most hits per section; past `search_top_k_max` it is served at that value and named in `applied`. |
 | `contains`            | yes    | Exact text every hit holds, in any case; the sections that cannot hold text are skipped.          |
 | `contains_whole`      | yes    | With `contains`, a match only as a whole identifier.                                              |
@@ -1009,10 +1009,11 @@ values of `search_top_k_max`, `knowledge_fetch_max_items`,
 `live_query_max_calls`, `live_result_max_bytes` (in whole MiB) and `live_handle_ttl_s` as
 numbers, never the settings' names. The other tools of a union keep their own roster's texts.
 
-`loom_op` there names the help call, routes a count of documents matching text to
-`insights.query` with `doc_sets`, says issues and releases are read with `loom_search`
-and `loom_fetch`, and gives a `knowledge.catalog` call as its example, all within its
-first 280 characters, then the empty-result sentence. It names no write op.
+`loom_op` there routes a count of documents matching text to `insights.query` with
+`doc_sets` and a count of items by facet value to `knowledge.query`, says issues and
+releases are read with `loom_search` and `loom_fetch`, names the help call and gives a
+`knowledge.catalog` call as its example, all within the 280 characters the `compact` and
+`plugin` profiles keep, then the empty-result sentence. It names no write op.
 
 `tests/unit/test_docs_tool_examples.py` checks every example call marked
 `<!-- example: tool=<tool> toolset=<toolset> -->` on this page, in
@@ -1091,7 +1092,7 @@ The default listing is 9 tools, 22,679 bytes (22.7 KB) and 5,669 tokens. The bud
 | --- | ---: | ---: | ---: | ---: |
 | Default: `core`, `standard` | 9 | 22,679 | 22.7 | 5,669 |
 | `core`, `compact` | 9 | 14,040 | 14.0 | 3,510 |
-| `core`, `full` | 9 | 105,272 | 105.3 | 26,318 |
+| `core`, `full` | 9 | 105,281 | 105.3 | 26,320 |
 | `core`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 17 | 36,543 | 36.5 | 9,135 |
 | `coding`, `standard` | 24 | 42,626 | 42.6 | 10,656 |
 | `coding`, `compact` | 24 | 29,774 | 29.8 | 7,443 |
@@ -1105,9 +1106,9 @@ The default listing is 9 tools, 22,679 bytes (22.7 KB) and 5,669 tokens. The bud
 | `readonly`, `standard` | 47 | 58,546 | 58.5 | 14,636 |
 | `assistant`, `standard` | 36 | 64,395 | 64.4 | 16,098 |
 | `all`, `standard` | 80 | 122,138 | 122.1 | 30,534 |
-| `context`, `standard` | 4 | 12,769 | 12.8 | 3,192 |
-| `core+context`, `standard` | 11 | 30,370 | 30.4 | 7,592 |
-| `coding+context`, `standard` | 26 | 51,790 | 51.8 | 12,947 |
+| `context`, `standard` | 4 | 12,776 | 12.8 | 3,194 |
+| `core+context`, `standard` | 11 | 30,377 | 30.4 | 7,594 |
+| `coding+context`, `standard` | 26 | 51,797 | 51.8 | 12,949 |
 
 Other combinations of the selectors:
 
@@ -1119,14 +1120,14 @@ Other combinations of the selectors:
 | `readonly`, `compact` | 47 | 45,494 | 45.5 | 11,373 |
 | `assistant`, `compact` | 36 | 51,297 | 51.3 | 12,824 |
 | `all`, `compact` | 80 | 89,782 | 89.8 | 22,445 |
-| `context`, `compact` | 4 | 10,868 | 10.9 | 2,717 |
-| `core+context`, `compact` | 11 | 21,677 | 21.7 | 5,419 |
-| `coding+context`, `compact` | 26 | 39,595 | 39.6 | 9,898 |
-| `all`, `full` | 80 | 517,284 | 517.3 | 129,321 |
+| `context`, `compact` | 4 | 10,875 | 10.9 | 2,718 |
+| `core+context`, `compact` | 11 | 21,684 | 21.7 | 5,421 |
+| `coding+context`, `compact` | 26 | 39,602 | 39.6 | 9,900 |
+| `all`, `full` | 80 | 517,302 | 517.3 | 129,325 |
 | `coding+tracker`, `standard` | 34 | 53,684 | 53.7 | 13,421 |
 | `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 97 | 145,038 | 145.0 | 36,259 |
 | `readonly`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 64 | 81,446 | 81.4 | 20,361 |
-| `core+context`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 19 | 44,234 | 44.2 | 11,058 |
+| `core+context`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 19 | 44,241 | 44.2 | 11,060 |
 | `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true`, `LOOM_MCP_CODE_UPLOAD_TOOLS=true` | 99 | 146,073 | 146.1 | 36,518 |
 | `coding`, `plugin`, `X-Loom-Tool-Loading: on-demand` | 21 | 26,753 | 26.8 | 6,688 |
 | `coding`, `plugin`, `mode=code`, `X-Loom-Tool-Loading: on-demand` | 14 | 16,071 | 16.1 | 4,017 |
