@@ -180,14 +180,13 @@ async def _write(row: KnowledgeSource) -> None:
 
 
 def tier_view(
-    src: KnowledgeSource, sync: KnowledgeSourceSync | None, *, admin: bool
+    src: KnowledgeSource, c: TierCheck, sync: KnowledgeSourceSync | None, *, admin: bool
 ) -> tuple[str | None, TierCheckView | None]:
     """A list entry's or an inspect answer's `tier` (None when empty) and `tier_check`
-    (None for a source with no tier on a deployment with none: nothing is checked), the
-    override's reason for a namespace admin only. A held source's `sync` reads `blocked`
-    with `tier_mismatch`, whatever its stored state says: a worker source's state is
-    written by no turn of this server."""
-    c = check_of(src)
+    (None for a source with no tier on a deployment with none: nothing is checked) from
+    `src`'s check `c` (`check_of`), the override's reason for a namespace admin only. A
+    held source's `sync` reads `blocked` with `tier_mismatch`, whatever its stored state
+    says: a worker source's state is written by no turn of this server."""
     if c.state == "unchecked" and not src.tier:
         return None, None
     if environment_tier.held(c) and sync is not None:

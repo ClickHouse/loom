@@ -531,8 +531,8 @@ class KnowledgeSource:
     mirror: str = ""
     # The source's environment tier ('' inherits the deployment's) and a namespace admin's
     # override for another tier than the deployment's (`environment_tier.override_json`,
-    # '' none). A writer that encodes a registration's row again carries both, as it
-    # carries the row's creation.
+    # '' none). A writer that encodes a held registration's row again carries both through
+    # `same_registration`.
     tier: str = ""
     tier_override: str = ""
 
@@ -1456,6 +1456,22 @@ def changed_alone(input: BaseModel, own: Collection[str], *, reason: str) -> Non
             reason=reason,
             fields=others,
         )
+
+
+def same_registration(row: KnowledgeSource, held: KnowledgeSource) -> KnowledgeSource:
+    """`row`, a registration encoded again from what a change sends, as the next version of
+    `held`: the held id, creation, tier and tier override carry on, since no encoder is sent
+    them. An owner erasure whose cutoff covered the registration still covers it, and a
+    source held for its tier stays held. Every writer that encodes a held source's row
+    again writes it through this."""
+    return replace(
+        row,
+        source_id=held.source_id,
+        created_at=held.created_at,
+        created_by=held.created_by,
+        tier=held.tier,
+        tier_override=held.tier_override,
+    )
 
 
 def retired(src: KnowledgeSource, pending_delete: bool) -> KnowledgeSource:
@@ -2739,6 +2755,7 @@ __all__ = [
     "revoked_clock_cleared",
     "revoked_purge_at",
     "same_address_copies",
+    "same_registration",
     "served",
     "shown",
     "single_item",

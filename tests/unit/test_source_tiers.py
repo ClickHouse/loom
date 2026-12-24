@@ -350,5 +350,5 @@ def test_a_held_source_reads_blocked_with_the_tier_reason(
 def test_the_view_leaves_a_source_that_syncs_as_its_state_says() -> None:
     src = KnowledgeSource(org=ORG, namespace=NS, name="docs", kind="gdrive", source_id="s1")
     sync = KnowledgeSourceSync(status="ok")
-    tier, check = source_tiers.tier_view(src, sync, admin=False)
+    tier, check = source_tiers.tier_view(src, source_tiers.check_of(src), sync, admin=False)
     assert (tier, check, sync.status) == (None, None, "ok")

@@ -721,8 +721,8 @@ class TurnResult:
             self.fail("dependency_hold", f"{self.dependency_hold['dependency']} unavailable")
 
     def block(self, b: source_gate.Blocked) -> None:
-        """Governed state could not be read; nothing was listed or fetched. Called only
-        by `_sync_turn`."""
+        """A gate stopped the turn: governed state could not be read, or the source is
+        held for its tier. Nothing was listed or fetched. Called only by `_kind_turn`."""
         self.blocked = list(b.found)
         self.block_checked = b.checked
         self.fail("blocked", b.reason)
@@ -1617,8 +1617,9 @@ async def _sync_turn(
             result.refused_orgs.add(src.org)
             return turn
         # Every other cause alike: a mirror's turn leaves no more than its one code.
-        result.turns.handled(src, kind="" if turn.status == "ok" else "SYNC_FAILED")
-        if turn.status != "ok":
+        failed = turn.status != "ok" and not _tier_held(turn)
+        result.turns.handled(src, kind="SYNC_FAILED" if failed else "")
+        if failed:
             _mirror_failure(src, result)
         return turn
     if (turn.full or turn.listed_whole) and turn.complete and turn.status == "ok":
@@ -1892,13 +1893,24 @@ def _tally(src: KnowledgeSource, turn: TurnResult, result: PassResult) -> None:
 
 
 def _turn_failed(src: KnowledgeSource, turn: TurnResult) -> bool:
-    """Whether a finished turn counts as failed: any status but ok, save a recording its
-    meeting provider removed."""
-    return turn.status != "ok" and not (
-        turn.status == "provider_removed"
-        and src.kind == "recording"
-        and src.config.get("provider") == "meet"
+    """Whether a finished turn counts as failed: any status but ok, save a turn its tier
+    held and a recording its meeting provider removed."""
+    return (
+        turn.status != "ok"
+        and not _tier_held(turn)
+        and not (
+            turn.status == "provider_removed"
+            and src.kind == "recording"
+            and src.config.get("provider") == "meet"
+        )
     )
+
+
+def _tier_held(turn: TurnResult) -> bool:
+    """The turn stopped on its source's tier alone (`source_tiers.hold`): the source waits
+    for a person, as a paused one does, and counts in `PassResult.tier_held`, never among
+    the pass's failures."""
+    return turn.blocked == [TIER_MISMATCH]
 
 
 def _mirrored(src: KnowledgeSource) -> bool:

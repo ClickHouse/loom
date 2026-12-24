@@ -1,7 +1,7 @@
 """The sync pass and a source whose tier differs from the deployment's: a held source's turn
 calls no upstream and its state reads blocked with `tier_mismatch`, first among the
-reasons; a matching tier, an override for the pair or an unset deployment tier lets the
-next turn run and clears the reason. The registry, the sync state and the upstream are
+reasons, and it is no failure of the pass; a matching tier, an override for the pair or an
+unset deployment tier lets the next turn run and clears the reason. The registry, the sync state and the upstream are
 the sync suite's fakes."""
 
 from __future__ import annotations
@@ -14,9 +14,9 @@ from datetime import UTC, datetime
 import pytest
 
 from server.core import environment_tier
-from server.knowledge.app import source_sync
+from server.knowledge.app import source_gate, source_sync
 from server.knowledge.domain.source_controls import HOLDS_UNREADABLE, TIER_MISMATCH
-from server.knowledge.domain.sources import sync_of
+from server.knowledge.domain.sources import KnowledgeSource, sync_of
 from server.settings import settings
 from tests.unit.test_knowledge_source_sync import DOCS, _detail, _file, _World
 from tests.unit.test_knowledge_source_sync import world as world  # the fixture
@@ -50,6 +50,8 @@ def test_a_held_source_calls_no_upstream_and_reads_blocked_until_its_tier_matche
     result = asyncio.run(source_sync.run_sync())
     assert world.requests == [] and world.upserts == []
     assert result.tier_held == 1
+    # The held source waits for a person, as a paused one does: no failure of the pass.
+    assert (result.failed, result.errors) == (0, [])
     assert _detail(world)["blocked"] == [TIER_MISMATCH]
     shown = sync_of(world.states["decks"]["detail"])
     assert (shown["status"], shown["reason"]) == ("blocked", TIER_MISMATCH)
@@ -87,6 +89,21 @@ def test_a_pass_over_one_namespace_counts_no_held_sources(world: _World) -> None
     src = world.sources[0]
     result = asyncio.run(source_sync.run_sync(org=src.org, namespace=src.namespace))
     assert result.tier_held is None and world.requests == []
+
+
+def test_a_turn_its_tier_held_is_no_failure_and_one_with_another_block_is() -> None:
+    """Fails when a held source counts among the pass's failures, its ledger row's error
+    or a mirror's `SYNC_FAILED`, or when a turn an unread governance state also stopped
+    stops counting as one."""
+    src = KnowledgeSource(
+        org="acme", namespace="team", name="decks", kind="gdrive", source_id="s-decks"
+    )
+    held = source_sync.TurnResult()
+    held.block(source_gate.Blocked((TIER_MISMATCH,), (TIER_MISMATCH,)))
+    assert held.status == "blocked" and not source_sync._turn_failed(src, held)
+    both = source_sync.TurnResult()
+    both.block(source_gate.Blocked((TIER_MISMATCH, HOLDS_UNREADABLE), (TIER_MISMATCH,)))
+    assert source_sync._turn_failed(src, both)
 
 
 def test_the_tier_reason_comes_before_an_unread_governance_reason() -> None:

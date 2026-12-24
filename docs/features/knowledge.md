@@ -449,7 +449,7 @@ operation.
 - A source's environment tier (`tier` and `tier_override_reason` on
   `knowledge.source.add` and `update`, answered with `tier_check`; `tier` and
   `tier_check` on `knowledge.source.list` and `knowledge.source.inspect`): in the
-  dashboard, the **Tier** of Add a source, and the source's details, whose Access section
+  dashboard, the **Environment tier** of Add a source, and the source's details, whose Access section
   changes the tier for a namespace admin; `loom knowledge source add` or `update` with
   `--tier` (`update --tier inherit` takes the deployment's) and `--tier-override-reason`,
   and `loom knowledge source list` prints a `TIER` line for a source whose sync the

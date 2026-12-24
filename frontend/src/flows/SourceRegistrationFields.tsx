@@ -16,15 +16,6 @@ import { Summary } from "../components/ui/Summary";
 import { needsMaintainer, PAGE_OP_MIN_ROLE } from "../lib/callReason";
 import { docsText } from "../lib/docsText";
 import {
-  INHERIT,
-  TIER_HINT,
-  TIER_LABEL,
-  TIER_OPTIONS,
-  TIER_REASON_CHARS,
-  TIER_REASON_HINT,
-  TIER_REASON_LABEL,
-} from "../lib/environmentTiers";
-import {
   accessRuleWords,
   addFileType,
   ATTENDEES_NO_RETENTION,
@@ -95,6 +86,7 @@ import { SourceAuthorTags } from "./SourceAuthorTags";
 import { SourceComments } from "./SourceComments";
 import { ErrorNote } from "./TaskDialogFrame";
 import { SourceAccountField, type useSourceAccount } from "./SourceAccountField";
+import { TierField } from "./TierField";
 
 export type SetField = <K extends keyof SourceForm>(key: K, value: SourceForm[K]) => void;
 
@@ -858,42 +850,6 @@ function SourceRepository({
   );
 }
 
-/** The source's environment tier and, for a tier of its own, a namespace admin's override
- *  reason, which the server asks for only when that tier differs from the deployment's. */
-function SourceTier({ form, set }: { form: SourceForm; set: SetField }) {
-  return (
-    <div className="space-y-2">
-      <div>
-        <Select
-          label={TIER_LABEL}
-          value={form.tier}
-          onSelect={(v) => set("tier", v)}
-          options={[...TIER_OPTIONS]}
-          aria-describedby="ksrc-tier-help"
-        />
-        <p id="ksrc-tier-help" className="mt-1 text-xs text-text-muted">
-          {TIER_HINT}
-        </p>
-      </div>
-      {form.tier !== INHERIT && (
-        <div>
-          <TextField
-            id="ksrc-tier-reason"
-            label={TIER_REASON_LABEL}
-            value={form.tierReason}
-            maxLength={TIER_REASON_CHARS}
-            onChange={(v) => set("tierReason", v)}
-            aria-describedby="ksrc-tier-reason-help"
-          />
-          <p id="ksrc-tier-reason-help" className="mt-1 text-xs text-text-muted">
-            {TIER_REASON_HINT}
-          </p>
-        </div>
-      )}
-    </div>
-  );
-}
-
 export function SourceRegistrationFields({
   form,
   set,
@@ -907,6 +863,7 @@ export function SourceRegistrationFields({
   slackPrivate,
   restricted = false,
   teamMembers = false,
+  deploymentTier = "",
 }: {
   form: SourceForm;
   set: SetField;
@@ -926,6 +883,9 @@ export function SourceRegistrationFields({
   restricted?: boolean;
   /** A tracker source of teams may keep its private teams for each team's members. */
   teamMembers?: boolean;
+  /** The deployment's tier as the last check or a refusal named it; "" before either, or
+   *  when it sets none. A tier that differs from it shows the override reason field. */
+  deploymentTier?: string;
 }) {
   const whoami = useStore((s) => s.whoami);
   const connected = form.credentialMode === "connected";
@@ -1157,7 +1117,18 @@ export function SourceRegistrationFields({
           <SourceComments checked={form.comments} onChange={(v) => set("comments", v)} id="ksrc-comments" />
         )}
         {/* An assignment to a worker subject takes no tier: the source's settings set it. */}
-        {!worker && <SourceTier form={form} set={set} />}
+        {!worker && (
+          <TierField
+            id="ksrc-tier"
+            value={form.tier}
+            onValue={(v) => set("tier", v)}
+            reason={form.tierReason}
+            onReason={(v) => set("tierReason", v)}
+            admin={allowShared}
+            namespace={destination?.title ?? label}
+            deploymentTier={deploymentTier}
+          />
+        )}
       </fieldset>
     </>
   );

@@ -2198,11 +2198,10 @@ async def _fill_tiers(
     """Each source's `tier` and `tier_check` (`source_tiers.tier_view`), after the
     governance fill: a held source reads blocked with `tier_mismatch`, the first reason. The
     caller's admin role is read once, and only when an override's reason may be shown."""
-    admin = False
-    if any(source_tiers.check_of(s).state == "override" for s in found):
-        admin = await viewer.admin(found[0])
-    for src, entry in zip(found, entries, strict=True):
-        entry.tier, entry.tier_check = source_tiers.tier_view(src, entry.sync, admin=admin)
+    checks = [source_tiers.check_of(s) for s in found]
+    admin = any(c.state == "override" for c in checks) and await viewer.admin(found[0])
+    for src, c, entry in zip(found, checks, entries, strict=True):
+        entry.tier, entry.tier_check = source_tiers.tier_view(src, c, entry.sync, admin=admin)
 
 
 async def _fill_cascades(
@@ -4834,16 +4833,7 @@ async def _set_paused(
                 config=config.model_copy(update={"paused": paused}),
                 selection=selection,
             )
-            # The same registration: its creation and its tier carry on.
-            await store.insert_worker_registration(
-                dataclasses.replace(
-                    row,
-                    created_at=fresh.created_at,
-                    created_by=fresh.created_by,
-                    tier=fresh.tier,
-                    tier_override=fresh.tier_override,
-                )
-            )
+            await store.insert_worker_registration(domain.same_registration(row, fresh))
     return KnowledgeSourceUpdateOutput(
         name=src.name, copies="none" if config.mode == "live" else "kept"
     )

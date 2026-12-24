@@ -1,7 +1,8 @@
 """The registry row's tier columns: written as the source holds them and read back with
 the row on either authority, added by both authorities' migrations, and carried by each
 writer that encodes a registration's row again (an assignment changed, a worker
-registration paused or given another selection), as that writer carries its creation."""
+registration paused or given another selection) through `same_registration`, with the
+row's id and creation."""
 
 from __future__ import annotations
 
@@ -9,6 +10,7 @@ import asyncio
 import contextlib
 import dataclasses
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock
@@ -29,7 +31,7 @@ from server.knowledge.domain.mcp_worker_source import (
     decode_worker_source,
     encode_worker_source,
 )
-from server.knowledge.domain.sources import KnowledgeSource
+from server.knowledge.domain.sources import KnowledgeSource, same_registration
 from server.knowledge.store import pg_sources, sources
 
 SOURCE_ID = "00000000-0000-4000-8000-000000000001"
@@ -66,6 +68,24 @@ def test_both_authorities_add_the_same_columns() -> None:
     for column in ("tier", "tier_override"):
         assert f"ADD COLUMN IF NOT EXISTS `{column}` " in clickhouse
         assert f"ADD COLUMN IF NOT EXISTS {column} text NOT NULL DEFAULT ''" in postgres
+
+
+def test_the_next_version_of_a_registration_keeps_what_no_encoder_is_sent() -> None:
+    """Fails when a field a re-encoded row cannot know is not carried from the held row:
+    a dropped tier lets a held source sync, and a new id or creation moves the source out
+    of an owner erasure's cutoff."""
+    held = dataclasses.replace(
+        _assigned(),
+        source_id="00000000-0000-4000-8000-000000000009",
+        created_at=datetime(2026, 1, 2, tzinfo=UTC),
+        created_by="user:ann",
+        tier="staging",
+        tier_override=OVERRIDE,
+    )
+    row = same_registration(_assigned(paused=True), held)
+    carried = ("source_id", "created_at", "created_by", "tier", "tier_override")
+    assert [getattr(row, f) for f in carried] == [getattr(held, f) for f in carried]
+    assert row.worker_history == _assigned(paused=True).worker_history
 
 
 def _assigned(**config: Any) -> KnowledgeSource:

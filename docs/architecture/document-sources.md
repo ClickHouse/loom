@@ -618,7 +618,9 @@ the tiers agree. `knowledge.source.list` and `knowledge.source.inspect` show a h
 source `blocked` with `tier_mismatch` whatever its stored state says, a worker source's
 included, with its `tier` and `tier_check`; a source with no tier on a deployment with
 none answers neither key. The sync pass over every source counts the held ones in
-`loom.knowledge.source.tier_held`.
+`loom.knowledge.source.tier_held`; a held turn is no failure of the pass, and a held
+source is left out of the freshness gauges that `LoomSourceSyncBehind` reads, as a paused
+one is.
 
 ### Source media jobs
 
