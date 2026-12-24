@@ -12348,6 +12348,11 @@ fn memory_demonstrate() {
         "memory.demonstrate:few_shot_block"
     );
     assert_eq!(
+        encoded["source_class"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.demonstrate:source_class"
+    );
+    assert_eq!(
         encoded["examined"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "memory.demonstrate:examined"

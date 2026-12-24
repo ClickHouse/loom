@@ -360,10 +360,20 @@ class PromptRow:
     # Stored decisions only: its key holds another live decision, so an accept that chose
     # this one retires nothing there (`decision_supersede.shared_keys`).
     key_shared: bool
+    # `imported` or `external` when the row was copied from outside Loom, its class unknown
+    # included (`provenance.fenced_class`); '' for any other.
+    source_class: str = ""
 
     @property
     def is_new(self) -> bool:
         return self.label.startswith("N")
+
+
+def prompt_class(rows: Iterable[PromptRow]) -> str:
+    """The class a suggestion made from a prompt of `rows` is stored with: the class of
+    the first copied row, since its reason may draw on any row of the prompt, else
+    `derived`, a model's inference over memories."""
+    return next((r.source_class for r in rows if r.source_class), "derived")
 
 
 @dataclass(frozen=True, slots=True)

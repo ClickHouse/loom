@@ -97707,6 +97707,8 @@ pub struct DemonstrationRow {
     pub text: String,
     pub label: String,
     pub similarity: f64,
+    #[serde(default = "default_demonstration_row_source_class")]
+    pub source_class: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -97728,6 +97730,8 @@ pub struct MemoryDemonstrateOutput {
     pub abstain_reason: String,
     #[serde(default = "default_memory_demonstrate_output_few_shot_block")]
     pub few_shot_block: String,
+    #[serde(default = "default_memory_demonstrate_output_source_class")]
+    pub source_class: String,
     #[serde(default = "default_memory_demonstrate_output_examined")]
     pub examined: Integer,
     #[serde(default = "default_memory_demonstrate_output_labelled")]
@@ -112877,6 +112881,8 @@ pub struct Suggestion {
     pub reason: String,
     #[serde(default = "default_suggestion_quote")]
     pub quote: String,
+    #[serde(default = "default_suggestion_source_class")]
+    pub source_class: String,
     pub said_by: SuggestionSaidBy,
     #[serde(default = "default_suggestion_said_by_person")]
     pub said_by_person: String,
@@ -114693,6 +114699,8 @@ pub struct UserCorrectionEvent {
     #[serde(default = "default_user_correction_event_dismissed")]
     pub dismissed: bool,
     pub offer_id: String,
+    #[serde(default = "default_user_correction_event_source_class")]
+    pub source_class: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -114718,6 +114726,8 @@ pub struct UserCorrectionOffer {
     pub sessions: Vec<UserCorrectionSession>,
     #[serde(default = "default_user_correction_offer_reopened_at")]
     pub reopened_at: Option<String>,
+    #[serde(default = "default_user_correction_offer_source_class")]
+    pub source_class: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -168109,6 +168119,9 @@ fn default_memory_delete_version_output_dependents_downgraded() -> Integer {
 fn default_memory_demonstrate_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_demonstration_row_source_class() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_memory_demonstrate_output_votes() -> std::collections::HashMap<String, f64> {
     serde_json::from_str("{}").expect("schema default")
 }
@@ -168125,6 +168138,9 @@ fn default_memory_demonstrate_output_abstain_reason() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_memory_demonstrate_output_few_shot_block() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_memory_demonstrate_output_source_class() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_memory_demonstrate_output_examined() -> Integer {
@@ -170322,6 +170338,9 @@ fn default_suggestion_target_set_aside() -> String {
 fn default_suggestion_quote() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_suggestion_source_class() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_suggestion_said_by_person() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -170559,6 +170578,9 @@ fn default_user_correction_event_msg_id() -> String {
 fn default_user_correction_event_dismissed() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
+fn default_user_correction_event_source_class() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_user_corrections_list_output_events() -> Vec<UserCorrectionEvent> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -170573,6 +170595,9 @@ fn default_user_correction_offer_sessions() -> Vec<UserCorrectionSession> {
 }
 fn default_user_correction_offer_reopened_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_user_correction_offer_source_class() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_user_corrections_list_output_offers() -> Vec<UserCorrectionOffer> {
     serde_json::from_str("[]").expect("schema default")

@@ -11,6 +11,7 @@ from server.memory.api.models_demonstrate import (
     MemoryDemonstrateOutput,
 )
 from server.memory.api.models_search import MemorySearchInput
+from server.memory.domain.provenance import copied_of
 
 
 async def handle_memory_demonstrate(input: MemoryDemonstrateInput) -> MemoryDemonstrateOutput:
@@ -56,6 +57,7 @@ async def handle_memory_demonstrate(input: MemoryDemonstrateInput) -> MemoryDemo
         few_shot_block=svc.few_shot_block(demos, max_chars=input.max_block_chars),
         examined=len(hits),
         labelled=len(demos),
+        source_class=_copied(demos),
     )
     out._hits = used
     return out
@@ -98,6 +100,7 @@ def _labelled(
                 text=str(getattr(h, "content_excerpt", "") or ""),
                 label=label,
                 similarity=float(getattr(h, "similarity", 0.0) or 0.0),
+                source_class=copied_of(str(getattr(h, "source_class", "") or "")),
             )
         )
         used.append(h)
@@ -109,10 +112,20 @@ def _labelled(
 def _rows(demos: list[Any]) -> list[DemonstrationRow]:
     return [
         DemonstrationRow(
-            memory_key=d.memory_key, text=d.text, label=d.label, similarity=d.similarity
+            memory_key=d.memory_key,
+            text=d.text,
+            label=d.label,
+            similarity=d.similarity,
+            source_class=d.source_class,
         )
         for d in demos
     ]
+
+
+def _copied(demos: list[Any]) -> str:
+    """The answer's class: the first copied example's, since the vote and the predicted
+    label are drawn from every example; '' when none is."""
+    return next((d.source_class for d in demos if d.source_class), "")
 
 
 async def _demonstrations_page(input: MemoryDemonstrateInput) -> MemoryDemonstrateOutput:
@@ -145,6 +158,7 @@ async def _demonstrations_page(input: MemoryDemonstrateInput) -> MemoryDemonstra
         few_shot_block=svc.few_shot_block(demos, max_chars=input.max_block_chars),
         examined=len(page.hits),
         labelled=len(demos),
+        source_class=_copied(demos),
     )
     out._hits = used
     out._page_notes = page.notes

@@ -8395,10 +8395,11 @@ type DelegationRow struct {
 
 // DemonstrationRow is a model used by Loom operations.
 type DemonstrationRow struct {
-	MemoryKey  string  `json:"memory_key"`
-	Text       string  `json:"text"`
-	Label      string  `json:"label"`
-	Similarity float64 `json:"similarity"`
+	MemoryKey   string  `json:"memory_key"`
+	Text        string  `json:"text"`
+	Label       string  `json:"label"`
+	Similarity  float64 `json:"similarity"`
+	SourceClass *string `json:"source_class,omitempty"`
 }
 
 // DependencyChange is a model used by Loom operations.
@@ -17452,6 +17453,7 @@ type MemoryDemonstrateOutput struct {
 	Abstain        *bool               `json:"abstain,omitempty"`
 	AbstainReason  *string             `json:"abstain_reason,omitempty"`
 	FewShotBlock   *string             `json:"few_shot_block,omitempty"`
+	SourceClass    *string             `json:"source_class,omitempty"`
 	Examined       *int64              `json:"examined,omitempty"`
 	Labelled       *int64              `json:"labelled,omitempty"`
 }
@@ -28293,6 +28295,7 @@ type Suggestion struct {
 	TargetSetAside  *string          `json:"target_set_aside,omitempty"`
 	Reason          string           `json:"reason"`
 	Quote           *string          `json:"quote,omitempty"`
+	SourceClass     *string          `json:"source_class,omitempty"`
 	SaidBy          string           `json:"said_by"`
 	SaidByPerson    *string          `json:"said_by_person,omitempty"`
 	SaidByYou       *bool            `json:"said_by_you,omitempty"`
@@ -30138,6 +30141,7 @@ type UserCorrectionEvent struct {
 	MsgID       *string `json:"msg_id,omitempty"`
 	Dismissed   *bool   `json:"dismissed,omitempty"`
 	OfferID     string  `json:"offer_id"`
+	SourceClass *string `json:"source_class,omitempty"`
 }
 
 // UserCorrectionOffer is a model used by Loom operations.
@@ -30150,6 +30154,7 @@ type UserCorrectionOffer struct {
 	StatedKey   *string                  `json:"stated_key,omitempty"`
 	Sessions    *[]UserCorrectionSession `json:"sessions,omitempty"`
 	ReopenedAt  Optional[string]         `json:"reopened_at,omitempty"`
+	SourceClass *string                  `json:"source_class,omitempty"`
 }
 
 // UserCorrectionRate is a model used by Loom operations.
