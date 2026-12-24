@@ -76,11 +76,14 @@ const row = (pair: string): Promise<HTMLElement> =>
 const box = async (pair: string, name: string) => within(await row(pair)).getByRole("checkbox", { name });
 const button = async (pair: string, name: string) => within(await row(pair)).getByRole("button", { name });
 
+/** What the dialog tells the list it was opened from. */
+const onChanged = vi.fn();
+
 function open() {
   const onClose = vi.fn();
   render(
     <>
-      <WorkerProfilesDialog org="org-a" namespace="docs" onClose={onClose} />
+      <WorkerProfilesDialog org="org-a" namespace="docs" onChanged={onChanged} onClose={onClose} />
       <ConfirmViewport />
     </>,
   );
@@ -254,6 +257,30 @@ describe("the Worker profiles dialog", () => {
     });
     expect(await within(await row("a1")).findByText("Not approved")).toBeInTheDocument();
     expect(within(await row("a1")).queryByRole("button", { name: "Revoke approval" })).toBeNull();
+  });
+
+  // Fails when the list the dialog was opened from keeps showing sources a change ended:
+  // a saved change ends them, `stale` says another change did, and a lost answer may be a
+  // change that landed. A cancelled change was never sent.
+  it("every sent change tells the list it was opened from, and a cancelled one does not", async () => {
+    api.listWorkerProfiles.mockResolvedValue(page([approved("a1", "4")]));
+    api.approveWorkerProfile
+      .mockResolvedValueOnce({ status: "ok", approval_generation: "5" })
+      .mockResolvedValueOnce({ status: "stale" })
+      .mockRejectedValueOnce(failure());
+    open();
+    await userEvent.click(await button("a1", "Revoke approval"));
+    const confirm = await screen.findByRole("dialog", { name: "Revoke this approval?" });
+    await userEvent.click(within(confirm).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Revoke this approval?" })).toBeNull());
+    expect(onChanged).not.toHaveBeenCalled();
+    for (const sent of [1, 2, 3]) {
+      await waitFor(async () => expect(await button("a1", "Revoke approval")).toBeEnabled());
+      await revoke("a1");
+      await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(sent));
+      await waitFor(() => expect(api.listWorkerProfiles).toHaveBeenCalledTimes(sent + 1));
+    }
+    expect(api.approveWorkerProfile).toHaveBeenCalledTimes(3);
   });
 
   // Fails when team reads is offered on a profile whose operator does not allow it, is

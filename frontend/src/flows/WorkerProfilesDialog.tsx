@@ -94,10 +94,13 @@ function confirmation(row: WorkerProfileChoice, modes: string[], team: boolean) 
 export function WorkerProfilesDialog({
   org,
   namespace,
+  onChanged,
   onClose,
 }: {
   org: string;
   namespace: string;
+  /** A change was sent: the sources registered on its profile may have ended. */
+  onChanged?: () => void;
   onClose: () => void;
 }) {
   const mounted = useMounted();
@@ -164,6 +167,10 @@ export function WorkerProfilesDialog({
     } catch (e) {
       if (mounted.current) setSaid(isOpAbsent(e) ? ABSENT : humanizeError(e));
     } finally {
+      // The list this dialog was opened from is told whatever the answer, and after the
+      // dialog closed too: `ok` ended the profile's sources, `stale` says another change
+      // did, and a lost answer may be a change that landed.
+      onChanged?.();
       if (mounted.current) {
         setBusy(null);
         // Whatever the answer, the page is read again from its own cursor, and the change
