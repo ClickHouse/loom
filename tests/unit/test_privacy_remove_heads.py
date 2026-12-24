@@ -15,7 +15,7 @@ from server.knowledge.app import document_removals as app
 from server.knowledge.app import document_state, removal_requests
 from server.knowledge.app.document_state import HeadFacts
 from server.knowledge.app.removal_audit import REMOVED
-from server.knowledge.domain.removals import NoHolds, Removal
+from server.knowledge.domain.removals import Removal
 from server.knowledge.store import document_removals as store
 from server.knowledge.store import documents, pg_documents
 from server.knowledge.store.pg_documents import HeadMoved
@@ -25,9 +25,9 @@ from tests.unit.test_document_removals import (
     DOC_B,
     NS,
     ORG,
-    RETENTION,
     RULE,
     _head,
+    _remove,
     _World,
 )
 from tests.unit.test_document_removals import world as world  # the fixture
@@ -67,21 +67,6 @@ def _head_read(monkeypatch: pytest.MonkeyPatch, kept: str | None) -> _HeadRead:
     read = _HeadRead(kept)
     monkeypatch.setattr(app.writes, "unpublished_head", read)
     return read
-
-
-async def _remove(uris: Sequence[str], **kw: Any) -> app.RemoveResult:
-    return await app.privacy_remove(
-        ORG,
-        NS,
-        uris,
-        cause=kw.pop("cause", "retention"),
-        source=None,
-        pass_id="p1",
-        actor=ACTOR,
-        held=NoHolds(),
-        decided=kw.pop("decided", RETENTION),
-        **kw,
-    )
 
 
 def _nothing_written(w: _World, settled: list[list[Removal]]) -> bool:
