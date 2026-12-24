@@ -4151,7 +4151,7 @@ async def test_a_review_withdrawn_at_the_head_and_not_yet_projected_is_not_serve
     lease as once the delivery is parked, and the review check judges the head in
     Postgres: the row is dropped before the cut and the other reviewed row is served."""
     from server.core import pg
-    from server.memory.store import inserts, rows
+    from server.memory.store import pg_publish, rows
 
     ns = f"pg-{uuid.uuid4().hex[:8]}"
     reviewer = mint_test_token(
@@ -4199,8 +4199,11 @@ async def test_a_review_withdrawn_at_the_head_and_not_yet_projected_is_not_serve
         verified_at=None,
         verified_sha256="",
     )
+    # Committed under its writer's lease, as a writer with follow-up sends holds it: a
+    # commit without one is due at once, and a serving process's lane would publish it
+    # before the hold below.
     try:
-        await inserts.insert_memory_versions([revoked], publish_now=False)
+        await pg_publish.commit([revoked], follow_ups=True)
     finally:
         await pg.close_pool()
     lease = (
