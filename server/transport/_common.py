@@ -6,7 +6,10 @@ from __future__ import annotations
 import logging
 import math
 from dataclasses import dataclass
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
+
+from fastapi import HTTPException
 
 from server.auth.context import current_auth
 from server.auth.single_user import single_user_subject
@@ -354,6 +357,21 @@ def _unplaced(op_name: str) -> bool:
     if op is None or not gate_resolves_no_checked_namespace(op):
         return False
     return _held_namespace(op_name) is None
+
+
+def http_exception_note(he: HTTPException) -> HTTPException:
+    """The ledger's copy of a handler's HTTPException, for either transport: same class
+    and status, a detail that is a mapping reduced to its `code`, any other to its first
+    80 characters, so `bounded_error` keeps a readable `403: AUTH_INSUFFICIENT`. A
+    mapping's other values can be the caller's and are not the row's to hold."""
+    detail = he.detail
+    if isinstance(detail, Mapping):
+        text = str(detail.get("code") or "")
+    else:
+        text = " ".join(str(detail or "").split())[:80]
+    note = HTTPException(status_code=he.status_code, detail=text)
+    note.__cause__ = he  # status_class reads an unverified refusal through the chain
+    return note
 
 
 def ledger_keeps_error_message(op_name: str) -> bool:

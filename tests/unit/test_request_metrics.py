@@ -359,6 +359,55 @@ def test_both_transports_record_one_code_for_one_failure(
     assert not any("loom.error_code" in a for a, _ in _points(reader, "loom.request.duration"))
 
 
+def test_both_transports_record_a_handler_s_refusal_by_its_status_and_code_alone(
+    reader: Any, emitter: _Emitter, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the ledger row of a handler's refusal holds a value of the refusal's
+    detail beside its status and code: the other values can be the caller's, as the key
+    this refusal names is."""
+    from server.transport import http, mcp_outcome
+
+    detail = {
+        "code": "BLACKLISTED",
+        "message": "the writer's rule refuses it",
+        "memory_key": "payroll-2031",
+    }
+
+    async def _handler(_: _In) -> _Out:
+        raise HTTPException(status_code=422, detail=detail)
+
+    op = Operation(
+        name="probe.refused",
+        input_model=_In,
+        output_model=_Out,
+        handler=_handler,
+        idempotent=False,
+        required_role=Role.VIEWER,
+    )
+    monkeypatch.setitem(OPERATIONS_BY_NAME, op.name, op)
+    monkeypatch.setitem(OP_BUDGETS_P99_MS, op.name, 500)
+    monkeypatch.setattr(http.settings, "auth_required", False)
+    monkeypatch.setattr(type(http.settings), "auth_actually_required", lambda self: False)
+    app = FastAPI()
+    app.add_api_route(op.http_path, http._make_endpoint(op), methods=["POST"])
+    TestClient(app, raise_server_exceptions=False).post(op.http_path, json={})
+    monkeypatch.setattr(mcp_outcome, "_span_identity", lambda *a, **k: {})
+    assert _mcp_failure(HTTPException(status_code=422, detail=detail), op) == "BLACKLISTED"
+    assert [(e.transport, e.args["error_class"], e.args["error"]) for e in emitter.rows] == [
+        ("http", "HTTPException", "422: BLACKLISTED"),
+        ("mcp", "HTTPException", "422: BLACKLISTED"),
+    ]
+
+
+def test_a_handler_s_refusal_with_no_code_is_recorded_by_its_status() -> None:
+    """Fails when a detail that is a mapping without a code is printed whole into the
+    ledger's note."""
+    from server.transport._common import http_exception_note
+
+    note = http_exception_note(HTTPException(status_code=422, detail={"message": "it's k"}))
+    assert (note.status_code, note.detail) == (422, "")
+
+
 def test_a_paid_failure_counts_by_op_alone(reader: Any) -> None:
     metrics.record_paid_error("memory.ask")
     assert [a for a, _ in _points(reader, "loom.ops.paid_errors")] == [

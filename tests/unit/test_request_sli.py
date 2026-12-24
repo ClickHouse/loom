@@ -1849,14 +1849,14 @@ def test_an_org_rollup_is_marked_only_when_emptied_whole_for_want_of_a_read(
     assert asyncio.run(_member_scope(["n"], read_fails=True)) == (True, False)
 
 
-def test_http_s_ledger_note_of_a_handler_error_keeps_its_cause() -> None:
-    from server.transport import http
+def test_the_ledger_note_of_a_handler_error_keeps_its_cause() -> None:
+    from server.transport import _common
 
     marked = PermissionError("no grant could be read")
     marked.unverified = True  # type: ignore[attr-defined]
     raised = HTTPException(status_code=403, detail={"code": "AUTH_INSUFFICIENT"})
     raised.__cause__ = marked
-    note = http._http_exception_note(raised)
+    note = _common.http_exception_note(raised)
     assert sli.status_class(False, "HANDLER_HTTP_ERROR", note) == "server"
 
 
