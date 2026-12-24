@@ -7151,6 +7151,12 @@ class Scenario:
         """Actual requests from each build retain every ordinary catalog value."""
         table = next(t for t in boundary.TABLES if t.name == boundary.ORDINARY_EVENTS_VIEW)
         columns = ", ".join(f"toString({c.name})" for c in table.columns)
+        # The view derives these two fields. A successful memory.set returns no item count
+        # and records no exception. Read every other value from the stored event.
+        derived = {"returned_items": "NULL", "error_class": "''"}
+        expected_columns = ", ".join(
+            derived.get(c.name, f"toString({c.name})") for c in table.columns
+        )
         for writer in self.builds:
             agent = "event_" + uuid.uuid4().hex
             key = "events/" + writer
@@ -7169,7 +7175,7 @@ class Scenario:
                 f"AND agent = {sql_string(agent)} AND operation = 'memory.set' "
                 f"AND memory_key = {sql_string(key)}"
             )
-            physical = f"SELECT {columns} FROM loom.agent_events WHERE {where}"
+            physical = f"SELECT {expected_columns} FROM loom.agent_events WHERE {where}"
             statement = f"SELECT {columns} FROM loom.{table.name} WHERE {where}"
             deadline = time.monotonic() + SETTLE_S
             while True:
