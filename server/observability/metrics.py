@@ -881,11 +881,12 @@ def _init_run_instruments(meter: Any) -> None:
         description="Items of per-item label sets checked against their lists, by result",
         unit="1",
     )
-    # Per-item label sets a read refused unchecked: the request had checked as many
-    # distinct items as one request may.
+    # Per-item label sets a read refused unchecked: their items no longer fit the item rows
+    # one request loads, or the shadow already lets in as many such sets as its read binds.
+    # Counted per build of a read condition, so a set refused in two builds counts twice.
     _labels_per_item_check_capped = meter.create_counter(
         name="loom.labels.per_item_check_capped",
-        description="Per-item label sets a request refused past its item check bound",
+        description="Per-item label sets a read condition refused past its item or set bound",
         unit="1",
     )
     # Bot writes whose token run read namespaces the label leaves out because the write's
@@ -2719,7 +2720,7 @@ def count_label_per_item_checks(result: str, n: int) -> None:
 
 @public_only
 def count_label_per_item_check_capped(n: int) -> None:
-    """Count `n` per-item label sets a request refused past its item check bound."""
+    """Count `n` per-item label sets a read condition refused past its item or set bound."""
     if _labels_per_item_check_capped is None or n <= 0:
         return
     try:

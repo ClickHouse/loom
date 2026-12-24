@@ -4,7 +4,9 @@ item set loads whole and every item's list admits the request; the check runs on
 distinct item per request, also by tasks that build scopes at once, and never for a set
 the entries refuse, a set a purge retired or under a `none` ceiling; an unverified answer
 (marked the server's), a failed check, no check and a set past the request's item bound
-admit nothing, and a set past the bound is not loaded."""
+admit nothing, and a set past the bound is not loaded. The bound counts the item rows a
+request loaded, a shadow lets in at most `SHADOW_IDS_BOUND_MAX` sets that carry items, and
+the item sets load in parts that each fit a form field, or as bigints from Postgres."""
 
 from __future__ import annotations
 
@@ -18,7 +20,7 @@ import pytest
 from server.auth import authz, context, fail_closed, namespace_labels, reach
 from server.auth.jwt import AuthInfo
 from server.auth.namespace_labels import NamespaceLabelFacts, ShadowSet, _OrgState
-from server.core import label_scope
+from server.core import ch, ch_params, label_scope, pg, set_ids
 from server.core.label_scope import RETIRED_ITEM, ItemRef, LabelScope
 from server.operations.base import Role
 
@@ -200,15 +202,53 @@ async def test_past_the_item_bound_the_remaining_sets_are_refused_and_counted(
     assert world.loads == [[101]] and world.unverified == 0
 
 
-async def test_a_set_loaded_earlier_in_the_request_counts_only_its_unchecked_items(
+async def test_a_set_loaded_earlier_in_the_request_costs_nothing_more(
     world: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(label_scope, "LABEL_ITEMS_CHECKED_MAX", 4)
     await _read()
-    # Three items checked leave room for one: both sets, already loaded and checked, fit.
+    # Four item rows loaded leave no room: both sets, already loaded and checked, fit.
     scope = await _read()
     assert scope.per_item == {SHADOW: frozenset({21, 22})} and world.capped == []
     assert world.loads == [[101, 102]] and world.check.asked == [[A, B, C]]
+
+
+async def test_the_bound_counts_the_item_rows_a_request_loaded(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two sets of four item rows hold three distinct items: a later set of one item does
+    not fit the bound of four, though the request checked only three items."""
+    monkeypatch.setattr(label_scope, "LABEL_ITEMS_CHECKED_MAX", 4)
+    await _read()
+    world.items[104] = (D,)
+    later = [ShadowSet(25, ("r1#0",), 104, 1), ShadowSet(26, ("r3#0",), 104, 1)]
+    assert await namespace_labels._readable_item_sets(ORG, later) == frozenset()
+    # Both label sets that carry the refused item set are counted.
+    assert world.capped == [2]
+    assert world.loads == [[101, 102]] and world.check.asked == [[A, B, C]]
+
+
+async def test_a_shadow_lets_in_its_first_sets_that_carry_items_up_to_the_id_bound(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A shadow's read binds its checked sets beside the subquery past the id bound, so
+    past that many sets that carry items the rest are refused unchecked and counted."""
+    monkeypatch.setattr(label_scope, "SHADOW_IDS_BOUND_MAX", 1)
+    scope = await _read()
+    assert scope.shadows == {SHADOW: (21, 24)} and scope.per_item == {SHADOW: frozenset({21})}
+    assert world.capped == [1] and world.loads == [[101]] and world.check.asked == [[A, B]]
+
+
+async def test_a_scope_with_no_set_that_carries_items_waits_on_no_other_check(
+    world: Any,
+) -> None:
+    """Another task of the request holds the memo's lock across its load and check: a
+    scope with nothing to load answers at once."""
+    async with namespace_labels._memo().lock:
+        plain = [ShadowSet(24, ("r1#0",))]
+        read = namespace_labels._readable_item_sets(ORG, plain)
+        assert await asyncio.wait_for(read, timeout=5) == frozenset()
+    assert world.loads == [] and world.check.asked == []
 
 
 async def test_under_a_none_ceiling_no_item_is_loaded_or_checked(
@@ -262,3 +302,73 @@ async def test_the_item_sets_load_once_per_request(world: Any) -> None:
     assert await namespace_labels.item_sets(ORG, [101, 103]) == {101: (A, B), 103: (D,)}
     assert world.loads == [[101, 102], [103]]
     assert await namespace_labels.item_sets(ORG, [999]) == {999: ()}
+
+
+async def test_the_item_sets_load_in_parts_that_each_fit_a_form_field(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ids = [2**64 - 1 - i for i in range(7_000)]
+    reads: list[dict[str, Any]] = []
+
+    class _Client:
+        async def query_all(
+            self, sql: str, params: dict[str, Any], settings: Any = None
+        ) -> list[dict[str, Any]]:
+            reads.append(params)
+            return [{"item_set_id": i, "items": [(A.mirror, A.source_uri)]} for i in params["ids"]]
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(ch, "get_client", _Client)
+    namespace_labels.items_memo.set(None)
+    loaded = await namespace_labels.item_sets(ORG, ids)
+    assert loaded == {i: (A,) for i in ids}
+    assert len(reads) > 1 and all(ch_params.fits(r["ids"]) for r in reads)
+    assert [i for r in reads for i in r["ids"]] == sorted(ids)
+
+
+async def test_the_postgres_loader_binds_and_reads_the_ids_as_bigints(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under the Postgres authority an unsigned id above 2**63 is bound as the bigint of the
+    same 64 bits and read back unsigned, for the label sets and the item sets."""
+    label, items = 2**63 + 5, 2**64 - 3
+    shadow = "pg-items~derived"
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def fetch_rows(sql: str, *args: Any) -> list[dict[str, Any]]:
+        sent.append((sql, args))
+        if "FROM loom.label_item_sets" in sql:
+            return [
+                {
+                    "item_set_id": set_ids.pg_int64(items),
+                    "mirror": i.mirror,
+                    "source_uri": i.source_uri,
+                }
+                for i in (B, A)
+            ]
+        return [
+            {
+                "namespace": shadow,
+                "label_set_id": set_ids.pg_int64(label),
+                "input_namespaces": ["r1#0"],
+                "item_set_id": set_ids.pg_int64(items),
+                "item_count": 2,
+            }
+        ]
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetch_rows", fetch_rows)
+    namespace_labels.items_memo.set(None)
+    namespace_labels.drop_shadow_sets(ORG, shadow)
+    try:
+        sets = await namespace_labels.shadow_sets(ORG, [shadow])
+    finally:
+        namespace_labels.drop_shadow_sets(ORG, shadow)
+    assert sets == {shadow: (ShadowSet(label, ("r1#0",), items, 2),)}
+    sql, args = sent[0]
+    assert "SELECT namespace, label_set_id, input_namespaces, item_set_id, item_count" in sql
+    assert args[:2] == (ORG, [shadow])
+    assert await namespace_labels.item_sets(ORG, [items]) == {items: (A, B)}
+    sql, args = sent[1]
+    assert "item_set_id = ANY($2::bigint[])" in sql
+    assert args == (ORG, [set_ids.pg_int64(items)])

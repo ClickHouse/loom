@@ -657,8 +657,9 @@ def item_check() -> ItemCheck | None:
     return _item_check
 
 
-# The items one request loads and checks; past it the request's remaining per-item label
-# sets are refused, and no reply says so.
+# The item rows one request loads, and so the items it checks: a set counts its
+# `item_count` once. Past it the request's remaining per-item label sets are refused, and
+# no reply says so.
 # not a setting: a bound on the work one request does, far above what a reader holds
 LABEL_ITEMS_CHECKED_MAX: Final = 20_000
 # The most per-item rows the reads of a block let in (`per_item_ceiling`).
@@ -686,7 +687,9 @@ def lets_in_per_item() -> bool:
 
 
 # The label set ids one shadow's term binds; past it the term reads `loom.label_sets` in a
-# subquery that applies `entry_admitted`, so a statement never binds an unbounded array.
+# subquery that applies `entry_admitted`, and binds beside it the shadow's checked sets
+# that carry items, of which the loader lets in at most this many, so a statement never
+# binds an unbounded array.
 # not a setting: a statement shape, the same on every deployment
 SHADOW_IDS_BOUND_MAX: Final = 1_000
 

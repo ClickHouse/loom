@@ -571,6 +571,28 @@ async def test_a_whole_purge_retires_the_item_sets_before_their_items_go(
     assert not none.statements(f"DELETE FROM {table}")
 
 
+async def test_a_whole_purge_deletes_the_items_of_many_sets_in_parts_that_fit_a_field(
+    world: _World,
+) -> None:
+    """The ids of the sets holding an address can render past one form field: the retired
+    markers still go in one waited insert, and the delete is sent once per part of the ids
+    that fits a field, together naming every set."""
+    table = document_purge.LABEL_ITEMS_TABLE
+    sets = [2**64 - 1 - i for i in range(7_000)]
+    assert not ch_params.fits(sets)
+    world.item_sets = lambda _sql, _params: [{"item_set_id": s} for s in sets]
+    world.heads = {"a.md": _head(3, "A", live=False)}
+    ch = _client(world)
+    await document_purge.purge_documents(
+        ORG, NS, ["a.md"], **_removed({"a.md": {"A"}}), vectors="window", ch=ch
+    )
+    assert len(ch.inserted(table)) == len(sets)
+    assert sum(c.kind == "insert" and c.table == table for c in ch.calls) == 1
+    deletes = ch.statements(f"DELETE FROM {table}")
+    assert len(deletes) > 1 and all(ch_params.fits(d.params["sets"]) for d in deletes)
+    assert [s for d in deletes for s in d.params["sets"]] == sorted(sets)
+
+
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 async def test_a_whole_purge_retires_the_label_items_naming_the_document_on_clickhouse(
     world: _World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

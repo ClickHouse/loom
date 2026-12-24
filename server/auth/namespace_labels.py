@@ -52,7 +52,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple
 
 from server.auth import reach
 from server.auth.reach import Reach
-from server.core import ch, grant_cache, label_scope, naming, pg, request_work, set_ids
+from server.core import ch, ch_params, grant_cache, label_scope, naming, pg, request_work, set_ids
 from server.core.error_summary import error_summary
 from server.core.errors import BackendUnavailableError
 from server.core.label_scope import (
@@ -669,11 +669,10 @@ async def _with_shadows(org: str, scope: LabelScope) -> LabelScope:
     under a narrowed audience those its caller reads and the audience does not
     (`withhold`). A set is readable when the request's reach holds every entry of it at the
     namespace's current incarnation (`label_scope.set_admitted`) and, for a set that
-    carries items, when every item's list admits the request (`_readable_item_sets`); such
-    a set is also noted in `per_item`, and never withheld, since its check runs for the
-    request alone. Under a `none` ceiling no item is checked and no such set is read.
-    Label state that cannot be read serves no shadow row; the removal part of `scope` is
-    kept."""
+    carries items, when `_per_item_sets` reads it; such a set is also noted in `per_item`,
+    and never withheld, since its check runs for the request alone. Under a `none` ceiling
+    no item is checked and no such set is read. Label state that cannot be read serves no
+    shadow row; the removal part of `scope` is kept."""
     targets = [t for t in scope.targets or () if not naming.is_reserved_name(t)]
     if not targets:
         return scope
@@ -694,24 +693,16 @@ async def _with_shadows(org: str, scope: LabelScope) -> LabelScope:
         shadow: [s for s in held if label_scope.set_admitted(s.entries, admit)]
         for shadow, held in sets.items()
     }
-    checked = (
-        await _readable_item_sets(
-            org, [s for held in entered.values() for s in held if s.item_set_id]
-        )
-        if label_scope.lets_in_per_item()
-        else frozenset()
-    )
+    per_item = await _per_item_sets(org, entered) if label_scope.lets_in_per_item() else {}
     shadows: dict[str, tuple[int, ...]] = {}
     withhold: dict[str, tuple[int, ...]] = {}
-    per_item: dict[str, frozenset[int]] = {}
     for shadow, held in sets.items():
+        items = per_item.get(shadow, frozenset())
         readable = tuple(
-            s.label_set_id for s in entered[shadow] if not s.item_set_id or s.item_set_id in checked
+            s.label_set_id for s in entered[shadow] if not s.item_set_id or s.label_set_id in items
         )
         if readable:
             shadows[shadow] = readable
-        if items := frozenset(s.label_set_id for s in entered[shadow] if s.item_set_id in checked):
-            per_item[shadow] = items
         if caller is not None:
             if hidden := tuple(
                 s.label_set_id
@@ -733,18 +724,41 @@ async def _with_shadows(org: str, scope: LabelScope) -> LabelScope:
     )
 
 
+async def _per_item_sets(
+    org: str, entered: Mapping[str, Sequence[ShadowSet]]
+) -> dict[str, frozenset[int]]:
+    """Each shadow's label sets of `entered` that carry items and that the request reads:
+    of the first `SHADOW_IDS_BOUND_MAX` of a shadow's, in id order, those whose item set
+    `_readable_item_sets` reads. A shadow's read binds these ids even past that bound,
+    where its subquery cannot run an item's check, so the rest are refused unchecked and
+    counted."""
+    bound = label_scope.SHADOW_IDS_BOUND_MAX
+    carried = {shadow: [s for s in held if s.item_set_id] for shadow, held in entered.items()}
+    if over := sum(max(len(sets) - bound, 0) for sets in carried.values()):
+        metrics.count_label_per_item_check_capped(over)
+    kept = {shadow: sets[:bound] for shadow, sets in carried.items()}
+    checked = await _readable_item_sets(org, [s for sets in kept.values() for s in sets])
+    return {
+        shadow: items
+        for shadow, sets in kept.items()
+        if (items := frozenset(s.label_set_id for s in sets if s.item_set_id in checked))
+    }
+
+
 # --- The items a label set carries ---------------------------------------------------
 
 
 @dataclass(slots=True)
 class ItemMemo:
     """What the current request loaded of item sets, by (org, item set id), and learned of
-    items, by org: whether each item's list admits it. `lock` is held across one scope's
-    bound, load and check, so tasks of the request that build scopes at once load and
-    check each item once, within one bound."""
+    items, by org: whether each item's list admits it. `loaded` counts the item rows the
+    request charged to `LABEL_ITEMS_CHECKED_MAX`. `lock` is held across one scope's bound,
+    load and check, so tasks of the request that build scopes at once load and check each
+    item once, within one bound."""
 
     sets: dict[tuple[str, int], tuple[ItemRef, ...]] = field(default_factory=dict)
     items: dict[str, dict[ItemRef, bool]] = field(default_factory=dict)
+    loaded: int = 0
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
@@ -775,23 +789,25 @@ def _memo() -> ItemMemo:
 async def _readable_item_sets(org: str, sets: Sequence[ShadowSet]) -> frozenset[int]:
     """The item sets of `sets` the request reads: one that loads whole, as many items as
     its label set counts, whose every item's list admits the request. In the order given,
-    sets are loaded and checked while their items fit what the request has left of
-    `LABEL_ITEMS_CHECKED_MAX`: a set counts its size until it is loaded, then its items
-    not yet checked. The rest are refused and counted, and no reply says so. An item set
+    a set the request has not loaded is taken while its `item_count` fits the item rows
+    the request has left of `LABEL_ITEMS_CHECKED_MAX`, and one it loaded costs nothing
+    more; only the items of loaded sets are checked. From the first set that does not fit,
+    the rest are refused and their label sets counted, and no reply says so. An item set
     that cannot be read refuses every set."""
     counts = {s.item_set_id: s.item_count for s in sets if s.item_count > 0}
+    if not counts:
+        return frozenset()
     memo = _memo()
     async with memo.lock:
-        known = memo.items.get(org, {})
-        room = label_scope.LABEL_ITEMS_CHECKED_MAX - len(known)
         taken: dict[int, int] = {}
         for set_id, count in counts.items():
-            held = memo.sets.get((org, set_id))
-            cost = count if held is None else sum(i not in known for i in held)
-            if cost > room:
-                metrics.count_label_per_item_check_capped(len(counts) - len(taken))
-                break
-            room -= cost
+            if (org, set_id) not in memo.sets:
+                if memo.loaded + count > label_scope.LABEL_ITEMS_CHECKED_MAX:
+                    metrics.count_label_per_item_check_capped(
+                        sum(s.item_set_id in counts and s.item_set_id not in taken for s in sets)
+                    )
+                    break
+                memo.loaded += count
             taken[set_id] = count
         if not taken:
             return frozenset()
@@ -813,9 +829,9 @@ async def _readable_item_sets(org: str, sets: Sequence[ShadowSet]) -> frozenset[
 
 async def item_sets(org: str, ids: Iterable[int]) -> Mapping[int, tuple[ItemRef, ...]]:
     """Each of `ids` with the items its set holds, sorted: from what the request already
-    loaded, else one statement on the store that keeps the label sets (sequentially
-    consistent, or Postgres under its authority). An id no row holds answers none. Raises
-    what the read raises."""
+    loaded, else from the store that keeps the label sets: one sequentially consistent
+    statement per part of the ids that fits a form field, or one Postgres statement under
+    its authority. An id no row holds answers none. Raises what the read raises."""
     memo = _memo().sets
     wanted = sorted({i for i in ids if i})
     if missing := [i for i in wanted if (org, i) not in memo]:
@@ -833,13 +849,15 @@ async def _read_item_sets(org: str, ids: list[int]) -> list[tuple[int, str, str]
             (set_ids.u64(int(r["item_set_id"])), str(r["mirror"]), str(r["source_uri"]))
             for r in rows
         ]
+    grouped: list[dict[str, Any]] = []
     with ch.query_tag("labels.item_sets"), ch.sequential_reads():
-        rows = await ch.get_client().query_all(
-            _ITEM_SETS_SQL, {"org": org, "ids": ids}, settings=ch.decision_settings()
-        )
+        for part in ch_params.chunks(ids):
+            grouped += await ch.get_client().query_all(
+                _ITEM_SETS_SQL, {"org": org, "ids": part}, settings=ch.decision_settings()
+            )
     return [
         (int(r["item_set_id"]), str(mirror), str(source_uri))
-        for r in rows
+        for r in grouped
         for mirror, source_uri in r["items"]
     ]
 

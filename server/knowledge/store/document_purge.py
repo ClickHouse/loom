@@ -782,8 +782,9 @@ async def _purge_slice(
 async def _retire_item_sets(where: str, params: dict[str, Any], ch: _CHClient) -> int:
     """Retire each item set holding one of the addresses, then delete their items: one
     waited insert of the retired marker (`label_scope.RETIRED_ITEM`) per set the read
-    found, before a delete bound to those sets, so an item of a set first stored since the
-    read stays for `residue` to count and the next pass to retire. The statements sent."""
+    found, before a delete bound to those sets, one per part of them that fits a form field
+    (`ch_params.chunks`), so an item of a set first stored since the read stays for
+    `residue` to count and the next pass to retire. The statements sent."""
     with sequential_reads():
         rows = await ch.query_all(
             f"SELECT DISTINCT item_set_id FROM {LABEL_ITEMS_TABLE} WHERE {where}", params
@@ -796,12 +797,15 @@ async def _retire_item_sets(where: str, params: dict[str, Any], ch: _CHClient) -
         [{"org": params["org"], "item_set_id": s, **retired} for s in sets],
         settings=dict(_WAITED),
     )
-    await ch.execute(
-        f"DELETE FROM {LABEL_ITEMS_TABLE} WHERE {where}"
-        f" AND item_set_id IN {{sets:Array(UInt64)}}{_SYNC}",
-        {**params, "sets": sets},
-    )
-    return 3
+    sent = 2
+    for part in ch_params.chunks(sets):
+        await ch.execute(
+            f"DELETE FROM {LABEL_ITEMS_TABLE} WHERE {where}"
+            f" AND item_set_id IN {{sets:Array(UInt64)}}{_SYNC}",
+            {**params, "sets": part},
+        )
+        sent += 1
+    return sent
 
 
 def _retracted_sql(owned: _Owned) -> str:
