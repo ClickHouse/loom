@@ -36,8 +36,20 @@ the namespace's readers are its audience. A rate limit and a refused credential 
 turn; a repository the turn cannot read, or whose listing fails, is `no_access` with the
 reason in its state, fails the turn and keeps its stamp, and the others are read; one the
 turn reads is `ok` again. A page past the client's byte bound is asked again in smaller
-pages first, and the page after it in a full one. The installation's whole list is read at
-most once a full interval; the turns between read it as far as it names the source's.
+pages first, and the page after it in a full one. A page of issues, comments or the
+installation's list that fails with a server error or no answer is asked again at half the
+size, down to the operator's floor and a few times at most, with no try starting once the
+pass starts no more work (`server.clients.page_step`); once a page of issues or comments
+is stuck, the turn asks each later one once, so an outage costs it one step-down. A
+listing keeps the size that answered, while an issue's next comment page is asked at the
+full size again. A page of issues still failing leaves its repository `no_access`, `stuck`
+since the first turn that stuck there, with its stamp at the last whole page, so the next
+turn asks the page again; the first page of that listing that answers ends that, and so
+does a turn whose listings of it fail otherwise. A comment page still failing
+makes its issue wait unwritten, so a copy with fewer comments never replaces the stored
+one, and an installation's list still failing is incomplete. The installation's whole list
+is read at most once a full interval; the turns between read it as far as it names the
+source's.
 
 A stored issue is retired only on evidence of its own. A full listing that reaches its end
 is followed by a sweep of the repository's stored issues the turn did not list: GitHub is
@@ -74,7 +86,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any, Final, Literal
 
-from server.clients import github_feed, github_issues, upstream_draw
+from server.clients import github_feed, github_issues, page_step, upstream_draw
 from server.clients.github_issues import Installation, InstalledRepo
 from server.core.datetimes import parse_iso_aware, utc_now
 from server.core.errors import ChecksRequiredError, ValidationError
@@ -151,6 +163,7 @@ class _Repository:
     caught_up: bool = False
     lookups: list[str] = field(default_factory=list)  # stored issues its sweep found missing
     sweep: _Swept | None = None  # how far its sweep got on this turn
+    stuck: bool = False  # a page of one of its listings kept failing on this turn
 
 
 @dataclass
@@ -269,7 +282,9 @@ async def _installation(
     try:
         inst = await github_issues.installation(app)
         # A list that stopped early is no evidence: `_access` asks GitHub of one it misses.
-        found, complete = await github_issues.installed_repositories(inst, None if whole else keys)
+        found, complete = await github_issues.installed_repositories(
+            inst, None if whole else keys, policy=_step_policy(run, result)
+        )
     except github_issues.PermissionRefused as e:
         # Cut like every turn failure built from a client error (`client_error`).
         named = ("write permission: " + ", ".join(e.names))[:200]
@@ -405,11 +420,17 @@ async def _repository(
 ) -> bool:
     """Read one repository: its changed issues, every one of them when a full listing is
     due (`_read`), then its sweep while one is under way (`_sweep`); False when the turn
-    must stop."""
+    must stop. A repository the turn decided on without a page of its listings sticking
+    is no longer `stuck`: it was not read, or its listings passed or failed otherwise."""
     readable = await _access(src, inst, installed, repo, result)
+    if readable is None:
+        return False
     if not readable:
-        return readable is not None
+        repo.state.pop("stuck", None)
+        return True
     listed = await _read(src, inst, repo, stored, run, result, detail=detail, released=released)
+    if listed is not None and not repo.stuck:
+        repo.state.pop("stuck", None)
     if listed and repo.state.get("phase") == SWEEP:
         return await _sweep(inst, repo, run, result)
     return listed is not None
@@ -481,9 +502,13 @@ async def _listing(
     stamp = str(repo.state.get(cursor) or "")
     floor = stamp if sync.valid_stamp(stamp) else ""
     since, url, size = floor, "", github_issues.PAGE_SIZES[0]
+    # The size a page is asked at: the API's ceiling, or the size a failing page answered
+    # at once asked smaller, which the listing keeps.
+    limit = size
     reached: datetime | None = None  # the latest change a page of this listing reached
     repo.held_at = ""
     unnamed = _recorded_since(repo.key, result, floor)
+    handled = 0  # the pages of this listing whose issues were all handled
     while True:
         if bound := run.cut_by():
             # Checked before each page: a page of unchanged issues fetches nothing, so no
@@ -491,14 +516,20 @@ async def _listing(
             result.mark(sync.TurnMark.PASS_BOUND, bound=bound)
             return None
         try:
-            page = await github_issues.issue_page(
-                inst, repo.key, since=since, url=url, per_page=size
+            page, answered = await page_step.fetch_stepping(
+                functools.partial(_issue_page, inst, repo.key, since, url),
+                size=size,
+                policy=_step_policy(run, result),
+                position=f"page {handled + 1}",
+                transient=github_issues.transient,
             )
         except github_issues.TooLarge:
             if not (size := github_issues.smaller_page(size)):
                 return _no_access(result, repo, "too_large")
             url = ""  # the same page again, from where it started, smaller
             continue
+        except page_step.PageStuck as e:
+            return _stuck(src, result, repo, cursor, e)
         except github_issues.RateLimited:
             _limited(result, repo.state)
             return None
@@ -508,9 +539,15 @@ async def _listing(
         except github_issues.VendorError as e:
             # This repository's listing failed: its cursor stays, the others are read.
             return _no_access(result, repo, _reason(e))
+        if answered < size:
+            size = limit = answered
         for entry in page.issues:
             if not await _issue(src, inst, repo, entry, stored, run, result):
                 return None
+        handled += 1
+        if _stuck_of(repo.state, cursor) is not None:
+            # The page this listing was stuck at answered: one that sticks later is new.
+            del repo.state["stuck"]
         _forget_passed(repo, result, unnamed, page.newest if page.next_url else "")
         if newest := repo.held_at or page.newest:
             repo.state[cursor] = _stamp(newest, started, floor)
@@ -524,13 +561,31 @@ async def _listing(
         # The link is followed only when this page reached no later change than the one
         # before it, a run of changes in one second longer than a page. A smaller page
         # was asked for the request that passed the byte bound alone: the next one asks
-        # a full page again.
+        # a full page again, or the size a failing page stepped down to.
         newest_at = parse_iso_aware(page.newest)
         if newest_at is not None and (reached is None or newest_at > reached):
             since, url, reached = sync.stamp_of(newest_at - _PAGE_OVERLAP), "", newest_at
-            size = github_issues.PAGE_SIZES[0]
+            size = limit
         else:
             url = page.next_url
+
+
+async def _issue_page(
+    inst: Installation, key: str, since: str, url: str, size: int
+) -> github_issues.IssuePage:
+    """`github_issues.issue_page` with the page size last, as `page_step` asks a page."""
+    return await github_issues.issue_page(inst, key, since=since, url=url, per_page=size)
+
+
+def _step_policy(run: sync.Pass, result: sync.TurnResult) -> page_step.StepPolicy:
+    """How this turn asks a failing page again: as the operator's settings say, with no
+    try starting once the pass starts no more work, so a try's request timeout ends inside
+    the share of the pass kept past that point, before the pass's deadline. Once a page of
+    the turn is stuck (`TurnResult.page_stuck`), each later page is asked once: a code host
+    that fails every page costs the turn one step-down, not one a repository and issue."""
+    if result.page_stuck:
+        return page_step.ONCE
+    return page_step.policy_from_settings(until=run.budget.stop_after)
 
 
 def _listed_whole(state: dict[str, Any], started: str) -> None:
@@ -803,6 +858,51 @@ def _no_access(result: sync.TurnResult, repo: _Repository, reason: str) -> bool:
     return False
 
 
+def _stuck(
+    src: KnowledgeSource,
+    result: sync.TurnResult,
+    repo: _Repository,
+    cursor: str,
+    e: page_step.PageStuck,
+) -> bool:
+    """A page of the repository's listing from the stamp under `cursor` still failed once
+    asked smaller: the repository is `no_access` with the page's last status as its
+    reason, keeps every issue handled before the page and the stamp of the last whole
+    page, so its next listing starts with the page, and records how it is stuck (`stuck`:
+    the listing, the size, the tries and the reason it set) and since when, the first
+    turn's time kept while no page of that listing answers. The turn fails naming it, and
+    asks its later pages once. False, as `_no_access` answers."""
+    at = (_stuck_of(repo.state, cursor) or {}).get("at")
+    reason = page_step.reason_of(e.status)
+    repo.stuck = result.page_stuck = True
+    repo.state["stuck"] = {
+        "at": at if isinstance(at, str) and at else utc_now().isoformat(),
+        "listing": cursor,
+        "size": e.size,
+        "tries": e.tries,
+        "reason": reason,
+    }
+    repo.state.update(status="no_access", status_reason=reason, reset_at="")
+    log.warning(
+        "knowledge_source_sync: github source %s repository %s: page stuck at size %d after "
+        "%d tries (status %d)",
+        src.source_id,
+        repo.key,
+        e.size,
+        e.tries,
+        e.status,
+    )
+    result.fail("failed", f"listing_stuck: {repo.key} {e}")
+    return False
+
+
+def _stuck_of(state: Mapping[str, Any], cursor: str) -> Mapping[str, Any] | None:
+    """The repository's `stuck` record when its listing from the stamp under `cursor` is
+    the one stuck; None otherwise."""
+    was = state.get("stuck")
+    return was if isinstance(was, dict) and was.get("listing") == cursor else None
+
+
 async def _issue(
     src: KnowledgeSource,
     inst: Installation,
@@ -840,7 +940,7 @@ async def _issue(
         item_time=parse_iso_aware(entry["updated_at"]),
         title=f["name"],
     )
-    write = functools.partial(_fetch_and_write, src, inst, repo, entry, f, result)
+    write = functools.partial(_fetch_and_write, src, inst, repo, entry, f, run, result)
     return await sync.sync_item(
         src,
         f,
@@ -860,11 +960,12 @@ async def _fetch_and_write(
     repo: _Repository,
     entry: dict[str, Any],
     f: dict[str, Any],
+    run: sync.Pass,
     result: sync.TurnResult,
 ) -> str:
     """Read one issue's comments, compose it and write it: `written`, `skipped`,
     `waiting`, `given_up`, `held` or `stop`, as `sync.sync_item` expects."""
-    out = await _write(src, inst, repo, entry, f, result)
+    out = await _write(src, inst, repo, entry, f, run, result)
     repo.counts[out] += 1
     if out == "waiting":
         # Listed by change, oldest first: the first issue that waits is the earliest.
@@ -880,6 +981,7 @@ async def _write(
     repo: _Repository,
     entry: dict[str, Any],
     f: dict[str, Any],
+    run: sync.Pass,
     result: sync.TurnResult,
 ) -> str:
     n = int(entry["number"])
@@ -890,8 +992,17 @@ async def _write(
     if type(listed) is not int or listed > 0:
         try:
             nodes, total = await github_issues.comments(
-                inst, repo.key, n, max_bytes=DOCUMENT_MAX_BYTES
+                inst,
+                repo.key,
+                n,
+                max_bytes=DOCUMENT_MAX_BYTES,
+                policy=_step_policy(run, result),
             )
+        except page_step.PageStuck as e:
+            # Never written from the pages read: a copy with fewer comments would replace
+            # the stored one. The wait holds the stamp below the issue's change.
+            result.page_stuck = True
+            return sync.wait(f, result, "comments_stuck", str(e))
         except github_issues.RateLimited:
             _limited(result, repo.state)
             return "stop"

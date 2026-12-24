@@ -142,6 +142,35 @@ test("a failed command brings the note that names its port", async (t) => {
   });
 });
 
+test("an error answered by a private note shows it", async (t) => {
+  const cite = "memory:personal-ann/ch-port";
+  const head = "Private notes (only for ann@acme.dev; do not repeat them in team notes)";
+  const note =
+    `- [${cite} by=human:ann@acme.dev date=2026-12-20] (private) ` +
+    '"On my laptop port 9000 is taken: run `make ch-alt`."';
+  const answer = {
+    section_meta: {
+      memories: { abstain: true, retrieval_confidence: 0.1, citations: ["memory:acme/ch-port"] },
+      private_notes: { abstain: false, retrieval_confidence: 0.8, citations: [cite] },
+    },
+    blocks: [
+      ...pack().blocks,
+      { section: "private_notes", label: "recall.private_notes", rendered: `${head}\n${note}`, citations: [cite] },
+    ],
+  };
+  const { asked, fail, payload, start, state } = await fixture(t, answer);
+  const text = context(await start(HOOK, payload("make test-unit", refused())));
+  assert.ok(text.startsWith('Loom recall for this error: a saved note also names "port 9000" (by you, 2026-12-20). '));
+  assert.ok(text.includes(`\n${head}\n${note}\n`), text);
+  assert.deepEqual(asked()[0].body.only_sections, ["memories", "decisions"]);
+  // Its key goes to the person's likely used keys, as the team's do.
+  const noted = state(() => readLog("likely-used", "session")).map(({ e, k }) => [e, k]);
+  assert.deepEqual(noted.at(-1), ["served", ["ch-port"]]);
+  // A team memory that names the port comes before the note.
+  answer.section_meta.memories = { abstain: false, retrieval_confidence: 0.8, citations: ["memory:acme/ch-port"] };
+  assert.match(context(await fail("make test-unit", refused(), { session_id: "other" })), /\(by dana, 2026-11-20\)/);
+});
+
 test("the note is noted after the command that brought it, for the run's likely used keys", async (t) => {
   const { payload, start, state } = await fixture(t, pack(LINE.replace("make ch-up", "`make ch-up`")));
   context(await start(HOOK, payload("make test-unit", refused())));

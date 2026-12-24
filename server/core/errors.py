@@ -325,6 +325,17 @@ class ScopeUnknownError(ValidationError):
     status_code = 422
 
 
+class RetentionAppliesError(ValidationError):
+    """422 — a `namespace.register` turns the automatic clean-up on (`clean_up_auto`) in a
+    namespace that removes memories by age (its own `retention_days`, its org's default or
+    `retention_memory_days`), where Loom does not expire single ones on its own. Nothing was
+    changed; set the namespace's retention to 0 where it is its own, or leave the clean-up
+    off."""
+
+    code = "RETENTION_APPLIES"
+    status_code = 422
+
+
 class PrivateUnavailableError(LoomServerError):
     """403 — a `memory.set` or `memory.pin` with `private: true` was not saved, in the
     person's own namespace or anywhere else. `why` says what is missing: `no_person` (the
