@@ -366,6 +366,8 @@ describe("ReviewQueue", () => {
     resetNamespaceRoleCache();
     invalidateShared();
     vi.mocked(listUnsuperseded).mockResolvedValue(new Map());
+    vi.mocked(proposeRevision).mockReset();
+    vi.mocked(proposeRevision).mockResolvedValue({ found: true, suggestions: [] });
     vi.mocked(getMemoryById).mockReset();
     vi.mocked(getMemoryById).mockResolvedValue({
       found: false,
@@ -386,11 +388,70 @@ describe("ReviewQueue", () => {
     vi.mocked(listSuggestions).mockClear();
   });
 
-  it("loads older resolver audits when the first page has no eligible suggestions", async () => {
-    vi.mocked(listConflicts).mockResolvedValue({ rows: [conflict("a")], next_before_version: null });
+  it("opens the exact hint memory with its writer, user and session", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: pairOf("hint:one", "hint:two", 2), next_before_version: null });
+    vi.mocked(getMemoryById).mockResolvedValue({
+      found: true,
+      memory_id: "id-hint:two",
+      memory_key: "hint:two",
+      namespace: "ns-a",
+      agent: "bot",
+      user_id: "user",
+      session_id: "session",
+      pinned: false,
+      created_at: null,
+      version: 1,
+      value: "full",
+    });
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    await userEvent.click(await screen.findByRole("button", { name: "Open memory hint:two" }));
+    expect(getMemoryById).toHaveBeenCalledWith(ORG, "id-hint:two", expect.objectContaining({ omit_high_value: true }));
+    await waitFor(() =>
+      expect(useStore.getState()).toMatchObject({
+        inspectedMemoryKey: "hint:two",
+        inspectedAgent: "bot",
+        inspectedOwner: { user_id: "user", session_id: "session" },
+      }),
+    );
+    useStore.getState().inspect(null);
+  });
+
+  it("reads the missing peer and finds older judgements for just the loaded conflicts", async () => {
+    const [a, b] = pairOf("a", "b", 10);
+    vi.mocked(listConflicts)
+      .mockResolvedValueOnce({ rows: [{ ...a, content_sha256: "a" }], next_before_version: 10 })
+      .mockResolvedValueOnce({ rows: [{ ...b, content_sha256: "b" }], next_before_version: null });
     vi.mocked(listAuditLog)
       .mockResolvedValueOnce({ rows: [], next_cursor: "older" })
-      .mockResolvedValueOnce({ rows: [], next_cursor: null });
+      .mockResolvedValueOnce({
+        rows: [
+          {
+            ts: "2026-09-21T00:00:00Z",
+            event_type: "memory.conflict_resolver",
+            actor: "process:loom",
+            request_id: "",
+            row_hash: "new",
+            subject: JSON.stringify({
+              memory_id: a.memory_id,
+              content_sha256: "a",
+              pairs: [
+                {
+                  peer_id: b.memory_id,
+                  memory_sha256: "a",
+                  peer_sha256: "b",
+                  action: "flag",
+                  verdict: "update",
+                  confidence: 0.95,
+                  same_entity: true,
+                  same_attribute: true,
+                },
+              ],
+            }),
+          },
+        ],
+        next_cursor: null,
+      });
     seed("ns-a", "admin");
     const user = userEvent.setup();
     render(<ReviewQueue />);
@@ -398,7 +459,8 @@ describe("ReviewQueue", () => {
     // The resolver's audit rows are read when asked for, not on every visit.
     expect(listAuditLog).not.toHaveBeenCalled();
     await user.click(await screen.findByRole("button", { name: "Show resolver suggestions" }, WAIT));
-    await user.click(await screen.findByRole("button", { name: "Load older suggestions" }, WAIT));
+    expect(await screen.findByText("Resolver update suggestions")).toBeVisible();
+    expect(vi.mocked(listAuditLog).mock.calls[0][1]).toMatchObject({ resolver_memory_ids: [a.memory_id, b.memory_id] });
     await waitFor(() => expect(listAuditLog).toHaveBeenCalledTimes(2), WAIT);
     expect(vi.mocked(listAuditLog).mock.calls[1][1]).toMatchObject({ cursor: "older", limit: 500 });
     await waitFor(
@@ -407,9 +469,60 @@ describe("ReviewQueue", () => {
     );
   });
 
+  it("explains a contradiction and gives a separate rule-based suggestion without settling it", async () => {
+    const rows = pairOf("first", "second", 10).map((r) => ({ ...r, content_sha256: r.memory_key }));
+    vi.mocked(listConflicts).mockResolvedValue({ rows, next_before_version: null });
+    vi.mocked(listAuditLog).mockResolvedValue({
+      rows: [
+        {
+          ts: rows[0].created_at,
+          event_type: "memory.conflict_resolver",
+          actor: "process:loom",
+          request_id: "",
+          row_hash: "hash",
+          subject: JSON.stringify({
+            memory_id: "id-first",
+            content_sha256: "first",
+            pairs: [
+              {
+                peer_id: "id-second",
+                action: "flag",
+                verdict: "contradiction",
+                memory_sha256: "first",
+                peer_sha256: "second",
+              },
+            ],
+          }),
+        },
+      ],
+    });
+    vi.mocked(proposeRevision).mockResolvedValue({
+      found: true,
+      suggestions: [{ decision: "allow", rationale: "Different keys can both hold." }],
+    });
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    await userEvent.click(await screen.findByRole("button", { name: "Show resolver suggestions" }));
+    expect(await screen.findByText(/Rule-based suggestion/)).toBeVisible();
+    expect(screen.getByText(/The resolver found a contradiction/)).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Accept selected" })).toBeNull();
+    expect(resolveConflict).not.toHaveBeenCalled();
+  });
+
+  it("stops when a server repeats a cursor and explains the incomplete search", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: pairOf("a", "b", 10), next_before_version: null });
+    vi.mocked(listAuditLog).mockResolvedValue({ rows: [], next_cursor: "same" });
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    await userEvent.click(await screen.findByRole("button", { name: "Show resolver suggestions" }));
+    expect(await screen.findByText(/could not check the full resolver history/i)).toBeVisible();
+    expect(listAuditLog).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole("button", { name: "Load older suggestions" })).toBeNull();
+  });
+
   it("ignores an older audit page returned after a same-namespace reload", async () => {
     let finishOld: (page: { rows: []; next_cursor: string | null }) => void = () => {};
-    vi.mocked(listConflicts).mockResolvedValue({ rows: [conflict("a")], next_before_version: null });
+    vi.mocked(listConflicts).mockResolvedValue({ rows: pairOf("a", "b", 10), next_before_version: null });
     vi.mocked(resolveConflict).mockResolvedValueOnce({ resolved: false, affected_memory_ids: [] });
     vi.mocked(listAuditLog)
       .mockResolvedValueOnce({ rows: [], next_cursor: "old" })
@@ -425,12 +538,11 @@ describe("ReviewQueue", () => {
     const user = userEvent.setup();
     render(<ReviewQueue />);
     await user.click(await screen.findByRole("button", { name: "Show resolver suggestions" }, WAIT));
-    await user.click(await screen.findByRole("button", { name: "Load older suggestions" }, WAIT));
+    await waitFor(() => expect(listAuditLog).toHaveBeenCalledTimes(2), WAIT);
     await user.click(screen.getByRole("button", { name: /Keep A/ }));
     await user.click(await screen.findByRole("button", { name: "Show resolver suggestions" }, WAIT));
-    await waitFor(() => expect(listAuditLog).toHaveBeenCalledTimes(3), WAIT);
+    await waitFor(() => expect(listAuditLog).toHaveBeenCalledTimes(4), WAIT);
     await act(async () => finishOld({ rows: [], next_cursor: "stale" }));
-    await user.click(await screen.findByRole("button", { name: "Load older suggestions" }, WAIT));
     await waitFor(() => expect(listAuditLog).toHaveBeenCalledTimes(4), WAIT);
     expect(vi.mocked(listAuditLog).mock.calls[3][1]).toMatchObject({ cursor: "fresh" });
   });
@@ -653,11 +765,8 @@ describe("ReviewQueue", () => {
       if (order !== "ordered") {
         await screen.findByRole("table", { name: "Conflicts" }, WAIT);
         if (order === "tied across pages") {
-          const load = await screen.findByRole("button", { name: "Load older suggestions" }, WAIT);
-          expect(screen.queryByRole("button", { name: "Accept selected" })).not.toBeInTheDocument();
-          await user.click(load);
           await waitFor(() => expect(listAuditLog).toHaveBeenCalledTimes(2), WAIT);
-          await waitFor(() => expect(load).not.toBeInTheDocument(), WAIT);
+          expect(screen.queryByRole("button", { name: "Load older suggestions" })).toBeNull();
         }
         expect(screen.queryByRole("button", { name: "Accept selected" })).not.toBeInTheDocument();
         expect(acceptResolverSuggestions).not.toHaveBeenCalled();

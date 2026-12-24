@@ -128,6 +128,11 @@ class _DedupCluster(BaseModel):
     canonical_id: str
     canonical_key: str = ""
     canonical_agent: str = ""
+    # The original memory's first write, absent when the original is unavailable.
+    canonical_created_at: datetime | None = None
+    # The listed group is complete, with an active original and no pinned, locked or
+    # high-sensitivity member. Each decision still checks the live pair.
+    bulk_reviewable: bool = False
     dup_count: int
     duplicates: list[_DedupDuplicate] = Field(default_factory=list)
 

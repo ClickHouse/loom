@@ -121,8 +121,11 @@ export interface MemoryDuplicateCluster {
   canonical_id: string;
   canonical_key: string;
   canonical_agent: string;
+  canonical_created_at?: string | null;
+  /** Absent on servers that do not check the whole group for bulk review. */
+  bulk_reviewable?: boolean;
   dup_count: number;
-  duplicates: { memory_id: string; memory_key: string; agent: string }[];
+  duplicates: { memory_id: string; memory_key: string; agent: string; created_at?: string | null }[];
 }
 
 export async function listMemoryDuplicates(

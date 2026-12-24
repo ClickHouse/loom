@@ -7,6 +7,7 @@ import { Table } from "@clickhouse/click-ui/Table";
 import { Tabs } from "@clickhouse/click-ui/Tabs";
 import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import {
+  boundedSignal,
   acceptResolverSuggestions,
   type ResolverAcceptItem,
   type ResolverAcceptResult,
@@ -34,6 +35,7 @@ import {
   type LearningStatus,
   proposeRevision,
   type RevisionSuggestion,
+  getMemoryById,
   listAuditLog,
   parseAuditSubject,
   type AuditEntry,
@@ -81,7 +83,7 @@ import { toast, toastError } from "../../components/Toast";
 import { confirmAction } from "../../components/ConfirmDialog";
 import { bringBack } from "../../lib/bringBack";
 import { fmtInt, formatValue, truncate, SENSITIVE_READ_BY_KEY } from "../../lib/format";
-import { useAbortableEffect } from "../../lib/hooks";
+import { useAbortableEffect, useMounted } from "../../lib/hooks";
 import { useNamespaceRoleRead, type NamespaceRole } from "../../lib/namespaceRole";
 import { callReason, type GatedNamespaceOp } from "../../lib/callReason";
 import { useOpReason } from "../../lib/useOpReason";
@@ -800,7 +802,7 @@ export function ReviewQueue() {
             {duplicatesReason ? (
               <p className="m-0 text-sm text-text-muted">{duplicatesReason}</p>
             ) : (
-              <DuplicatesPanel onDecided={reviewDecided} />
+              <DuplicatesPanel key={scopeKey} onDecided={reviewDecided} />
             )}
           </Tabs.Content>
           <Tabs.Content value="definitions" aria-describedby={describedBy}>
@@ -933,6 +935,34 @@ function follow(before: QueuedConflict[], after: QueuedConflict[], i: number): n
   return Math.max(after.length - 1, 0);
 }
 
+// Bound a click even on a replica that ignores the filter or repeats a cursor. Read both
+// directions before offering a pair: a tied judgement can be on the next page or batch.
+async function resolverHistory(scope: { org: string; namespace: string }, ids: string[], signal: AbortSignal) {
+  const events: AuditEntry[] = [];
+  const timeout = boundedSignal();
+  const stop = timeout ? AbortSignal.any([signal, timeout]) : signal;
+  for (let start = 0; start < ids.length; start += 500) {
+    const seen = new Set<string>();
+    let cursor: string | undefined;
+    do {
+      const page = await listAuditLog(scope, {
+        event_type: "memory.conflict_resolver",
+        resolver_memory_ids: ids.slice(start, start + 500),
+        fields: ["ts", "event_type", "actor", "subject", "request_id", "row_hash"],
+        limit: 500,
+        cursor,
+        signal: stop,
+      });
+      if (signal.aborted) return null;
+      events.push(...page.rows);
+      cursor = page.next_cursor ?? undefined;
+      if (cursor && (seen.has(cursor) || seen.size >= 9)) return null;
+      if (cursor) seen.add(cursor);
+    } while (cursor);
+  }
+  return events.sort((a, b) => auditInstant(b.ts) - auditInstant(a.ts));
+}
+
 function ConflictsPanel() {
   const identity = useIdentity();
   // Each decision stays in view for a role that cannot resolve, with what it needs.
@@ -948,7 +978,7 @@ function ConflictsPanel() {
   const [peerRead, setPeerRead] = useState<{ id: string; key: string } | null>(null);
   const [backlog, setBacklog] = useState<ConflictBacklog | null>(null);
   const [resolverEvents, setResolverEvents] = useState<AuditEntry[]>([]);
-  const [resolverCursor, setResolverCursor] = useState<string | null>(null);
+  const [historyIncomplete, setHistoryIncomplete] = useState(false);
   const [loadingResolver, setLoadingResolver] = useState(false);
   // The resolver's judgements are read when asked for: a page of audit rows is no read for every visit.
   const [suggestionsAsked, setSuggestionsAsked] = useState(false);
@@ -971,8 +1001,7 @@ function ConflictsPanel() {
   const restates = useRestates(identity.org, identity.namespace, reload);
   const rowsOnlyReload = useRef<number | null>(null);
   const resolverGeneration = useRef(0);
-  const resolverLive = useRef<() => boolean>(() => false);
-  const resolverCursorNow = useRef<string | null>(null);
+  const resolverSignal = useRef<AbortSignal>();
   const resolverLoadingNow = useRef(false);
   const reloadNow = useRef(reload);
   reloadNow.current = reload;
@@ -1004,6 +1033,7 @@ function ConflictsPanel() {
   // that page added, else the last one in the queue (a page can add none: its rows can pair
   // with rows on hand).
   const queueBox = useRef<HTMLDivElement>(null);
+  const comparison = useRef<HTMLElement>(null);
   // The queue's keys are one tab stop, as every row list (lib/useRowNav).
   const queueNav = useRowNav({ enabled: (rows?.length ?? 0) > 0 });
   const focusAdded = useRef<number | null>(null);
@@ -1034,14 +1064,13 @@ function ConflictsPanel() {
   useAbortableEffect(
     (signal, live) => {
       resolverGeneration.current += 1;
-      resolverLive.current = live;
-      resolverCursorNow.current = null;
+      resolverSignal.current = signal;
       resolverLoadingNow.current = false;
       setLoadingResolver(false);
       focusAdded.current = null;
       setError(null);
       setResolverEvents([]);
-      setResolverCursor(null);
+      setHistoryIncomplete(false);
       setSuggestionsAsked(false);
       setSuggestionPage(0);
       setBulkSelected(new Set());
@@ -1140,8 +1169,9 @@ function ConflictsPanel() {
   });
 
   // The next older page joins the queue; the decision in progress stays where it is.
-  const loadMore = async () => {
-    if (next === null || !rows) return;
+  const loadMore = async (forSuggestions = false) => {
+    if (next === null || !rows) return rows;
+    const generation = resolverGeneration.current;
     const myVisit = visit.current;
     const goneHere = new Set<string>();
     readsOut.current.add(goneHere);
@@ -1149,9 +1179,15 @@ function ConflictsPanel() {
     try {
       const r = await listConflicts(
         { org: identity.org, namespace: identity.namespace },
-        { limit: CONFLICT_PAGE, before_version: next },
+        { limit: forSuggestions ? 500 : CONFLICT_PAGE, before_version: next },
       );
-      if (visit.current !== myVisit) return;
+      if (visit.current !== myVisit || generation !== resolverGeneration.current) return;
+      if (!forSuggestions) {
+        setSuggestionsAsked(false);
+        setResolverEvents([]);
+        setBulkSelected(new Set());
+        setSuggestionPage(0);
+      }
       // Against the rows as they are now: a conflict decided while this read was out stays gone.
       const added = r.rows.filter((c) => !goneHere.has(c.memory_id) && undecided(c));
       const joined = (prev: ConflictRow[]) => {
@@ -1165,10 +1201,12 @@ function ConflictsPanel() {
       const before = conflictsOf(shown);
       const after = conflictsOf(joined(shown));
       const had = new Set(before.map((q) => q.key));
-      focusAdded.current = after.findIndex((q) => !had.has(q.key));
+      focusAdded.current = forSuggestions ? null : after.findIndex((q) => !had.has(q.key));
       setIndex((i) => follow(before, after, i));
       setNext(r.next_before_version);
+      return joined(shown);
     } catch (e) {
+      if (forSuggestions) throw e;
       toastError("Couldn't load more conflicts", e, { read: true });
     } finally {
       readsOut.current.delete(goneHere);
@@ -1233,10 +1271,8 @@ function ConflictsPanel() {
       confidence: number;
     }
   >();
-  // The audit cursor orders equal timestamps for pagination only. Defer its last
-  // timestamp until the next page, where a second judgement can disqualify the pair.
-  const incompleteTimestamp = resolverCursor ? resolverEvents.at(-1)?.ts : undefined;
   const firstByPair = new Map<string, { ts: string; hash: string }>();
+  const contradictions = new Set<string>();
   for (const event of resolverEvents) {
     if (!event.row_hash) continue;
     const subject = parseAuditSubject(event.subject);
@@ -1250,17 +1286,21 @@ function ConflictsPanel() {
       const pairKey = [memoryId, peerId].sort().join("/");
       const first = firstByPair.get(pairKey);
       if (first) {
-        if (first.ts === event.ts && first.hash !== event.row_hash) suggestions.delete(pairKey);
+        if (first.ts === event.ts && first.hash !== event.row_hash) {
+          suggestions.delete(pairKey);
+          contradictions.delete(pairKey);
+        }
         continue;
       }
       firstByPair.set(pairKey, { ts: event.ts, hash: event.row_hash });
-      if (event.ts === incompleteTimestamp) continue;
       const target = byId.get(memoryId);
       const peer = byId.get(peerId);
       const confidence = Number(p.confidence);
       if (
         !target ||
         !peer ||
+        !judgedSha ||
+        !peer.content_sha256 ||
         unsettled.has(pairKey) ||
         target.pinned ||
         peer.pinned ||
@@ -1269,14 +1309,18 @@ function ConflictsPanel() {
         !target.conflict_with.includes(peerId) ||
         !peer.conflict_with.includes(memoryId) ||
         p.action !== "flag" ||
+        judgedSha !== target.content_sha256 ||
+        p.memory_sha256 !== target.content_sha256 ||
+        p.peer_sha256 !== peer.content_sha256
+      )
+        continue;
+      if (p.verdict === "contradiction") contradictions.add(pairKey);
+      if (
         // A flag the resolver chose over a retirement (the peer's standing) is a person's call.
         Boolean(p.reason) ||
         p.verdict !== "update" ||
         p.same_entity !== true ||
         p.same_attribute !== true ||
-        judgedSha !== target.content_sha256 ||
-        p.memory_sha256 !== target.content_sha256 ||
-        p.peer_sha256 !== peer.content_sha256 ||
         !Number.isFinite(confidence)
       )
         continue;
@@ -1301,48 +1345,31 @@ function ConflictsPanel() {
   const retiredKeys = selectableSuggestions.filter((s) => bulkSelected.has(s.key)).map((s) => s.peer.memory_key);
 
   const loadSuggestions = async () => {
-    const older = suggestionsAsked;
-    if (resolverLoadingNow.current || (older && (!resolverCursor || resolverCursorNow.current !== resolverCursor)))
-      return;
+    const signal = resolverSignal.current;
+    if (!signal || resolverLoadingNow.current || loadingMore) return;
     const myVisit = visit.current;
-    const myQueue = queueKey;
     const myReload = reload;
-    const myGeneration = resolverGeneration.current;
-    const myCursor = older ? resolverCursor : null;
-    const current = () =>
-      resolverLive.current() &&
-      resolverGeneration.current === myGeneration &&
-      reloadNow.current === myReload &&
-      resolverCursorNow.current === myCursor &&
-      visit.current === myVisit &&
-      queueNow.current === myQueue;
+    const current = () => !signal.aborted && visit.current === myVisit && reloadNow.current === myReload;
     resolverLoadingNow.current = true;
     setLoadingResolver(true);
     try {
-      const page = await listAuditLog(
+      // The page can end between the two sides of a conflict.
+      const loaded = next === null ? rows : await loadMore(true);
+      if (!current() || !loaded) return;
+      const ids = conflictsOf(loaded).flatMap(({ row, peer }) => (peer ? [row.memory_id, peer.memory_id] : []));
+      const events = await resolverHistory(
         { org: identity.org, namespace: identity.namespace },
-        {
-          limit: 500,
-          event_type: "memory.conflict_resolver",
-          fields: ["ts", "event_type", "actor", "subject", "request_id", "row_hash"],
-          ...(myCursor ? { cursor: myCursor } : {}),
-        },
+        [...new Set(ids)],
+        signal,
       );
       if (!current()) return;
       setSuggestionsAsked(true);
-      setResolverEvents((events) => [...events, ...page.rows]);
-      resolverCursorNow.current = page.next_cursor ?? null;
-      setResolverCursor(page.next_cursor ?? null);
+      setHistoryIncomplete(events === null);
+      setResolverEvents(events ?? []);
     } catch (e) {
-      if (current()) toastError(older ? "Couldn't load older suggestions" : "Couldn't load resolver suggestions", e);
+      if (current()) toastError("Couldn't load resolver suggestions", e, { read: true });
     } finally {
-      if (
-        resolverLive.current() &&
-        resolverGeneration.current === myGeneration &&
-        reloadNow.current === myReload &&
-        visit.current === myVisit &&
-        queueNow.current === myQueue
-      ) {
+      if (current()) {
         resolverLoadingNow.current = false;
         setLoadingResolver(false);
       }
@@ -1443,6 +1470,7 @@ function ConflictsPanel() {
     restate?.successorId ??
     open ??
     (cut ? undefined : (current.conflict_with?.find((id) => id !== note?.successorId) ?? current.conflict_with?.[0]));
+  const selectedPair = [current.memory_id, peerId].sort().join("/");
   const decideReason = resolveReason ?? (cut ? CUT_PEER_REASON : null);
   // The server's count is cached for a minute; it is never less than the conflicts on hand.
   const held = total === null ? null : Math.max(total, queued.length);
@@ -1532,19 +1560,37 @@ function ConflictsPanel() {
       <div className="mb-3 text-sm text-text-muted tabular">
         Conflict {at + 1} of {(held ?? queued.length).toLocaleString()} · resolve in order
       </div>
+      <div className="mb-3 text-sm text-text-muted">
+        These memories may disagree about the same fact. Compare their values and open either key for the full memory.
+      </div>
       <BacklogSummary backlog={backlog} />
       {!suggestionsAsked && (
         <div className="mb-4">
-          <Button type="secondary" htmlType="button" disabled={loadingResolver} onClick={() => void loadSuggestions()}>
+          <Button
+            type="secondary"
+            htmlType="button"
+            disabled={loadingResolver || loadingMore}
+            onClick={() => void loadSuggestions()}
+          >
             {loadingResolver ? "Loading suggestions…" : "Show resolver suggestions"}
           </Button>
         </div>
       )}
       {suggestionsAsked && uniqueSuggestions.length === 0 && (
         <p role="status" className="m-0 mb-4 text-sm text-text-muted">
-          {resolverCursor
-            ? "The resolver's newest judgements hold no suggestion for these conflicts."
-            : "The resolver has no suggestion for these conflicts."}
+          {historyIncomplete ? (
+            "Could not check the full resolver history. Review each conflict individually."
+          ) : (
+            <>
+              <span>The resolver has no suggestion for these conflicts.</span>{" "}
+              {!queued.some((q) => q.peer)
+                ? "No loaded pair has both memories flagged against each other."
+                : resolverEvents.length === 0
+                  ? "No resolver judgement was found for these memory pairs."
+                  : "Only updates that match both current memories can be accepted together. Contradictions need your decision."}
+              {next !== null && " Load more conflicts to check additional pairs."}
+            </>
+          )}
         </p>
       )}
       {selectableSuggestions.length > 0 && (
@@ -1552,7 +1598,7 @@ function ConflictsPanel() {
           <CountResting keys={retiredKeys} />
           <SectionHeading label="Resolver update suggestions" />
           <p className="m-0 mb-3 text-sm text-text-muted">
-            Only current, flagged update judgements with matching memory revisions are selectable.
+            Each update keeps the first memory and replaces the second. Check both values before accepting.
           </p>
           <div className="mb-3 flex flex-wrap items-center gap-2">
             <Button
@@ -1600,7 +1646,7 @@ function ConflictsPanel() {
                     }
                   />
                   <span className="min-w-0">
-                    <strong>{s.target.memory_key}</strong> ← <strong>{s.peer.memory_key}</strong>
+                    <strong>{s.target.memory_key}</strong> replaces <strong>{s.peer.memory_key}</strong>
                     <span className="ml-2 text-text-muted">update · {(s.confidence * 100).toFixed(1)}%</span>
                     <span className="ml-2 text-text-muted">
                       {s.target.capture_origin || "unknown"} → {s.peer.capture_origin || "unknown"}
@@ -1639,11 +1685,6 @@ function ConflictsPanel() {
           </div>
         </Panel>
       )}
-      {resolverCursor && (
-        <Button type="secondary" htmlType="button" disabled={loadingResolver} onClick={() => void loadSuggestions()}>
-          {loadingResolver ? "Loading suggestions…" : "Load older suggestions"}
-        </Button>
-      )}
       {bulkOutcome}
       <Panel>
         {restate && (
@@ -1662,9 +1703,20 @@ function ConflictsPanel() {
             A decision here settles this memory's conflicts with {alsoWith.join(", ")} too.
           </p>
         )}
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 mb-4">
+        {contradictions.has(selectedPair) && (
+          <p className="m-0 mb-3 text-sm">
+            The resolver found a contradiction. It could not tell which memory to keep.
+          </p>
+        )}
+        <section
+          ref={comparison}
+          aria-label="Compare memories"
+          tabIndex={-1}
+          className="grid grid-cols-1 md:grid-cols-2 gap-3 mb-4 outline-none"
+        >
           <Side
             label="A · this memory"
+            memoryId={current.memory_id}
             memKey={current.memory_key}
             value={current.value}
             pinned={current.pinned}
@@ -1679,7 +1731,7 @@ function ConflictsPanel() {
               restate ? "B · the value that replaced it" : cut ? "B · a memory outside your read scope" : undefined
             }
           />
-        </div>
+        </section>
         {picked.peer && (
           <Button
             type="secondary"
@@ -1702,7 +1754,11 @@ function ConflictsPanel() {
         {/* conflicts.propose_revision reads no high row, so a sensitive conflict gets none; a
             restatement is kept or removed, not revised. */}
         {current.sensitivity !== "high" && !restate && (
-          <RevisionHint key={current.memory_id} memoryId={current.memory_id} />
+          <RevisionHint
+            key={`${queueKey}/${current.memory_id}/${current.version}`}
+            memoryId={current.memory_id}
+            automatic={suggestionsAsked && !suggestions.has(selectedPair)}
+          />
         )}
         <div className="mt-4 flex items-center justify-end gap-2 flex-wrap">
           <Button
@@ -1786,6 +1842,8 @@ function ConflictsPanel() {
             onPick={(i) => {
               if (i !== at) setReason("");
               setIndex(i);
+              comparison.current?.focus();
+              comparison.current?.scrollIntoView?.({ block: "nearest" });
             }}
             busy={loadingMore}
             picking={!busy}
@@ -1799,6 +1857,7 @@ function ConflictsPanel() {
           fillWidth
           className="mt-3"
           busy={loadingMore}
+          disabled={loadingResolver}
           onClick={() => void loadMore()}
         >
           Load more
@@ -1867,30 +1926,35 @@ const SUGGESTION_LABEL: Record<RevisionSuggestion["decision"], string> = {
 
 /** conflicts.propose_revision, read when asked: which decision fits the conflict, over
  *  every peer. It changes nothing. */
-function RevisionHint({ memoryId }: { memoryId: string }) {
+function RevisionHint({ memoryId, automatic }: { memoryId: string; automatic: boolean }) {
   const identity = useIdentity();
   // null until asked; `gone` when the conflict is no longer open.
   const [hint, setHint] = useState<RevisionSuggestion[] | "gone" | null>(null);
+  const mounted = useMounted();
   const [busy, setBusy] = useState(false);
   const region = useRef<HTMLDivElement>(null);
-  const ask = async () => {
+  const ask = async (manual = true) => {
     setBusy(true);
     try {
       const r = await proposeRevision({ org: identity.org, namespace: identity.namespace }, memoryId);
+      if (!mounted.current) return;
       setHint(r.found ? r.suggestions : "gone");
       // The link that had focus is gone; the answer takes it.
-      region.current?.focus();
+      if (manual) region.current?.focus();
     } catch (e) {
-      toastError("Couldn't read a suggestion", e, { read: true });
+      if (manual && mounted.current) toastError("Couldn't read a suggestion", e, { read: true });
     } finally {
-      setBusy(false);
+      if (mounted.current) setBusy(false);
     }
   };
+  useEffect(() => {
+    if (automatic && hint === null && !busy) void ask(false);
+  }, [automatic]);
   return (
     <div className="mt-3 text-sm">
       {hint === null && (
         <Link component="button" size="sm" onClick={() => void ask()} disabled={busy}>
-          Suggest a decision
+          {busy ? "Checking the decision…" : "Suggest a decision"}
         </Link>
       )}
       {/* Mounted empty, so the answer is announced when it fills in. */}
@@ -1900,7 +1964,8 @@ function RevisionHint({ memoryId }: { memoryId: string }) {
         {Array.isArray(hint) &&
           hint.map((s) => (
             <p key={s.decision}>
-              <strong>{SUGGESTION_LABEL[s.decision]}</strong>: {s.rationale}
+              <span className="text-text-muted">Rule-based suggestion for memory A · </span>
+              <strong>{SUGGESTION_LABEL[s.decision]}</strong> — {s.rationale}
             </p>
           ))}
       </div>
@@ -2797,7 +2862,8 @@ function PeerSide({
 }) {
   const identity = useIdentity();
   const listed = peerId ? rows.find((r) => r.memory_id === peerId) : undefined;
-  const read = useMemoryById(identity.org, listed ? undefined : peerId).row;
+  const fetched = useMemoryById(identity.org, listed ? undefined : peerId).row;
+  const read = fetched?.namespace === identity.namespace ? fetched : null;
   useEffect(() => {
     if (peerId && read) onRead({ id: peerId, key: read.memory_key });
   }, [peerId, read, onRead]);
@@ -2808,6 +2874,7 @@ function PeerSide({
   return (
     <Side
       label={label}
+      memoryId={peer.memory_id}
       memKey={peer.memory_key}
       value={peer.value}
       pinned={peer.pinned}
@@ -2818,7 +2885,52 @@ function PeerSide({
   );
 }
 
+/** A key can belong to several writers. Resolve the exact identity on demand. */
+function MemoryKey({ memoryId, memKey }: { memoryId: string; memKey: string }) {
+  const { org, namespace } = useIdentity();
+  const inspect = useStore((s) => s.inspect);
+  const mounted = useMounted();
+  const [opening, setOpening] = useState(false);
+  const open = async () => {
+    setOpening(true);
+    try {
+      const row = await getMemoryById(org, memoryId, { omit_high_value: true });
+      if (!mounted.current) return;
+      if (
+        !row.found ||
+        row.namespace !== namespace ||
+        row.memory_id !== memoryId ||
+        row.memory_key !== memKey ||
+        !row.agent
+      ) {
+        toast("This memory is no longer available here.", "error");
+        return;
+      }
+      inspect(memKey, { agent: row.agent, userId: row.user_id, sessionId: row.session_id, namespace, exact: true });
+    } catch (e) {
+      if (mounted.current) toastError("Couldn't open the memory", e, { read: true });
+    } finally {
+      if (mounted.current) setOpening(false);
+    }
+  };
+  return (
+    <Link
+      component="button"
+      type="button"
+      size="sm"
+      weight="mono"
+      aria-label={`Open memory ${memKey}`}
+      disabled={opening}
+      className="max-w-full break-all text-left underline"
+      onClick={() => void open()}
+    >
+      {memKey}
+    </Link>
+  );
+}
+
 function Side({
+  memoryId,
   label,
   memKey,
   value,
@@ -2827,6 +2939,7 @@ function Side({
   peerId,
   sensitive,
 }: {
+  memoryId?: string;
   label: string;
   memKey: string;
   value: unknown;
@@ -2837,11 +2950,18 @@ function Side({
   sensitive?: boolean;
 }) {
   // How many memories rest on this side, in view before a decision retires it.
-  const resting = useRestingOn(useIdentity(), memKey === "—" ? [] : [memKey]);
+  const identity = useIdentity();
+  const resting = useRestingOn(identity, memoryId ? [memKey] : []);
   return (
     <Panel tone="surface-2" padding="sm">
       <div className="text-xs text-text-muted mb-1.5">{label}</div>
-      <div className="font-mono text-xs text-text mb-2 truncate">{memKey}</div>
+      <div className="font-mono text-xs text-text mb-2">
+        {memoryId ? (
+          <MemoryKey key={`${identity.org}/${identity.namespace}/${memoryId}`} memoryId={memoryId} memKey={memKey} />
+        ) : (
+          memKey
+        )}
+      </div>
       <div className="text-sm text-text mb-2 leading-snug min-h-10">
         {sensitive ? (
           <span className="text-text-muted">{SENSITIVE_READ_BY_KEY}</span>

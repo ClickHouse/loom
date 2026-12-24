@@ -12,6 +12,7 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 from server.core import label_scope, pg
@@ -61,12 +62,14 @@ class DuplicateCluster:
     canonical_id: str
     dup_count: int
     dups: tuple[tuple[Any, ...], ...]
+    held: bool = False
 
     @classmethod
     def from_row(cls, r: Mapping[str, Any]) -> DuplicateCluster:
         return cls(
             canonical_id=_s(r, "canonical_id"),
             dup_count=int(r.get("dup_count") or 0),
+            held=bool(r.get("held")),
             dups=tuple(tuple(d) for d in (r.get("dups") or [])),
         )
 
@@ -77,12 +80,16 @@ class CanonicalRef:
 
     memory_key: str
     agent: str
+    created_at: datetime | None
+    held: bool
 
     @classmethod
     def from_row(cls, r: Mapping[str, Any]) -> CanonicalRef:
         return cls(
             memory_key=_s(r, "memory_key"),
             agent=_s(r, "agent"),
+            created_at=r.get("created_at"),
+            held=bool(r.get("held")),
         )
 
 
@@ -275,6 +282,10 @@ async def find_orphan_duplicates(
     return [OrphanDuplicate.from_row(r) for r in rows]
 
 
+# A group with a pinned, locked or sensitive member needs individual review.
+_HELD = "(pinned OR lock_mode != '' OR sensitivity = 'high')"
+
+
 async def find_duplicate_clusters(
     org: str,
     namespace: str,
@@ -296,6 +307,7 @@ async def find_duplicate_clusters(
         SELECT
             duplicate_of AS canonical_id,
             count() AS dup_count,
+            max({_HELD}) AS held,
             groupArray(50)((memory_id, memory_key, agent, created_at)) AS dups
         FROM loom.memory FINAL
         WHERE org = {{org:String}}
@@ -311,36 +323,35 @@ async def find_duplicate_clusters(
     return [DuplicateCluster.from_row(r) for r in rows]
 
 
-async def get_canonical_row(
+async def canonical_refs(
     org: str,
     namespace: str,
-    memory_id: str,
+    memory_ids: list[str],
     *,
     ch: _CHClient | None = None,
-) -> CanonicalRef | None:
-    """Point-fetch a canonical row of `namespace` by memory_id (UUID): a duplicate names
-    a peer of its own namespace.
-
-    Used by `memory.dedup_list` to enrich clusters with the canonical
-    row's memory_key + agent for display. Returns None if the row was
-    tombstoned, doesn't exist, or the request's label scope leaves it out.
-    """
+) -> dict[str, CanonicalRef]:
+    """Display fields for a page of duplicate groups, including live, non-active
+    originals a person must review individually. No memory text is needed."""
+    if not memory_ids:
+        return {}
     ch = ch or _default_client()
-    params: dict[str, Any] = {"org": org, "mid": memory_id}
+    params: dict[str, Any] = {"org": org, "ids": memory_ids}
     in_label = await label_scope.where(params, org=org, targets=[namespace])
-    r = await ch.query_one(
+    rows = await ch.query_all(
         f"""
-        SELECT memory_id, memory_key, agent, value, created_at
+        SELECT toString(memory_id) AS mid, memory_key, agent, created_at,
+               ({_HELD} OR status != 'active') AS held
         FROM loom.memory FINAL
         WHERE org = {{org:String}}
           AND {in_label}
-          AND memory_id = {{mid:UUID}}
+          AND memory_id IN {{ids:Array(UUID)}}
           AND tombstoned_at IS NULL
-        LIMIT 1
+        ORDER BY version DESC
+        LIMIT 1 BY memory_id
         """,
         params=params,
     )
-    return None if r is None else CanonicalRef.from_row(r)
+    return {str(r["mid"]): CanonicalRef.from_row(r) for r in rows}
 
 
 _UUID_RE = re.compile(

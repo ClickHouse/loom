@@ -728,10 +728,14 @@ change unseen, so it is decided with a token that reads the whole namespace. The
 reads the namespace's `memory.restates_flagged` audit rows once per visit; without them,
 every row shows the usual view.
 
-**Show resolver suggestions** on the Conflicts tab reads the resolver's recent judgements and
-lists the flagged pairs it judged an update of one entity and attribute whose rows still hold
-the judged values. An admin accepts a page of them with `conflicts.bulk_accept` (up to 100
-pairs). Each pair is settled on its own, as `conflicts.resolve decision=revise` settles it,
+Open either memory key on a conflict to inspect the memory under its writer, user and session.
+**Show resolver suggestions** loads up to 500 more memories to bring peers together. It reads
+the judgements of both sides of each loaded pair with `audit.list` and `resolver_memory_ids`.
+Only a flagged update of the same entity and attribute with both judged values still current
+is a candidate. A contradiction needs a person's decision. When the selected memory has no
+update suggestion, the queue also checks the pins and keys of its peers for a rule-based
+suggestion. This check changes nothing. An admin accepts up to 100 resolver updates
+at a time with `conflicts.bulk_accept`. Each pair is settled on its own, as `conflicts.resolve decision=revise` settles it,
 and only while both rows hold the revisions the person reviewed and are still flagged against
 each other. A pair the resolver would not retire itself (the peer's statement is the newer,
 both are dated to one day, the peer's [standing](#standing) is higher, or a person undid a
@@ -919,6 +923,16 @@ duplicate's slot, `memory.list` skips duplicates, and `memory.get` names the can
 | `memory.resolve_orphan_duplicates` | writer | Re-activate duplicates whose canonical is gone; `dry_run` to preview.                                                                                                                                     |
 | `memory.consolidate`               | writer | LLM-merge clusters of near-duplicates into one canonical each; `dry_run` previews at the same LLM cost.                                                                                                   |
 | `memory.consolidate_apply`         | writer | Write the clusters chosen from a `memory.consolidate` `dry_run`, each as previewed and named by its `cluster_hash`; no LLM call.                                                                          |
+
+On the Review queue's Duplicates tab, **Review all duplicate memories** previews the
+loaded groups. Keep the canonical memory or choose the newest by first write time
+(`canonical_created_at` and each copy's `created_at`). The latter leaves ties and missing
+times for individual review. Only groups marked `bulk_reviewable` can be selected.
+These have an active canonical, every copy listed and no pinned, locked or sensitive member.
+The preview names each memory to keep and delete. After confirmation, the dashboard
+checks the members and eligibility again and skips changed groups. It settles each pair
+with `memory.dedup_resolve`, replacing the canonical last. A failure
+stops that group. Earlier decisions stand. Documents and model-assisted merges are separate.
 
 `keep_both` only clears the duplicate's tag, so a later write can flag the pair again.
 `memory.restore` brings back the side that `keep_canonical` or `keep_duplicate` deleted,

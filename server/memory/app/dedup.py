@@ -284,8 +284,7 @@ async def handle_memory_lineage(input: MemoryLineageInput) -> MemoryLineageOutpu
 async def handle_memory_dedup_list(input: MemoryDedupListInput) -> MemoryDedupListOutput:
     """List status='duplicate' clusters under a namespace.
 
-    Scans `find_duplicate_clusters`, then point-fetches each canonical row
-    to enrich the response with memory_key + agent for display. A canonical the
+    Read the canonical keys and writers together for the page. A canonical the
     caller's label scope leaves out is not named, not even by its id, as a conflict's
     hidden peer is not; its duplicates, which the caller reads, are listed.
     """
@@ -306,16 +305,13 @@ async def handle_memory_dedup_list(input: MemoryDedupListInput) -> MemoryDedupLi
         WHOLE_NAMESPACE,
     )
 
+    refs = await memory_repo.canonical_refs(input.org, input.namespace, sorted(named))
+    # Replacing the original would orphan any copies the label filter hid.
+    whole = not (await label_scope.scope(input.org, [input.namespace])).narrows
     clusters: list[_DedupCluster] = []
     for row in rows:
         canonical_id = row.canonical_id if row.canonical_id in named else ""
-        canonical_key = ""
-        canonical_agent = ""
-        if canonical_id:
-            canon = await memory_repo.get_canonical_row(input.org, input.namespace, canonical_id)
-            if canon is not None:
-                canonical_key = canon.memory_key
-                canonical_agent = canon.agent
+        canon = refs.get(canonical_id)
         duplicates = [
             _DedupDuplicate(
                 memory_id=str(d[0]),
@@ -328,8 +324,16 @@ async def handle_memory_dedup_list(input: MemoryDedupListInput) -> MemoryDedupLi
         clusters.append(
             _DedupCluster(
                 canonical_id=canonical_id,
-                canonical_key=canonical_key,
-                canonical_agent=canonical_agent,
+                canonical_key=canon.memory_key if canon else "",
+                canonical_agent=canon.agent if canon else "",
+                canonical_created_at=canon.created_at if canon else None,
+                bulk_reviewable=bool(
+                    whole
+                    and canon
+                    and not canon.held
+                    and not row.held
+                    and row.dup_count == len(duplicates)
+                ),
                 dup_count=row.dup_count,
                 duplicates=duplicates,
             )

@@ -10,8 +10,9 @@ from fastapi import HTTPException
 
 from server.core.hashing import sha256_value
 from server.memory.domain.webhook_events import memory_change
-from server.memory.store.dedup import CanonicalRef, DuplicateCluster
+from server.memory.store.dedup import DuplicateCluster
 from server.memory.store.rows import MemoryRow
+from tests.unit.ch_fake import RecordingCH
 from tests.unit.source_claims_fake import claims as claims  # the fixture
 
 
@@ -19,38 +20,37 @@ from tests.unit.source_claims_fake import claims as claims  # the fixture
 async def test_memory_dedup_list_enriches_with_canonical(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from server.core import ch as ch_module
     from server.memory import store as memory_repo
     from server.memory.api.models_graph import MemoryDedupListInput
     from server.memory.app.dedup import handle_memory_dedup_list
 
-    async def fake_clusters(*a, **kw):
+    async def fake_clusters(*args, **kwargs):
         return [
-            DuplicateCluster.from_row(x)
-            for x in [
-                {
-                    "canonical_id": "canon-uuid-1",
-                    "dup_count": 2,
-                    "dups": [
-                        ("dup-uuid-A", "key_A", "agent-1", datetime(2026, 5, 18)),
-                        ("dup-uuid-B", "key_B", "agent-2", datetime(2026, 5, 18)),
-                    ],
-                },
-            ]
+            DuplicateCluster(
+                canonical_id="canon-uuid-1",
+                dup_count=2,
+                dups=(
+                    ("dup-uuid-A", "key_A", "agent-1", datetime(2026, 5, 18)),
+                    ("dup-uuid-B", "key_B", "agent-2", datetime(2026, 5, 18)),
+                ),
+            ),
+            DuplicateCluster(canonical_id="gone", dup_count=1, dups=()),
         ]
 
-    async def fake_canonical(org, namespace, mid, *, ch=None):
-        return CanonicalRef.from_row(
+    ch = RecordingCH().on(
+        "FROM loom.memory",
+        [
             {
-                "memory_id": "canon-uuid-1",
+                "mid": "canon-uuid-1",
                 "memory_key": "canonical_key",
                 "agent": "canonical-agent",
-                "value": "value",
                 "created_at": datetime(2026, 5, 17),
             }
-        )
-
+        ],
+    )
     monkeypatch.setattr(memory_repo, "find_duplicate_clusters", fake_clusters)
-    monkeypatch.setattr(memory_repo, "get_canonical_row", fake_canonical)
+    monkeypatch.setattr(ch_module, "get_client", lambda: ch)
 
     out = await handle_memory_dedup_list(
         MemoryDedupListInput(
@@ -58,7 +58,14 @@ async def test_memory_dedup_list_enriches_with_canonical(
             namespace="finance",
         )
     )
-    assert len(out.clusters) == 1
+    assert len(out.clusters) == 2
+    assert out.clusters[1].canonical_key == ""
+    assert not out.clusters[1].bulk_reviewable
+    assert out.clusters[0].bulk_reviewable
+    (read,) = ch.calls
+    assert set(read.params["ids"]) == {"canon-uuid-1", "gone"}
+    assert "value" not in read.sql
+    assert out.clusters[0].canonical_created_at == datetime(2026, 5, 17)
     c = out.clusters[0]
     assert c.canonical_id == "canon-uuid-1"
     assert c.canonical_key == "canonical_key"

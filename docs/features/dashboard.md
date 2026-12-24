@@ -3449,9 +3449,14 @@ The To decide tabs, in order:
   Above the queue, a card counts the memories in conflict, not the conflicts, by where
   they stand (waiting for the resolver, judged by the resolver and still open, or flagged
   by similarity alone) and by where they came from; it is left out while all its counts
-  are zero. **Show resolver suggestions** lists the pairs the
-  resolver judged an update, or says it has no suggestion for these conflicts.
-- **Proposals**: facts on trial, each accepted or rejected.
+  are zero. Open either key to inspect the exact memory. **Show resolver suggestions**
+  checks the loaded pairs and up to 500 more memories for
+  [current updates](memory/conflicts-and-refusal.md#the-conflict-resolver).
+  A contradiction still needs your decision. A separate rule-based suggestion considers
+  the keys and pins of the selected memory and its peers.
+- **Proposals** are suggested memories awaiting review. Acceptance makes the memory
+  available to ordinary searches. A disagreement then goes to Conflicts. The pass and
+  fail counts describe graded runs that used the proposal.
 - **Suggestions**, in two halves, each read on its own, so one that fails leaves the other.
   The first, **Changes agents ask for**, is what agents
   [ask a person to change](memory/conflicts-and-refusal.md#asking-for-a-change) on pinned
@@ -3489,7 +3494,10 @@ The To decide tabs, in order:
 - **Document drafts**: for a writer, the agents' document drafts that wait for review,
   each opening its [draft review](#draft-review).
 - **Duplicates**: duplicate memories and documents, with the namespace-wide repairs and,
-  for one agent, its near-duplicates. **Preview merges** asks the model for the merged
+  for one agent, its near-duplicates. **Review all duplicate memories** previews which
+  memory to keep in each complete group. Keep the canonical memory or the newest
+  by first write time. Uncheck any group to leave it alone. This needs no model.
+  **Preview merges** asks the model for the merged
   text of each cluster and writes nothing; under `LOOM_LLM_PROVIDER=none` it is
   unavailable and says why. **Merge selected** then merges the ticked clusters as
   previewed, with no model call, and a cluster whose memories changed since

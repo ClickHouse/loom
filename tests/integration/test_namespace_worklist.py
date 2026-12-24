@@ -885,10 +885,30 @@ def test_the_duplicates_are_those_memory_dedup_list_lists(tenant: _Tenant) -> No
     tenant.row("deploy/unnamed", "duplicate")
     tenant.row("deploy/deleted", "duplicate", tombstoned=True, duplicate_of=canonical)
     clusters = tenant.call("memory.dedup_list")["clusters"]
+    assert clusters[0]["canonical_key"] == "deploy/window"
+    assert clusters[0]["canonical_created_at"]
+    assert clusters[0]["bulk_reviewable"]
     out = tenant.worklist(kinds=[DUPLICATE])
     assert [d["memory_id"] for c in clusters for d in c["duplicates"]] == [duplicate]
     assert _totals(out)[DUPLICATE] == sum(c["dup_count"] for c in clusters) == 1
     assert [(i["kind"], i["memory_id"]) for i in out["items"]] == [(DUPLICATE, duplicate)]
+
+
+def test_duplicate_group_bulk_review_requires_every_member_to_be_available(tenant: _Tenant) -> None:
+    for key, held in (
+        ("plain", {}),
+        ("locked", {"lock_mode": "no_delete"}),
+        ("sensitive", {"sensitivity": "high"}),
+        ("pinned", {"pinned": 1}),
+    ):
+        original = tenant.row(key, "active")
+        tenant.row(f"{key}/a", "duplicate", duplicate_of=original)
+        tenant.row(f"{key}/b", "duplicate", duplicate_of=original, **held)
+    clusters = tenant.call("memory.dedup_list")["clusters"]
+    assert len(clusters) == 4
+    for group in clusters:
+        assert group["dup_count"] == len(group["duplicates"]) == 2
+        assert group["bulk_reviewable"] == (group["canonical_key"] == "plain")
 
 
 def test_limit_is_per_kind_and_total_is_exact(tenant: _Tenant) -> None:

@@ -412,20 +412,19 @@ async def test_a_duplicate_names_no_canonical_the_scope_hides(
     async def found(*_a: Any, **_k: Any) -> list[dedup.DuplicateCluster]:
         return clusters
 
-    async def canonical_row(org: str, ns: str, mid: str, **_: Any) -> Any:
-        return dedup.CanonicalRef(memory_key="canon", agent="bot") if mid == readable else None
-
     ch = RecordingCH().on("GROUP BY namespace, memory_id", [{"mid": readable}])
+    ch.on("LIMIT 1 BY memory_id", [{"mid": readable, "memory_key": "canon", "agent": "bot"}])
     monkeypatch.setattr(memory_repo, "find_duplicate_clusters", found)
-    monkeypatch.setattr(memory_repo, "get_canonical_row", canonical_row)
     monkeypatch.setattr(ch_module, "get_client", lambda: ch)
     out = await handle_memory_dedup_list(MemoryDedupListInput(org=ORG, namespace=NS))
     assert [(c.canonical_id, c.canonical_key, c.dup_count) for c in out.clusters] == [
         ("", "", 1),
         (readable, "canon", 1),
     ]
-    (statement,) = ch.calls
+    assert not any(c.bulk_reviewable for c in out.clusters)
+    statement, refs = ch.calls
     assert TESTS in statement.sql and statement.params["ids"] == [MID, readable]
+    assert TESTS in refs.sql and refs.params["ids"] == [readable]
 
 
 def test_every_peer_statement_carries_the_condition_where_versions_are_resolved() -> None:

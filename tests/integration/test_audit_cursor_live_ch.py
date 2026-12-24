@@ -7,6 +7,7 @@ Skips cleanly when LOOM_CH_HOST is unset.
 
 from __future__ import annotations
 
+import json
 import os
 import uuid
 from datetime import datetime, timedelta
@@ -61,6 +62,35 @@ async def org(monkeypatch: pytest.MonkeyPatch) -> Any:
         params={"org": org},
     )
     await c.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_resolver_pages_exclude_other_memories_before_the_limit(org: str) -> None:
+    from server.core.ch import get_client
+
+    await get_client().insert(
+        "loom.audit_log",
+        [
+            {
+                "ts": T0 + timedelta(seconds=i),
+                "event_type": "memory.conflict_resolver",
+                "org": org,
+                "namespace": "ns",
+                "actor": "itest",
+                "subject": json.dumps({"memory_id": mid}),
+                "request_id": mid,
+                "row_hash": mid * 64,
+            }
+            for i, mid in enumerate("abc")
+        ],
+    )
+    ask = AuditListInput(org=org, namespace="ns", limit=1, resolver_memory_ids=["a", "b"])
+    first = await h.handle_audit_list(ask)
+    assert [r.request_id for r in first.rows] == ["b"]
+    assert first.next_cursor
+    second = await h.handle_audit_list(ask.model_copy(update={"cursor": first.next_cursor}))
+    assert [r.request_id for r in second.rows] == ["a"]
+    assert not second.next_cursor
 
 
 async def this_build(org: str, cursor: str | None) -> tuple[list[str], str | None]:
