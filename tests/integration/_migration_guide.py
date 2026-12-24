@@ -12,7 +12,7 @@ from typing import Any
 
 import httpx
 
-from tests.integration._resources import past_rate_limit_sync, unique_org
+from tests.integration._resources import past_rate_limit, unique_org
 from tests.unit._docs_tables import section as page_section
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -51,18 +51,22 @@ def blocks(lang: str) -> list[str]:
     return [body for tag, body in fenced if tag == lang]
 
 
-def call(world: GuideWorld, op: str, body: dict[str, Any]) -> dict[str, Any]:
+async def _sent(url: str, **request: Any) -> httpx.Response:
+    """The answer to a POST of `request` to `url`, past any rate limit."""
+    async with httpx.AsyncClient(timeout=120) as client:
+        return await past_rate_limit(lambda: client.post(url, **request))
+
+
+async def call(world: GuideWorld, op: str, body: dict[str, Any]) -> dict[str, Any]:
     """The answer of `op` over HTTP in the world's namespace; any status but 200 fails."""
     payload = {"org": world.org, "namespace": world.namespace, **body}
     headers = {"Authorization": f"Bearer {world.token}"}
-    r = past_rate_limit_sync(
-        lambda: httpx.post(f"{world.base}/v1/{op}", json=payload, headers=headers, timeout=120)
-    )
+    r = await _sent(f"{world.base}/v1/{op}", json=payload, headers=headers)
     assert r.status_code == 200, f"{op}: {r.status_code} {r.text[:400]}"
     return dict(r.json())
 
 
-def mcp_tool(
+async def mcp_tool(
     world: GuideWorld,
     tool: str,
     arguments: dict[str, Any],
@@ -84,11 +88,7 @@ def mcp_tool(
         "Accept": "application/json, text/event-stream",
     }
     query = {"toolset": toolset, "reply_chars": str(reply_chars)}
-    r = past_rate_limit_sync(
-        lambda: httpx.post(
-            f"{world.base}/mcp", params=query, json=body, headers=headers, timeout=120
-        )
-    )
+    r = await _sent(f"{world.base}/mcp", params=query, json=body, headers=headers)
     assert r.status_code == 200 and "error" not in r.json(), r.text[:400]
     result = r.json()["result"]
     assert result.get("isError") is not True, result

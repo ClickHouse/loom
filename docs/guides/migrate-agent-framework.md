@@ -109,8 +109,8 @@ Then:
    nothing. It prints the rows, the duplicates and the rows held for a credential, which
    are never sent.
 2. Then `loom memory import` sends the rows in batches of at most 200, each with an
-   idempotency key, and records each answered batch in a checkpoint. A stopped import goes on with
-   `loom memory import --resume`, and no row is stored twice
+   idempotency key, and records each answered batch in a checkpoint. A stopped import
+   goes on with `loom memory import --resume`, and no row is stored twice
    ([importing a file](../features/memory/writing.md#importing-a-file-with-the-cli)).
 3. `loom memory consolidate --min-age-seconds 0 --out <file>` previews the merges of
    near-duplicates through `memory.consolidate` as a dry run, and writes nothing. An age of
@@ -118,7 +118,10 @@ Then:
 4. `loom memory consolidate --apply <file> --only <hash>` merges the clusters chosen by
    their hash through `memory.consolidate_apply`.
 
-Do not store every report the framework writes as memory: a report is a document (step 6).
+`memory.import` computes no label: every row is stored unlabelled and served to every
+reader of the namespace (step 12), so import a store into a namespace whose readers may
+read everything its memories were drawn from. Do not store every report the framework
+writes as memory: a report is a document (step 6).
 
 **Surface:** `loom memory import` and `loom memory consolidate` (`memory.import`,
 `memory.consolidate`, `memory.consolidate_apply`).
@@ -154,9 +157,11 @@ Register one bot for each surface the framework runs, a chat bot, a scheduled jo
 review agent, with `loom bot create`: its namespace roles are its ceiling. A bot that
 answers people reads as each person who approved it
 (`loom bot create --delegation consented`), and a bot whose answers reach other people
-names an audience on every read (`loom bot create --require-audience`). A headless agent
-that writes from what it read registers with `loom bot create` too, so it carries the
-bot's flags and can name a companion writer. The writer rule each credential follows is in
+names an audience on every read (`loom bot create --require-audience`). A read-only bot
+whose reads another bot writes up names that writer
+(`loom bot create --read-only --companion-writer <writer>`), and the writer cites the
+reading bot's runs with `derived_from_run` (step 12). The writer rule each credential
+follows is in
 [which writer rule a credential follows](headless-bots.md#which-writer-rule-a-credential-follows).
 A person's own scripts use a token of their own (`loom token create`).
 
@@ -215,9 +220,14 @@ will read the post ([choosing an audience](audience-scoped-retrieval.md#choosing
 
 ## 12. Write under labels
 
-A bot's write carries a label: the namespaces of what its run read, so the row is served
-only to readers of all of them
+Three writes compute a label: `memory.set`, `memory.pin` and `knowledge.upsert`. A bot's
+write through one of them carries the namespaces of what its run read, so the row is
+served only to readers of all of them
 ([labelling a write from its run](../features/runs.md#labelling-a-write-from-its-run)).
+Every other write of content, such as `memory.import`, `memory.bulk_set` or
+`knowledge.add`, is stored unlabelled and served to every reader of the target
+([declaring what a write came from](headless-bots.md#declaring-what-a-write-came-from)),
+so a bot writes what it derived from Loom reads through the three.
 
 - Begin one run per workflow run with `run.begin`, never one per token, and pass
   `parent_run` to the `run.begin` of each stage started as a new process.
@@ -233,44 +243,52 @@ only to readers of all of them
   store a derived write unlabelled is built with `require_write_labels`: until
   `ops.capabilities` reports `write_labels` as `enforced`, it refuses each write that
   computes a label and sends nothing.
+- The Python `Agent` sends a burst of sets of one identity as one `memory.bulk_set`, sets
+  that carry their run included. A Python client that writes derived content builds its
+  `Agent` with `require_write_labels`, or with `coalesce_sets` off, so that each set goes
+  out as `memory.set`.
 - A write under a person's audience is served to that person alone: never store what a
   direct message said in a shared namespace.
 - Never route output derived from Loom reads back in through an ingest source.
 
-| The content came from                                            | Send                                                                               |
-| ---------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
-| a read through Loom in this run                                  | nothing more: the run carries its reads (`X-Loom-Run-Id`, or `run_id=` in the SDK) |
-| a read in an earlier stage of the same workflow                  | `parent_run` on this stage's `run.begin`                                           |
-| another writer's published run                                   | `derived_from_run` (that writer's bot names this one its companion writer)         |
-| only the items it cites                                          | `derived_from` naming them                                                         |
-| outside Loom: a webhook or alert payload never read through Loom | `labels: []`                                                                       |
+| The content came from                                            | Send                                                                                                                                   |
+| ---------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| a read through Loom in this run                                  | nothing more on `memory.set`, `memory.pin` or `knowledge.upsert`: the run carries its reads (`X-Loom-Run-Id`, or `run_id=` in the SDK) |
+| a read in an earlier stage of the same workflow                  | `parent_run` on this stage's `run.begin`                                                                                               |
+| another bot's run                                                | `derived_from_run` (that bot names this one its companion writer)                                                                      |
+| only the items it cites                                          | `derived_from` naming them                                                                                                             |
+| outside Loom: a webhook or alert payload never read through Loom | `labels: []`                                                                                                                           |
 
 Whatever the row, an output that cites items also sends them as `derived_from`.
 
 A refused write stores nothing:
 
-- 422 with reason `derivation_required`, `derivation_unknown`, `label_too_wide` or
-  `label_shadow` is a bug in what the write declares: alert, and never send it again as
-  it is. `memory.set` stores one such write instead (below).
+- 422 with reason `derivation_required`, `derivation_unknown`, `label_too_wide`,
+  `label_shadow`, `label_person` or `label_alias` is a bug in what the write declares:
+  alert, and never send it again as it is. `memory.set` stores one such write instead
+  (below).
 - 422 with reason `derived_from_mirror` means the content may not be stored: its label
   would name a mirrored source's items.
-- 503 with reason `derivation_pending`, and `rollout_incomplete` while an upgrade reaches
-  every server, is sent again after `Retry-After`.
+- 503 with reason `run_label_unavailable` or `derivation_pending`, and
+  `rollout_incomplete` while an upgrade reaches every server, is sent again after
+  `Retry-After`.
 
-A read by a bot that can write is refused 503 with reason `run_label_unavailable` when the
-record of what it served could not be stored: nothing the read found reached the bot. Read
-again after `Retry-After`.
+`run_label_unavailable` means the record of the run's reads could not be read or stored.
+It refuses a write before the write stores anything, a `run.begin` before its run opens,
+and a read by a bot that can write with nothing the read found reaching the bot. Each is
+sent again after `Retry-After`.
 
 A bot's write that declares nothing after reading nothing is refused 422
-`derivation_required` by `knowledge.upsert` and stored by `memory.set`, which is stable.
-`memory.set` stores it without a label, so every reader of the target is served it, and
-answers `label_checked: false` with `label_unchecked_reason` `derivation_required`. A
-client treats that answer as the 422. `labels: []` after the run read another namespace
-is refused 422 `derivation_required` by both.
+`derivation_required` by `memory.pin` and `knowledge.upsert`, and stored by `memory.set`,
+which is stable. `memory.set` stores it without a label, so every reader of the target is
+served it, and answers `label_checked: false` with `label_unchecked_reason`
+`derivation_required`. A client treats that answer as the 422. `labels: []` after the run
+read another namespace is refused 422 `derivation_required` by all three.
 
-**Surface:** `run.begin` (`parent_run`), `memory.set` and `knowledge.upsert` (`labels`,
-`derived_from`, `derived_from_run`, `derived_from_complete`, `label_checked`,
-`label_unchecked_reason`, `input_namespaces`), and `require_write_labels`.
+**Surface:** `run.begin` (`parent_run`), `memory.set`, `memory.pin` and
+`knowledge.upsert` (`labels`, `derived_from`, `derived_from_run`, `derived_from_complete`,
+`label_checked`, `label_unchecked_reason`, `input_namespaces`), and `require_write_labels`
+and `coalesce_sets`.
 
 ## What stays with the framework
 
@@ -345,7 +363,7 @@ Follow each reply's `cut.next` until `complete` is true and the `range` ends at
 | `live.source.set_spec`           | op      | `loom_op`             | 4       |
 | `live.source.approve`            | op      | —                     | 4       |
 | `live.source.list`               | op      | `loom_op`             | 4       |
-| `memory.import`                  | op      | `loom_op`             | 5       |
+| `memory.import`                  | op      | `loom_op`             | 5, 12   |
 | `memory.consolidate`             | op      | `loom_op`             | 5       |
 | `memory.consolidate_apply`       | op      | `loom_op`             | 5       |
 | `knowledge.upsert`               | op      | `loom_op`             | 6, 12   |
@@ -353,6 +371,9 @@ Follow each reply's `cut.next` until `complete` is true and the `range` ends at
 | `ops.capabilities`               | op      | `loom_op`             | 11, 12  |
 | `run.begin`                      | op      | `loom_op`             | 12      |
 | `memory.set`                     | op      | `loom_memory_set`     | 12      |
+| `memory.pin`                     | op      | `loom_op`             | 12      |
+| `memory.bulk_set`                | op      | —                     | 12      |
+| `knowledge.add`                  | op      | `loom_op`             | 12      |
 | `mcp_reply_max_chars`            | setting | —                     | 2       |
 | `mcp_toolset`                    | setting | —                     | 2       |
 | `identity_members_in_per_minute` | setting | —                     | 11      |
@@ -363,6 +384,7 @@ Follow each reply's `cut.next` until `complete` is true and the `range` ends at
 | `agent.coverage.asker_note`      | SDK     | Python and TypeScript | 11      |
 | `membership_cache_s`             | SDK     | Python and TypeScript | 11      |
 | `require_write_labels`           | SDK     | Python and TypeScript | 12      |
+| `coalesce_sets`                  | SDK     | Python                | 12      |
 | `loom memory import`             | command | SDK CLI               | 5       |
 | `loom memory consolidate`        | command | SDK CLI               | 5       |
 | `loom bot create`                | command | server CLI            | 8, 11   |
@@ -399,7 +421,7 @@ Follow each reply's `cut.next` until `complete` is true and the `range` ends at
 | `parent_run`                     | field   | `run.begin`           | 12      |
 | `labels`                         | field   | `memory.set`          | 12      |
 | `derived_from`                   | field   | `memory.set`          | 12      |
-| `derived_from_run`               | field   | `memory.set`          | 12      |
+| `derived_from_run`               | field   | `memory.set`          | 8, 12   |
 | `derived_from_complete`          | field   | `memory.set`          | 12      |
 | `label_checked`                  | field   | `memory.set`          | 12      |
 | `label_unchecked_reason`         | field   | `memory.set`          | 12      |

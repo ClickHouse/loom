@@ -8,7 +8,6 @@ Skips unless the server runs the fake model: the merge preview makes one model c
 
 from __future__ import annotations
 
-import contextlib
 import importlib.util
 import json
 import re
@@ -16,11 +15,10 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-import httpx
 import pytest
 
 from server.memory.domain.import_keys import IMPORT_KEY_PREFIX, import_key
-from tests.integration import _in_process
+from tests.integration._consolidation import process_stores
 from tests.integration._eventually import eventually
 from tests.integration._guide_commands import LoomCall, filled, printed_commands
 from tests.integration._migration_guide import (
@@ -50,14 +48,10 @@ def _instant(text: str) -> datetime:
     return at if at.tzinfo else at.replace(tzinfo=UTC)
 
 
-def _listed(world: GuideWorld, prefix: str = "") -> dict[str, dict[str, Any]]:
+async def _listed(world: GuideWorld, prefix: str = "") -> dict[str, dict[str, Any]]:
     """The agent's live memories under `prefix`, by key."""
     body = {"agent": world.agent, "prefix": prefix, "limit": 100}
-    return {e["memory_key"]: e for e in call(world, "memory.list", body)["entries"]}
-
-
-def _storage_authority(base: str) -> str:
-    return str(httpx.get(f"{base}/v1/health", timeout=10).json().get("storage_authority"))
+    return {e["memory_key"]: e for e in (await call(world, "memory.list", body))["entries"]}
 
 
 def _saved_notes(folder: Path) -> dict[str, dict[str, Any]]:
@@ -94,7 +88,6 @@ async def test_the_worked_example_runs_as_printed(
     from server.core import pg
     from server.memory.app.pg_delivery import deliver_namespace
 
-    under_pg = _storage_authority(control_plane_url) == "postgres" and pg.enabled()
     world = guide_world(control_plane_url, mint_test_token)
     loom = LoomCall(world.base, world.token, monkeypatch, tmp_path, capsys)
     monkeypatch.chdir(tmp_path)
@@ -106,14 +99,14 @@ async def test_the_worked_example_runs_as_printed(
     # The dry run makes every check and writes nothing.
     out = (await loom.run_text(filled(dry_run, words))).splitlines()
     assert {"rows 3", "duplicates 0", "secret holds 0", "would write 3"} <= set(out), out
-    assert _listed(world, IMPORT_KEY_PREFIX) == {}
+    assert await _listed(world, IMPORT_KEY_PREFIX) == {}
 
     # The import stores each row under its key, as written and from where.
     out = (await loom.run_text(filled(imported, words))).splitlines()
     assert {"rows 3", "written 3"} <= set(out), out
 
     async def _imported() -> dict[str, dict[str, Any]] | None:
-        found = _listed(world, IMPORT_KEY_PREFIX)
+        found = await _listed(world, IMPORT_KEY_PREFIX)
         return found if found.keys() == rows.keys() else None
 
     stored = await eventually(_imported, max_wait=30, description="the three imported rows")
@@ -121,20 +114,20 @@ async def test_the_worked_example_runs_as_printed(
         entry = stored[key]
         assert _instant(entry["valid_at"]) == _instant(row["valid_at"]), entry
         assert entry["source_trace"] == row["source_trace"], entry
-        got = call(world, "memory.get", {"agent": world.agent, "memory_key": key})
+        got = await call(world, "memory.get", {"agent": world.agent, "memory_key": key})
         assert got["value"] == row["value"] and sorted(got["tags"]) == sorted(row["tags"]), got
         assert got["source_class"] == "imported", got
 
     # The preview finds the three rows as one cluster.
     async def _previewed() -> list[dict[str, Any]] | None:
-        if under_pg:
+        if pg.enabled():
             # A write may answer at its commit, before the server's lanes publish it.
             await deliver_namespace(world.org, world.namespace)
         await loom.run_text(filled(preview, words))
         clusters = _clusters(tmp_path / "clusters.json")
         return clusters if len(clusters) == 1 and len(clusters[0]["members"]) == 3 else None
 
-    async with _in_process.stores() if under_pg else contextlib.nullcontext():
+    async with process_stores(control_plane_url):
         (cluster,) = await eventually(
             _previewed, max_wait=90, interval=2, description="one cluster of the three rows"
         )
@@ -148,7 +141,7 @@ async def test_the_worked_example_runs_as_printed(
     merged = line.removeprefix(f"applied: {digest} -> ").removesuffix(", 3 retired")
 
     async def _merged() -> bool:
-        return _listed(world).keys() == {merged}
+        return (await _listed(world)).keys() == {merged}
 
     await eventually(_merged, max_wait=30, description="the merged memory alone")
 
@@ -173,18 +166,20 @@ async def test_the_worked_example_runs_as_printed(
     search, fetch = (json.loads(filled([b], values)[0]) for b in blocks("json"))
 
     async def _found() -> list[dict[str, Any]] | None:
-        answer = mcp_tool(world, "loom_search", search, toolset=toolset, reply_chars=reply_chars)
+        answer = await mcp_tool(
+            world, "loom_search", search, toolset=toolset, reply_chars=reply_chars
+        )
         hits = list((answer.get("knowledge") or {}).get("results") or [])
         return hits if source_uri in {h["source_uri"] for h in hits} else None
 
     hits = await eventually(_found, max_wait=60, interval=1, description="the report found")
     assert {h["namespace"] for h in hits} == {world.namespace}, hits
 
-    pages = [mcp_tool(world, "loom_fetch", fetch, toolset=toolset, reply_chars=reply_chars)]
+    pages = [await mcp_tool(world, "loom_fetch", fetch, toolset=toolset, reply_chars=reply_chars)]
     while (step := (pages[-1].get("cut") or {}).get("next")) is not None:
         assert step["tool"] == "loom_fetch" and len(pages) < MAX_PAGES, step
         pages.append(
-            mcp_tool(
+            await mcp_tool(
                 world, step["tool"], step["arguments"], toolset=toolset, reply_chars=reply_chars
             )
         )

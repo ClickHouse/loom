@@ -429,8 +429,10 @@ LOOM_BASE_URL=https://loom.example LOOM_API_KEY=… LOOM_ORG=acme python migrate
 3. `knowledge.bulk_delete` in a `finally`, so the report is gone even when a check fails.
 
 The namespace is `LOOM_NAMESPACE`, or a new `py-example-*` one. The script exits 1 when a
-check fails. `tests/integration/test_migration_guide_example.py` loads `publish_report` and
-runs the guide's worked example against a server; no live output is attached.
+check fails. `tests/unit/test_sdk_example_migrate_agent_framework.py` runs `main()` against
+a scripted server: the ops it sends, its exit code, and the report deleted when a check or
+a call fails. `tests/integration/test_migration_guide_example.py` loads `publish_report`
+and runs the guide's worked example against a server; no live output is attached.
 
 ## multi_agent_handoff.py
 

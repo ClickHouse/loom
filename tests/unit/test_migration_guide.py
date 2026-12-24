@@ -4,8 +4,9 @@ where the table says, each setting is in the settings catalog, each SDK name res
 Agent built without a server or is an option of its constructor, each command parses, and
 each field is in its op's input or answer. Every dotted name, setting and command the prose
 names is a row, each step ends with the surface it uses, the prose names no product, and
-the worked example's code is the example file's. docs/guides/headless-bots.md states the
-writer rule the server computes for each credential's token. Pure: no server, no network."""
+the worked example's code is the example file's. docs/guides/headless-bots.md gives each
+credential the writer rule `writer_of` computes from the claims this test states for that
+credential's token; no token is minted. Pure: no server, no network."""
 
 from __future__ import annotations
 
@@ -30,8 +31,8 @@ from server.settings import Settings
 from server.transport.mcp_tools import listed_tool_names
 from tests.unit._docs_tables import cells, section, table
 from tests.unit._docs_tables import code_spans as spans_in
+from tests.unit.cli_commands import console_faults
 from tests.unit.markdown_links import FENCE, HEADING, links
-from tests.unit.test_without_dashboard_guide import console_faults
 
 ROOT = Path(__file__).resolve().parents[2]
 GUIDE = ROOT / "docs/guides/migrate-agent-framework.md"
@@ -85,9 +86,10 @@ ALLOWED_PROPER = frozenset(
 )
 HEADLESS_TABLE = "### Which writer rule a credential follows"
 PERSON = "ana@example.com"
-# What the writer rule reads of the token each credential issues: a service account's flag,
-# the person who made it and whether it reads as them, a registered bot's flags, and the
-# person behind a sign-in or a person's own root token.
+# What the writer rule reads of the token each credential issues, as stated here, not read
+# from a minted token: a service account's flag, the person who made it and whether it
+# reads as them, a registered bot's flags, and the person behind a sign-in or a person's
+# own root token.
 CREDENTIALS: Mapping[str, Claims] = {
     "`loom init --agent`": Claims("sa:ci-reviewer-a1b2c3", is_service_account=True),
     "plugin self-signup": Claims("sa:laptop-a1b2c3", is_service_account=True),

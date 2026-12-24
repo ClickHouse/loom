@@ -764,7 +764,9 @@ writes can be labelled with what it read. Three things follow for a bot:
 
 - A read-only bot records nothing. A read-only bot whose reads another bot writes up is
   registered with `loom bot create --read-only --companion-writer <writer>`: its reads are
-  then recorded, and the writer may continue its runs (`run.begin` with `parent_run`).
+  then recorded, and the writer may continue its runs (`run.begin` with `parent_run`) or
+  cite them with `derived_from_run`
+  ([the migration guide's labels step](migrate-agent-framework.md#12-write-under-labels)).
 - `--declares-derivation` registers a bot that declares what each of its writes derives
   from.
 - While the record cannot be stored, a bot that can write gets 503 `BACKEND_UNAVAILABLE`
@@ -808,13 +810,6 @@ three ops, the writes that compute a label: every other write of content, such a
 unlabelled whatever the option, so a bot writes derived content through the three.
 [Run reads](../features/runs.md#labelling-a-write-from-its-run) has the full rules, and
 [labels](../architecture/labels.md#storing-a-labelled-write) how the row is stored.
-
-A headless agent that writes from what it read registers with `loom bot create`
-([bot flags](tokens-and-grants.md#bot-flags)). Only a bot registered with `loom bot create`
-can name a companion writer (`--companion-writer`), which then cites that bot's runs with
-`derived_from_run`. The
-[migration guide's labels step](migrate-agent-framework.md#12-write-under-labels) has the
-full rules.
 
 ## 5. Read mirrored documents
 
