@@ -5,11 +5,13 @@ of its apply. The server is an `httpx.MockTransport`."""
 from __future__ import annotations
 
 import ast
+import asyncio
 import json
 import shutil
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -167,6 +169,26 @@ def test_the_exit_code_says_how_the_apply_ended(
     _wired(monkeypatch, tmp_path, _Server(status))
     assert _run("--delta", _delta(tmp_path), "--wait", wait) == code
     assert said in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("answers", [["applied"], ["pending", "applied"]])
+async def test_an_answer_past_the_bound_is_not_waited_for(
+    monkeypatch: pytest.MonkeyPatch, answers: list[str]
+) -> None:
+    """The first question, or one after a `pending`, whose answer comes too late."""
+    left = list(answers)
+
+    async def scip_status(body: dict[str, Any]) -> dict[str, Any]:
+        status = left.pop(0)
+        if status == "applied":
+            await asyncio.sleep(30)
+        return {"batch_id": body["batch_id"], "status": status}
+
+    monkeypatch.setattr(scip, "POLL_S", 0.001)
+    code = SimpleNamespace(scip_status=scip_status)
+    agent: Any = SimpleNamespace(client=SimpleNamespace(code=code))
+    answer = await scip.wait(agent, "b1", namespace="api", seconds=0.2)
+    assert (answer["batch_id"], answer["status"], left) == ("b1", "pending", [])
 
 
 def test_an_index_is_converted_and_sent(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

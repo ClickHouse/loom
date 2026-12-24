@@ -13,9 +13,8 @@ import json
 import os
 import subprocess
 import sys
-import time
 import uuid
-from asyncio import sleep
+from asyncio import sleep, timeout
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -144,11 +143,23 @@ async def wait(
     agent: Agent, batch_id: str, *, namespace: str, seconds: float = 600.0
 ) -> CodeScipStatusOutput:
     """Ask `code.scip_status` until the batch is `applied` or `failed` (with its `error`),
-    for at most `seconds`; its last answer."""
-    deadline = time.monotonic() + seconds
-    while True:
-        answer = await agent.client.code.scip_status({"namespace": namespace, "batch_id": batch_id})
-        left = deadline - time.monotonic()
-        if answer["status"] != "pending" or left <= 0:
-            return answer
-        await sleep(min(POLL_S, left))
+    for at most `seconds`, a question under way included; its last answer, `pending` when
+    none came in time."""
+    answer: CodeScipStatusOutput = {
+        "batch_id": batch_id,
+        "status": "pending",
+        "parts_received": 0,
+        "total_parts": 0,
+    }
+    ask = {"namespace": namespace, "batch_id": batch_id}
+    try:
+        async with timeout(seconds) as bound:
+            while True:
+                answer = await agent.client.code.scip_status(ask)
+                if answer["status"] != "pending":
+                    break
+                await sleep(POLL_S)
+    except TimeoutError:
+        if not bound.expired():
+            raise
+    return answer
