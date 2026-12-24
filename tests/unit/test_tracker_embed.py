@@ -889,9 +889,6 @@ def _cand(n: int, title: str, **over: Any) -> dict[str, Any]:
 class _Src:
     on_loom = False  # an external database's source
 
-    async def reads_loom(self) -> bool:
-        return self.on_loom
-
     def __init__(self, *, item, lexical, vector, edges=(), fixes=(), stored_vec=None):
         self.item, self.lexical, self.vector = item, lexical, vector
         self.edges, self.fixes, self.stored_vec = list(edges), list(fixes), stored_vec

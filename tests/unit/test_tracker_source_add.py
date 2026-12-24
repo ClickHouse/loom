@@ -3352,6 +3352,11 @@ async def test_a_switch_to_loom_keeps_the_external_database_and_is_audited_first
     assert READ_NS not in json.dumps(switches[0]["subject"])
     cfg = tracker_namespace(ORG, "tracker-clickstack")  # this process serves it at once
     assert cfg is not None and cfg.store == "loom" and cfg.store_spec == spec
+    # read as Loom's addresses spell the repository, kept as the database spells it
+    assert cfg.repos == ("clickhouse/clickstack",)
+    assert json.loads(row["namespaces_json"])["tracker-clickstack"]["repos"] == [
+        "ClickHouse/clickstack"
+    ]
     listed = await handle_tracker_source_list(TrackerSourceListInput(org=ORG))
     card = next(s for s in listed.sources if s["name"] == "clickstack")
     assert (card["store"], card["host"], card["database"]) == (
@@ -3367,6 +3372,7 @@ async def test_a_switch_back_probes_the_kept_database_with_the_mapping_kept_or_s
 ) -> None:
     from server.tracker.domain import mapping as m
     from server.tracker.domain import store_loom
+    from server.tracker.domain.namespaces import tracker_namespace
 
     ch = _cfg
     raw = {"tables": {"github_issues": _MAPPED_ISSUES}}
@@ -3381,6 +3387,8 @@ async def test_a_switch_back_probes_the_kept_database_with_the_mapping_kept_or_s
     row = ch.inserted["loom.qa_sources"][-1]
     assert (row["store"], row["mapping_json"], row["store_spec"]) == ("external", stored, loom_spec)
     assert seen.count(("counted", "external")) == 1  # the switch back counts nothing
+    cfg = tracker_namespace(ORG, "tracker-clickstack")
+    assert cfg is not None and cfg.repos == ("ClickHouse/clickstack",)
     back = _switches(ch)[-1]["subject"]
     assert (back["from"], back["to"], back["store_spec_sha256"]) == ("loom", "external", "")
     # the spec it keeps for switching back is listed to an admin of every namespace alone

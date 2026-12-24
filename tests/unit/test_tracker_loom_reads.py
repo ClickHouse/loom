@@ -704,9 +704,6 @@ class LoomSource:
     restricted: bool = False
     audience: tuple[str, ...] = ()
 
-    async def reads_loom(self) -> bool:
-        return self.on_loom
-
     @property
     def cfg(self) -> TrackerNamespace:
         return TrackerNamespace(
@@ -1140,6 +1137,18 @@ async def test_ids_following_addresses_counts_once_over_every_namespace_s_repos(
     assert {scope.params[f"lg_{f}_p{i}"] for f in ("issue", "change") for i in (0, 1)} == {
         p for ps in scope.prefixes.values() for p in ps
     }
+
+
+async def test_a_switch_counts_an_external_row_s_repositories_as_loom_s_addresses_spell_them(
+    counted,
+) -> None:
+    row = dataclasses.replace(
+        _two_namespaces("external"),
+        namespaces={"qa-a": {"repos": ["O/A", "o/a"], "restricted": False, "join_policy": ""}},
+    )
+    assert await loom_reads.ids_following_addresses(row, SPEC) == 2
+    (cfg,) = counted.cfgs
+    assert cfg.repos == ("o/a",)
 
 
 async def test_health_counts_each_figure_once_and_names_no_unread_namespace(

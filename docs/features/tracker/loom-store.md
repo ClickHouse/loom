@@ -259,7 +259,9 @@ loom call tracker.source.set_mapping org=acme name=code store=external
   switch back then signs in with it.
 - **What the binding keeps.** Its registry row keeps the other store's settings: on Loom's
   store the external connection, credential and mapping, on the external database the
-  spec. Switching back needs only `store`. `tracker.source.list` shows a binding on Loom's
+  spec. Switching back needs only `store`. The `repos` and audience containers keep the
+  external database's spelling, and Loom's store reads them lower-cased where its kind
+  spells its addresses so. `tracker.source.list` shows a binding on Loom's
   store with the `host` and `database` it keeps, empty when it keeps none, and an external
   binding with the `store_spec` it keeps to an admin of every one of its namespaces. The
   dashboard's Store… starts from that spec and sends each field the admin leaves as it is.

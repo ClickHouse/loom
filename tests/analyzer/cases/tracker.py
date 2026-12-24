@@ -174,6 +174,9 @@ def _loom_binding(shadows: bool) -> Iterator[None]:
     from server.tracker.store.source import base
 
     class Gate(_AppGate):
+        async def active_binding(self, cfg: Any) -> Any:
+            return cfg  # the keyed read of the binding's store is its own case
+
         async def relations(self, org: str, namespace: str) -> RelationNames:
             return RelationNames.of(relations.index(()))
 

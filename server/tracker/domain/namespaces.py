@@ -83,18 +83,27 @@ def repo_namespaces(org: str) -> dict[str, str]:
 def _namespace_of(e: _sources.NamespaceEntry) -> TrackerNamespace:
     ep = _sources.endpoint(e.source)
     loom = ep is not None and ep.store == "loom"
+    spec = store_loom.parse_spec(ep.store_spec_json) if loom and ep is not None else None
+    repos = e.repos
+    containers = tuple(e.audience.containers) if e.audience else ()
+    if loom:
+        # A binding switched from its external database keeps the containers as that
+        # database spells them, for switching back; Loom's store reads them as its
+        # addresses spell them.
+        repos = tuple(dict.fromkeys(store_loom.spelled(spec, r) for r in repos))
+        containers = tuple(dict.fromkeys(store_loom.spelled(spec, c) for c in containers))
     return TrackerNamespace(
         org=e.org,
         namespace=e.namespace,
-        repos=e.repos,
+        repos=repos,
         restricted=e.restricted,
         source=e.source,
         audience_declared=e.audience is not None,
-        aud_containers=tuple(e.audience.containers) if e.audience else (),
+        aud_containers=containers,
         aud_values=tuple(e.audience.values) if e.audience else (),
         scope_key=scope_digest(e.repos, e.restricted, e.audience),
         store="loom" if loom else "external",
-        store_spec=store_loom.parse_spec(ep.store_spec_json) if loom and ep is not None else None,
+        store_spec=spec,
     )
 
 

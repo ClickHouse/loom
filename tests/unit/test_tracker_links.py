@@ -542,9 +542,6 @@ class _Source:
         self.calls: list[tuple[str, Any]] = []
         self.on_loom = False
 
-    async def reads_loom(self) -> bool:
-        return self.on_loom
-
     def repos(self):
         return [REPO]
 

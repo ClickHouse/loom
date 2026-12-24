@@ -1632,7 +1632,8 @@ async def _switch_store(
             raise ValidationError(store_loom.NEEDS_READ_NAMESPACES, code="BAD_STORE_SPEC")
         await _require_store_fleet()
         spec = store_loom.filled(spec)
-        report = dataclasses.replace(await _check_store_spec(input.org, spec), source=name)
+        await _check_store_spec(input.org, spec)
+        report = store_loom.report_for(spec, name)
         follow = await loom_reads.ids_following_addresses(src, spec)
         if follow and not dry_run and not input.allow_address_ids:
             raise ValidationError(
