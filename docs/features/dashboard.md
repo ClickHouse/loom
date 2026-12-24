@@ -3572,8 +3572,8 @@ under To decide." when its count is not known or was cut short before it found a
 namespace switch opens the first queue of the new namespace where something waits. The
 counts come from `namespace.worklist` calls with `count_only`, each naming at most 20
 kinds (what one call takes), the counts the rail's badge sums, read again after each
-decision taken in the Review queue, a draft review or a skill's page with `fresh`, so the
-count holds that decision. Those calls leave out the kinds and links Loom suggested: the
+decision taken in the Review queue, a draft review, a skill's page or the memory drawer (a
+write over a fact due for a recheck) with `fresh`, so the count holds that decision. Those calls leave out the kinds and links Loom suggested: the
 page counts them in a `namespace.worklist` read of the `link_suggestion` kind alone, with
 `count_only`, again each time a worklist answer arrives, the rail's included, so it moves
 with the other counts, with `fresh` after a decision; the rail's badge leaves them out.
@@ -3737,7 +3737,9 @@ The To decide tabs, in order:
   [Clean up](#clean-up) at its row. A question is named by its text, as on the Worklist
   card, and a question whose text could not be read by its inbox. A kind whose count was
   cut short before it found any is named ("Evidence changed: the count was cut short
-  before it found any.").
+  before it found any."). Its rows are read again after each decision, the first time with
+  `fresh`, so a fact the memory drawer marked still true, edited, deleted or renamed leaves
+  without a reload.
 
 The Browse tabs, each shown to a role that reads it; an address that names one the role
 cannot read opens it with what the role needs. After them come the To decide tabs above
@@ -3804,7 +3806,8 @@ writer counts what a writer settles, such as disputed definitions and document d
 an admin every kind; a viewer settles no kind, so
 its entry shows no count and the rail reads nothing for it. The icon warns while
 conflicts the role decides wait. The count is read when a page loads, every fifth minute,
-and at once after a decision in the Review queue, on a skill's page or in a draft review.
+and at once after a decision in the Review queue, on a skill's page, in a draft review or
+in the memory drawer over a fact due for a recheck.
 The entry and the Review queue's tabs draw the namespace's latest answer, whichever of the
 two read it. A count that cannot
 be read shows none, and the entry stays. A token narrowed below the namespace is refused

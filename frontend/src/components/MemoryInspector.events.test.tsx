@@ -679,6 +679,17 @@ describe("MemoryInspector recheck due", () => {
     expect(useStore.getState().reviewDecisions).toBe(decisions + 1);
   });
 
+  // Fails when a due fact deleted from the drawer stays listed, and counted, under the
+  // Review queue's Other tab until the page is loaded again.
+  it("says the Review queue decision when a due memory is deleted", async () => {
+    await openDrawer(DUE);
+    serve(DUE);
+    const decisions = useStore.getState().reviewDecisions;
+    await userEvent.click(screen.getByRole("button", { name: "Delete" }));
+    await waitFor(() => expect(api.deleteMemory).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(useStore.getState().reviewDecisions).toBe(decisions + 1));
+  });
+
   it("reads a due memory with no kept tags again after More actions → Pin, so the banner goes", async () => {
     await openDrawer(DUE);
     expect(due()).toBeVisible();

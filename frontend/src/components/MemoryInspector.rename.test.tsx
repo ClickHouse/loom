@@ -389,6 +389,24 @@ describe("MemoryInspector rename with redirect", () => {
     await waitFor(() => expect(useStore.getState().inspectedMemoryKey).toBe("prefs/coffee"));
   });
 
+  // Fails when a due fact renamed without a redirect stays listed under its old key in the
+  // Review queue's Other tab: the rename says the decision, and the tab reads it again.
+  it("a rename of a due fact without a redirect reads the Review queue again", async () => {
+    seed("admin");
+    vi.mocked(getMemory).mockResolvedValue({ ...LIVE, recheck_at: "2026-12-09 15:00:00", recheck_due: true });
+    await open();
+    const decisions = useStore.getState().reviewDecisions;
+    await openRename();
+    const form = screen.getByTestId("rename-form");
+    await userEvent.click(within(form).getByRole("checkbox", { name: "Keep old key readable (redirect)" }));
+    const input = within(form).getByLabelText("New key");
+    await userEvent.clear(input);
+    await userEvent.type(input, "prefs/coffee");
+    await userEvent.click(within(form).getByRole("button", { name: "Rename" }));
+    await waitFor(() => expect(useStore.getState().inspectedMemoryKey).toBe("prefs/coffee"));
+    expect(useStore.getState().reviewDecisions).toBe(decisions + 1);
+  });
+
   it("a duplicate row with canonical_key wears the redirect badge; clicking it opens the canonical", async () => {
     vi.mocked(getMemory).mockResolvedValue(REDIRECTED);
     seed("viewer");

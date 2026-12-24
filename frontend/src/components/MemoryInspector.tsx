@@ -2002,17 +2002,20 @@ export function MemoryInspector({
   // one the old key is tombstoned and the drawer follows the new key.
   const onRenamed = async (r: MemoryMoveResult) => {
     const left = r.redirected ? "the old key redirects to it" : "the old key was deleted";
+    // A due fact the Review queue lists by its old key: its Other tab reads it again.
+    const said = detail?.recheck_due === true;
+    if (said) reviewDecided();
     // A move that answers after the drawer moved, or after another Edit or Rename, only
     // reports and reads the row again.
     if (!showing() || formSession.current !== renameSession) {
       toast(`Renamed ${memoryKey} to ${r.to_key} — ${left}`, "ok");
-      await reread();
+      await reread(undefined, undefined, said);
       return;
     }
     setRenaming(false);
     toast(`Renamed to ${r.to_key} — ${left}`, "ok");
     if (r.redirected) {
-      await reread();
+      await reread(undefined, undefined, said);
     } else {
       onChanged();
       followMoved(r.to_key);
@@ -2094,6 +2097,8 @@ export function MemoryInspector({
         return;
       }
       toast("Deleted", "ok");
+      // A due fact leaves the Review queue's Other tab with its count.
+      if (detail.recheck_due) reviewDecided();
       onChanged();
       onClose();
     } catch (e) {
