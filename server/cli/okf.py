@@ -54,6 +54,7 @@ import math
 import sys
 from collections import Counter
 from collections.abc import Collection, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -747,11 +748,12 @@ def _write_bundle(
 
 def _import_wrote(row: dict[str, Any]) -> bool:
     """Whether an import wrote the row, which makes it a copy: its `source_trace` starts
-    with `okf:`, the test the import knows its own rows by (`_home`, `_prune`). A read
-    serves the body of a trace (`delete_marks.trace_body`), so a copy that was set aside
-    or moved still reads `okf:`. Neither the class nor the agent says it: a curated
-    document's row is `imported` too, a copy can declare `derived`, and an import
-    without `--agent` writes under each row's own agent."""
+    with `okf:`. The import knows the rows it may overwrite or prune by this (`_home`,
+    `_prune`), and `loom export --own` leaves the same rows out. A read serves the body
+    of a trace (`delete_marks.trace_body`), so a copy that was set aside or moved still
+    reads `okf:`. Neither the class nor the agent says it: a curated document's row is
+    `imported` too, a copy can declare `derived`, and an import without `--agent` writes
+    under each row's own agent."""
     return str(row.get("source_trace") or "").startswith(_TRACE_PREFIX)
 
 
@@ -766,19 +768,30 @@ def _source_row(agent: Any, user_id: Any, session_id: Any, memory_key: str) -> R
     )
 
 
-def _own(
-    entries: list[dict[str, Any]],
-    chunks: list[okf_ev.ChunkRecord],
-    digests: list[okf_ev.DigestRecord],
-) -> tuple[list[dict[str, Any]], list[okf_ev.ChunkRecord], list[okf_ev.DigestRecord], Counter[str]]:
-    """What `loom export --own` plans the bundle from, and how many `rows`, `chunks` and
-    `digests` it left out. A row stays home when an import wrote it. A raw chunk stays
-    home when an import wrote it (its `source_url` carries the mark) or when memory.set
-    derived it from a row's value (a `memory.set:` session): the target derives those
-    again as it writes the row, for a copy's value as for any other. A session digest
-    repeats the rows it was built from, those under its own agent, user and session at
-    the keys of `derived_from`, so it travels only when each of them is a row this Loom
-    wrote; one that names no row stays home."""
+@dataclass
+class _Planned:
+    """What a bundle is planned from: the rows, the raw chunks, the session digests and
+    the typed links."""
+
+    entries: list[dict[str, Any]]
+    chunks: list[okf_ev.ChunkRecord]
+    digests: list[okf_ev.DigestRecord]
+    edges: list[dict[str, Any]]
+
+
+def _not_imported(read: _Planned) -> tuple[_Planned, Counter[str]]:
+    """What `loom export --own` plans the bundle from, and how many `rows`, `chunks`,
+    `digests` and `links` it left out. A row stays home when an import wrote it. A raw
+    chunk stays home when an import wrote it (its `source_url` carries the mark) or when
+    memory.set derived it from a row's value (a `memory.set:` session): the target derives
+    those again as it writes the row, for a copy's value as for any other. A session
+    digest repeats the rows it was built from, those under its own agent, user and
+    session at the keys of `derived_from`, so it travels only when each of them is a row
+    this Loom wrote; one that names no row stays home. A typed link stays home when its
+    explanation starts with the mark an import writes. memory.export_evidence serves an
+    edge with the explanation of its newest live row, and an import links only an edge
+    that is not live, so a link that also holds a later row of this Loom's travels."""
+    entries, chunks, digests, edges = read.entries, read.chunks, read.digests, read.edges
     rows = [e for e in entries if not _import_wrote(e)]
     wrote = {
         _source_row(e.get("agent"), e.get("user_id"), e.get("session_id"), e["memory_key"])
@@ -796,43 +809,39 @@ def _own(
         if d.derived_from
         and all(_source_row(d.agent, d.user_id, d.session_id, k) in wrote for k in d.derived_from)
     ]
+    kept_edges = [
+        e for e in edges if not str(e.get("explanation") or "").startswith(okf.IMPORT_LINK_MARK)
+    ]
     left_out = Counter(
         rows=len(entries) - len(rows),
         chunks=len(chunks) - len(kept_chunks),
         digests=len(digests) - len(kept_digests),
+        links=len(edges) - len(kept_edges),
     )
-    return rows, kept_chunks, kept_digests, left_out
+    return _Planned(rows, kept_chunks, kept_digests, kept_edges), left_out
 
 
 def _travelling(
-    args: argparse.Namespace,
-    entries: list[dict[str, Any]],
-    unreadable: list[str],
-    chunks: list[okf_ev.ChunkRecord],
-    digests: list[okf_ev.DigestRecord],
-) -> tuple[
-    list[dict[str, Any]],
-    list[okf_ev.ChunkRecord],
-    list[okf_ev.DigestRecord],
-    int,
-    Counter[str],
-]:
-    """The rows and the evidence a bundle is planned from, how many raw chunks and session
-    digests this export held home as high, and what `--own` left out (`_own`)."""
+    args: argparse.Namespace, read: _Planned, unreadable: list[str]
+) -> tuple[_Planned, int, Counter[str]]:
+    """What a bundle is planned from, of what the export read; how many raw chunks and
+    session digests this export held home as high; and what `--own` left out
+    (`_not_imported`)."""
     held: set[str] = set()
     if not args.include_high:
         # The rows this export held home, which the server's rule may not cover (a level
         # it does not know, or a server that holds nothing back). Every row counts, a copy
         # too: a key held home holds its evidence home, whoever wrote the row.
-        held = {e["memory_key"] for e in entries if not okf.is_exportable(e)}
+        held = {e["memory_key"] for e in read.entries if not okf.is_exportable(e)}
         held.update(unreadable)  # left out, so their evidence is too
-    left_out: Counter[str] = Counter()
+    plan, left_out = read, Counter[str]()
     if args.own:
-        entries, chunks, digests, left_out = _own(entries, chunks, digests)
+        plan, left_out = _not_imported(read)
     held_here = 0
     if not args.include_high:
-        chunks, digests, held_here = okf_ev.without_high(chunks, digests, held)
-    return entries, chunks, digests, held_here, left_out
+        chunks, digests, held_here = okf_ev.without_high(plan.chunks, plan.digests, held)
+        plan = _Planned(plan.entries, chunks, digests, plan.edges)
+    return plan, held_here, left_out
 
 
 def _copies_note(args: argparse.Namespace, left_out: Counter[str]) -> str:
@@ -841,14 +850,16 @@ def _copies_note(args: argparse.Namespace, left_out: Counter[str]) -> str:
     return f", {left_out['rows']} rows left out as copies (--own)" if args.own else ""
 
 
-def _own_evidence_note(left_out: Counter[str]) -> str:
-    """The line an export prints for the evidence `--own` left out, '' for none."""
+def _left_home_note(left_out: Counter[str]) -> str:
+    """The line an export prints for the evidence and the links `--own` left out, '' for
+    none."""
     parts = (
         (left_out["chunks"], "raw chunk(s) an import wrote or memory.set derived from a value"),
         (left_out["digests"], "session digest(s) not built from this Loom's own rows alone"),
+        (left_out["links"], "typed link(s) an import wrote"),
     )
     said = [f"{count} {what}" for count, what in parts if count]
-    return f"  --own left out {' and '.join(said)}" if said else ""
+    return f"  --own left out {', '.join(said)}" if said else ""
 
 
 async def _export_namespace(
@@ -878,15 +889,16 @@ async def _export_namespace(
             edges, links_why = await _fetch_edges(client, org, namespace)
     # The listing and its comparison with memory.keys ran over every row, so `--own`
     # leaves the completeness of the bundle as it is: only what is planned narrows.
-    entries, chunks, digests, held_here, left_out = _travelling(
-        args, entries, unreadable, chunks, digests
+    plan, held_here, left_out = _travelling(
+        args, _Planned(entries, chunks, digests, edges), unreadable
     )
+    entries, chunks, digests = plan.entries, plan.chunks, plan.digests
     held_evidence += held_here
     # A bundle that keeps deleted rows says nothing about which keys left the source.
     complete = not why and not capped and not args.include_tombstoned
     files, orphans, skipped_high = _plan_export(
         entries,
-        edges,
+        plan.edges,
         chunks,
         digests,
         namespace=namespace,
@@ -929,8 +941,8 @@ async def _export_namespace(
             f"{len(files) - created - updated} unchanged, {len(stale)} removed)"
             f"{_copies_note(args, left_out)}"
         )
-    if own_evidence := _own_evidence_note(left_out):
-        print(own_evidence)
+    if left_home := _left_home_note(left_out):
+        print(left_home)
     if not all_digests:
         print(
             f"  only the first {_DIGESTS} session digests were read: no session digest "
@@ -1510,7 +1522,7 @@ def _exported_sha256(c: okf.Concept) -> str:
 def _home(row: dict[str, Any]) -> bool:
     """A row no import wrote (its trace is not `okf:`): the concept coming home. A trace the
     read did not return says nothing, so only a read one marks it."""
-    return "source_trace" in row and not str(row["source_trace"] or "").startswith(_TRACE_PREFIX)
+    return "source_trace" in row and not _import_wrote(row)
 
 
 def _moved_on(row: dict[str, Any], c: okf.Concept) -> bool:
@@ -2026,11 +2038,7 @@ async def _prune(
     (`_not_withdrawn`). It also returns the keys it deleted a row of (would delete, in a
     dry run) and left no row of outside the bundle: a key with a copy that stays in
     another session, whoever wrote it, is not among them."""
-    gone = sorted(
-        k
-        for k, r in live.items()
-        if k not in keep and str(r.get("source_trace") or "").startswith(_TRACE_PREFIX)
-    )
+    gone = sorted(k for k, r in live.items() if k not in keep and _import_wrote(r))
     n: Counter[str] = Counter()
     deleted: set[Row] = set()
     for row in gone:
@@ -2500,7 +2508,8 @@ def register_okf_cli(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -
         action="store_true",
         help="Write only what this Loom wrote itself: leave out the rows an import wrote "
         "(an okf: source_trace), the raw chunks an import wrote or memory.set derived from "
-        "a row's value, and the session digests not built from this Loom's own rows alone. "
+        "a row's value, the session digests not built from this Loom's own rows alone, and "
+        "the typed links an import wrote. "
         "The whole namespace is still read, and the summary line counts the rows left out. "
         "For machines that exchange memory through a folder each; not with "
         "--include-tombstoned.",

@@ -344,8 +344,10 @@ Loom Lite runs, neither command takes a token; on a server with sign-in,
 - **The repository gets its first commit before the second machine clones it**, for
   example `git commit --allow-empty -m "Start"` and `git push -u origin HEAD` in the
   first clone. Two machines that each commit in a clone of an empty repository make two
-  root commits, which are unrelated histories: a pull that merges refuses them. The
-  lines above also start with a pull, which needs a commit to pull.
+  root commits, which are unrelated histories: a pull that merges refuses them, and
+  `git pull --rebase`, the line above, replays one root commit on the other. The first
+  commit is needed all the same: the lines above start with a pull, and a pull in a
+  clone of an empty repository has no commit to pull and fails.
 - **The import names the machine's folder** (`dev-b`), not the namespace's
   (`dev-b/NS`). A machine that has written nothing in the namespace yet, or has deleted
   the last row it wrote, exports a bundle with no concepts. `--prune` refuses such a
@@ -362,7 +364,9 @@ Loom Lite runs, neither command takes a token; on a server with sign-in,
 
 The import writes the other machine's new and changed rows, withdraws the copies of the
 rows that machine deleted, and writes nothing for a row that has not changed
-([what a run writes](#what-a-run-writes)). The export rewrites the files of the rows
+([what a run writes](#what-a-run-writes)). The first import of a folder sends one
+`memory.set` for each of its concepts, and a later run sends one for each concept that
+is new or changed. The export rewrites the files of the rows
 that changed on this machine and removes those of the rows that left it. A run with
 nothing new on either machine changes no concept file. The root `index.md` and
 `log.md` carry the day of the export, so the first export of a day rewrites those two
@@ -370,9 +374,14 @@ files and commits them.
 
 The export reads every row of the namespace, the copies too, before it leaves them
 out, so it costs what an export of every row costs
-([what a run costs](#what-a-run-costs)). The import embeds and writes every raw chunk
-and session digest of the folder again on every run; `--no-evidence` on the import
-skips them.
+([what a run costs](#what-a-run-costs)). The import sends every raw chunk and session
+digest of the folder on every run: the server embeds each of them again and writes the
+chunks again. `--no-evidence` on the import skips them.
+
+Session digests do not travel in this flow. A digest is stored only beside the rows of
+its own session, and the copies land in session `-`, so the import's evidence line
+counts each digest of the folder as skipped
+(`0/1 session digests re-embedded by the server, 1 skipped`) and the run exits 0.
 
 ### A delete
 
@@ -402,9 +411,11 @@ other machine. An edit made to a copy does not travel:
 - A `memory.set` under the import's agent replaces the trace, so the row becomes that
   machine's own. Its own export then carries the row, and the writer receives a copy of
   its own fact. Each later import names the file,
-  `changed in Loom since the export, not written`, and exits 1, until the rewritten row
-  is deleted or the writer changes the fact again, which the import then writes over
-  the rewritten row.
+  `changed in Loom since the export, not written: export again and re-apply any edit of this file`,
+  and exits 1. The line's advice to export again does not apply to a file from the other
+  machine's folder, which this machine does not export. The import exits 1 until the
+  rewritten row is deleted or the writer changes the fact again, which the import then
+  writes over the rewritten row.
 
 To state something else about the same key, write a row under this machine's own agent:
 the machine then holds two rows, its own and the copy, and so does the other.
@@ -425,7 +436,8 @@ the machine then holds two rows, its own and the copy, and so does the other.
   holds its own row and the copy of the other's, whatever the two say: a write is not
   compared with other rows of its own key.
 - **A link between a row a machine wrote and a copy stays on that machine.** A typed
-  link travels when both its keys are rows of one machine's folder.
+  link travels when both its keys are rows of one machine's folder and no import wrote
+  it: the import marks each link it writes, and the own export leaves a marked link out.
 
 ## Related
 

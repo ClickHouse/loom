@@ -951,10 +951,12 @@ def plan_bundle(
     `edges` are the namespace's live `operator_edges` rows.
     The root `index.md` frontmatter carries the generation pointer:
     `corpus_digest`, `concepts`, `exported_at` (a date), when known the
-    `build_commit` that rendered it, `complete: true` when `entries` is
+    `build_commit` that rendered it, `complete: true` when the export read
     every row of the namespace (prune trusts nothing else), and
-    `links_complete: true` when `edges` is also every typed link of it (the
-    import retracts a link on nothing else)."""
+    `links_complete: true` when it also read every typed link of it (the
+    import retracts a link on nothing else). `entries` and `edges` are what
+    the export wrote of those: every one, or, under `loom export --own`,
+    those no import wrote."""
     concepts = plan_concepts(entries, edges)
     by_id = {c.id: c for c in concepts}
     links = related_links(concepts)
@@ -980,8 +982,8 @@ def plan_bundle(
         pointer["build_commit"] = build_commit
     if complete:
         pointer["complete"] = True
-        # A typed link is written only between two rows of the bundle, so the links
-        # are every one only in a bundle that holds every row.
+        # A typed link is written only between two rows of the bundle, so only an
+        # export that read every row knows which links belong in it.
         if links_complete:
             pointer["links_complete"] = True
     root_fm = (

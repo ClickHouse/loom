@@ -100,7 +100,7 @@ trip cannot turn an inference into a first-hand fact.
 | `--no-evidence`        | concepts only; skip the raw chunks (`evidence/`) and session digests (`digests/`) the bundle carries by default                                                                                                                                                                                                                                                                                       |
 | `--no-links`           | skip the typed edges (shared-entity links are still written); the bundle is not marked `loom.links_complete`, so an import of it with `--prune` retracts no link                                                                                                                                                                                                                                      |
 | `--include-tombstoned` | also export soft-deleted rows, as `status: deprecated`; one the list does not carry in full (a value past the preview, or a `high` row under `--include-high`) is named and left out                                                                                                                                                                                                                  |
-| `--own`                | only what this Loom wrote itself: no row an import wrote, and none of the evidence that belongs to one ([own rows](#own-rows)); refused with `--include-tombstoned`                                                                                                                                                                                                                                   |
+| `--own`                | only what this Loom wrote itself: no row or typed link an import wrote, and none of the evidence that belongs to one ([own rows](#own-rows)); refused with `--include-tombstoned`                                                                                                                                                                                                                     |
 | `--limit N`            | at most N most-recent rows (smoke runs)                                                                                                                                                                                                                                                                                                                                                               |
 | `--title`, `--dry-run` | the root index title; plan without writing                                                                                                                                                                                                                                                                                                                                                            |
 
@@ -125,17 +125,21 @@ without what an import wrote:
   from a long value, a copy's value included: the importing Loom derives them again when
   it writes the row.
 - **Session digests.** A digest repeats the rows it was built from: those under its own
-  agent, user and session at the keys its `derived_from` names. It travels only when each
-  of them is a row this Loom wrote, and a digest that names no row stays home.
+  agent, user and session at the keys its `derived_from` names. The export writes it
+  only when each of them is a row this Loom wrote, and a digest that names no row stays
+  home. An import stores a digest only beside the rows of its own session, so the
+  exchange, whose copies land in session `-`, stores none on the other machine
+  ([what a run changes](../../operations/okf-sync.md#what-a-run-changes)).
 - **Links.** A typed link is written only between two rows of the bundle, as in any
-  export, so a link between a row this Loom wrote and a copy stays on this machine.
+  export, so a link between a row this Loom wrote and a copy stays on this machine. A
+  link an import wrote, whose explanation starts with `okf bundle: `, stays home too.
 
 The summary line ends with the number of rows left out, also when it is zero, and a
-line follows when evidence was left out:
+line follows when evidence or a link was left out:
 
 ```text
 wrote 12 concepts, 3 raw chunks, 1 session digests, 4 typed edges read to dev-a/NS (0 new files, 2 changed, 23 unchanged, 0 removed), 160 rows left out as copies (--own)
-  --own left out 14 raw chunk(s) an import wrote or memory.set derived from a value and 2 session digest(s) not built from this Loom's own rows alone
+  --own left out 14 raw chunk(s) an import wrote or memory.set derived from a value, 2 session digest(s) not built from this Loom's own rows alone, 1 typed link(s) an import wrote
 ```
 
 `--own` with `--include-tombstoned` is refused before any read (exit 2): a deleted row

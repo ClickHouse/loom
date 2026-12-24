@@ -61121,7 +61121,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": "Write only what this Loom wrote itself: leave out the rows an import wrote (an okf: source_trace), the raw chunks an import wrote or memory.set derived from a row's value, and the session digests not built from this Loom's own rows alone. The whole namespace is still read, and the summary line counts the rows left out. For machines that exchange memory through a folder each; not with --include-tombstoned.",
+       "help": "Write only what this Loom wrote itself: leave out the rows an import wrote (an okf: source_trace), the raw chunks an import wrote or memory.set derived from a row's value, the session digests not built from this Loom's own rows alone, and the typed links an import wrote. The whole namespace is still read, and the summary line counts the rows left out. For machines that exchange memory through a folder each; not with --include-tombstoned.",
        "metavar": null
       },
       {
