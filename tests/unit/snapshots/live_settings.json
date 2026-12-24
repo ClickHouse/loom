@@ -203,6 +203,7 @@
  "knowledge_live_search_response_max_bytes",
  "knowledge_live_search_timeout_max_s",
  "knowledge_live_search_timeout_s",
+ "knowledge_mail_mailboxes_per_source_max",
  "knowledge_mail_messages_per_thread_max",
  "knowledge_mail_thread_window_days",
  "knowledge_mode_advice_cache_repeat_share",

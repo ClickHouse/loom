@@ -150,6 +150,7 @@ from server.knowledge.api.models_source_worker import (
     KnowledgeSourceWorkerCommitOutput,
     KnowledgeSourceWorkerDocument,
     KnowledgeSourceWorkerItem,
+    KnowledgeSourceWorkerMailbox,
     KnowledgeSourceWorkerPutInput,
     KnowledgeSourceWorkerPutOutput,
     KnowledgeSourceWorkerQualify,
@@ -176,6 +177,7 @@ from server.knowledge.app import (
     item_links_write,
     leak_probe,
     legal_holds,
+    mail_guard,
     mirrors,
     private_sync,
     removal_audit,
@@ -218,6 +220,7 @@ from server.knowledge.domain.document_gate import HeldDocument
 from server.knowledge.domain.facets import UNDECLARED_COUNT
 from server.knowledge.domain.item_links import HELD_BACK, WriteCounts
 from server.knowledge.domain.legal_holds import source_names_of
+from server.knowledge.domain.mail_guard import MAIL_SOURCES_MIGRATION
 from server.knowledge.domain.source_contract import WORDS, WordResult, check_link_pattern
 from server.knowledge.domain.source_controls import (
     RETENTION_UNREADABLE,
@@ -527,6 +530,8 @@ async def handle_knowledge_source_worker_claim(
         features.append(DISCOVERABILITY_FEATURE)
     if await machines.fleet_at_cached(domain.UPSTREAM_DISABLED_MIGRATION):
         features.append(UPSTREAM_DISABLED_FEATURE)
+    if await machines.fleet_at_cached(MAIL_SOURCES_MIGRATION):
+        features.append(mail_guard.FEATURE)
     answer.server_features = [*WORKER_FEATURES, *features]
     return answer
 
@@ -752,6 +757,8 @@ class _Started(NamedTuple):
     # The spec the turn binds: the assigned one, or the revision it qualifies.
     digest: str
     floor: str
+    # Of a mail source, each mailbox with why the turn withholds it; None for another.
+    mailboxes: list[KnowledgeSourceWorkerMailbox] | None = None
 
 
 async def _under_lease(
@@ -816,7 +823,10 @@ async def _under_lease(
         if want_rps is not None:
             budget = await TurnBudget.of(src, _holder(claim), detail).lease(want_rps)
         excluded = exclusions.upstream_ids(src.source_id, listed)
-        return _Started(fresh, copies, excluded, budget, qualify, digest, floor)
+        # Each pass decides a mail source's mailboxes again, on fresh facts: a person found
+        # since the last pass withholds their mailbox from this one.
+        mailboxes = await mail_guard.claim_mailboxes(src, detail)
+        return _Started(fresh, copies, excluded, budget, qualify, digest, floor, mailboxes)
     except BaseException:
         await finish_cleanup(
             _release(domain.turn_lease_name(src.org, src.namespace, src.name), _holder(claim)),
@@ -1135,6 +1145,7 @@ def _claimed(
             if same
             else schedule.CURSOR_HOLD_PASSES,
             item_floor=started.floor,
+            mailboxes=started.mailboxes,
         ),
         budget=started.budget,
     )
@@ -1499,6 +1510,7 @@ async def _commit(
             ),
             **report,
             **_contract_report(input, turn.config.profile_digest, now),
+            **await _mailboxes_reported(src, detail, input),
         )
         after, answer.qualification = _record_qualification(
             turn,
@@ -1746,6 +1758,17 @@ def _api_version_noted(
         reported=input.observed_api_version,
         now=now,
     )
+
+
+async def _mailboxes_reported(
+    src: KnowledgeSource, detail: Mapping[str, Any], input: KnowledgeSourceWorkerCommitInput
+) -> dict[str, Any]:
+    """The sync state's mailbox entries of a mail source, decided on the evidence a turn's
+    last commit reports (`mail_guard.reported`); {} for another commit or source."""
+    if not input.done or input.mailbox_evidence is None:
+        return {}
+    entries = await mail_guard.reported(src, detail, input.mailbox_evidence)
+    return {} if entries is None else {mail_guard.STATE_KEY: entries}
 
 
 def _profile_read(

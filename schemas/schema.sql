@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 322 tables + 8 views + 29 materialized views.
+-- Counts: 323 tables + 8 views + 29 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (322)
+-- Tables (323)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -4303,7 +4303,8 @@ CREATE TABLE IF NOT EXISTS loom.knowledge_source_cards
     `terms_override` String DEFAULT '',
     `deletion_lag_action` LowCardinality(String) DEFAULT 'flag',
     `owner_webhook` String DEFAULT '',
-    `derived` Bool DEFAULT false
+    `derived` Bool DEFAULT false,
+    `mail` String DEFAULT ''
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, card_key, source_id)
@@ -6871,6 +6872,20 @@ CREATE TABLE IF NOT EXISTS loom.org_retention
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY org
+SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
+
+-- loom.person_address_history
+CREATE TABLE IF NOT EXISTS loom.person_address_history
+(
+    `org` LowCardinality(String),
+    `address_sha256` FixedString(64),
+    `source` LowCardinality(String),
+    `first_seen_at` DateTime64(3, 'UTC'),
+    `last_seen_at` DateTime64(3, 'UTC'),
+    `version` UInt64
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY (org, address_sha256, source)
 SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
 
 -- loom.person_aliases

@@ -16,8 +16,9 @@ person's own call that exempts it from a namespace's memory protection, what add
 protection's refusal the request a person may be sent, the reader of the
 required regression suites a memory commit asks, the content tables and writer the
 governance journal's guard and governed writes read, the reader of the orgs past their
-deletion's Postgres batches the release leg levels the legal hold record with, and the
-live sources' cards the knowledge catalogue lists.
+deletion's Postgres batches the release leg levels the legal hold record with, the
+live sources' cards the knowledge catalogue lists, and the recorder of the addresses a
+provisioning write names, which a mail source's guard reads.
 Every process entry point calls `wire()` once before it serves: server/main.py
 at import, the worker and the CLI before they run, the test suites from their
 conftest.
@@ -27,6 +28,7 @@ from __future__ import annotations
 
 
 def wire() -> None:
+    from server.auth import scim
     from server.auth.directory import use_directory
     from server.auth.routes import use_private_notes
     from server.code.app.index import tier_health
@@ -43,6 +45,7 @@ def wire() -> None:
     from server.knowledge.app import anchor_lag, catalog, hold_release
     from server.knowledge.app.composites import CompositeCards
     from server.knowledge.domain.live_chunks import live_chunk_sql
+    from server.knowledge.store import person_addresses
     from server.live.app.cards import LiveCards
     from server.memory.app import (
         blacklist_guard,
@@ -82,6 +85,9 @@ def wire() -> None:
     catalog.register_provider(CompositeCards())
     use_directory(IdentityDirectory())
     use_private_notes(private_notes.availability)
+    scim.use_address_recorder(
+        lambda org, found: person_addresses.record(org, found, person_addresses.PROVISIONING)
+    )
     use_observer(schedule)
     pg_publish.use_writer(provenance.writer_actor)
     governance_journal.install(

@@ -1,0 +1,409 @@
+"""The reads, writes and answers of a mail source's personal-mailbox guard
+(`server.knowledge.domain.mail_guard`): the person stores' facts about the mailboxes, the
+verdicts `knowledge.source.worker_assign`, its preview, `knowledge.source.update` and every
+claim decide, the evidence a turn's last commit reports, and the journal records of a person
+admin's attestations and acknowledgement (docs/guides/mail-sources.md).
+
+The facts are read fresh at every decision, from every store that holds or held a person's
+address: the provisioning store's users in any state, the account registry's login handles
+and verified emails, the org identity source's people in any state (the read
+`org_identity.known_address` makes), the alias rows in any state, the address history and
+the erasure keep-out entries. A store that cannot be read refuses every mailbox; nothing is
+admitted on a partial read.
+
+The sync state keeps, per mailbox, the evidence the worker last reported and the verdict of
+the last commit (`mail_mailboxes`), never a person's address: a card or a list decides
+again from it with the card's attestations, so an attestation shows at once, and a person
+found since shows at the next pass."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections.abc import Collection, Mapping, Sequence
+from datetime import datetime
+from typing import Any, Final
+
+from server.auth import alias_rows, scim
+from server.core import ch, governance_journal
+from server.core.datetimes import utc_now
+from server.core.errors import ValidationError
+from server.core.governance_fields import Effect
+from server.erasure.app import speaker_entries
+from server.knowledge.api.models_source_worker import (
+    KnowledgeSourceWorkerMailbox,
+    KnowledgeSourceWorkerMailboxEvidence,
+)
+from server.knowledge.api.models_sources import (
+    KnowledgeSourceMailbox,
+    KnowledgeSourceMailboxEvidence,
+)
+from server.knowledge.app import source_gates
+from server.knowledge.domain import mail_guard as rules
+from server.knowledge.domain.mail_guard import (
+    UNREADABLE,
+    Facts,
+    MailboxEvidence,
+    MailConfig,
+    Verdict,
+)
+from server.knowledge.domain.org_identity import address_hash
+from server.knowledge.domain.sources import KnowledgeSource, json_object
+from server.knowledge.store import catalog as catalog_store
+from server.knowledge.store import org_identity as directory_store
+from server.knowledge.store import person_addresses
+from server.memory.app.provenance import writer_actor
+from server.observability.metrics import record_mail_mailbox_refused
+from server.settings import settings
+
+log = logging.getLogger(__name__)
+
+# The word a claim answers among `server_features` once every live process reads mail
+# sources: a turn names its `mailboxes`, and a commit's `mailbox_evidence` is stored.
+FEATURE: Final = "mail_sources"
+STATE_KEY: Final = "mail_mailboxes"  # the sync state's per-mailbox entries
+JOURNAL_KIND: Final = "mailbox_attestations"
+REFUSED_PREFIX: Final = "mailbox_refused:"
+_CELL = ""  # the org the cell's provisioning token's users are recorded under
+
+
+async def require_fleet() -> None:
+    """503 `rollout_incomplete` until every live process reads mail sources."""
+    await source_gates.require_fleet(rules.MAIL_SOURCES_MIGRATION)
+
+
+# -- facts ------------------------------------------------------------------------------------
+
+
+async def facts_for(org: str, addresses: Collection[str]) -> Facts:
+    """What the person stores of `org` hold of every form of `addresses`: each store read
+    once over the whole form set, side by side. A store that cannot be read answers
+    `UNREADABLE`, which refuses every mailbox."""
+    forms = sorted(rules.forms_of(addresses))
+    if not forms:
+        return Facts()
+    by_hash = {address_hash(org, f): f for f in forms}
+    cell = {address_hash(_CELL, f): f for f in forms}
+    try:
+        async with asyncio.TaskGroup() as group:
+            provisioned = group.create_task(scim.addresses_held(org, forms))
+            accounts = group.create_task(alias_rows.addresses_of(org, forms, ch.get_client()))
+            aliases = group.create_task(alias_rows.addresses_named(org, forms))
+            directory = group.create_task(directory_store.known(org, sorted(by_hash)))
+            history = group.create_task(
+                person_addresses.held([*((org, h) for h in by_hash), *((_CELL, h) for h in cell)])
+            )
+            kept_out = group.create_task(speaker_entries.emails_held(org, sorted(by_hash)))
+    except Exception as e:  # noqa: BLE001 — an unread person store admits no mailbox
+        log.warning("mail guard facts unavailable: %s", type(e).__name__)
+        return UNREADABLE
+    found = {*provisioned.result(), *accounts.result(), *aliases.result()}
+    found |= {by_hash[h] for h in directory.result() | kept_out.result() if h in by_hash}
+    recorded = history.result()
+    found |= {by_hash[h] for o, h in recorded if o == org and h in by_hash}
+    found |= {cell[h] for o, h in recorded if o == _CELL and h in cell}
+    return Facts(frozenset(address_hash(org, f) for f in found & set(forms)))
+
+
+# -- the stored evidence ------------------------------------------------------------------------
+
+
+def stored_entries(detail: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
+    """The sync state's entry of each mailbox, by address; {} before the first report."""
+    entries = detail.get(STATE_KEY)
+    return {str(a): dict(e) for a, e in entries.items()} if isinstance(entries, dict) else {}
+
+
+def _evidence(entry: Mapping[str, Any] | None) -> MailboxEvidence | None:
+    raw = (entry or {}).get("evidence")
+    return MailboxEvidence.of(raw) if isinstance(raw, dict) else None
+
+
+def _unmapped(entry: Mapping[str, Any] | None) -> bool:
+    return entry is not None and entry.get("mapped") is False
+
+
+def decide_all(
+    org: str, config: MailConfig, entries: Mapping[str, Mapping[str, Any]], facts: Facts
+) -> dict[str, Verdict]:
+    """The verdict of every mailbox `config` names, on its stored evidence and `facts`."""
+    return {
+        address: rules.decide(
+            address,
+            _evidence(entries.get(address)),
+            config.attestations.get(address),
+            facts,
+            org=org,
+            wide_ack=config.credential_ack,
+            unmapped=_unmapped(entries.get(address)),
+        )
+        for address in config.mailboxes
+    }
+
+
+def last_facts(org: str, entries: Mapping[str, Mapping[str, Any]]) -> Facts:
+    """The facts as the last check found them, from its stored verdicts: what a card shows
+    between passes, a person found since shown at the next pass."""
+    return Facts(
+        frozenset(
+            address_hash(org, a) for a, e in entries.items() if e.get("rule") == "person_address"
+        )
+    )
+
+
+def shown(
+    config: MailConfig, entries: Mapping[str, Mapping[str, Any]], verdicts: Mapping[str, Verdict]
+) -> list[KnowledgeSourceMailbox]:
+    """Each mailbox as an answer shows it: its verdict, the card's line, the evidence and
+    the attestation."""
+    out = []
+    for address in config.mailboxes:
+        verdict = verdicts[address]
+        evidence = _evidence(entries.get(address))
+        attestation = config.attestations.get(address)
+        lines = rules.card_lines(verdict, evidence, attestation)
+        out.append(
+            KnowledgeSourceMailbox(
+                address=address,
+                verdict=verdict.state,
+                rule=verdict.rule,
+                text=lines[0],
+                scope_text=lines[1] if len(lines) > 1 else "",
+                refusal=rules.refusal_text(verdict, address) if verdict.state == "refused" else "",
+                credential_scope_verified=verdict.scope_verified,
+                evidence=(
+                    KnowledgeSourceMailboxEvidence(**evidence.as_json())
+                    if evidence is not None
+                    else None
+                ),
+                purpose=attestation.purpose if attestation is not None else "",
+                owner=attestation.owner if attestation is not None else "",
+            )
+        )
+    return out
+
+
+def require_none_refused(config: MailConfig, verdicts: Mapping[str, Verdict]) -> None:
+    """422 VALIDATION_FAILED when the guard refuses any mailbox: `reason` the first refused
+    mailbox's, the message its text, and `mailboxes` each refused one's address, rule and
+    text, never whose address matched. A pending mailbox is accepted."""
+    refused = [(a, verdicts[a]) for a in config.mailboxes if verdicts[a].state == "refused"]
+    if not refused:
+        return
+    first, verdict = refused[0]
+    raise ValidationError(
+        rules.refusal_text(verdict, first),
+        reason=verdict.reason,
+        mailboxes=[
+            {"address": a, "rule": v.rule, "text": rules.refusal_text(v, a)} for a, v in refused
+        ],
+    )
+
+
+# -- a write's mail fields ----------------------------------------------------------------------
+
+
+def sent_fields(input: Any) -> dict[str, Any]:
+    """The mail fields `input` sends, by name; {} for none."""
+    names = ("shape", "mailboxes", "mailbox_attestations", "mailbox_credential_ack")
+    return {f: v for f in names if (v := getattr(input, f, None)) is not None}
+
+
+def person_acts(sent: Mapping[str, Any]) -> bool:
+    """Whether `sent` takes a person admin's act: an attestation, a withdrawal or the
+    acknowledgement."""
+    return "mailbox_attestations" in sent or "mailbox_credential_ack" in sent
+
+
+def config_after(stored: MailConfig | None, sent: Mapping[str, Any], *, at: datetime) -> MailConfig:
+    """The mail fields after a call that sent `sent`, over `stored`."""
+    attestations = sent.get("mailbox_attestations")
+    return rules.config_after(
+        stored,
+        shape=sent.get("shape"),
+        mailboxes=sent.get("mailboxes"),
+        attestations=(
+            None
+            if attestations is None
+            else [a.model_dump() if hasattr(a, "model_dump") else dict(a) for a in attestations]
+        ),
+        credential_ack=sent.get("mailbox_credential_ack"),
+        by=writer_actor(),
+        at=at.isoformat(),
+        most=_most(),
+    )
+
+
+def _most() -> int:
+    return int(settings.knowledge_mail_mailboxes_per_source_max)
+
+
+def stored_config(raw: str) -> MailConfig | None:
+    """A card's `mail` column as this build reads it; a column it cannot read refuses the
+    call, never read as a source with no mailbox."""
+    try:
+        return rules.mail_config(raw)
+    except ValueError as e:
+        raise ValidationError(
+            "this source's mail fields were written by a later build; retry once every Loom "
+            "process runs it",
+            reason="mail_shape",
+        ) from e
+
+
+async def stored_entries_of(src: KnowledgeSource) -> dict[str, dict[str, Any]]:
+    """The sync state's mailbox entries of `src`, read past every committed write."""
+    from server.knowledge.app import sources as source_ops  # it imports this module's callers
+
+    state = await source_ops._read_state(src)
+    return stored_entries(json_object(state.get("detail", "")))
+
+
+# -- the journal ------------------------------------------------------------------------------
+
+
+def _change(
+    src: KnowledgeSource, effect: Effect, body: Mapping[str, Any]
+) -> governance_journal.Change:
+    return governance_journal.Change(
+        kind=JOURNAL_KIND,
+        effect=effect,
+        org=src.org,
+        namespace=src.namespace,
+        filed_on="namespace",
+        body={"source": src.name, "source_id": src.source_id, **body},
+        actor=writer_actor(),
+    )
+
+
+def journal_changes(
+    src: KnowledgeSource, before: MailConfig | None, after: MailConfig
+) -> tuple[list[governance_journal.Change], list[governance_journal.Change]]:
+    """The journal records of what a call changed of the person admins' acts: (the
+    restrictive ones, recorded before the card write: each withdrawal and a cleared
+    acknowledgement; the widening ones, recorded after it: each attestation added or
+    replaced and a given acknowledgement)."""
+    changes = rules.attestation_changes(before, after)
+    old = before.attestations if before is not None else {}
+    restrictive = [
+        _change(
+            src,
+            "restrictive",
+            {
+                "address_sha256": address_hash(src.org, a),
+                "attested": False,
+                "by": writer_actor(),
+                **governance_journal.text_field("purpose", old[a].purpose),
+                **governance_journal.text_field("owner", old[a].owner),
+            },
+        )
+        for a in changes.withdrawn
+    ]
+    widening = []
+    for a in changes.added:
+        t = after.attestations[a]
+        widening.append(
+            _change(
+                src,
+                "widening",
+                {
+                    "address_sha256": address_hash(src.org, a),
+                    "attested": True,
+                    "by": t.by,
+                    "at": t.at,
+                    **governance_journal.text_field("purpose", t.purpose),
+                    **governance_journal.text_field("owner", t.owner),
+                },
+            )
+        )
+    if changes.ack is not None:
+        ack = _change(
+            src,
+            "widening" if changes.ack else "restrictive",
+            {"credential_ack": changes.ack, "by": writer_actor()},
+        )
+        (widening if changes.ack else restrictive).append(ack)
+    return restrictive, widening
+
+
+# -- a pass ------------------------------------------------------------------------------------
+
+
+async def config_of(src: KnowledgeSource) -> MailConfig | None:
+    """`src`'s mail fields from its card, None for a source that is no mail source; a
+    decision read. A column this build cannot read raises ValueError."""
+    raw = await catalog_store.read_mail(src.org, src.namespace, [(src.name, src.source_id)])
+    return rules.mail_config(raw.get((src.name, src.source_id), ""))
+
+
+async def claim_mailboxes(
+    src: KnowledgeSource, detail: Mapping[str, Any]
+) -> list[KnowledgeSourceWorkerMailbox] | None:
+    """The mailboxes a claimed turn of `src` names, each with why it is withheld, decided on
+    the evidence of the last commit and on fresh facts; None for a source that is no mail
+    source. A card this build cannot read withholds nothing it does not name: it raises."""
+    config = await config_of(src)
+    if config is None:
+        return None
+    entries = stored_entries(detail)
+    verdicts = decide_all(src.org, config, entries, await facts_for(src.org, config.mailboxes))
+    out = []
+    for address in config.mailboxes:
+        verdict = verdicts[address]
+        if verdict.state == "refused":
+            record_mail_mailbox_refused(rule=verdict.rule)
+        out.append(KnowledgeSourceWorkerMailbox(address=address, withheld=_withheld(verdict)))
+    return out
+
+
+def _withheld(verdict: Verdict) -> str:
+    if verdict.state == "ok":
+        return ""
+    if verdict.state == "pending":
+        return verdict.rule
+    return f"{REFUSED_PREFIX}{verdict.rule}"
+
+
+async def reported(
+    src: KnowledgeSource,
+    detail: Mapping[str, Any],
+    evidence: Sequence[KnowledgeSourceWorkerMailboxEvidence],
+) -> dict[str, dict[str, Any]] | None:
+    """The sync state's mailbox entries once a turn's last commit reported `evidence`:
+    each mailbox the report names with its evidence (a failed read keeps the stored one),
+    one it leaves out as unmapped, each decided on fresh facts. None for a source that is
+    no mail source, whose state keeps no entry."""
+    config = await config_of(src)
+    if config is None:
+        return None
+    before = stored_entries(detail)
+    now = utc_now().isoformat()
+    sent = {e.address.strip().lower(): e for e in evidence}
+    entries: dict[str, dict[str, Any]] = {}
+    for address in config.mailboxes:
+        old = before.get(address, {})
+        report = sent.get(address)
+        if report is None:
+            entries[address] = {**old, "mapped": False}
+            continue
+        if report.failed:
+            entries[address] = {**old, "mapped": True}
+            continue
+        found = MailboxEvidence.of({**report.model_dump(), "reported_at": now})
+        kept = _evidence(old)
+        if kept is not None and kept.sha256() == found.sha256():
+            found = kept  # the same evidence keeps when it was first reported
+        entries[address] = {
+            "evidence": found.as_json(),
+            "evidence_sha256": found.sha256(),
+            "mapped": True,
+        }
+    verdicts = decide_all(src.org, config, entries, await facts_for(src.org, config.mailboxes))
+    for address, verdict in verdicts.items():
+        entries[address] |= {
+            "verdict": verdict.state,
+            "rule": verdict.rule,
+            "scope_verified": verdict.scope_verified,
+            "checked_at": now,
+        }
+    return entries

@@ -32,7 +32,7 @@ import hmac
 import json
 import logging
 import uuid
-from collections.abc import AsyncIterator, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
@@ -294,6 +294,30 @@ async def deleted_subjects(subjects: Sequence[str], *, org: str) -> set[str]:
             )
             named.update(str(row["subject"]) for row in rows)
     return named
+
+
+async def addresses_held(org: str, addresses: Sequence[str]) -> set[str]:
+    """Those of `addresses` (lower-cased) a user row of the cell, or under the Postgres
+    authority of `org` itself, holds as its email or among its entries' addresses, in any
+    state, deleted users included: what the personal-mailbox guard of a mail source counts
+    as a person's. One decision statement, read past every committed write; raises when it
+    cannot be read."""
+    wanted = sorted({normalized(a) for a in addresses if normalized(a)})
+    if not wanted:
+        return set()
+    scope = revocation.scim_org(org)
+    ids = sorted({user_id(a) for a in wanted})
+    if pg.enabled():
+        own = sorted({user_id(a, scope) for a in wanted}) if scope else []
+        return await pg_scim.addresses_held(ids, scope, own, wanted)
+    with own_write_reads(), decision_reads():
+        rows = await get_client().query_all(
+            "SELECT DISTINCT arrayJoin(arrayIntersect(arrayPushFront(addresses, email),"
+            f" {{wanted:Array(String)}})) AS address FROM {TABLE} FINAL"
+            " WHERE id IN {ids:Array(String)} OR hasAny(addresses, {wanted:Array(String)})",
+            params={"wanted": wanted, "ids": ids},
+        )
+    return {str(r["address"]) for r in rows}
 
 
 async def create(
@@ -825,11 +849,14 @@ async def _held_by_another_inactive(uid: str, subject: str, org: str = "") -> bo
 
 
 async def _write(row: dict[str, Any]) -> None:
+    prior = list(row.get("addresses") or ())
     entries = [e for e in emails_of(row) if normalized(e["value"])]
     row.update(
         addresses=[normalized(e["value"]) for e in entries],
         work_addresses=[normalized(e["value"]) for e in entries if normalized(e["type"]) == "work"],
     )
+    # Before the row: an address it drops stays known as a person's.
+    await _record_addresses(_org(row), sorted({row["email"], *prior, *row["addresses"]}))
 
     async def write() -> None:
         if pg.enabled():
@@ -847,6 +874,24 @@ async def _write(row: dict[str, Any]) -> None:
     await governance_journal.governed_write(
         TABLE, rows, write, stored=lambda: governance_journal.one_row(_row(row["id"], org))
     )
+
+
+# What records the addresses a user row names before the row is written: the history the
+# personal-mailbox guard of a mail source reads (`server/wiring.py` hands it in). A process
+# nobody wired writes no user, since an address it could not record would be missed.
+AddressRecorder = Callable[[str, Sequence[str]], Awaitable[object]]
+_recorder: AddressRecorder | None = None
+
+
+def use_address_recorder(recorder: AddressRecorder) -> None:
+    global _recorder
+    _recorder = recorder
+
+
+async def _record_addresses(org: str, addresses: Sequence[str]) -> None:
+    if _recorder is None:
+        raise RuntimeError("no address recorder is wired; a SCIM user is not written")
+    await _recorder(org, addresses)
 
 
 async def _audit(event: str, row: dict[str, Any]) -> None:

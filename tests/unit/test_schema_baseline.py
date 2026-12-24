@@ -20,6 +20,7 @@ from server.insights.domain.audit_chain import AUDIT_CHAIN_MIGRATION
 from server.knowledge.domain.derived_rules import DERIVED_RULES_MIGRATION
 from server.knowledge.domain.item_links import SERVED_TEXT_MIGRATION
 from server.knowledge.domain.link_checks import LINK_CHECKS_MIGRATION
+from server.knowledge.domain.mail_guard import MAIL_SOURCES_MIGRATION
 from server.knowledge.domain.media import SOURCE_MEDIA_MIGRATION
 from server.knowledge.domain.recording_scope import (
     RECORDING_AUDIENCE_MIGRATION,
@@ -521,6 +522,7 @@ def test_the_journal_files() -> None:
         "421_source_controls_backfill.sql",
         "422_memory_webhook_tag.sql",
         "423_owner_notice_gate.sql",
+        "424_person_address_history.sql",
     ]
 
 
@@ -551,6 +553,7 @@ def test_the_gate_constants_name_their_files() -> None:
     assert (MIGRATIONS / f"{SOURCE_MEDIA_MIGRATION}_source_media_gate.sql").is_file()
     assert (MIGRATIONS / f"{LABELLED_BLOCKS_MIGRATION}_working_memory_labels_gate.sql").is_file()
     assert (MIGRATIONS / f"{ONTOLOGY_TYPES_MIGRATION}_ontology_types.sql").is_file()
+    assert (MIGRATIONS / f"{MAIL_SOURCES_MIGRATION}_person_address_history.sql").is_file()
 
 
 def test_the_catalogue_index_constant_names_its_file() -> None:

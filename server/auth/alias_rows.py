@@ -222,6 +222,17 @@ async def addresses_of(org: str, names: Collection[str], ch: Any) -> list[str]:
     return sorted(a for a, owners in _holders(accounts, wanted).items() if owners & set(wanted))
 
 
+async def addresses_named(org: str, forms: Collection[str]) -> set[str]:
+    """Those of `forms` (lower-cased) an alias row of `org` holds, in any state (`pending`,
+    `verified`, `removed`), whoever entered it: what the personal-mailbox guard of a mail
+    source counts as a person's. One statement on the head of the memory authority, read
+    past every committed write (`_stored`); raises when it cannot be read."""
+    wanted = {f.lower() for f in forms if f}
+    if not wanted:
+        return set()
+    return {row.address for row in await _stored(org, wanted, ())} & wanted
+
+
 async def _held_in_clickhouse(
     ch: Any, org: str, addresses: list[str], persons: list[str]
 ) -> list[dict[str, Any]]:

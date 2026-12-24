@@ -14252,6 +14252,26 @@ export interface KnowledgeSourceTableContract {
   kit_detail?: string;
 }
 
+export interface KnowledgeSourceMailbox {
+  address: string;
+  verdict: "ok" | "pending" | "refused";
+  rule?: string;
+  text?: string;
+  scope_text?: string;
+  refusal?: string;
+  credential_scope_verified?: boolean;
+  evidence?: KnowledgeSourceMailboxEvidence | null;
+  purpose?: string;
+  owner?: string;
+}
+
+export interface KnowledgeSourceMailboxEvidence {
+  type?: string;
+  converted_from?: string;
+  credential_scope?: string;
+  reported_at?: string;
+}
+
 export interface KnowledgeSourceDerivation {
   profile_version?: number;
   state?: "current" | "backfill" | "catch_up" | "cancelled";
@@ -14372,6 +14392,8 @@ export interface KnowledgeSourceInspectOutput {
   contract?: ContractView | null;
   /** The table contract a table or push source's reader declares, and what its last turn's contract checks found, to a namespace admin with the failed check and its  */
   table_contract?: KnowledgeSourceTableContract | null;
+  /** Of a mail source, to a namespace admin: each mailbox it names with the guard's verdict as of the last check; absent otherwise. */
+  mailboxes?: KnowledgeSourceMailbox[] | null;
   /** The source's declared upstream rate as stored, with nulls for none, to a namespace admin for a source that takes one, and a connected source's only to an admin  */
   rate_budget?: KnowledgeSourceRateBudget | null;
   /** The source's upstream budget as the budget store holds it, to a namespace admin, and a connected source's only to an admin who owns it; absent for everyone else */
@@ -14504,6 +14526,8 @@ export interface KnowledgeSourceEntry {
   contract?: ContractView | null;
   /** The table contract a table or push source's reader declares, and what its last turn's contract checks found, to a namespace admin with the failed check and its  */
   table_contract?: KnowledgeSourceTableContract | null;
+  /** Of a mail source, to a namespace admin: each mailbox it names with the guard's verdict as of the last check; absent otherwise. */
+  mailboxes?: KnowledgeSourceMailbox[] | null;
   /** The source's upstream budget as the budget store holds it, to a namespace admin, and a connected source's only to an admin who owns it; absent for everyone else */
   rate?: KnowledgeSourceRate | null;
   /** Documents the source's last turn could not store for want of a usable access list (mirrored sources); namespace admins only. */
@@ -15092,6 +15116,17 @@ export interface KnowledgeSourceGroupEvidence {
   authoritative_directory?: boolean;
 }
 
+export interface KnowledgeSourceMailboxAttestation {
+  /** The mailbox's address. */
+  address: string;
+  /** What the mailbox is for; required unless withdraw. */
+  purpose?: string;
+  /** The team or function that owns the mailbox, never a person's address; required unless withdraw. */
+  owner?: string;
+  /** Withdraw this mailbox's attestation. */
+  withdraw?: boolean;
+}
+
 export interface KnowledgeSourceUpdateInput {
   /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
   audience?: string | null;
@@ -15187,6 +15222,12 @@ export interface KnowledgeSourceUpdateInput {
   preview_sha256?: string;
   /** Namespace admins only, sent with no other change, on a shared or connected source whose copies are read per item: seconds after a copy's access list was read pa */
   recheck_after_s?: number | null;
+  /** Of a mail source, a card field: The mailboxes or list archives a mail source reads, 1 to the deployment's LOOM_KNOWLEDGE_MAIL_MAILBOXES_PER_SOURCE_MAX, each an  */
+  mailboxes?: string[] | null;
+  /** Of a mail source, a card field: A person admin's attestations to add or replace, by address; others are kept. {address, withdraw: true} withdraws one, [] withdr */
+  mailbox_attestations?: KnowledgeSourceMailboxAttestation[] | null;
+  /** Of a mail source, a card field: A person admin's acknowledgement that the credential's reach cannot be checked (the provider cannot scope it, or the mapping rep */
+  mailbox_credential_ack?: boolean | null;
   /** Cancel the re-derivation of the source's stored items that a profile apply started, or resume a cancelled one; a namespace admin's, sent with no other change. */
   derivation?: "cancel" | "resume" | null;
   include_per_item?: boolean | "own" | null;
@@ -15357,6 +15398,8 @@ export interface KnowledgeSourceUpdateOutput {
   reads_as_preview?: ReadsAsLabel[] | null;
   /** A reads_as dry run: send it with the same mapping to confirm it; '' otherwise. It covers the source and the mapping, never the counts. */
   preview_sha256?: string;
+  /** Of a mail source whose mail fields the call set: each mailbox with its verdict; left out otherwise. */
+  mailboxes?: KnowledgeSourceMailbox[] | null;
   /** The link profile after an applied profile change; left out otherwise. */
   profile?: ProfileAnswer | null;
   /** With profile and dry_run: what the change would do to the source's stored items; left out otherwise. */
@@ -15409,6 +15452,7 @@ export interface KnowledgeSourceWorkerTurn {
   proven?: Array<"listing" | "search" | "revisions" | "removal_evidence" | "subscriptions" | "list_changes" | "complete_enumeration" | "document_permissions" | "identities" | "service_auth" | "live_ops" | "relations" | "facets">;
   cursor_hold_left?: number;
   item_floor?: string;
+  mailboxes?: KnowledgeSourceWorkerMailbox[] | null;
 }
 
 export interface KnowledgeSourceWorkerItem {
@@ -15426,6 +15470,11 @@ export interface KnowledgeSourceWorkerCanary {
   document_id: string;
   member: string;
   group: string;
+}
+
+export interface KnowledgeSourceWorkerMailbox {
+  address: string;
+  withheld?: string;
 }
 
 export interface KnowledgeSourceWorkerAttention {
@@ -15594,6 +15643,19 @@ export interface KnowledgeSourceWorkerTableKit {
   detail?: string;
 }
 
+export interface KnowledgeSourceWorkerMailboxEvidence {
+  /** The mailbox's address. */
+  address: string;
+  /** The mailbox's type as the directory reports it; '' for none. */
+  type?: "shared" | "group" | "list" | "resource" | "user" | "";
+  /** `user` when the directory reports it converted from a user mailbox. */
+  converted_from?: "user" | "";
+  /** What the credential reaches: `mailboxes`, the named set; `wider`, more; `unscoped`, the provider cannot scope it; '' when the mapping reports none. */
+  credential_scope?: "mailboxes" | "wider" | "unscoped" | "";
+  /** The read failed: the mailbox keeps the evidence stored before. */
+  failed?: boolean;
+}
+
 export interface KnowledgeSourceWorkerRateLimitAnswer {
   /** The upstream answer's HTTP status. */
   status: number;
@@ -15659,6 +15721,8 @@ export interface KnowledgeSourceWorkerCommitInput {
   failed_reasons?: Record<string, number>;
   /** The elements the HTML conversion of the documents the turn fetched left out so far, by kind, such as `script`, `img` or `table_in_cell`; a kind the server does  */
   dropped_elements?: Record<string, number>;
+  /** With `done`, of a mail source, to a server that lists `mail_sources`: the evidence of every mailbox the worker's mapping names, those the claim withheld include */
+  mailbox_evidence?: KnowledgeSourceWorkerMailboxEvidence[] | null;
   /** The reader steps a second the turn could use, sent when its budget share is due for renewal; the answer's `budget` is the share it may spend. Left out, the answ */
   budget_want_rps?: number | null;
   /** The upstream's rate-limit answers the turn met since its last exchange, at most 16; every process that calls the upstream with the source's credential waits as  */
@@ -16057,6 +16121,14 @@ export interface KnowledgeSourceWorkerAssignInput {
   owner_webhook?: string | null;
   /** Of a `table` or `push` source: its documents are produced from Loom reads, so an entry that sends neither labels nor derived_from_run is refused; null keeps the */
   derived?: boolean | null;
+  /** `email_thread`: the source is a mail source, which reads the mailboxes `mailboxes` names, each thread as one document. Sent with mailboxes; taken only once ever */
+  shape?: "email_thread" | null;
+  /** The mailboxes or list archives a mail source reads, 1 to the deployment's LOOM_KNOWLEDGE_MAIL_MAILBOXES_PER_SOURCE_MAX, each an email address. A mailbox whose a */
+  mailboxes?: string[] | null;
+  /** A person admin's attestations to add or replace, by address; others are kept. {address, withdraw: true} withdraws one, [] withdraws all. Each answers only a mai */
+  mailbox_attestations?: KnowledgeSourceMailboxAttestation[] | null;
+  /** A person admin's acknowledgement that the credential's reach cannot be checked (the provider cannot scope it, or the mapping reports no scope): the mailboxes ar */
+  mailbox_credential_ack?: boolean | null;
   /** Required when the call widens who reads the copies (mirrored to namespace): the preview_sha256 of knowledge.source.worker_assign_preview for the switch, which h */
   preview_sha256?: string;
   /** Namespace admins only: the rung each named data set is read at, at most the rung its proven words and its terms allow; null for a data set removes its choice, a */
@@ -16076,6 +16148,8 @@ export interface KnowledgeSourceWorkerAssignOutput {
   source_id: string;
   created?: boolean;
   changed?: boolean;
+  /** Of a mail source: each mailbox with the verdict stored; left out for any other source. */
+  mailboxes?: KnowledgeSourceMailbox[] | null;
   /** How this call switched who reads the source's copies: `narrow` (namespace to mirrored) or `widen` (mirrored to namespace); '' for no switch. The copies at the p */
   switch?: "" | "narrow" | "widen";
   /** The source's contract after the call; null when the call set no contract field and approved no revision of the source's spec. */
@@ -16123,6 +16197,14 @@ export interface KnowledgeSourceWorkerAssignPreviewInput {
   owner_webhook?: string | null;
   /** Of a `table` or `push` source: its documents are produced from Loom reads, so an entry that sends neither labels nor derived_from_run is refused; null keeps the */
   derived?: boolean | null;
+  /** `email_thread`: the source is a mail source, which reads the mailboxes `mailboxes` names, each thread as one document. Sent with mailboxes; taken only once ever */
+  shape?: "email_thread" | null;
+  /** The mailboxes or list archives a mail source reads, 1 to the deployment's LOOM_KNOWLEDGE_MAIL_MAILBOXES_PER_SOURCE_MAX, each an email address. A mailbox whose a */
+  mailboxes?: string[] | null;
+  /** A person admin's attestations to add or replace, by address; others are kept. {address, withdraw: true} withdraws one, [] withdraws all. Each answers only a mai */
+  mailbox_attestations?: KnowledgeSourceMailboxAttestation[] | null;
+  /** A person admin's acknowledgement that the credential's reach cannot be checked (the provider cannot scope it, or the mapping reports no scope): the mailboxes ar */
+  mailbox_credential_ack?: boolean | null;
   /** Required when the call widens who reads the copies (mirrored to namespace): the preview_sha256 of knowledge.source.worker_assign_preview for the switch, which h */
   preview_sha256?: string;
   /** Namespace admins only: the rung each named data set is read at, at most the rung its proven words and its terms allow; null for a data set removes its choice, a */
@@ -16177,6 +16259,8 @@ export interface KnowledgeSourceWorkerAssignPreviewOutput {
   access_stale?: number;
   /** With a widening: the live grants made on the namespace itself, whose holders then read the copies; 0 otherwise. Readers by another path (a group's members, a gr */
   readers?: number;
+  /** Of a mail source: each mailbox with the verdict the assignment would store; left out for any other source. */
+  mailboxes?: KnowledgeSourceMailbox[] | null;
   /** With a widening: send it with knowledge.source.worker_assign to confirm the switch; '' otherwise. It covers the source, its version, the access it takes and the */
   preview_sha256?: string;
   /** What the spec of `profile_digest` is proven to do, from the newest qualification report of that digest on a source of this namespace. Null when no source here h */
@@ -30764,7 +30848,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.source.worker_accounts", group: "knowledge", method: "sourceWorkerAccounts", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "knowledge.source.worker_approve", group: "knowledge", method: "sourceWorkerApprove", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "knowledge.source.worker_assign", group: "knowledge", method: "sourceWorkerAssign", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false, appliedFields: {"access": "", "permission_lag_bound_s": "", "discover_org_wide": "", "modes": "contract", "lag_bounds": "contract", "terms": "contract", "deletion_lag_action": "contract", "audience": "audience"} },
-  { name: "knowledge.source.worker_assign_preview", group: "knowledge", method: "sourceWorkerAssignPreview", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false, replays: false, appliedFields: {"access": "", "permission_lag_bound_s": "", "discover_org_wide": "", "modes": "", "lag_bounds": "", "terms": "", "deletion_lag_action": ""} },
+  { name: "knowledge.source.worker_assign_preview", group: "knowledge", method: "sourceWorkerAssignPreview", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false, replays: false, appliedFields: {"access": "", "permission_lag_bound_s": "", "discover_org_wide": "", "modes": "", "lag_bounds": "", "terms": "", "deletion_lag_action": "", "audience": "audience"} },
   { name: "knowledge.source.worker_capabilities", group: "knowledge", method: "sourceWorkerCapabilities", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 8000, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "knowledge.source.worker_disconnect", group: "knowledge", method: "sourceWorkerDisconnect", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
   { name: "knowledge.source.worker_enroll", group: "knowledge", method: "sourceWorkerEnroll", idempotent: false, role: "viewer", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false, replays: false },

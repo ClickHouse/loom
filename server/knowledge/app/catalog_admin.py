@@ -19,6 +19,7 @@ import dataclasses
 import functools
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from types import MappingProxyType
 from typing import Any, Final, get_args
 
@@ -27,8 +28,9 @@ from pydantic import ValidationError as ModelError
 from pydantic_core.core_schema import ErrorType
 
 from server.auth import authz, machines
-from server.core import ch
+from server.core import ch, governance_journal
 from server.core.ch import sequential_reads
+from server.core.datetimes import utc_now
 from server.core.errors import BadConfigError, NotFoundError, OverloadedError, ValidationError
 from server.core.listed_names import quoted_name
 from server.core.naming import fits_namespace
@@ -36,12 +38,21 @@ from server.identity.app.namespace_lifecycle import reach_of
 from server.knowledge.api.models_catalog import CardLintFinding, SourceCardSummary
 from server.knowledge.api.models_contract import TERMS_NOTE_MAX
 from server.knowledge.api.models_sources import (
+    KnowledgeSourceMailbox,
     KnowledgeSourceUpdateInput,
     KnowledgeSourceUpdateOutput,
 )
-from server.knowledge.app import contract_admin, contract_view, lifecycle, mode_advice
+from server.knowledge.app import (
+    contract_admin,
+    contract_view,
+    document_rules,
+    lifecycle,
+    mail_guard,
+    mode_advice,
+)
 from server.knowledge.domain import catalog_card as card
 from server.knowledge.domain import contract_choice
+from server.knowledge.domain import mail_guard as mail_rules
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.card_tag_state import OwnerState, source_state_key, tags_pending
 from server.knowledge.domain.catalog_card import CardFields, LintFinding
@@ -76,6 +87,17 @@ _TAG_REASONS = frozenset({"reserved_prefix", "tag_syntax"})
 
 
 @dataclass(frozen=True, slots=True)
+class MailContext:
+    """What a write of a mail source's fields decides on, read under the sources lease: the
+    sync state's mailbox entries, the person stores' facts about every mailbox stored or
+    sent, and the time the write stamps an attestation with."""
+
+    entries: Mapping[str, Mapping[str, Any]]
+    facts: mail_rules.Facts
+    at: datetime
+
+
+@dataclass(frozen=True, slots=True)
 class CardContext:
     # The live registration, read under the sources lease; None for a repository set.
     src: KnowledgeSource | None
@@ -86,6 +108,9 @@ class CardContext:
     # The source's sync state, read under the lease when a sent field needs it
     # (`CardUpdate.needs_detail`); empty otherwise.
     detail: Mapping[str, Any] = dataclasses.field(default_factory=lambda: MappingProxyType({}))
+    # A mail source's entries and facts, read under the lease when a sent field needs them
+    # (`CardUpdate.needs_mail`); None otherwise.
+    mail: MailContext | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -105,6 +130,8 @@ class CardUpdate:
     needs_names: tuple[str, ...] = ()
     # Whether the entry's changes read `ctx.detail`.
     needs_detail: bool = False
+    # The fields whose changes read `ctx.mail`, when sent.
+    needs_mail: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -270,6 +297,20 @@ def _lifecycle_changes(ctx: CardContext, sent: Mapping[str, Any]) -> dict[str, A
     return lifecycle_columns(ctx.src.namespace, ctx.src.name, sent, ctx.names)
 
 
+def _mail_changes(ctx: CardContext, sent: Mapping[str, Any]) -> dict[str, Any]:
+    """A mail source's fields merged over the stored ones and decided: BAD_CONFIG
+    `mail_shape` for a source that is no mail source, the 422 of a refused mailbox, else
+    the `mail` column."""
+    if ctx.src is None or ctx.mail is None:
+        raise ValueError("a repository set takes no mail field")
+    before = mail_guard.stored_config(ctx.stored["mail"] if ctx.stored else "")
+    after = mail_guard.config_after(before, sent, at=ctx.mail.at)
+    verdicts = mail_guard.decide_all(ctx.src.org, after, ctx.mail.entries, ctx.mail.facts)
+    mail_guard.require_none_refused(after, verdicts)
+    return {"mail": after.as_json()}
+
+
+MAIL_FIELDS = ("mailboxes", "mailbox_attestations", "mailbox_credential_ack")
 # Every card field of knowledge.source.update. A change that adds one appends its entry,
 # and `update_card` writes every sent card field of every entry in one row.
 CARD_UPDATES: tuple[CardUpdate, ...] = (
@@ -294,6 +335,7 @@ CARD_UPDATES: tuple[CardUpdate, ...] = (
         after_on=contract_choice.CONTRACT_COLUMNS,
         needs_detail=True,
     ),
+    CardUpdate(MAIL_FIELDS, _mail_changes, needs_mail=MAIL_FIELDS),
 )
 CARD_FIELDS = tuple(f for u in CARD_UPDATES for f in u.fields)
 REPO_CARD_FIELDS = ("description", "tags", "item_descriptions")  # a repository set takes no grade
@@ -762,18 +804,36 @@ async def _source_names(org: str, namespace: str) -> frozenset[str]:
         return frozenset(s.name for s in await store.list_sources(org, namespace))
 
 
+def _needs_mail(sent: Mapping[str, Any]) -> bool:
+    return any(f in sent for u in CARD_UPDATES for f in u.needs_mail)
+
+
+async def mail_context(
+    src: KnowledgeSource, stored: Mapping[str, Any] | None, mailboxes: Sequence[str] | None
+) -> MailContext:
+    """The sync state's mailbox entries of `src` and the facts about every mailbox its
+    card names or `mailboxes` sends, read past every committed write."""
+    held = mail_guard.stored_config(str((stored or {}).get("mail") or ""))
+    addresses = {*(held.mailboxes if held is not None else ()), *(mailboxes or ())}
+    return MailContext(
+        await mail_guard.stored_entries_of(src),
+        await mail_guard.facts_for(src.org, {a.strip().lower() for a in addresses}),
+        utc_now(),
+    )
+
+
 async def _context(
     src: KnowledgeSource, stored: CardRow | None, sent: Mapping[str, Any]
 ) -> CardContext:
     """The context of a write of `sent` to `src`'s card, under the namespace's sources
-    lease: the active source names and the sync state read only when a sent field needs
-    them."""
+    lease: the active source names, the sync state and a mail source's facts read only
+    when a sent field needs them."""
     from server.knowledge.app.sources import sync_detail  # it imports this module
 
     names = await _source_names(src.org, src.namespace) if _needs_names(sent) else frozenset()
-    if not _needs_detail(sent):
-        return CardContext(src, stored, names)
-    return CardContext(src, stored, names, await sync_detail(src))
+    detail = await sync_detail(src) if _needs_detail(sent) else MappingProxyType({})
+    mail = await mail_context(src, stored, sent.get("mailboxes")) if _needs_mail(sent) else None
+    return CardContext(src, stored, names, detail, mail)
 
 
 async def _stored_card(org: str, namespace: str, key: str, source_id: str) -> CardRow | None:
@@ -797,9 +857,15 @@ async def update_card(
     from server.knowledge.app.sources import card_update_registration, sources_lease
 
     require_card_alone(input)
-    await _require_card_admin(input.org, input.namespace)
     sent = card_fields_sent(input)
+    mail = mail_guard.sent_fields(input)
+    if mail_guard.person_acts(mail):
+        # Before any read: an agent, or any call not over HTTP, attests nothing.
+        document_rules.require_person("mailbox_attestation")
+    await _require_card_admin(input.org, input.namespace)
     await require_cards_fleet(sent)
+    if mail:
+        await mail_guard.require_fleet()
     advice = check_card(sent, origins=await origins_for(src, linked_hosts(sent)))
     async with sources_lease(input.org, input.namespace):
         with sequential_reads():
@@ -811,7 +877,12 @@ async def update_card(
             )
         stored = await _stored_card(live.org, live.namespace, live.name, live.source_id)
         ctx = await _context(live, stored, sent)
-        row = await write_changes(live, stored, await _changes(ctx, sent))
+        changes = await _changes(ctx, sent)
+        journal = _mail_journal(live, stored, changes) if mail else ([], [])
+        # A withdrawal is recorded before the card stops naming it, an attestation after.
+        await governance_journal.record(journal[0])
+        row = await write_changes(live, stored, changes)
+        await governance_journal.record(journal[1])
     if row is not None:
         _after(live, stored or CARD_DEFAULTS, row)
     if modes := sent.get("modes"):
@@ -835,8 +906,36 @@ async def update_card(
         else None
     )
     return KnowledgeSourceUpdateOutput(
-        name=live.name, card=shown, contract=contract, **registration
+        name=live.name,
+        card=shown,
+        contract=contract,
+        mailboxes=_mailboxes(live, ctx, changes),
+        **registration,
     )
+
+
+def _mail_journal(
+    src: KnowledgeSource, stored: CardRow | None, changes: Mapping[str, Any]
+) -> tuple[list[governance_journal.Change], list[governance_journal.Change]]:
+    """The journal records of a write of a mail source's fields (`mail_guard.journal_changes`)."""
+    before = mail_guard.stored_config(stored["mail"] if stored else "")
+    after = mail_guard.stored_config(changes["mail"])
+    if after is None:
+        return [], []
+    return mail_guard.journal_changes(src, before, after)
+
+
+def _mailboxes(
+    src: KnowledgeSource, ctx: CardContext, changes: Mapping[str, Any]
+) -> list[KnowledgeSourceMailbox] | None:
+    """The mailboxes a write of a mail source's fields answers; None for any other write."""
+    if ctx.mail is None or "mail" not in changes:
+        return None
+    config = mail_guard.stored_config(changes["mail"])
+    if config is None:
+        return None
+    verdicts = mail_guard.decide_all(src.org, config, ctx.mail.entries, ctx.mail.facts)
+    return mail_guard.shown(config, ctx.mail.entries, verdicts)
 
 
 def _after(src: KnowledgeSource, before: Mapping[str, Any], row: Mapping[str, Any]) -> None:

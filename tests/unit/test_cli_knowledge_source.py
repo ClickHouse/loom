@@ -54,6 +54,8 @@ def _args(**kw: Any) -> SimpleNamespace:
     base |= {"declared_rps": None, "burst": None, "class_rps": [], "no_rate_budget": None}
     base |= {"recheck_after_s": None}
     base |= {"profile_file": None, "apply": False, "json": False, "derivation": None}
+    base |= {"mailbox": None, "attest_mailbox": [], "withdraw_attestation": []}
+    base |= {"acknowledge_wide_credential": None}
     return SimpleNamespace(**(base | kw))
 
 
@@ -2614,6 +2616,100 @@ def test_card_advice_hidden_texts_and_a_refusals_findings_are_printed(
     _answers(monkeypatch, 422, {"detail": refusal})
     assert _run([*UPDATE, "--description", "You must cite it"]) == 1
     assert capsys.readouterr().err.splitlines()[-1] == "description: agent_phrase you must"
+
+
+# ---- mail sources ----------------------------------------------------------------------------
+
+ASSIGN_MAIL = ["assign", "--namespace", "docs", "--name", "help", "--worker-subject", "sa:w"]
+ASSIGN_MAIL += ["--reader", "pages", "--ref", "help-1", "--generation", "1"]
+ASSIGN_MAIL += ["--profile-digest", "ab" * 32, "--selection", "selected", "--item", "inbox"]
+
+
+def test_assign_sends_the_mail_fields_as_given(calls: list[Any]) -> None:
+    """Fails when a mailbox is sent twice, an attestation's three values are split or
+    merged with another's, or a run without a mail flag sends one."""
+    assert _run(ASSIGN_MAIL) == 0
+    assert not {"shape", "mailboxes", "mailbox_attestations"} & set(calls[-1][1])
+    mail = ["--shape", "email_thread", "--mailbox", "help@example.com"]
+    mail += ["--mailbox", "news@example.com", "--mailbox", "help@example.com"]
+    mail += ["--attest-mailbox", "help@example.com", "support queue", "support team"]
+    mail += ["--attest-mailbox", "news@example.com", "newsletter", "communications"]
+    mail += ["--acknowledge-wide-credential"]
+    assert _run([*ASSIGN_MAIL, *mail]) == 0
+    sent = calls[-1][1]
+    assert sent["shape"] == "email_thread"
+    assert sent["mailboxes"] == ["help@example.com", "news@example.com"]
+    assert sent["mailbox_attestations"] == [
+        {"address": "help@example.com", "purpose": "support queue", "owner": "support team"},
+        {"address": "news@example.com", "purpose": "newsletter", "owner": "communications"},
+    ]
+    assert sent["mailbox_credential_ack"] is True
+
+
+def test_the_mail_card_options_are_sent_alone(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a withdrawal or a cleared acknowledgement is not a card run of its own,
+    or when the mailboxes an answer names are not printed."""
+    shown = {
+        "card": {"tags": []},
+        "mailboxes": [
+            {
+                "address": "help@example.com",
+                "text": "Reading: attested (support queue)",
+                "scope_text": "Credential scope unverified",
+            }
+        ],
+    }
+    sent = _inspect_answers(monkeypatch, {"card": {"tags": []}}, shown)
+    assert _run([*UPDATE, "--withdraw-attestation", "news@example.com"]) == 0
+    assert _run([*UPDATE, "--no-acknowledge-wide-credential"]) == 0
+    assert _run([*UPDATE, "--mailbox", "help@example.com", "--description", "The queue"]) == 0
+    assert _updates(sent) == [
+        {"mailbox_attestations": [{"address": "news@example.com", "withdraw": True}]},
+        {"mailbox_credential_ack": False},
+        {"description": "The queue", "mailboxes": ["help@example.com"]},
+    ]
+    err = capsys.readouterr().err.splitlines()
+    assert "mailbox help@example.com: Reading: attested (support queue)" in err
+    assert "  Credential scope unverified" in err
+    assert _run([*UPDATE, "--no-acknowledge-wide-credential", "--pause"]) == 2
+
+
+def test_a_refused_mailbox_prints_each_refusal(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a 422 of the guard prints its first message alone, not the text of each
+    refused mailbox."""
+    texts = [
+        "Mailbox kim@example.com is refused: its address is or was a person's address or alias. "
+        "Use a mailbox address no person holds.",
+        "Mailbox lee@example.com is refused: the directory reports it as a user mailbox. "
+        "Shared, group, list and resource mailboxes can be read.",
+    ]
+    refusal = {
+        "code": "VALIDATION_FAILED",
+        "message": texts[0],
+        "reason": "personal_mailbox",
+        "mailboxes": [
+            {"address": "kim@example.com", "rule": "person_address", "text": texts[0]},
+            {"address": "lee@example.com", "rule": "user_mailbox", "text": texts[1]},
+        ],
+    }
+    _answers(monkeypatch, 422, {"detail": refusal})
+    assert _run([*UPDATE, "--mailbox", "kim@example.com", "--mailbox", "lee@example.com"]) == 1
+    assert capsys.readouterr().err.splitlines()[-2:] == texts
+    _answers(monkeypatch, 422, {"detail": refusal})
+    assert _run([*ASSIGN_MAIL, "--org", "acme", "--mailbox", "kim@example.com"]) == 1
+    assert capsys.readouterr().err.splitlines()[-2:] == texts
+
+
+def test_the_attestation_flag_names_its_three_values(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit):
+        _run(["update", "--help"])
+    out = " ".join(capsys.readouterr().out.split())
+    assert "--attest-mailbox ADDRESS PURPOSE OWNER" in out
+    assert "--withdraw-attestation ADDRESS" in out
 
 
 # ---- --item and --kind-option -------------------------------------------------------------

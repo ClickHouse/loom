@@ -243,6 +243,7 @@ def register_knowledge_source_cli(ksub: Any) -> None:
         "reads, so each declares labels or derived_from_run. Left out, the source keeps its "
         "own",
     )
+    _mailing(p_assign, shape=True)
     p_assign.add_argument(
         "--preview-sha256",
         default="",
@@ -640,6 +641,7 @@ def _register_update(ssub: Any) -> None:
     _pausing(p_update)
     _attesting(p_update)
     _carding(p_update)
+    _mailing(p_update, shape=False)
     _kind_option(p_update)
     p_update.add_argument(
         "--rolling-days",
@@ -1185,6 +1187,86 @@ def _pausing(p: argparse.ArgumentParser) -> None:
 
 
 _AUTHORITIES = ("primary", "authoritative", "corroborating", "unrated")
+
+
+def _mailing(p: argparse.ArgumentParser, *, shape: bool) -> None:
+    """The mail source options; on `update`, card options, given alone."""
+    if shape:
+        p.add_argument(
+            "--shape",
+            choices=("email_thread",),
+            default=None,
+            help="email_thread: a mail source, which reads the mailboxes --mailbox names, each "
+            "thread as one document",
+        )
+    p.add_argument(
+        "--mailbox",
+        action="append",
+        default=None,
+        metavar="ADDRESS",
+        help="A mailbox or list archive the mail source reads; repeatable. The mailboxes "
+        "given replace the stored list, and the attestation of one they drop is withdrawn",
+    )
+    p.add_argument(
+        "--attest-mailbox",
+        nargs=3,
+        action="append",
+        default=[],
+        metavar=("ADDRESS", "PURPOSE", "OWNER"),
+        help="A person admin's attestation of a mailbox the directory reports no type for: "
+        "its purpose and the team that owns it; repeatable, three values each. Adds or "
+        "replaces this mailbox's attestation; others stay",
+    )
+    p.add_argument(
+        "--withdraw-attestation",
+        action="append",
+        default=[],
+        metavar="ADDRESS",
+        help="Withdraw this mailbox's attestation; repeatable. Others stay",
+    )
+    p.add_argument(
+        "--acknowledge-wide-credential",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="A person admin's acknowledgement that the credential's reach cannot be checked "
+        "against the named mailboxes; never admits one that reaches more",
+    )
+
+
+def _mail_body(args: argparse.Namespace) -> dict[str, Any]:
+    """The mail fields the run gives: each flag sent only when given."""
+    body: dict[str, Any] = {}
+    if getattr(args, "shape", None) is not None:
+        body["shape"] = args.shape
+    if args.mailbox is not None:
+        body["mailboxes"] = list(dict.fromkeys(args.mailbox))
+    acts = [{"address": a, "purpose": p, "owner": o} for a, p, o in args.attest_mailbox]
+    acts += [{"address": a, "withdraw": True} for a in args.withdraw_attestation]
+    if acts:
+        body["mailbox_attestations"] = acts
+    if args.acknowledge_wide_credential is not None:
+        body["mailbox_credential_ack"] = args.acknowledge_wide_credential
+    return body
+
+
+def _mailbox_lines(out: Mapping[str, Any]) -> list[str]:
+    """Each mailbox an answer names, with its line, and the refusal of a refused one."""
+    lines = []
+    for m in out.get("mailboxes") or []:
+        lines.append(f"mailbox {m.get('address')}: {m.get('text')}")
+        if m.get("scope_text"):
+            lines.append(f"  {m.get('scope_text')}")
+        if m.get("refusal"):
+            lines.append(f"  {m.get('refusal')}")
+    return lines
+
+
+def _mailbox_refusal(line: str, detail: Mapping[str, Any]) -> list[str]:
+    """A refused mailbox: the text of each the guard refused, else `line`."""
+    refused = detail.get("mailboxes")
+    if isinstance(refused, list) and refused:
+        return [str(m.get("text")) for m in refused if isinstance(m, dict)]
+    return [line]
 
 
 def _carding(p: argparse.ArgumentParser) -> None:
@@ -2994,6 +3076,17 @@ def _assign_command(args: argparse.Namespace, preview_sha256: str) -> str:
             words += option(flag, str(given))
     if args.identity_stream is not None:
         words.append("--identity-stream" if args.identity_stream else "--no-identity-stream")
+    if args.shape is not None:
+        words += option("--shape", args.shape)
+    for address in args.mailbox or []:
+        words += option("--mailbox", address)
+    for address, purpose, owner in args.attest_mailbox:
+        words += ["--attest-mailbox", address, purpose, owner]
+    for address in args.withdraw_attestation:
+        words += option("--withdraw-attestation", address)
+    if args.acknowledge_wide_credential is not None:
+        ack = args.acknowledge_wide_credential
+        words.append("--acknowledge-wide-credential" if ack else "--no-acknowledge-wide-credential")
     words += option("--preview-sha256", preview_sha256)
     return printed_command(words, session_words(args))
 
@@ -3028,6 +3121,8 @@ def _show_assign_preview(out: dict[str, Any], args: argparse.Namespace) -> None:
     else:
         print("Later matches are not included: only the items named are read.")
     print(f"Items named: {out.get('item_count', 0)}.")
+    for line in _mailbox_lines(out):
+        print(line)
     if confirm := str(out.get("preview_sha256") or ""):
         print(f"preview_sha256: {confirm}")
         print(f"To confirm: {_assign_command(args, confirm)}")
@@ -3076,6 +3171,7 @@ def _cmd_assign(args: argparse.Namespace) -> int:
         body["owner_webhook"] = args.owner_webhook
     if args.derived is not None:
         body["derived"] = args.derived == "true"
+    body.update(_mail_body(args))
     if args.preview_sha256:
         body["preview_sha256"] = args.preview_sha256
     # A server that does not read `access` names it in `ignored_args`: the run exits 1, and
@@ -3124,7 +3220,7 @@ def _widening_refused(line: str, refusal: Mapping[str, Any], reasons: list[str])
         if reason == "preview_changed":
             reasons.append(reason)
             return [_PREVIEW_CHANGED]
-    return [line]
+    return _mailbox_refusal(line, refusal)
 
 
 def _cmd_remove(args: argparse.Namespace) -> int:
@@ -3189,7 +3285,8 @@ _UPDATE_CHANGES = (
     "recheck_after_s",
     *_RATE_OPTIONS,
 )
-# The dests of the card options of `update`, each None, [] or False when not given.
+# The dests of the card options of `update`, each None, [] or False when not given
+# (`--acknowledge-wide-credential` None alone: `_card_given`).
 _CARD_OPTIONS = (
     "description",
     "tag",
@@ -3203,6 +3300,10 @@ _CARD_OPTIONS = (
     "clear_examples",
     "archived_on",
     "preferred",
+    "mailbox",
+    "attest_mailbox",
+    "withdraw_attestation",
+    "acknowledge_wide_credential",
 )
 
 
@@ -3226,9 +3327,18 @@ def _pause(args: argparse.Namespace) -> int:
     return _call(args, "knowledge.source.update", body, show=show, refused=_control_refusal)
 
 
+def _card_given(args: argparse.Namespace, dest: str) -> bool:
+    """Whether the run gives card option `dest`; `--description ''` and
+    `--no-acknowledge-wide-credential` count."""
+    value = getattr(args, dest)
+    if dest == "acknowledge_wide_credential":
+        return value is not None
+    return value not in (None, [], False)
+
+
 def _card_asked(args: argparse.Namespace) -> bool:
-    """Whether the run sets a card option; `--description ''` counts."""
-    return any(getattr(args, dest) not in (None, [], False) for dest in _CARD_OPTIONS)
+    """Whether the run sets a card option."""
+    return any(_card_given(args, dest) for dest in _CARD_OPTIONS)
 
 
 def _pairs(values: list[str], flag: str) -> list[tuple[str, str]] | None:
@@ -3314,7 +3424,7 @@ def _card_body(
         body["archived_on"] = args.archived_on
     if args.preferred is not None:
         body["preferred_sources"] = list(dict.fromkeys(p for p in args.preferred if p))
-    return body
+    return body | _mail_body(args)
 
 
 def _card_lines(body: Mapping[str, Any], out: Mapping[str, Any]) -> list[str]:
@@ -3323,8 +3433,8 @@ def _card_lines(body: Mapping[str, Any], out: Mapping[str, Any]) -> list[str]:
     which the not-applied line names."""
     card = out.get("card")
     if not isinstance(card, dict):
-        return []
-    lines = [
+        return _mailbox_lines(out)
+    lines = _mailbox_lines(out) + [
         f"advice: {f.get('field')}: {f.get('rule')}"
         if f.get("action") == "advise"
         else f"hidden: {f.get('field')}: {f.get('rule')} {f.get('detail')}"
@@ -3345,6 +3455,8 @@ def _card_lines(body: Mapping[str, Any], out: Mapping[str, Any]) -> list[str]:
 def _card_refusal(args: argparse.Namespace, line: str, detail: dict[str, Any]) -> list[str]:
     """A refused card: the message, then each refusing finding."""
     found = detail.get("findings") or []
+    if not found:
+        return _mailbox_refusal(line, detail)
     return [line, *(f"{f.get('field')}: {f.get('rule')} {f.get('detail')}" for f in found)]
 
 
@@ -3632,7 +3744,7 @@ def _other_changes(args: argparse.Namespace) -> list[str]:
     """The update flags given that change a source's settings, card or pause: none goes
     with a profile change or a cancel or resume of its backfill."""
     other = [d for d in _UPDATE_CHANGES if getattr(args, d) not in (None, [])]
-    other += [d for d in _CARD_OPTIONS if getattr(args, d) not in (None, [], False)]
+    other += [d for d in _CARD_OPTIONS if _card_given(args, d)]
     if args.paused is not None:
         other.append("pause" if args.paused else "resume")
     return other

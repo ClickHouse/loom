@@ -1,0 +1,223 @@
+"""A mail source's pass: the claim names each mailbox with why it is withheld, decided
+again on fresh facts, and the last commit's evidence becomes the sync state's entries,
+decided as it lands."""
+
+from __future__ import annotations
+
+import json
+from datetime import timedelta
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from server.auth import machines
+from server.knowledge.api.models_source_worker import KnowledgeSourceWorkerMailboxEvidence
+from server.knowledge.app import mail_guard
+from server.knowledge.app import sources as source_ops
+from server.knowledge.domain import mail_guard as rules
+from server.knowledge.domain.mail_guard import Facts, MailboxEvidence, MailConfig
+from server.knowledge.domain.org_identity import address_hash
+from server.knowledge.domain.sources import KnowledgeSource
+from server.knowledge.store import catalog as catalog_store
+from tests.unit.test_source_worker_ops import _claim, _done, _World
+from tests.unit.test_source_worker_ops import world as world  # the fixture
+
+ORG = "acme"
+A, B, C = "a@example.com", "b@example.com", "c@example.com"
+SRC = KnowledgeSource(org=ORG, namespace="support", name="help", kind="mcp", source_id="s_1")
+
+
+class _Pass:
+    """The card's mail column, the facts each pass reads and the refusals counted."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.mail = ""
+        self.persons: set[str] = set()
+        self.refused: list[str] = []
+
+        async def read_mail(org: str, namespace: str, keys: Any) -> dict[Any, str]:
+            assert list(keys) == [(SRC.name, SRC.source_id)]
+            return {keys[0]: self.mail} if self.mail else {}
+
+        async def facts_for(org: str, boxes: Any) -> Facts:
+            return Facts(frozenset(address_hash(org, a) for a in self.persons))
+
+        monkeypatch.setattr(catalog_store, "read_mail", read_mail)
+        monkeypatch.setattr(mail_guard, "facts_for", facts_for)
+        monkeypatch.setattr(
+            mail_guard, "record_mail_mailbox_refused", lambda *, rule: self.refused.append(rule)
+        )
+
+    def card(self, *boxes: str, ack: bool = False) -> None:
+        self.mail = MailConfig(rules.SHAPE, boxes, credential_ack=ack).as_json()
+
+
+@pytest.fixture
+def mail_pass(monkeypatch: pytest.MonkeyPatch) -> _Pass:
+    return _Pass(monkeypatch)
+
+
+def _entry(evidence: MailboxEvidence) -> dict[str, Any]:
+    return {"evidence": evidence.as_json(), "mapped": True}
+
+
+async def test_a_source_that_is_no_mail_source_names_no_mailbox(mail_pass: _Pass) -> None:
+    assert await mail_guard.claim_mailboxes(SRC, {}) is None
+    report = [KnowledgeSourceWorkerMailboxEvidence(address=A, type="shared")]
+    assert await mail_guard.reported(SRC, {}, report) is None
+
+
+async def test_the_claim_withholds_each_mailbox_not_admitted_and_counts_each_refusal(
+    mail_pass: _Pass,
+) -> None:
+    mail_pass.card(A, B, C)
+    mail_pass.persons = {C}
+    detail = {
+        mail_guard.STATE_KEY: {
+            A: _entry(MailboxEvidence(type="shared", credential_scope="mailboxes")),
+            C: _entry(MailboxEvidence(type="shared", credential_scope="mailboxes")),
+        }
+    }
+    named = await mail_guard.claim_mailboxes(SRC, detail)
+    assert [(m.address, m.withheld) for m in named or []] == [
+        (A, ""),
+        (B, "mailbox_pending"),
+        # A person found since the last pass withholds their mailbox from this one.
+        (C, "mailbox_refused:person_address"),
+    ]
+    assert mail_pass.refused == ["person_address"]
+
+
+async def test_a_card_this_build_cannot_read_fails_the_claim(mail_pass: _Pass) -> None:
+    mail_pass.mail = '{"shape": "later_shape"}'
+    with pytest.raises(ValueError):
+        await mail_guard.claim_mailboxes(SRC, {})
+
+
+async def test_the_last_commit_stores_each_mailboxs_evidence_and_verdict(
+    mail_pass: _Pass,
+) -> None:
+    mail_pass.card(A, B, C, ack=True)
+    first = MailboxEvidence(type="group", credential_scope="mailboxes", reported_at="earlier")
+    detail = {mail_guard.STATE_KEY: {A: _entry(first), B: _entry(MailboxEvidence(type="shared"))}}
+    report = [
+        KnowledgeSourceWorkerMailboxEvidence(address=A, type="group", credential_scope="mailboxes"),
+        KnowledgeSourceWorkerMailboxEvidence(address="B@Example.com", failed=True),
+    ]
+    entries = await mail_guard.reported(SRC, detail, report)
+    assert entries is not None and list(entries) == [A, B, C]
+    # The same evidence keeps when it was first reported.
+    assert entries[A]["evidence"]["reported_at"] == "earlier"
+    assert (entries[A]["verdict"], entries[A]["rule"]) == ("ok", "")
+    # A failed read keeps what the server held.
+    assert entries[B]["evidence"]["type"] == "shared" and entries[B]["mapped"] is True
+    assert (entries[B]["verdict"], entries[B]["scope_verified"]) == ("ok", False)
+    # A mailbox the report leaves out is one the worker's mapping does not name.
+    assert (entries[C]["mapped"], entries[C]["verdict"], entries[C]["rule"]) == (
+        False,
+        "pending",
+        "mailbox_unmapped",
+    )
+    assert all("checked_at" in e for e in entries.values())
+
+
+async def test_new_evidence_is_decided_as_it_lands(mail_pass: _Pass) -> None:
+    mail_pass.card(A)
+    report = [KnowledgeSourceWorkerMailboxEvidence(address=A, type="user")]
+    entries = await mail_guard.reported(SRC, {}, report)
+    assert entries is not None
+    assert (entries[A]["verdict"], entries[A]["rule"]) == ("refused", "user_mailbox")
+    assert entries[A]["evidence_sha256"] == MailboxEvidence(type="user").sha256()
+    # A card between passes shows the verdict of the last check with today's card.
+    shown = mail_guard.shown(
+        rules.mail_config(mail_pass.mail),  # type: ignore[arg-type]
+        entries,
+        mail_guard.decide_all(
+            ORG,
+            rules.mail_config(mail_pass.mail),  # type: ignore[arg-type]
+            entries,
+            mail_guard.last_facts(ORG, entries),
+        ),
+    )
+    assert [(m.verdict, m.rule, m.text) for m in shown] == [
+        ("refused", "user_mailbox", rules.CARD_TEXT["user_mailbox"])
+    ]
+
+
+# ---- through the claim and the commit ----
+
+
+def test_a_turn_names_its_mailboxes_and_its_last_commit_stores_their_evidence(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the claim answers `mail_sources` before every process reads mail
+    sources, names no mailbox of a mail source, or when the last commit's evidence is not
+    stored as the source's entries."""
+    src = world.assign()
+    card = MailConfig(rules.SHAPE, (A, B)).as_json()
+
+    async def read_mail(org: str, namespace: str, keys: Any) -> dict[Any, str]:
+        return {(src.name, src.source_id): card}
+
+    async def facts_for(org: str, boxes: Any) -> Facts:
+        return Facts()
+
+    monkeypatch.setattr(catalog_store, "read_mail", read_mail)
+    monkeypatch.setattr(mail_guard, "facts_for", facts_for)
+    answer = _claim()
+    assert mail_guard.FEATURE not in answer.server_features
+    _done(answer.claim)
+    world.fleet.add(rules.MAIL_SOURCES_MIGRATION)
+    machines._fleet.clear()  # the cached answer of the first claim
+    world.now += timedelta(days=1)
+    answer = _claim()
+    assert mail_guard.FEATURE in answer.server_features
+    assert [(m.address, m.withheld) for m in answer.source.mailboxes] == [
+        (A, "mailbox_pending"),
+        (B, "mailbox_pending"),
+    ]
+    evidence = [{"address": A, "type": "shared", "credential_scope": "mailboxes"}]
+    _done(answer.claim, mailbox_evidence=evidence)
+    entries = world.detail()[mail_guard.STATE_KEY]
+    assert (entries[A]["verdict"], entries[B]["rule"]) == ("ok", "mailbox_unmapped")
+
+
+class _Viewer:
+    def __init__(self, admin: bool) -> None:
+        self.is_admin = admin
+
+    async def admin(self, src: KnowledgeSource) -> bool:
+        return self.is_admin
+
+
+@pytest.mark.parametrize("admin", [True, False])
+async def test_list_and_inspect_show_the_mailboxes_to_an_admin_alone(
+    world: _World, monkeypatch: pytest.MonkeyPatch, admin: bool
+) -> None:
+    """Fails when a reader who is no namespace admin is shown a mail source's mailboxes,
+    or when an admin is shown verdicts other than the last check's."""
+    src = world.assign()
+    card = MailConfig(rules.SHAPE, (A, B)).as_json()
+
+    async def read_mail(org: str, namespace: str, keys: Any) -> dict[Any, str]:
+        return {(src.name, src.source_id): card}
+
+    monkeypatch.setattr(catalog_store, "read_mail", read_mail)
+    checked = {A: {**_entry(MailboxEvidence(type="user")), "rule": "user_mailbox"}}
+    states = {src.name: {"detail": json.dumps({mail_guard.STATE_KEY: checked})}}
+    entry = SimpleNamespace(mailboxes=None)
+    await source_ops._fill_mailboxes(
+        [src],
+        [entry],
+        states,
+        _Viewer(admin),
+        op="knowledge.source.list",  # type: ignore[list-item, arg-type]
+    )
+    if not admin:
+        assert entry.mailboxes is None
+        return
+    assert [(m.address, m.verdict, m.rule) for m in entry.mailboxes or []] == [
+        (A, "refused", "user_mailbox"),
+        (B, "pending", "mailbox_pending"),
+    ]

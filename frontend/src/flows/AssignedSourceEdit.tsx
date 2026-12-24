@@ -65,6 +65,16 @@ import {
 import { isOpAbsentNotMissing } from "../lib/opAbsent";
 import { useStore } from "../lib/state";
 import type { SourceDestination } from "./KnowledgeSourceDialog";
+import {
+  anyRefused,
+  EMPTY_MAIL,
+  MAIL_WORDS,
+  mailboxLines,
+  mailboxRefusals,
+  mailFields,
+  MailSourceFields,
+  type MailDraft,
+} from "./MailSourceDialog";
 import { CancelButton, DialogFrame, ErrorNote } from "./TaskDialogFrame";
 
 // The server's bounds on an assignment's items. The checks made here only save a round
@@ -810,6 +820,8 @@ export function AssignedSourceCreate({
   const id = useId();
   const expired = useStore((s) => s.sessionExpired);
   const [shown, setShown] = useState<Reviewed | null>(null);
+  // A mail source's mailboxes and attestations: kept here, so another account starts clear.
+  const [mail, setMail] = useState<MailDraft>(EMPTY_MAIL);
   // What the last call or the last read of the audience said, with the request it was said
   // of. `self`: the server refused the worker subject, so its field says it too; `trust`:
   // it refused the bound, which its field says alone.
@@ -882,8 +894,10 @@ export function AssignedSourceCreate({
   const trustInvalid = mirrored && draft.trust.trim() !== "" && trust === null;
   // A mirrored source lists everything on each pass, so it asks for no changes alone.
   const since = listed && draft.changedSince && !mirrored;
+  const mailed = mailFields(mail);
   // The local rules only save a round trip the server would refuse.
   const body: SourceAssignment | null =
+    mailed === null ||
     sourceNameProblem(name) ||
     !worker ||
     !reader ||
@@ -908,6 +922,7 @@ export function AssignedSourceCreate({
           paused: draft.paused,
           ...(owner && draft.ownerWebhook ? { owner_webhook: draft.ownerWebhook } : {}),
           ...(owner && draft.derived ? { derived: true } : {}),
+          ...mailed,
           // Left out for everyone in the namespace: a new source reads `namespace` then.
           ...(mirrored
             ? {
@@ -937,7 +952,10 @@ export function AssignedSourceCreate({
   const change = (next: Partial<AssignmentDraft>) => onDraft({ ...draft, ...next });
 
   const refused = (e: unknown, of: string, saving: boolean) => {
-    const refusal = refusalOf(e, saving);
+    const mailboxes = mailboxRefusals(e);
+    const refusal: ReturnType<typeof refusalOf> = mailboxes
+      ? { words: mailboxes.join(" "), dropped: true }
+      : refusalOf(e, saving);
     setSaid({ request: of, words: refusal.words, as: "alert", self: refusal.self, trust: refusal.trust });
     if (refusal.dropped) setShown(null);
     if (refusal.self) setFocusOn("subject");
@@ -956,7 +974,9 @@ export function AssignedSourceCreate({
       const out = await previewAssignment({ org, namespace }, body, { signal: running.signal });
       if (running.signal.aborted) return;
       const rule = accessRuleWords(out.access_rule, noun);
-      const savable = out.created && rule.stated;
+      // A refused mailbox is not saved: the review names each one and its rule.
+      const refusedMailbox = anyRefused(out.mailboxes);
+      const savable = out.created && rule.stated && !refusedMailbox;
       setShown({
         key: reviewKey,
         body,
@@ -965,7 +985,14 @@ export function AssignedSourceCreate({
           ? [ASSIGN_WORDS.alreadyAssigned(body.name)]
           : !rule.stated
             ? [ASSIGN_WORDS.ruleUnstated]
-            : [rule.policy, ...rule.limits, ...copyLines(out), ASSIGN_WORDS.named(out.item_count, listed)],
+            : [
+                rule.policy,
+                ...rule.limits,
+                ...copyLines(out),
+                ASSIGN_WORDS.named(out.item_count, listed),
+                ...mailboxLines(out.mailboxes),
+                ...(refusedMailbox ? [MAIL_WORDS.refused] : []),
+              ],
         savable,
         bounds: boundsOf(out),
       });
@@ -1167,6 +1194,7 @@ export function AssignedSourceCreate({
         )}
         <Note id={`${id}-items-note`}>{listed ? ASSIGN_WORDS.containerNote : IDS_NOTE}</Note>
       </div>
+      <MailSourceFields draft={mail} onDraft={setMail} disabled={busy} />
       <ChoiceGroup
         label={ASSIGN_WORDS.whoReads}
         value={mirrored ? "mirrored" : "namespace"}

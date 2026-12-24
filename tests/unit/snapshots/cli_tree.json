@@ -54950,6 +54950,10 @@
                 "clear_examples",
                 "archived_on",
                 "preferred",
+                "mailbox",
+                "attest_mailbox",
+                "withdraw_attestation",
+                "acknowledge_wide_credential",
                 "kind_option",
                 "rolling_days",
                 "declared_rps",
@@ -55583,6 +55587,71 @@
               },
               {
                "option_strings": [
+                "--mailbox"
+               ],
+               "dest": "mailbox",
+               "action": "_AppendAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "A mailbox or list archive the mail source reads; repeatable. The mailboxes given replace the stored list, and the attestation of one they drop is withdrawn",
+               "metavar": "ADDRESS"
+              },
+              {
+               "option_strings": [
+                "--attest-mailbox"
+               ],
+               "dest": "attest_mailbox",
+               "action": "_AppendAction",
+               "default": [],
+               "const": null,
+               "choices": null,
+               "nargs": 3,
+               "type": null,
+               "required": false,
+               "help": "A person admin's attestation of a mailbox the directory reports no type for: its purpose and the team that owns it; repeatable, three values each. Adds or replaces this mailbox's attestation; others stay",
+               "metavar": [
+                "ADDRESS",
+                "PURPOSE",
+                "OWNER"
+               ]
+              },
+              {
+               "option_strings": [
+                "--withdraw-attestation"
+               ],
+               "dest": "withdraw_attestation",
+               "action": "_AppendAction",
+               "default": [],
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Withdraw this mailbox's attestation; repeatable. Others stay",
+               "metavar": "ADDRESS"
+              },
+              {
+               "option_strings": [
+                "--acknowledge-wide-credential",
+                "--no-acknowledge-wide-credential"
+               ],
+               "dest": "acknowledge_wide_credential",
+               "action": "BooleanOptionalAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "A person admin's acknowledgement that the credential's reach cannot be checked against the named mailboxes; never admits one that reaches more",
+               "metavar": null
+              },
+              {
+               "option_strings": [
                 "--kind-option"
                ],
                "dest": "kind_option",
@@ -56198,6 +56267,11 @@
                 "identity_kind",
                 "owner_webhook",
                 "derived",
+                "shape",
+                "mailbox",
+                "attest_mailbox",
+                "withdraw_attestation",
+                "acknowledge_wide_credential",
                 "preview_sha256",
                 "dry_run"
                ]
@@ -56560,6 +56634,88 @@
                "type": null,
                "required": false,
                "help": "Of a table or push source: true when its documents are produced from Loom reads, so each declares labels or derived_from_run. Left out, the source keeps its own",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--shape"
+               ],
+               "dest": "shape",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": [
+                "email_thread"
+               ],
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "email_thread: a mail source, which reads the mailboxes --mailbox names, each thread as one document",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--mailbox"
+               ],
+               "dest": "mailbox",
+               "action": "_AppendAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "A mailbox or list archive the mail source reads; repeatable. The mailboxes given replace the stored list, and the attestation of one they drop is withdrawn",
+               "metavar": "ADDRESS"
+              },
+              {
+               "option_strings": [
+                "--attest-mailbox"
+               ],
+               "dest": "attest_mailbox",
+               "action": "_AppendAction",
+               "default": [],
+               "const": null,
+               "choices": null,
+               "nargs": 3,
+               "type": null,
+               "required": false,
+               "help": "A person admin's attestation of a mailbox the directory reports no type for: its purpose and the team that owns it; repeatable, three values each. Adds or replaces this mailbox's attestation; others stay",
+               "metavar": [
+                "ADDRESS",
+                "PURPOSE",
+                "OWNER"
+               ]
+              },
+              {
+               "option_strings": [
+                "--withdraw-attestation"
+               ],
+               "dest": "withdraw_attestation",
+               "action": "_AppendAction",
+               "default": [],
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Withdraw this mailbox's attestation; repeatable. Others stay",
+               "metavar": "ADDRESS"
+              },
+              {
+               "option_strings": [
+                "--acknowledge-wide-credential",
+                "--no-acknowledge-wide-credential"
+               ],
+               "dest": "acknowledge_wide_credential",
+               "action": "BooleanOptionalAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "A person admin's acknowledgement that the credential's reach cannot be checked against the named mailboxes; never admits one that reaches more",
                "metavar": null
               },
               {
