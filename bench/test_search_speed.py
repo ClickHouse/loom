@@ -118,12 +118,23 @@ def test_load_refuses_a_store_that_holds_another_org_s_memory(tmp_path: Path) ->
     assert int(written["n"]) == 0
 
 
+class _QueryLog(KeptLocalCH):
+    """Reads the table `qlog` as `system.query_log` and takes the log flush as done."""
+
+    def command(self, sql: str, settings: dict[str, Any] | None = None) -> None:
+        if not sql.startswith("SYSTEM FLUSH LOGS"):
+            super().command(sql, settings)
+
+    def query(self, sql: str, parameters: dict[str, Any] | None = None) -> Any:
+        return super().query(sql.replace("system.query_log", "qlog"), parameters)
+
+
 @needs_local
 def test_statements_end_each_span_on_the_log_s_microsecond_clock(tmp_path: Path) -> None:
     """Two statements of one request that overlap by a fraction of a millisecond are one
     round of the chain; a start row and another op's statement are not counted, a failed
     statement is."""
-    ch = KeptLocalCH(tmp_path / "ch")
+    ch = _QueryLog(tmp_path / "ch")
     ch.command(
         "CREATE TABLE qlog (type String, event_date Date, log_comment String, "
         "query_start_time_microseconds DateTime64(6), event_time_microseconds DateTime64(6)) "
@@ -147,13 +158,13 @@ def test_statements_end_each_span_on_the_log_s_microsecond_clock(tmp_path: Path)
         "'2030-01-01 00:00:02.000200', '2030-01-01 00:00:02.000200')"
     )
 
-    spans = statements(ch, "memory.search", ["r1", "r2", "r3"], log="qlog")
+    spans = statements(ch, "memory.search", ["r1", "r2", "r3"])
 
     assert sorted(spans) == ["r1", "r2", "r3"]
     # A statement that failed, while running or before it started, was sent all the same.
     assert len(spans["r3"]) == 2
     # The check `measure` runs before its first request: no request ids, no spans.
-    assert statements(ch, "memory.search", [], log="qlog") == {}
+    assert statements(ch, "memory.search", []) == {}
     assert len(spans["r1"]) == 2 and serial_depth(spans["r1"]) == 1
     (only,) = spans["r2"]
     assert only[1] - only[0] == pytest.approx(0.0004, abs=1e-6)

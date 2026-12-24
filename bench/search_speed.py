@@ -110,8 +110,8 @@ def keys_sql(namespace: str, start: int, count: int) -> str:
     )
 
 
-# Each row's key vector is drawn apart from its value vector (`RANDOM_VECTOR`), as a written
-# memory's key embedding differs from its value's.
+# Each row's key vector is drawn apart from its content vector (`RANDOM_VECTOR`), as a
+# written memory's key embedding differs from its content's.
 KEY_VECTOR = f"arrayMap(j -> toBFloat16(randNormal(0, 1, (n, j, 'key'))), range({EMBED_DIM}))"
 
 
@@ -235,18 +235,15 @@ def stage_ms(answer: dict[str, Any]) -> dict[str, float]:
     return {str(k): float(v) for k, v in stages.items() if isinstance(v, int | float)}
 
 
-def statements(
-    ch: Any, op: str, request_ids: list[str], *, log: str = "system.query_log"
-) -> dict[str, list[tuple[float, float]]]:
+def statements(ch: Any, op: str, request_ids: list[str]) -> dict[str, list[tuple[float, float]]]:
     """Each request's statements as (start, end) seconds, from the harness's query log, both
     ends on the log's microsecond clocks: every statement that ended, failed ones included
     (a leg a search cuts ends with an exception)."""
-    if log == "system.query_log":
-        flush_logs(ch, log="query_log")
+    flush_logs(ch, log="query_log")
     rows = ch.query(
         "SELECT splitByChar(' ', log_comment)[2] AS rid, "
         "toUnixTimestamp64Micro(query_start_time_microseconds) / 1e6 AS s, "
-        f"toUnixTimestamp64Micro(event_time_microseconds) / 1e6 AS e FROM {log} "
+        "toUnixTimestamp64Micro(event_time_microseconds) / 1e6 AS e FROM system.query_log "
         "WHERE type != 'QueryStart' AND event_date >= yesterday() "
         "AND startsWith(log_comment, {prefix:String}) AND rid IN {ids:Array(String)}",
         parameters={"prefix": f"{op} ", "ids": request_ids},
@@ -312,10 +309,10 @@ def report(op: str, results: dict[str, Timings]) -> str:
     maximum when it holds too few values to bound the p99 (`_high`); a stage that only some
     answers report names how many."""
     lines: list[str] = []
-    first = next(iter(results.values()), None)
+    first = next(iter(results.values()))
     # Every table lists the stages by the first server's medians, so a stage is on the same
     # line in each; a stage the first server did not report comes last.
-    rank = {name: -_pct(values, 0.5) for name, values in first.stages.items()} if first else {}
+    rank = {name: -_pct(values, 0.5) for name, values in first.stages.items()}
     for url, t in results.items():
         rows = [("wall ms", t.walls)]
         paired: list[float] = []
@@ -325,11 +322,11 @@ def report(op: str, results: dict[str, Timings]) -> str:
         if t.statements:
             rows += [("statements", [float(x) for x in t.statements])]
             rows += [("serial depth", [float(x) for x in t.depths])]
-        busiest = sorted(
+        ordered = sorted(
             t.stages.items(),
             key=lambda kv: (kv[0] not in rank, rank.get(kv[0], -_pct(kv[1], 0.5))),
         )
-        for name, values in busiest:
+        for name, values in ordered:
             counted = "" if len(values) == len(t.walls) else f", {len(values)} requests"
             rows.append((f"stage {name} ms{counted}", values))
         highs = {_high(values) for _, values in rows}
