@@ -1,0 +1,9 @@
+-- No statement: this file raises the build's schema version past the first build that
+-- derives a `github` item's structured links and keeps backport rules
+-- (`GITHUB_LINKS_MIGRATION` in server/knowledge/domain/kinds/github.py). A derive applies
+-- the github kind's default field rules, trust entries, reference extractor and container
+-- rule, and runs the kind's own derive of commit aliases and backport links, only once
+-- every live process runs this version (`machines.fleet_at`): an older build derives those
+-- items without them and would retract what this build's derive wrote.
+-- knowledge.source.update and knowledge.source.add store a profile that holds backport
+-- rules only then, too.

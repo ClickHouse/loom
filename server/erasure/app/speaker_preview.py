@@ -1025,12 +1025,18 @@ async def _keep_decisions(ctx: _Ctx, block: _Block, found: Sequence[FoundDecisio
                     frozen=bool(f.frozen_by),
                     frozen_by=f.frozen_by,
                     source_uri=f.source_uri,
+                    source_class=f.source_class,
                 ),
             )
         elif f.naming and f.memory_id not in block.quoting:
             block.naming.setdefault(
                 f.memory_id,
-                SpeakerNamingDecision(memory_id=f.memory_id, namespace=ns, outcome=f.outcome),
+                SpeakerNamingDecision(
+                    memory_id=f.memory_id,
+                    namespace=ns,
+                    outcome=f.outcome,
+                    source_class=f.source_class,
+                ),
             )
 
 

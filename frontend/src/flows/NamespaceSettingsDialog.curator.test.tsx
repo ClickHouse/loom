@@ -43,6 +43,8 @@ const base: NamespaceInfo = {
   coverage_sweep: null,
   user_corrections: null,
   review_policy: "off",
+  memory_protection: "off",
+  clean_up_auto: "",
   archived_on: null,
   preferred_namespaces: [],
   attribution_opt_out: [],

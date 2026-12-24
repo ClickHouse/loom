@@ -340,6 +340,7 @@ describe("DefinitionsPanel", () => {
     expect(await screen.findByText("No shared definitions")).toBeInTheDocument();
     expect(screen.queryByRole("table")).toBeNull();
     expect(screen.getByText("0 shared")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Open Memories" })).toBeVisible();
   });
 
   it("shows an error with a retry", async () => {

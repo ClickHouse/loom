@@ -654,6 +654,9 @@ NARROW_REFUSED_OPS = frozenset(
         "knowledge.source.set_retention",
         # A source's exclusion rules delete every reader's copies: the same.
         "knowledge.source.set_rules",
+        # A finding belongs to the record's user; a token bounded to one user confirms no
+        # other's.
+        "knowledge.links.confirm",
         "knowledge.source.worker.claim",
         "knowledge.source.worker.commit",
         "knowledge.source.worker.put",
