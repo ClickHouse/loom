@@ -964,11 +964,12 @@ says; then:
    content key, and takes a live one from the org's document count; the dry run counts them
    ("heads of documents whose privacy removal is purged"). The record is in ClickHouse,
    which that restore left as it was. The reconcile of a ClickHouse restore does not
-   publish such a head. After the count the command lists each head it matched by commit
-   time alone, in the dry run too: have the source of a document written at such an
-   address after the removal write it again once the reconcile ended; the holds of the
-   reconcile of a ClickHouse restore leave such a head out as well. With both stores
-   restored, reconcile Postgres first, then ClickHouse.
+   publish such a head. After the count the command lists the heads it matched by commit
+   time alone, the first twenty and a count of the rest, in the dry run too: have the
+   source of a document written at such an address after the removal write it again once
+   the reconcile ended; the holds of the reconcile of a ClickHouse restore leave such a
+   head out as well. With both stores restored, reconcile Postgres first, then
+   ClickHouse.
 5. With sign-in on, issue again what step 1 recorded, as
    [after a restore](#connected-account-authority-after-a-restore) says. Start the
    deployment. For a cell step 3 closed, reopen it with

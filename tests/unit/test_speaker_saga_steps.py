@@ -1192,6 +1192,7 @@ async def test_a_listed_document_read_deleted_under_a_head_clickhouse_does_not_h
         await speaker_saga.step_rewrite(run)
     assert asked == [(NS, [PLANNING])]
     assert "loom reconcile --restored clickhouse --point <time> --apply" in str(e.value)
+    assert "loom reconcile --restored postgres --point <time> --apply" in str(e.value)
     assert world.recorded("deleted", NS) == world.recorded("erased", NS) == {}
     assert not any(c.startswith("remove_deleted:") for c in world.calls)
 
