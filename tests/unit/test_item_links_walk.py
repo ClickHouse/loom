@@ -877,10 +877,10 @@ async def test_a_graph_alone_reads_no_document(
     be left out."""
     chain(world)
 
-    async def fetched(input: KnowledgeGetInput, plan: Any) -> Any:
+    async def own(input: KnowledgeGetInput) -> Any:
         raise AssertionError("a graph alone reads no document")
 
-    monkeypatch.setattr(document_reads, "_fetched", fetched)
+    monkeypatch.setattr(document_reads, "_ordinary_get_row", own)
 
     out = (await document_reads.handle_knowledge_get(graph_alone(ISSUE))).model_dump(mode="json")
 
