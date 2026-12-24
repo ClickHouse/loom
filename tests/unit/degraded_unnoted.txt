@@ -426,6 +426,7 @@ server/llm/openai.py::_error_body::1                                            
 server/memory/app/amend.py::_mirror_start::1                                           write
 server/memory/app/apply.py::_mirror::1                                                 write
 server/memory/app/apply.py::apply_one::1                                               write
+server/memory/app/apply.py::mirror::1                                                  write  # the search copy of a row memory.apply already stored; the drift repair writes it again
 server/memory/app/ask/cascade.py::_first_answer::1                                     full_answer_fallback
 server/memory/app/ask/handler.py::_record_contradiction._bg::1                         write
 server/memory/app/ask/handler.py::_schedule_cited_used._bg::1                          write
@@ -478,6 +479,8 @@ server/memory/app/chunk_projection.py::_embed_chunks::1                         
 server/memory/app/chunk_projection.py::_embed_chunks::2                                write
 server/memory/app/chunk_projection.py::write_memory_chunks::1                          write
 server/memory/app/clean_up.py::_read::1                                                noted_by_caller  # returns the group unread, kept for KEEP_FAILED_S: handle_memory_clean_up notes each unread group with degradations.partial
+server/memory/app/clean_up_pass.py::_turn::1                                           logged_only_nonanswer  # the clean-up worker's pass: one memory's failure is counted and the turn goes on
+server/memory/app/clean_up_pass.py::run::1                                             logged_only_nonanswer  # the clean-up worker's pass: one namespace's failure is counted and the walk goes on
 server/memory/app/code_grounding.py::_authorized_code_target::2                        write
 server/memory/app/code_link_cursors.py::_drop_queue_view::1                            logged_only_nonanswer
 server/memory/app/code_link_deps.py::follow_dependencies::1                            logged_only_nonanswer  # the code-link pass, run by its worker and by code.refresh's settle, which answers for the index alone: callees not followed are noted on the pass, and the next pass resumes them
@@ -583,9 +586,11 @@ server/memory/app/embedder_calibration.py::get_namespace_calibration_stored_key:
 server/memory/app/embedder_calibration.py::publish_calibration::1                      write
 server/memory/app/embedder_calibration.py::refresh_shared::1                           logged_only_nonanswer
 server/memory/app/entity_communities.py::_compute_namespace::1                         logged_only_nonanswer
+server/memory/app/entity_read.py::_recent_writes::1                                    full_answer_fallback  # an unread write mark reads with sequential consistency: the answer is whole
 server/memory/app/entity_redecide.py::_Pass._erasing::1                                logged_only_nonanswer  # an unread erasure ledger fences the page: the pass ends and waits
 server/memory/app/entity_resolution.py::_in_window::1                                  write
 server/memory/app/entity_resolution.py::resolve_entities_for_write::1                  write
+server/memory/app/entity_suggest_pass.py::_attempted::1                                logged_only_nonanswer  # the suggestion worker's pass: a namespace that fails is skipped and logged
 server/memory/app/event_coverage_gaps.py::refresh::1                                   logged_only_nonanswer  # the registry refresh timer's coverage-gap snapshot keeps its last reading
 server/memory/app/evidence_turns.py::_reach::1                                         noted_by_caller  # returns the error: evidence_rows notes memory.evidence: turn_links_unread through _unlinked if a row names a thread
 server/memory/app/expiry.py::_after_expiry::1                                          write

@@ -458,6 +458,11 @@ GENERIC_SQL_EXCLUSIONS = {
     },
     # A user erasure's alias map rows: a mention whose canonical name the erasure removes
     # is mapped as itself first (`_KEEP_MEMBERS`, a module constant).
+    # A user erasure's entity pair scrub: each newest row written again with the user
+    # replaced as its principal.
+    "server/erasure/store/steps_ledgers.py": {("", "INSERT INTO", "{_PAIRS}"): 1},
+    # Aged entity pair suggestions, each row's versions up to its own cut.
+    "server/memory/store/entity_pairs.py": {("", "DELETE FROM", "{TABLE}"): 1},
     "server/erasure/store/steps_memory.py": {
         ("", "INSERT INTO", "{_MAP}"): 1,
         ("_scrub_link_cursors", "DELETE FROM", "{_CURSORS}"): 1,
