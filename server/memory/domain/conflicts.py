@@ -84,7 +84,7 @@ class ConflictPeer:
     # labelled write is judged beside.
     namespace: str = ""
     # The peer's class as stored; '' when it was not read, which a write's answer names
-    # `imported` (`provenance.copied_from`).
+    # `imported` (`provenance.copied_of`).
     source_class: str = ""
 
 

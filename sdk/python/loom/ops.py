@@ -36670,7 +36670,6 @@ class OutlineSession(TypedDict, total=False):
 class OutlineHub(TypedDict, total=False):
     entity: Required[str]
     degree: NotRequired[int]
-    source_class: NotRequired[str]
 
 
 class OutlineCommunity(TypedDict, total=False):
@@ -36678,7 +36677,6 @@ class OutlineCommunity(TypedDict, total=False):
     label: NotRequired[str]
     size: NotRequired[int]
     computed_at: NotRequired[str]
-    source_class: NotRequired[str]
 
 
 class MemoryOwnerReportInput(TypedDict, total=False):

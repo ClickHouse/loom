@@ -21,7 +21,7 @@ from server.knowledge.store import document_links, document_marks
 from server.memory.api.models_decision import RestingDocumentOut
 from server.memory.app import decision_targets
 from server.memory.app.read_receipts import note_document
-from server.memory.domain.provenance import copied_from
+from server.memory.domain.provenance import copied_of
 
 RESTING_LISTED: Final = 20  # not a setting: the documents an answer lists
 # Not a setting: the resting documents an answer reads, readable or not.
@@ -86,14 +86,14 @@ async def resting_documents(
 
 def _listed(ns: str, uri: str, read: links_read.Titled | None) -> RestingDocumentOut:
     """The document at `ns`/`uri` as listed: by its title, with the class of the row it
-    was read from when that row was copied (`provenance.copied_from`), so the fence reaches
+    was read from when that row was copied (`provenance.copied_of`), so the fence reaches
     a synced or mirrored document's title. One with no title, or that the titles read
     misses (deleted since, or a commit ClickHouse lacks yet), is named by its source_uri,
     so the list and the count agree."""
     if read is None or not read.title:
         return RestingDocumentOut(namespace=ns, source_uri=uri, title=uri)
     return RestingDocumentOut(
-        namespace=ns, source_uri=uri, title=read.title, source_class=copied_from(read.source_class)
+        namespace=ns, source_uri=uri, title=read.title, source_class=copied_of(read.source_class)
     )
 
 

@@ -54,7 +54,7 @@ from server.memory.domain.definitions import DEFINITION_DRAFT_KINDS
 from server.memory.domain.delete_marks import trace_body
 from server.memory.domain.memory_types import is_definition
 from server.memory.domain.promotion_source import parse_promotion_source
-from server.memory.domain.provenance import copied_from
+from server.memory.domain.provenance import copied_of
 from server.memory.store import pg_memory, protection_gate
 from server.memory.store.rows import MemoryRow
 from server.observability import degradations
@@ -144,7 +144,7 @@ async def _lineage_from_memory_tags(input: MemoryLineageInput) -> MemoryLineageO
         rationale=f"Imported via {source_kind}" if source_kind else "",
         source_trace=trace_body(row.get("source_trace")),
         source_resource_id=str(row.get("source_resource_id") or ""),
-        source_class=copied_from(str(row.get("source_class") or "")),
+        source_class=copied_of(str(row.get("source_class") or "")),
         mechanism=(
             "review" if cand_id else ("import" if source_kind == "curated_doc" else "unknown")
         ),
@@ -553,7 +553,7 @@ async def handle_memory_related(input: MemoryRelatedInput) -> MemoryRelatedOutpu
     # A related row's receipt takes the version read here, with no hash: the statement
     # selects none.
     note_selected(input.namespace, rows)
-    source_class = copied_from(stored_class)
+    source_class = copied_of(stored_class)
     hits = [
         _MemoryRelatedHit(
             memory_key=r["memory_key"],
@@ -561,7 +561,7 @@ async def handle_memory_related(input: MemoryRelatedInput) -> MemoryRelatedOutpu
             content_excerpt=r["content_excerpt"],
             overlap_count=int(r["overlap_count"]),
             shared_entities=list(r["shared_entities"]),
-            source_class=copied_from(str(r.get("source_class") or "")),
+            source_class=copied_of(str(r.get("source_class") or "")),
         )
         for r in rows
     ]

@@ -105475,8 +105475,6 @@ pub struct OutlineHub {
     pub entity: String,
     #[serde(default = "default_outline_hub_degree")]
     pub degree: Integer,
-    #[serde(default = "default_outline_hub_source_class")]
-    pub source_class: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -105489,8 +105487,6 @@ pub struct OutlineCommunity {
     pub size: Integer,
     #[serde(default = "default_outline_community_computed_at")]
     pub computed_at: String,
-    #[serde(default = "default_outline_community_source_class")]
-    pub source_class: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -169722,9 +169718,6 @@ fn default_memory_outline_output_sessions_total() -> Integer {
 fn default_outline_hub_degree() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_outline_hub_source_class() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
 fn default_memory_outline_output_hubs() -> Vec<OutlineHub> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -169735,9 +169728,6 @@ fn default_outline_community_size() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_outline_community_computed_at() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_outline_community_source_class() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_memory_outline_output_communities() -> Vec<OutlineCommunity> {

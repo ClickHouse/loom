@@ -20330,7 +20330,6 @@ export interface OutlineSession {
 export interface OutlineHub {
   entity: string;
   degree?: number;
-  source_class?: string;
 }
 
 export interface OutlineCommunity {
@@ -20338,7 +20337,6 @@ export interface OutlineCommunity {
   label?: string;
   size?: number;
   computed_at?: string;
-  source_class?: string;
 }
 
 export interface MemoryOutlineOutput {

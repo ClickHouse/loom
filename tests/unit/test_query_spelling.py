@@ -439,7 +439,6 @@ async def test_memory_search_trace_reports_the_spelling(monkeypatch, spellings, 
     assert (out.query_spellings, out.query_spellings_skipped) == (reported, skipped)
 
 
-
 async def test_a_trace_hit_names_the_copied_class_its_row_was_stored_with(monkeypatch):
     """A trace hit names its row's class when it was copied, so its excerpt is fenced,
     and `imported` for a row that names none; a row written in Loom names none."""
@@ -476,6 +475,7 @@ async def test_a_trace_hit_names_the_copied_class_its_row_was_stored_with(monkey
         MemorySearchTraceInput(org="o", namespace="ns", agent="*", query="deploys")
     )
     assert [h.source_class for h in out.results] == ["", "external", "imported"]
+
 
 def test_the_back_off_map_stays_bounded_and_forgets_ended_streaks(monkeypatch):
     clock = [1000.0]

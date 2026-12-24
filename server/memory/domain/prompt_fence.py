@@ -225,8 +225,8 @@ UNTRUSTED_ANY_CLASS_FIELDS: Final = frozenset({"via_path", "entity_via", "facet_
 # document's upstream wrote, while the decision row names its own class (a mined row is
 # `derived`), not the document's; and an outline's hub entities and community labels
 # (`_OutlineHub.entity`, `_OutlineCommunity.label`, and the same label on
-# `namespace.taxonomy`), names the entity graph holds as the memories that named them wrote
-# them, which it keeps no class of, as `entity_via`.
+# `namespace.taxonomy`): names the entity graph holds as their memories wrote them, with
+# no class, as `entity_via` is.
 # Not every `display_name`: a person's or a source's is Loom's.
 UNTRUSTED_ANY_CLASS_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     "identity": frozenset({"display_name", "members_used"}),

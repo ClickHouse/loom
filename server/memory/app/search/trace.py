@@ -32,7 +32,7 @@ from server.memory.app.search.filters import read_filters
 from server.memory.app.search.query_spelling import embed_query
 from server.memory.app.search.shared_definitions import without_withheld_definitions
 from server.memory.app.search.vector_legs import _plane_fields, _stamp_row_fields
-from server.memory.domain.provenance import copied_from
+from server.memory.domain.provenance import copied_of
 from server.memory.domain.search_sql import reads_whole_namespace
 
 
@@ -119,7 +119,7 @@ async def handle_memory_search_trace(input: MemorySearchTraceInput) -> Any:
                 entity_boost=h.entity_boost,
                 rank_score=h.rank_score,
                 rank=i,
-                source_class=copied_from(h.source_class),
+                source_class=copied_of(h.source_class),
                 **_plane_fields(h),
             )
         )
@@ -249,7 +249,7 @@ async def handle_memory_search_trace_log(input: SearchTraceLogInput) -> SearchTr
                 agent=str(r.get("agent") or ""),
                 query=str(r.get("query") or ""),
                 # A row logged before searches stored a class names none: read as copied.
-                source_class=copied_from(str(r.get("source_class") or "")),
+                source_class=copied_of(str(r.get("source_class") or "")),
                 returned_keys=list(r.get("returned_keys") or []),
                 returned_scores=[float(x) for x in (r.get("returned_scores") or [])],
                 top_k=int(r.get("top_k") or 0),

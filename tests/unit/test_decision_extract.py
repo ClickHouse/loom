@@ -1979,7 +1979,6 @@ async def test_the_restatement_search_makes_no_model_call(monkeypatch) -> None:
     assert world.recorded
 
 
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("declared", "stored"), [("external", "external"), (None, "derived")])
 async def test_the_restatement_search_names_the_class_of_the_decision_it_restates(
@@ -2016,6 +2015,7 @@ async def test_the_restatement_search_names_the_class_of_the_decision_it_restate
     assert await decision_extract._frozen_restatement("o", "n", "decision:k", inp) is None
     (sent,) = seen
     assert sent._query_class == stored
+
 
 def _cut(cap: int) -> str:
     return (

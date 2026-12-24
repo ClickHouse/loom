@@ -89,7 +89,7 @@ from server.memory.domain.decision_schema import SCHEMA_NAME, is_decision, is_de
 from server.memory.domain.delete_marks import trace_body
 from server.memory.domain.past_time import is_correction, retirement_time, world_start
 from server.memory.domain.promotion_source import promotion_source
-from server.memory.domain.provenance import CURATED_DOC_UNNAMED, copied_from
+from server.memory.domain.provenance import CURATED_DOC_UNNAMED, copied_of
 from server.memory.domain.record_kinds import KINDS
 from server.memory.domain.redaction_lineage import REDACTED_VALUE, records_of_versions
 from server.memory.domain.sensitivity import listed_text, value_reads_high
@@ -456,7 +456,7 @@ async def handle_memory_backlinks(input: MemoryBacklinksInput) -> MemoryBacklink
 
 
 async def _key_classes(ch: CHClient, org: str, namespace: str, keys: list[str]) -> dict[str, str]:
-    """The class each of `keys` is listed with (`provenance.copied_from`): copied when any
+    """The class each of `keys` is listed with (`provenance.copied_of`): copied when any
     version of a row under it in the namespace is (`graph_reads.KEY_CLASSES_SQL`). A key
     with no row is absent. A keyed read per form field's worth of keys: the graph
     statement that lists the keys reads no memory row."""
@@ -467,7 +467,7 @@ async def _key_classes(ch: CHClient, org: str, namespace: str, keys: list[str]) 
         rows = await ch.query_all(
             graph_reads.KEY_CLASSES_SQL, {"org": org, "ns": namespace, "keys": part}
         )
-        classes.update({str(r["memory_key"]): copied_from(*map(str, r["classes"])) for r in rows})
+        classes.update({str(r["memory_key"]): copied_of(*map(str, r["classes"])) for r in rows})
     return classes
 
 
@@ -847,7 +847,7 @@ async def handle_memory_timeline(input: MemoryTimelineInput) -> MemoryTimelineOu
             valid_at=r.get("valid_at"),
             created_at=r["created_at"],
             namespace=str(r["namespace"]),
-            source_class=copied_from(str(r.get("source_class") or "")),
+            source_class=copied_of(str(r.get("source_class") or "")),
         )
         for r in rows
     ]

@@ -22983,7 +22983,6 @@ type OutlineCommunity struct {
 	Label       *string `json:"label,omitempty"`
 	Size        *int64  `json:"size,omitempty"`
 	ComputedAt  *string `json:"computed_at,omitempty"`
-	SourceClass *string `json:"source_class,omitempty"`
 }
 
 // OutlineEntry is a model used by Loom operations.
@@ -23002,9 +23001,8 @@ type OutlineEntry struct {
 
 // OutlineHub is a model used by Loom operations.
 type OutlineHub struct {
-	Entity      string  `json:"entity"`
-	Degree      *int64  `json:"degree,omitempty"`
-	SourceClass *string `json:"source_class,omitempty"`
+	Entity string `json:"entity"`
+	Degree *int64 `json:"degree,omitempty"`
 }
 
 // OutlineSession is a model used by Loom operations.
