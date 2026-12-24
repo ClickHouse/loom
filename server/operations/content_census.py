@@ -836,6 +836,7 @@ NOT_CONTENT: dict[str, str] = {
     "server.knowledge.api.models_catalog:RevisionView.refusal": "enum",
     "server.knowledge.api.models_catalog:RevisionView.words": "enum",
     "server.knowledge.api.models_catalog:SourceCardSummary.item_tags": "config",
+    "server.knowledge.api.models_catalog:SourceCardSummary.owner_webhook": "id",
     "server.knowledge.api.models_catalog:SourceCardSummary.tags": "config",
     "server.knowledge.api.models_catalog:TermsView.storage": "enum",
     "server.knowledge.api.models_citations:CitationAnswer.recheck": "hash",

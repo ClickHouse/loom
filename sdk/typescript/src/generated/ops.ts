@@ -3446,6 +3446,8 @@ export interface SourceCardSummary {
   tags_pending?: boolean | null;
   examples?: CardExample[];
   lifecycle?: CardLifecycle | null;
+  owner_webhook?: string | null;
+  derived?: boolean;
 }
 
 export interface CardLintFinding {
@@ -15285,6 +15287,10 @@ export interface KnowledgeSourceWorkerClaimInput {
   features?: string[];
   /** The turn kinds this worker runs: `documents`, and `identities` when one of its readers reads a source's users and groups. An identity turn is offered only to a  */
   kinds?: Array<"documents" | "identities">;
+  /** The one source to offer, by its name; '' for every source assigned to the caller. Sent with `namespace`. */
+  name?: string;
+  /** The namespace of the source `name` names; required with `name`. */
+  namespace?: string;
 }
 
 export interface KnowledgeSourceWorkerTurn {
@@ -15883,6 +15889,10 @@ export interface KnowledgeSourceWorkerAssignInput {
   identity_stream?: boolean | null;
   /** The entity kind the source's users are recorded as, a kind the namespace's ontology defines. null: person for a new source, kept for a held one. */
   identity_kind?: string | null;
+  /** Of a `table` or `push` source: the webhook_id of a webhook of this namespace that takes source.erasure_notice, told when an erasure removes documents of the sou */
+  owner_webhook?: string | null;
+  /** Of a `table` or `push` source: its documents are produced from Loom reads, so an entry that sends neither labels nor derived_from_run is refused; null keeps the */
+  derived?: boolean | null;
   /** Required when the call widens who reads the copies (mirrored to namespace): the preview_sha256 of knowledge.source.worker_assign_preview for the switch, which h */
   preview_sha256?: string;
   /** Namespace admins only: the rung each named data set is read at, at most the rung its proven words and its terms allow; null for a data set removes its choice, a */
@@ -15945,6 +15955,10 @@ export interface KnowledgeSourceWorkerAssignPreviewInput {
   identity_stream?: boolean | null;
   /** The entity kind the source's users are recorded as, a kind the namespace's ontology defines. null: person for a new source, kept for a held one. */
   identity_kind?: string | null;
+  /** Of a `table` or `push` source: the webhook_id of a webhook of this namespace that takes source.erasure_notice, told when an erasure removes documents of the sou */
+  owner_webhook?: string | null;
+  /** Of a `table` or `push` source: its documents are produced from Loom reads, so an entry that sends neither labels nor derived_from_run is refused; null keeps the */
+  derived?: boolean | null;
   /** Required when the call widens who reads the copies (mirrored to namespace): the preview_sha256 of knowledge.source.worker_assign_preview for the switch, which h */
   preview_sha256?: string;
   /** Namespace admins only: the rung each named data set is read at, at most the rung its proven words and its terms allow; null for a data set removes its choice, a */
@@ -28834,7 +28848,7 @@ export interface WebhookInfo {
   webhook_id: string;
   url: string;
   secret_ref: string;
-  events: Array<"memory.written" | "memory.revised" | "memory.tombstoned" | "memory.restored" | "memory.redacted" | "memory.erased">;
+  events: Array<"memory.written" | "memory.revised" | "memory.tombstoned" | "memory.restored" | "memory.redacted" | "memory.erased" | "source.erasure_notice">;
   created_at: string; // date-time
   secret_present?: boolean;
 }
@@ -28848,7 +28862,7 @@ export interface WebhookRegisterInput {
   namespace: string;
   url: string;
   secret_ref: string;
-  events?: Array<"memory.written" | "memory.revised" | "memory.tombstoned" | "memory.restored" | "memory.redacted" | "memory.erased">;
+  events?: Array<"memory.written" | "memory.revised" | "memory.tombstoned" | "memory.restored" | "memory.redacted" | "memory.erased" | "source.erasure_notice">;
 }
 
 export interface WebhookRegisterOutput {

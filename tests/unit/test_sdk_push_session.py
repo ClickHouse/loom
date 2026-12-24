@@ -1,0 +1,380 @@
+"""A push session runs one turn of a push source on the worker turn protocol.
+
+A scripted server behind the Agent's transport answers the claim, keeps the source's
+copies, answers `stored` from them, stores what `put_batch` sends unless a test scripts its
+answer, and retires what a commit's `absent` observations name. The TypeScript SDK's
+`push-session.test.ts` holds the same cases.
+"""
+
+from __future__ import annotations
+
+import base64
+import gzip
+import json
+from collections.abc import Callable
+from typing import Any
+
+import httpx
+import pytest
+from loom import Agent, PushError, PushNotDue, PushSession, PushTurnExpired
+from loom import push_session as push_module
+from loom.errors import NotAppliedError
+from loom.push_session import OBSERVATIONS_PER_COMMIT, PUSH_PROFILE_DIGEST, PushDocument
+
+
+class FakeTurn:
+    def __init__(self) -> None:
+        self.sent: list[tuple[str, dict[str, Any], str]] = []
+        self.copies: dict[str, dict[str, Any]] = {}
+        self.features: list[str] | None = ["put_batch", "push_contract"]
+        self.claims: list[dict[str, Any]] = []
+        self.turn_ends_in_s = 600
+        self.full_turn: bool | None = None
+        self.absent_held = 0
+        self.put_batch: Callable[[list[str]], list[dict[str, Any]] | None] = lambda ids: None
+        self._asked_full = False
+
+    def ops(self, op: str) -> list[dict[str, Any]]:
+        return [body for name, body, _ in self.sent if name == op]
+
+    async def __call__(self, req: httpx.Request) -> httpx.Response:
+        op = req.url.path.removeprefix("/v1/")
+        body = json.loads(req.content)
+        self.sent.append((op, body, req.headers.get("Idempotency-Key", "")))
+        if op == "knowledge.source.sync_now":
+            self._asked_full = body.get("full") is True
+            answer: dict[str, Any] = {"status": "queued"}
+        elif op == "knowledge.source.worker.claim":
+            answer = self._claim()
+        elif op == "knowledge.source.worker.stored":
+            answer = self._stored(body)
+        elif op == "knowledge.source.worker.put_batch":
+            answer = self._put(body)
+        elif op == "knowledge.source.worker.commit":
+            answer = self._commit(body)
+        else:
+            answer = {}
+        return httpx.Response(200, json=answer, headers={"X-Request-Id": "r1"})
+
+    def _claim(self) -> dict[str, Any]:
+        full = self._asked_full if self.full_turn is None else self.full_turn
+        answer = (
+            self.claims.pop(0)
+            if self.claims
+            else {
+                "status": "claimed",
+                "claim": "claim-1",
+                "turn_ends_in_s": self.turn_ends_in_s,
+                "source": {"namespace": "docs", "name": "pages", "full": full},
+            }
+        )
+        if self.features is not None:
+            answer = {**answer, "server_features": self.features}
+        return answer
+
+    def _stored(self, body: dict[str, Any]) -> dict[str, Any]:
+        asked = body.get("document_ids")
+        if asked is not None:
+            page = [i for i in asked if i in self.copies]
+            nxt = ""
+        else:
+            ids = sorted(i for i in self.copies if i > body.get("after", ""))
+            page = ids[:500]
+            nxt = page[-1] if len(ids) > 500 else ""
+        return {"items": [{"document_id": i, **self.copies[i]} for i in page], "next": nxt}
+
+    def _put(self, body: dict[str, Any]) -> dict[str, Any]:
+        entries = body["entries"]
+        results = self.put_batch([e["document_id"] for e in entries])
+        if results is None:
+            results = [{"status": "stored"} for _ in entries]
+        for entry, result in zip(entries, results, strict=False):
+            if result["status"] == "stored":
+                self.copies[entry["document_id"]] = {
+                    "revision": entry["revision"],
+                    "searchable": True,
+                }
+        return {"results": results}
+
+    def _commit(self, body: dict[str, Any]) -> dict[str, Any]:
+        observed = [o["document_id"] for o in body["observations"]]
+        if self.absent_held and observed:
+            return {"status": "ok", "retired": 0, "absent_held": self.absent_held}
+        for document_id in observed:
+            self.copies.pop(document_id, None)
+        return {"status": "ok", "retired": len(observed), "absent_held": 0}
+
+    def store(self, ids: list[str], revision: str = "r1") -> None:
+        for document_id in ids:
+            self.copies[document_id] = {"revision": revision, "searchable": True}
+
+
+async def _agent(fake: FakeTurn) -> Agent:
+    agent = Agent("acme", "docs", "svc", base_url="http://x", api_key="k", coalesce_sets=False)
+    await agent.transport._client.aclose()
+    agent.transport._client = httpx.AsyncClient(
+        base_url="http://x", transport=httpx.MockTransport(fake)
+    )
+    return agent
+
+
+def _doc(document_id: str, revision: str = "r1") -> PushDocument:
+    return {
+        "id": document_id,
+        "title": f"Page {document_id}",
+        "text": f"the text of {document_id}",
+        "revision": revision,
+    }
+
+
+async def test_a_session_claims_by_name_sends_commits_and_retires_in_commits_of_40() -> None:
+    fake = FakeTurn()
+    fake.store([f"old-{i:02d}" for i in range(45)])
+    agent = await _agent(fake)
+    async with PushSession(agent, namespace="docs", source="pages", full=True) as push:
+        await push.put(_doc("a"))
+        await push.put(_doc("b"))
+        result = await push.finish()
+    assert [op for op, _, _ in fake.sent] == [
+        "knowledge.source.sync_now",
+        "knowledge.source.worker.claim",
+        "knowledge.source.worker.stored",
+        "knowledge.source.worker.put_batch",
+        "knowledge.source.worker.commit",
+        "knowledge.source.worker.stored",
+        "knowledge.source.worker.commit",
+        "knowledge.source.worker.commit",
+        "knowledge.source.worker.commit",
+    ]
+    claim = fake.ops("knowledge.source.worker.claim")[0]
+    assert claim["org"] == "acme" and claim["namespace"] == "docs" and claim["name"] == "pages"
+    assert claim["readers"] == ["push"] and claim["profile_digests"] == [PUSH_PROFILE_DIGEST]
+    assert fake.ops("knowledge.source.sync_now")[0]["full"] is True
+    commits = fake.ops("knowledge.source.worker.commit")
+    assert [len(c["observations"]) for c in commits] == [0, OBSERVATIONS_PER_COMMIT, 5, 0]
+    assert [c["seq"] for c in commits] == [1, 2, 3, 4]
+    done = commits[-1]
+    assert done["done"] and done["listing"] == "complete" and done["absence_checked"]
+    assert done["claim"] == "claim-1"
+    assert {k: done["counts"][k] for k in ("listed", "uploaded", "absent")} == {
+        "listed": 2,
+        "uploaded": 2,
+        "absent": 45,
+    }
+    assert (result.status, result.written, result.retired, result.refused) == ("ok", 2, 45, {})
+    # A push turn has no upstream to pace: no renew, and no budget asked for.
+    assert not fake.ops("knowledge.source.worker.renew")
+    assert not any("budget_want_rps" in body for _, body, _ in fake.sent)
+
+
+async def test_a_split_batch_is_halved_until_the_failing_entry_goes_alone() -> None:
+    fake = FakeTurn()
+
+    def script(ids: list[str]) -> list[dict[str, Any]] | None:
+        if "e07" not in ids:
+            return None
+        if len(ids) == 1:
+            return [{"status": "failed", "error_code": "VALIDATION_FAILED"}]
+        return [{"status": "failed", "error_code": "BATCH_SPLIT"}] + [
+            {"status": "not_attempted"} for _ in ids[1:]
+        ]
+
+    fake.put_batch = script
+    agent = await _agent(fake)
+    async with PushSession(agent, namespace="docs", source="pages") as push:
+        for i in range(16):
+            await push.put(_doc(f"e{i:02d}"))
+        result = await push.finish()
+    calls = [(body, key) for op, body, key in fake.sent if op.endswith(".put_batch")]
+    # 16; then the failing half of 8, its halves of 4, 2 and 1; then the other 8.
+    assert [len(body["entries"]) for body, _ in calls] == [16, 8, 4, 4, 2, 2, 1, 1, 8]
+    assert [key.split(":")[1] for _, key in calls] == [str(n) for n in range(1, 10)]
+    assert len({key for _, key in calls}) == len(calls)
+    assert result.written == 15
+    assert result.refused == {"validation_failed": 1}
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        {"status": "failed", "error_code": "DERIVATION_REQUIRED"},
+        {"status": "failed", "error_code": "VALIDATION_FAILED", "reason": "derivation_required"},
+    ],
+)
+async def test_a_refused_entry_is_counted_and_the_rest_sent_again_under_the_next_key(
+    failure: dict[str, Any],
+) -> None:
+    fake = FakeTurn()
+    answers = [[{"status": "stored"}] * 2 + [failure] + [{"status": "not_attempted"}] * 2]
+    fake.put_batch = lambda ids: answers.pop(0) if answers else None
+    agent = await _agent(fake)
+    async with PushSession(agent, namespace="docs", source="pages") as push:
+        for document_id in ("d1", "d2", "d3", "d4", "d5"):
+            await push.put(_doc(document_id))
+        result = await push.finish()
+    calls = [(body, key) for op, body, key in fake.sent if op.endswith(".put_batch")]
+    assert [e["document_id"] for e in calls[1][0]["entries"]] == ["d4", "d5"]
+    assert len(calls) == 2 and calls[0][1] != calls[1][1]
+    assert result.refused == {"derivation_required": 1}
+    assert result.written == 4
+
+
+async def test_a_dependency_outage_ends_the_turn_and_carries_its_wait() -> None:
+    fake = FakeTurn()
+    fake.put_batch = lambda ids: [
+        {"status": "failed", "error_code": "PROVIDER_UNAVAILABLE", "retry_after_s": 30}
+    ]
+    agent = await _agent(fake)
+    with pytest.raises(PushError) as caught:
+        async with PushSession(agent, namespace="docs", source="pages") as push:
+            await push.put(_doc("a"))
+            await push.finish()
+    assert caught.value.code == "PROVIDER_UNAVAILABLE"
+    assert caught.value.retry_after_s == 30 and caught.value.retryable
+    last = fake.ops("knowledge.source.worker.commit")[-1]
+    assert last["done"] and last["error"] == "internal"
+
+
+async def test_kept_documents_are_named_without_being_sent_and_none_retires() -> None:
+    fake = FakeTurn()
+    kept = [f"k{i}" for i in range(1000)]
+    changed = [f"c{i}" for i in range(10)]
+    fake.store(kept)
+    fake.store(changed, "r1")
+    agent = await _agent(fake)
+    async with PushSession(agent, namespace="docs", source="pages", full=True) as push:
+        await push.keep(kept)
+        for document_id in changed:
+            await push.put(_doc(document_id, "r2"))
+        result = await push.finish()
+    sent = [
+        e["document_id"]
+        for b in fake.ops("knowledge.source.worker.put_batch")
+        for e in b["entries"]
+    ]
+    assert sent == changed
+    assert not [o for c in fake.ops("knowledge.source.worker.commit") for o in c["observations"]]
+    assert (result.status, result.written, result.unchanged, result.retired) == ("ok", 10, 1000, 0)
+    assert len(fake.copies) == 1010
+
+
+async def test_keep_belongs_to_a_full_session() -> None:
+    agent = await _agent(FakeTurn())
+    async with PushSession(agent, namespace="docs", source="pages") as push:
+        with pytest.raises(ValueError, match="full session"):
+            await push.keep(["a"])
+
+
+async def test_absent_observations_stop_once_the_share_guard_holds_them() -> None:
+    fake = FakeTurn()
+    fake.store([f"p{i:03d}" for i in range(100)])
+    fake.absent_held = 90
+    agent = await _agent(fake)
+    async with PushSession(agent, namespace="docs", source="pages", full=True) as push:
+        await push.keep([f"p{i:03d}" for i in range(10)])
+        result = await push.finish()
+    commits = fake.ops("knowledge.source.worker.commit")
+    assert len([c for c in commits if c["observations"]]) == 1
+    assert (result.status, result.absent_held, result.retired) == ("held", 90, 0)
+
+
+async def test_an_older_server_ends_the_claimed_turn_and_refuses_the_session() -> None:
+    fake = FakeTurn()
+    fake.features = None
+    agent = await _agent(fake)
+    with pytest.raises(NotAppliedError) as caught:
+        async with PushSession(agent, namespace="docs", source="pages"):
+            pass
+    assert caught.value.fields == ("push_contract",)
+    [commit] = fake.ops("knowledge.source.worker.commit")
+    assert (commit["seq"], commit["done"], commit["listing"]) == (1, True, "partial")
+
+
+async def test_an_exception_ends_the_turn_with_an_error() -> None:
+    fake = FakeTurn()
+    agent = await _agent(fake)
+    with pytest.raises(RuntimeError, match="export failed"):
+        async with PushSession(agent, namespace="docs", source="pages") as push:
+            await push.put(_doc("a"))
+            raise RuntimeError("the owner's export failed")
+    assert not fake.ops("knowledge.source.worker.put_batch")
+    [commit] = fake.ops("knowledge.source.worker.commit")
+    assert commit["done"] and commit["error"] == "internal"
+
+
+async def test_a_call_the_turn_has_no_time_for_names_the_way_through() -> None:
+    fake = FakeTurn()
+    fake.turn_ends_in_s = 20
+    agent = await _agent(fake)
+    with pytest.raises(PushTurnExpired) as caught:
+        async with PushSession(agent, namespace="docs", source="pages") as push:
+            await push.put(_doc("a"))
+            await push.finish()
+    message = str(caught.value)
+    assert "a turn lasts 20 s" in message
+    assert "knowledge_source_sync_max_pass_seconds" in message and "keep()" in message
+    [commit] = fake.ops("knowledge.source.worker.commit")
+    assert commit["error"] == "internal"
+
+
+async def test_a_source_not_due_is_claimed_again_after_the_wait(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake = FakeTurn()
+    fake.claims = [{"status": "none", "retry_after_s": 15} for _ in range(4)]
+    waits: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        waits.append(seconds)
+
+    monkeypatch.setattr(push_module, "_sleep", sleep)
+    agent = await _agent(fake)
+    with pytest.raises(PushNotDue) as caught:
+        async with PushSession(agent, namespace="docs", source="pages"):
+            pass
+    assert caught.value.retry_after_s == 15
+    assert waits == [15, 15, 15]
+    assert len(fake.ops("knowledge.source.worker.claim")) == 4
+
+
+async def test_a_turn_that_is_not_full_ends_when_a_full_one_was_asked_for() -> None:
+    fake = FakeTurn()
+    fake.full_turn = False
+    agent = await _agent(fake)
+    with pytest.raises(PushError, match="not full"):
+        async with PushSession(agent, namespace="docs", source="pages", full=True):
+            pass
+    [commit] = fake.ops("knowledge.source.worker.commit")
+    assert commit["done"] and commit["listing"] == "partial"
+
+
+async def test_a_long_text_goes_as_gzip_and_the_optional_fields_under_their_wire_names() -> None:
+    fake = FakeTurn()
+    text = "x" * (70 * 1024)
+    agent = await _agent(fake)
+    async with PushSession(agent, namespace="docs", source="pages") as push:
+        await push.put(
+            {
+                **_doc("long"),
+                "text": text,
+                "link": "https://docs.example.com/long",
+                "author": "Ada",
+                "labels": [],
+                "access": {"emails": ["a@example.com"], "checked_at": "2026-01-02T03:04:05Z"},
+            }
+        )
+        await push.finish()
+    [entry] = fake.ops("knowledge.source.worker.put_batch")[0]["entries"]
+    assert entry["payload_encoding"] == "gzip"
+    assert gzip.decompress(base64.b64decode(entry["payload"])).decode() == text
+    assert entry["source_link"] == "https://docs.example.com/long"
+    assert entry["source_author"] == "Ada" and entry["labels"] == []
+    assert entry["access"]["emails"] == ["a@example.com"]
+
+
+async def test_a_document_is_put_once_a_session() -> None:
+    agent = await _agent(FakeTurn())
+    async with PushSession(agent, namespace="docs", source="pages") as push:
+        await push.put(_doc("a"))
+        with pytest.raises(ValueError, match="once"):
+            await push.put(_doc("a"))

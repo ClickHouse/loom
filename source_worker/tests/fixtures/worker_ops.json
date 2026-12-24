@@ -38,6 +38,16 @@
           "minItems": 1,
           "type": "array"
         },
+        "name": {
+          "default": "",
+          "maxLength": 64,
+          "type": "string"
+        },
+        "namespace": {
+          "default": "",
+          "maxLength": 256,
+          "type": "string"
+        },
         "org": {
           "type": "string"
         },

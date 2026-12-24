@@ -170,6 +170,7 @@ from server.knowledge.app import (
     source_claims,
     source_controls,
     source_exclusions,
+    source_push_turns,
     source_retirements,
     suppression,
     writes,
@@ -511,6 +512,7 @@ async def _claim(
             offers = [found.offer() for found in rows.values()]
         else:
             offers = await _offers_across(input.org, subject)
+    offers = source_push_turns.named_offer(offers, input.namespace, input.name)
     if not lists_stored:
         # Neither claimed nor counted as waiting: such a source waits for the rollout.
         offers = [offer for offer in offers if offer.access != MIRRORED_ACCESS]
@@ -1039,6 +1041,7 @@ def _claimed(
                 version=src.version,
                 full_interval=source_ops.assigned_full_interval(src),
                 now=now,
+                periodic=source_push_turns.periodic(config),
             ),
             checkpoint=state.checkpoint if same else "",
             remaining_documents=max(0, config.max_documents - copies),
@@ -1317,7 +1320,11 @@ async def _commit(
             return turn, answer
         full_interval = source_ops.assigned_full_interval(src)
         full = schedule.claimed_full(
-            state, version=src.version, full_interval=full_interval, claimed_at=turn.claimed_at
+            state,
+            version=src.version,
+            full_interval=full_interval,
+            claimed_at=turn.claimed_at,
+            periodic=source_push_turns.periodic(turn.config),
         )
         same_turn = state.turn == turn_id
         _refuse_absence_cut(
@@ -1359,6 +1366,7 @@ async def _commit(
                 absent_held=absent.held > 0,
                 disabled_action=observations.clean_text(input.disabled_action)
                 or domain.DISABLED_ACTION,
+                periodic=source_push_turns.periodic(turn.config),
             )
         # A document reported gone, denied or absent is no longer one a suite holds.
         after = holds.observed(
@@ -2192,7 +2200,9 @@ def refuse_revision_put(turn: Turn, document_id: str) -> None:
 async def _put(turn: Turn, input: KnowledgeSourceWorkerPutInput) -> KnowledgeSourceWorkerPutOutput:
     refuse_revision_put(turn, input.document_id)
     now = utc_now()
-    declared = write_labels.source_entry_declaration(turn.src, input)
+    declared = write_labels.source_entry_declaration(
+        input, derived=await source_push_turns.source_derived(turn.src, turn.config)
+    )
     try:
         turn, permissions, home = await upload_home(turn, input, now)
     except AccessRefused as e:
@@ -2631,6 +2641,7 @@ async def _record(
             version=src.version,
             full_interval=source_ops.assigned_full_interval(src),
             claimed_at=claimed_at,
+            periodic=source_push_turns.periodic(turn.config),
         )
         return change(detail, full)
 

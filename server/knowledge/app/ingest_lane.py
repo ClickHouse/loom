@@ -75,7 +75,7 @@ from server.knowledge.api.models_source_worker import (
     KnowledgeSourceWorkerPutBatchInput,
     KnowledgeSourceWorkerPutBatchOutput,
 )
-from server.knowledge.app import catalog_tags, extractors, screening, writes
+from server.knowledge.app import catalog_tags, extractors, screening, source_push_turns, writes
 from server.knowledge.app import source_worker_turns as turns
 from server.knowledge.app.mcp_worker_read import MAX_LIVE_TEXT_BYTES
 from server.knowledge.app.removal_audit import address_sha256
@@ -150,9 +150,13 @@ class _Lane:
         turn: turns.Turn,
         entries: Sequence[KnowledgeSourceWorkerBatchEntry],
         private: contextlib.AsyncExitStack,
+        *,
+        derived: bool,
     ):
         self.turn = turn
         self.entries = entries
+        # Whether the source's card says its documents are produced from Loom reads.
+        self.derived = derived
         self.uris = [copy_uri(turn.src, e.document_id) for e in entries]
         self.home = ""  # where the copies live, once `enter` took it
         self.results: list[Result | None] = [None] * len(entries)
@@ -219,9 +223,10 @@ async def handle_knowledge_source_worker_put_batch(
     turn = await turns.current(
         input.org, input.namespace, domain.normalize_name(input.name), input.claim
     )
+    derived = await source_push_turns.source_derived(turn.src, turn.config)
     src = turn.src
     async with contextlib.AsyncExitStack() as private:
-        lane = _Lane(turn, input.entries, private)
+        lane = _Lane(turn, input.entries, private, derived=derived)
         # A mirrored source with no mirror has none made until an entry's list is
         # accepted (`_plan`).
         if turn.home:
@@ -296,7 +301,7 @@ async def _plan(lane: _Lane, i: int, entry: KnowledgeSourceWorkerBatchEntry) -> 
     accepts makes the mirror, as a put of it does, and the call's copies live there."""
     turns.refuse_revision_put(lane.turn, entry.document_id)
     uri, src = lane.uris[i], lane.turn.src
-    declared = write_labels.source_entry_declaration(src, entry)
+    declared = write_labels.source_entry_declaration(entry, derived=lane.derived)
     try:
         turn, permissions, _home = await turns.upload_home(lane.turn, entry, lane.now)
     except AccessRefused as e:

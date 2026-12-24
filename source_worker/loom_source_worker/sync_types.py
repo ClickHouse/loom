@@ -128,7 +128,10 @@ class SyncDocument:
     is never filled from the other one. `fields_digest` names the field profile its
     record was read through, '' for none. `links` and `facets` are what the upstream
     states of the document, which the conformance harness judges (`relations`,
-    `facets`); a put carries neither."""
+    `facets`); a put carries neither. `labels` names the namespaces whose Loom reads the
+    document was produced from, `()` for content from outside Loom and None when the
+    reader declares nothing; `derived_from_run` a run whose recorded reads it derives
+    from, '' for none."""
 
     id: str
     title: str
@@ -144,6 +147,8 @@ class SyncDocument:
     fields_digest: str = ""
     links: tuple[LinkOut, ...] = ()
     facets: tuple[FacetOut, ...] = ()
+    labels: tuple[str, ...] | None = None
+    derived_from_run: str = ""
 
 
 @dataclass(frozen=True)

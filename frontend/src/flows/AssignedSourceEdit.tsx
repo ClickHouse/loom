@@ -22,6 +22,7 @@ import { createPortal } from "react-dom";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { NumberField } from "@clickhouse/click-ui/NumberField";
+import { Select } from "@clickhouse/click-ui/Select";
 import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import {
@@ -33,6 +34,7 @@ import {
   type AssignmentPreview,
   type SourceAssignment,
 } from "../api/knowledgeSources";
+import { ERASURE_NOTICE, listWebhooks, type Webhook } from "../api/webhooks";
 import { toast } from "../components/Toast";
 import { fieldError, Loading } from "../components/ui";
 import { ChoiceGroup } from "../components/ui/ChoiceGroup";
@@ -47,6 +49,7 @@ import {
   burstMax,
   normalisedName,
   NOTHING_SAVED,
+  OWNER_READERS,
   RATE_WORDS,
   rateLowForBurst,
   readerOptionLines,
@@ -73,6 +76,8 @@ const GONE = "This source no longer exists. Close this and assign it again from 
 const SIGN_IN = "Sign in again to use this.";
 const UNCHANGED = "Nothing changed.";
 const IDS_NOTE = "1 to 1,000 ids, one a line. Every reader of the namespace sees them.";
+// The owner webhook picker's value for none: an empty value is no item of a select.
+const NO_WEBHOOK = "none";
 const LIMIT_NOTE = "The most documents this source keeps.";
 const LIMIT_WRONG = "The document limit is a whole number from 1.";
 const RATE_NOT_SAVED = "The items were saved; the declared rate was not:";
@@ -823,6 +828,23 @@ export function AssignedSourceCreate({
       /* unread: the choice stays unavailable */
     }
   }, []);
+  const reader = draft.reader.trim();
+  const owner = OWNER_READERS.includes(reader);
+  // The namespace's webhooks that take the erasure notice, read once a table or push reader
+  // is named; null when they could not be read.
+  const [ownerHooks, setOwnerHooks] = useState<Webhook[] | null>([]);
+  useAbortableEffect(
+    async (signal, live) => {
+      if (!owner) return;
+      try {
+        const out = await listWebhooks({ org, namespace }, { signal });
+        if (live()) setOwnerHooks(out.webhooks.filter((h) => h.events.includes(ERASURE_NOTICE)));
+      } catch {
+        if (live()) setOwnerHooks(null);
+      }
+    },
+    [owner, org, namespace],
+  );
   // Where the focus goes once the call has let go of the controls.
   const [focusOn, setFocusOn] = useState<"review" | "subject" | null>(null);
   const reviewButton = useRef<HTMLSpanElement>(null);
@@ -852,7 +874,6 @@ export function AssignedSourceCreate({
   const max = limitOf(draft.maxDocuments);
   const digest = draft.profileDigest.trim().toLowerCase();
   const worker = draft.workerSubject.trim();
-  const reader = draft.reader.trim();
   const ref = draft.ref.trim();
   const mirrored = listsReady && draft.access === "mirrored";
   const trust = draft.trust.trim() === "" ? null : limitOf(draft.trust);
@@ -883,6 +904,8 @@ export function AssignedSourceCreate({
           items: ids.map((item) => ({ id: item })),
           max_documents: max,
           paused: draft.paused,
+          ...(owner && draft.ownerWebhook ? { owner_webhook: draft.ownerWebhook } : {}),
+          ...(owner && draft.derived ? { derived: true } : {}),
           // Left out for everyone in the namespace: a new source reads `namespace` then.
           ...(mirrored
             ? {
@@ -1028,6 +1051,39 @@ export function AssignedSourceCreate({
         />
         <Note id={`${id}-reader-note`}>{ASSIGN_WORDS.readerNote}</Note>
       </div>
+      {owner && (
+        <>
+          <div>
+            <Select
+              label={ASSIGN_WORDS.ownerWebhook}
+              value={draft.ownerWebhook || NO_WEBHOOK}
+              onSelect={(value: string) => change({ ownerWebhook: value === NO_WEBHOOK ? "" : value })}
+              disabled={busy}
+              triggerProps={{ "aria-describedby": `${id}-owner-note` }}
+            >
+              <Select.Item value={NO_WEBHOOK}>{ASSIGN_WORDS.ownerWebhookNone}</Select.Item>
+              {(ownerHooks ?? []).map((h) => (
+                <Select.Item key={h.webhook_id} value={h.webhook_id}>
+                  {h.url}
+                </Select.Item>
+              ))}
+            </Select>
+            <Note id={`${id}-owner-note`}>
+              {ownerHooks === null ? ASSIGN_WORDS.ownerWebhooksUnread : ASSIGN_WORDS.ownerWebhookNote}
+            </Note>
+          </div>
+          <div>
+            <Checkbox
+              label={ASSIGN_WORDS.derived}
+              checked={draft.derived}
+              onCheckedChange={(on) => change({ derived: on === true })}
+              disabled={busy}
+              aria-describedby={`${id}-derived-note`}
+            />
+            <Note id={`${id}-derived-note`}>{ASSIGN_WORDS.derivedNote}</Note>
+          </div>
+        </>
+      )}
       <fieldset aria-describedby={`${id}-host-note`} className="space-y-4">
         <legend className="mb-1.5 block text-xs font-medium text-text-muted">{ASSIGN_WORDS.host}</legend>
         <p id={`${id}-host-note`} className="text-xs text-text-muted">
