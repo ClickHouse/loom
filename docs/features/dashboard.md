@@ -1624,11 +1624,10 @@ page, with one line that says what the label means. Writers see **Draft over 14 
 draft names evidence that no longer exists, so it cannot be published; save it again
 without that evidence. Shown to a writer. **Names an unknown
 operation**: the published revision names an operation this server does not serve.
-**Original changed**: the skill this one was forked from now serves another revision; fork
-it again to take the new text, or keep the skill as the namespace's own. **Original
-gone**: the skill this one was forked from is no longer published, and the skill stays as
-the namespace's own. The two labels of a fork are shown to a reader of the original's
-namespace. The
+**Original changed**: the original skill now serves another revision; copy it again to
+take the new text, or keep the skill as the namespace's own. **Original gone**: the
+original skill is no longer published, and the skill stays as the namespace's own. The
+two labels of a fork are shown to a reader of the original's namespace. The
 list reads the labels of the header namespace's skills in one request, only while it shows
 a skill of that namespace; rows of your other namespaces carry none. On a server that does
 not serve `skill.usage` the tab says so in one line and no label shows.

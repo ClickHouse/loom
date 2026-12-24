@@ -21,7 +21,9 @@ members are all read (`cross_day`); a reply whose root the export lacks is an or
 (`orphans_of`). Messages outside a thread are planned by their UTC day, as live sync's
 channel-days hold them, whatever midnight the export cut its files at (`channel_days`).
 A walk's progress in day files comes from its position (`days_done`), and a finished
-preview's hash from the request and its counts (`preview_digest`).
+preview's hash from the request and its counts (`preview_digest`). Every address an
+import writes starts with its export's workspace (`job_prefix`), which bounds an undo's
+reads to the job's own addresses.
 """
 
 from __future__ import annotations
@@ -37,6 +39,7 @@ from typing import Any, Final, Literal
 from server.core.datetimes import iso_utc_ms
 from server.knowledge.domain.archive_jobs import JobRow
 from server.knowledge.domain.slack import (
+    ADDRESS_PREFIX,
     CONVERSATION_RE,
     MEMBER_RE,
     SLACKBOT,
@@ -65,6 +68,10 @@ BY_CHANNEL_MAX: Final = 500  # not a setting: the channels one answer lists
 TOO_LARGE_REMEDY: Final = (
     "export a shorter date range, or ask an operator to raise knowledge_source_archive_max_bytes"
 )
+# An undo walks the copies its job wrote in pages of addresses, and saves its progress on
+# the job row after each batch of them, so a crash repeats at most one batch.
+UNDO_PAGE: Final = 1_000  # not a setting: addresses one page of an undo reads
+UNDO_BATCH: Final = 100  # not a setting: addresses between two saves of an undo
 
 SkipReason = Literal[
     "live_window",
@@ -814,6 +821,13 @@ def index_after(days: Sequence[tuple[date, str]], member: Any) -> int:
     where a walk that reached it goes on. 0 when it is none of them."""
     names = [name for _, name in days]
     return names.index(member) + 1 if member in names else 0
+
+
+def job_prefix(team_id: str) -> str:
+    """The start of every address an import of `team_id`'s export writes, `/`-ended as
+    `slack.channel_prefix` is, so a workspace id that starts another's is never matched. A
+    job that failed before it read its workspace has '', whose prefix no address holds."""
+    return f"{ADDRESS_PREFIX}{team_id}/"
 
 
 def preview_digest(job: JobRow, counts: ArchiveCounts, as_of: datetime) -> str:

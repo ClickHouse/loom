@@ -106,7 +106,7 @@ def test_no_session_values_keeps_everything() -> None:
     ],
 )
 def test_the_sessions_report_of_its_own_tool_calls_is_narration(text: str) -> None:
-    assert af.is_activity_narration(text)
+    assert af.is_activity_narration(text, coding=True)
 
 
 @pytest.mark.parametrize(
@@ -128,7 +128,8 @@ def test_the_sessions_report_of_its_own_tool_calls_is_narration(text: str) -> No
     ],
 )
 def test_facts_about_the_users_world_are_not_narration(text: str) -> None:
-    assert not af.is_activity_narration(text)
+    assert not af.is_activity_narration(text, coding=True)
+    assert not af.is_activity_narration(text, coding=False)
 
 
 def test_the_step_runs_after_recall_echoes_and_before_narration() -> None:

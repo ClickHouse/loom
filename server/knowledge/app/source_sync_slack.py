@@ -101,8 +101,6 @@ from server.knowledge.app import (
     discussion_writes,
     document_removals,
     document_state,
-    mirrors,
-    private_sync,
     screening,
     slack_sources,
     source_gate,
@@ -147,7 +145,6 @@ from server.knowledge.store import discussion_turns, document_purge, documents, 
 from server.knowledge.store import source_governance as gov_store
 from server.knowledge.store import sources as store
 from server.settings import settings
-from server.workers.status import set_worker_identity
 
 log = logging.getLogger("loom.knowledge.source_sync")
 
@@ -528,19 +525,13 @@ async def _mirrored_turn(
     own state live; `state` is the namespace row, which holds only its request. The
     listing row that `source_access.ReadPlan` requires of every copy is written with the
     start `_member_lists` vouches for, and only with no publication owed."""
-    await sync.require_current(src)
-    mirror = await mirrors.ensure_mirror(
-        src.org, src.namespace, still_current=functools.partial(sync.require_current, src)
-    )
-    detail = await source_sync_mirror.own_state(src, mirror, json_object(state.get("detail", "")))
-    src = replace(src, mirror=mirror)
-    async with private_sync.mirror_costs(src.org, mirror, sync.WORKER, source_id=src.source_id):
-        set_worker_identity(sync.WORKER, org=src.org, namespace=mirror)
+    async with source_sync_mirror.in_mirror(src, state) as (src, detail, _stamp):
         # A head whose row ClickHouse does not have yet is not among the copies the turn
         # reads, so one owed then leaves the listing vouching for nothing.
-        owed = await documents.publications_owed(src.org, mirror, mirror_uri_suffix(src.source_id))
+        suffix = mirror_uri_suffix(src.source_id)
+        owed = await documents.publications_owed(src.org, src.mirror, suffix)
         result, t = await _turn(src, detail, run)
-        result.mirror = mirror
+        result.mirror = src.mirror
         if t is not None:
             await source_sync_mirror.write_listing(
                 t.src, t.cycle, result, owed=owed, vouched=t.vouched
@@ -3921,15 +3912,16 @@ async def _archive_leg(t: _Turn) -> None:
 class _ArchiveSide:
     """An archive import's view of one turn (`archive_leg.ArchiveTurn`): the statuses the
     turn probed, the copies it read at its start, live sync's rules with no side effect,
-    and its write of a thread or channel-day. It asks the upstream nothing but the author
-    names a rule compares or a document shows. What it builds or reads for a job (the
-    copies by address, the org's room) waits for the leg to take one on, so a turn with
-    no job pays for none."""
+    its write of a thread or channel-day, and an undo's removal of a copy at the revision
+    it read. It asks the upstream nothing but the author names a rule compares or a
+    document shows. What it builds or reads for a job (the copies by address, the org's
+    room) waits for the leg to take one on, so a turn with no job pays for none."""
 
     t: _Turn
     src: KnowledgeSource
     team_id: str
-    left: int  # the writes the leg may still try this turn; never the pass's document bound
+    # The writes or removals the leg may still try this turn; never the pass's document bound
+    left: int
     copies: dict[str, str] | None = None  # address -> the import job of its copy, '' live
     # The org's documents room, read when the leg first asks for room; None: no limit.
     org_room: int | None | sync._Unread = sync._Unread.UNREAD
@@ -4244,6 +4236,34 @@ class _ArchiveSide:
 
     def progressed(self) -> None:
         self.t.result.continues = True
+
+    def on_hold(self, uri: str) -> bool:
+        """Whether a legal hold keeps the address: one the turn found deferred, or one the
+        turn's held set covers."""
+        t = self.t
+        return uri in t.deferred or bool(t.held.covers(t.src.name, uri))
+
+    def spend_removal(self) -> bool:
+        """One of the leg's own allowance for an undo's removal; False once it is spent.
+        The pass's document bound is the live legs'."""
+        if self.left <= 0:
+            return False
+        self.left -= 1
+        return True
+
+    async def retire(self, uri: str, *, revision: int) -> bool:
+        """The copy at `uri` retired at `revision`, restorable as any retired copy is:
+        False when a live write moved it past that revision, a hold keeps it, or it is no
+        longer the source's. The undo's decision is on the job, so no removal record is
+        written."""
+        t = self.t
+        t.gone.add(uri)
+        if not await sync.retire(t.src, uri, decided=None, expected_revision=revision):
+            return False
+        if self.copies is not None:  # read by `held` before any removal
+            self.copies.pop(uri, None)
+        t.result.removed += 1
+        return True
 
 
 def _first(counts: Mapping[SkipReason, int]) -> SkipReason:

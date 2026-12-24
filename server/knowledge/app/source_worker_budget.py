@@ -4,7 +4,8 @@
 A worker calls its upstream itself, outside every Loom process, so it cannot draw a call
 at a time as a native turn does: its turn holds a reservation instead. The claim reserves
 a share for the turn, each later exchange that asks for one renews it (`put`, `stored`,
-`commit` and `knowledge.source.worker.renew`), and the turn's last commit releases it.
+`commit`, `put_identities` and `knowledge.source.worker.renew`), and the turn's last
+commit, or an identity turn's last page, releases it.
 The share is the `sync` principal's, so every turn on one worker connection, and a native
 turn on the same budget, split one share; it runs at the rate a namespace admin declared
 for the source when there is one. The rate-limit answers an exchange reports are counted

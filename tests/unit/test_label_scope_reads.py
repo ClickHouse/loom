@@ -129,6 +129,8 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.identity.store.skills:held_namespace_acts",
             "server.identity.store.skills:held_skill_acts",
             "server.knowledge.store.archive_imports:import_copies",
+            "server.knowledge.store.archive_imports:removed_since",
+            "server.knowledge.store.archive_imports:undo_figures",
             "server.knowledge.store.chunks:_of_live_chunks",
             "server.knowledge.store.chunks:_record_supersessions",
             "server.knowledge.store.chunks:_vectors_sql",
