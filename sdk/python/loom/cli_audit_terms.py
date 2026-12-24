@@ -34,6 +34,7 @@ from loom.cli_ontology import (
     CONFIRM_OP,
     KIND_WORD,
     REGISTER_OP,
+    SET_INHERITED_OP,
     _name_arguments,
     _resolved,
     _Stop,
@@ -106,6 +107,37 @@ def _register_verb(before: object, after: object) -> str:
     return "Accepted" if (was, now) == ("pending", "accepted") else "Changed"
 
 
+# What a set_inherited_ontology row did to a seed relation, by action, and what its dry run
+# previewed.
+_INHERITED: Final = {
+    "hide": ("Hid {name} in {namespace}", "hiding {name} in {namespace}"),
+    "show": ("Showed {name} again in {namespace}", "showing {name} again in {namespace}"),
+    "follow": ("Followed the seed's {name} again", "following the seed's {name} again"),
+    "use_for_memory_facts": (
+        "Started using {name} for memory facts",
+        "using {name} for memory facts",
+    ),
+    "stop_using_for_memory_facts": (
+        "Stopped using {name} for memory facts",
+        "stopping {name}'s use for memory facts",
+    ),
+    "inherit_memory_facts": (
+        "Inherited {name}'s memory-facts use from the seed again",
+        "inheriting {name}'s memory-facts use from the seed again",
+    ),
+}
+
+
+def _inherited_sentence(subject: Mapping[str, Any]) -> str:
+    words = {"name": subject.get("name") or "", "namespace": subject.get("namespace") or ""}
+    done, doing = _INHERITED.get(str(subject.get("action") or ""), ("Changed {name}", "{name}"))
+    if subject.get("dry_run"):
+        return f"Previewed {doing.format(**words)}"
+    if subject.get("written") is False:
+        return "{name} already had that state in {namespace}: nothing changed".format(**words)
+    return done.format(**words)
+
+
 def sentence(event_type: str, subject: Mapping[str, Any]) -> str | None:
     """What an ontology audit row says happened to its term ("Added customer (entity
     type)"); None for a row of another event. The dashboard words the same rows alike
@@ -125,6 +157,8 @@ def sentence(event_type: str, subject: Mapping[str, Any]) -> str | None:
         if subject.get("written") is False:
             return f"Saved {term}: nothing changed"
         return f"{_register_verb(subject.get('before'), subject.get('after'))} {term}"
+    if event_type == SET_INHERITED_OP:
+        return _inherited_sentence(subject)
     return None
 
 

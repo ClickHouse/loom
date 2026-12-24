@@ -112,7 +112,7 @@ class _Directory(IdentityDirectory):
     repositories each audience grant names. It subclasses the real directory on purpose,
     so its org-readable repositories come from the real `org_readable_code_namespaces`,
     run over the `config_entries` and `restricted_set` the `org` fixture patches; that
-    method reads no instance state."""
+    method reads no instance state. It counts the walks of trunks' branches."""
 
     def __init__(
         self,
@@ -121,13 +121,18 @@ class _Directory(IdentityDirectory):
     ) -> None:
         self.branches, self.granted = branches, granted or {}
         self.asked: list[tuple[str, ...]] = []
+        self.walks = 0
 
     def inheriting_branches(self, org: str, trunks: Iterable[str]) -> dict[str, tuple[str, ...]]:
+        self.walks += 1
         return {trunk: self.branches[trunk] for trunk in trunks if trunk in self.branches}
 
     async def audience_granted(self, org: str, grants: Collection[str]) -> frozenset[str]:
         self.asked.append(tuple(grants))
         return frozenset(ns for g in grants for ns in self.granted.get(g, set()))
+
+    async def trunk_of(self, org: str, namespace: str) -> str:
+        return next((t for t, branches in self.branches.items() if namespace in branches), "")
 
 
 @pytest.fixture
@@ -330,6 +335,34 @@ def test_a_person_reads_the_repositories_their_groups_and_public_are_granted(
     monkeypatch.setattr(settings, "knowledge_identity_max_groups_per_reader", 1)
     capped = _reads("user:alice")
     assert "repo-pub" in capped and "repo-team" not in capped
+
+
+def _asked(audience: str, names: list[str]) -> frozenset[str]:
+    return asyncio.run(reach.audience_reads(ORG, names, reach.parse_audience(audience)))
+
+
+@pytest.mark.parametrize("audience", ["public", "everyone", "group:g"])
+def test_an_audience_asked_of_some_namespaces_answers_as_its_whole_reach(
+    org: dict[str, Any], audience: str
+) -> None:
+    """Fails when `audience_reads` answers a namespace otherwise than the audience's whole
+    reach does, or walks every trunk's branches to answer."""
+    org["directory"] = _Directory(
+        {"repo-open": ("repo-open@release",), "repo-team": ("repo-team@release",)},
+        {"group:g": {"repo-team"}, "public": {"repo-pub"}},
+    )
+    org["grants"] = {PUBLIC: {"col-p": 1}, EVERYONE: {"col-k": 1}, "group:g": {"col-p": 1}}
+    names = ["col-p", "col-p-child", "col-k", "repo-open", "repo-open@release", "team"]
+    names += ["repo-team", "repo-team@release", "repo-pub"]
+    asked = _asked(audience, names)
+    assert org["directory"].walks == 0
+    assert asked == frozenset(names) & _reads(audience)
+
+
+def test_a_person_and_the_caller_alone_are_read_whole(org: dict[str, Any]) -> None:
+    for audience in ("user:alice", ""):
+        with pytest.raises(ValueError):
+            _asked(audience, ["col-p"])
 
 
 # ── resolve ───────────────────────────────────────────────────────────────

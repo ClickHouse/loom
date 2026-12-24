@@ -39,7 +39,8 @@ from server.auth.jwt import AuthInfo
 from server.core.datetimes import naive_utc_now_ms
 from server.core.errors import ValidationError
 from server.identity.api.models_namespace_catalog import NamespaceRegisterOntologyInput
-from server.identity.app import namespace_ontology
+from server.identity.api.models_ontology_inherited import NamespaceSetInheritedOntologyInput
+from server.identity.app import namespace_ontology, ontology_inherited
 from server.knowledge.api.models_knowledge import KnowledgeDeleteInput, KnowledgeGetInput
 from server.knowledge.api.models_links import LinksRequest
 from server.knowledge.app import facet_reads, item_links_read, item_links_write, source_profile
@@ -177,6 +178,18 @@ async def _register(org: str, name: str, **fields: Any) -> Any:
     return await _as(admin, lambda: namespace_ontology.handle_namespace_register_ontology(body))
 
 
+async def _hide(org: str, name: str) -> Any:
+    """Hide the seed relation `name` in the namespace: a register keeps a seed relation's
+    status, so hiding it is how a namespace retires it."""
+    body = NamespaceSetInheritedOntologyInput(
+        org=org, namespace=NS, kind="relation_verb", name=name, action="hide"
+    )
+    admin = _caller(org, "ops@example.com", Role.ADMIN)
+    return await _as(
+        admin, lambda: ontology_inherited.handle_namespace_set_inherited_ontology(body)
+    )
+
+
 async def _get(org: str, *, derived: bool = True) -> Any:
     links = LinksRequest(authority="all", derived=derived)
     read = KnowledgeGetInput(org=org, namespace=NS, source_uri=TICKET, links=links)
@@ -247,7 +260,7 @@ async def test_a_retired_step_relation_answers_no_link_and_says_so(
         await item_links_write.on_wave([change, ticket])
         path = [{"relation": "references"}, {"relation": "references"}]
         await _register(org, RULE, derived={"path": path})
-        await _register(org, "references", status="tombstoned")
+        await _hide(org, "references")
         got = await _get(org)
     assert _derived(got) == []
     assert [w.model_dump() for w in got.graph.derived_warnings] == [

@@ -13,6 +13,7 @@ from pathlib import Path
 from server.core.ifc import HOLD_COLUMNS_MIGRATION, PROVENANCE_MIGRATION
 from server.core.label_scope import WRITE_LABELS_MIGRATION
 from server.core.schema.partition_layout import TENANT_PARTITIONED
+from server.identity.domain.ontology_layers import ONTOLOGY_LAYER_MIGRATION
 from server.identity.domain.vocabulary import CODE_REFS_MIGRATION, VOCABULARY_MIGRATION
 from server.insights.domain.audit_chain import AUDIT_CHAIN_MIGRATION
 from server.knowledge.domain.derived_rules import DERIVED_RULES_MIGRATION
@@ -491,7 +492,9 @@ def test_the_journal_files() -> None:
         "395_person_identities.sql",
         "396_skill_reviews.sql",
         "397_recording_content_gate.sql",
-        "398_pr_history_source_gate.sql",
+        "398_ontology_layer_gate.sql",
+        "399_person_erasure_derived_gate.sql",
+        "400_pr_history_source_gate.sql",
     ]
 
 
@@ -517,6 +520,7 @@ def test_the_gate_constants_name_their_files() -> None:
     assert (MIGRATIONS / f"{WRITE_LABELS_MIGRATION}_write_labels_gate.sql").is_file()
     assert (MIGRATIONS / f"{PERSON_IDENTITY_MIGRATION}_person_identities.sql").is_file()
     assert (MIGRATIONS / f"{RECORDING_CONTENT_MIGRATION}_recording_content_gate.sql").is_file()
+    assert (MIGRATIONS / f"{ONTOLOGY_LAYER_MIGRATION}_ontology_layer_gate.sql").is_file()
 
 
 def test_the_catalogue_index_constant_names_its_file() -> None:

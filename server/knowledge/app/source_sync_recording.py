@@ -10,8 +10,11 @@ request. Off-host transcript links are refused.
 A full listing of an ids scope covers ZOOM_LISTING_DAYS; incremental listings reach
 SETTLE_S before the stamp. A recording no longer listed is never retired, unless
 follow-the-store is on: then Loom asks Zoom about each stored transcript and removes those
-Zoom deleted (`store_check`, governance). An inaccessible meeting fails the turn while
-other ids can be written. Rate limits and refused credentials stop the turn.
+Zoom deleted (`store_check`, governance), and a turn records for removal the stored
+copies, transcript and summary, of an instance whose meeting transcript the store
+answers deleted or trashed, and on a full listing by scope, of each meeting in a listed
+user's trash (`record_store_deleted`). An inaccessible meeting fails the turn while other
+ids can be written. Rate limits and refused credentials stop the turn.
 
 An instance is described before its transcript is read (`ZoomDiscussionSource`): its
 topic, its share link and its past participants when the token holds a participants
@@ -53,9 +56,11 @@ from server.core.ch import own_write_reads
 from server.core.errors import ChecksRequiredError, QuotaExceededError, ValidationError
 from server.knowledge.app import (
     discussion_writes,
+    document_removals,
     recording_summaries,
     source_controls,
     source_gate,
+    store_check,
 )
 from server.knowledge.app import source_sync as sync
 from server.knowledge.app import sources as source_ops
@@ -67,9 +72,15 @@ from server.knowledge.domain.discussion import (
     TurnMap,
     normalize_name,
 )
-from server.knowledge.domain.recording_copies import MEETING_REVISION, meeting_id_metadata
+from server.knowledge.domain.recording_copies import (
+    MEETING_REVISION,
+    meeting_id_metadata,
+    summary_address,
+    transcript_address,
+)
 from server.knowledge.domain.source_controls import ControlsUnreadable
-from server.knowledge.domain.sources import KnowledgeSource, home, json_object
+from server.knowledge.domain.sources import KnowledgeSource, home, json_object, source_tag
+from server.knowledge.domain.store_check import follow_change_id
 from server.knowledge.domain.transcripts import (
     MergedTranscript,
     merge_transcript_files,
@@ -78,6 +89,7 @@ from server.knowledge.domain.transcripts import (
     recording_turn_map,
 )
 from server.knowledge.store import discussion_turns
+from server.knowledge.store import sources as source_store
 from server.settings import settings
 from server.workers import pass_context
 
@@ -91,6 +103,8 @@ LINK_BLANK_BATCH = 500  # not a setting: a bound on one statement
 LINK_FETCHES_PER_TURN = 20  # not a setting: the store's request quota one turn spends on links
 # The turn statuses that mean the store refuses more requests this turn.
 _STORE_STOPPED = ("rate_limited", "credential_invalid")
+# The sync-state key naming the full listing `store_deleted` counts from (`_store_deleted`).
+_STORE_DELETED_IN = "store_deleted_in"
 
 
 class NoTranscript(Exception):
@@ -361,10 +375,17 @@ class ZoomDiscussionSource:
         *,
         recording_links: bool,
         fleet_reads_options: bool,
+        follows_store: bool = False,
     ) -> None:
         self.src = src
         self.session = session
         self.recording_links = recording_links
+        # While the source follows the store (off once a re-read finds it turned off), the
+        # addresses of the instances the store answered deleted or trashed this turn, until
+        # `record_store_deleted` records them, and how many meetings it recorded.
+        self.follows_store = follows_store
+        self.deleted_to_record: set[str] = set()
+        self.store_deleted_count = 0
         # The source's options; a config this build does not read (one the turn backfill
         # reads a stored transcript of) takes the defaults.
         self.scope = recording_scope.stored_or_none(src.config) or recording_scope.RecordingScope(
@@ -595,7 +616,8 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
     if rs is None:
         result.fail("failed", "the source's config is not one this build reads")
         return result
-    links, applied = await _links_first(src, detail, run, result)
+    links, follows_store = await _switches(src)
+    applied = await _links_first(src, links, detail, run, result)
     credential = source_ops.credential_of(src)
     if not credential:
         # Fail closed: a credential that no longer opens is never read as "no auth".
@@ -619,6 +641,7 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
         fleet_reads_options=await machines.fleet_at_cached(
             recording_scope.RECORDING_CONTENT_MIGRATION
         ),
+        follows_store=follows_store,
     )
     result.kind_state["participants"] = participants_state(session)._asdict()
     result.kind_state["missing_scopes"] = source.missing_scopes
@@ -629,6 +652,10 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
         from server.knowledge.app import recording_discovery  # it builds on this module
 
         await recording_discovery.turn(src, detail, run, rs, result, source)
+    # The meeting transcripts the store answered deleted that the turn has not recorded
+    # yet: a scope records a user's trash once their window is written.
+    await record_store_deleted(src, source)
+    result.kind_state |= _store_deleted(detail, source)
     # This turn's counts: the instances written from their first transcript file alone,
     # and those with no transcript (yet), waiting or given up.
     result.kind_state["transcript_files_skipped"] = source.files_skipped
@@ -706,15 +733,31 @@ async def _listed_turn(
             break
 
 
+async def _switches(src: KnowledgeSource) -> tuple[bool, bool]:
+    """The source's recording links and follow-the-store switches, from one read: the
+    gate's controls in a gated turn, else the controls row now. Both off when the row does
+    not decode or cannot be read, so such a turn stores no link and records no deletion."""
+    gate = source_gate.current()
+    if gate is not None:
+        return gate.controls.recording_links, gate.controls.follow_store
+    try:
+        controls = await source_controls.controls_of(src)
+    except ControlsUnreadable:
+        return False, False
+    return controls.recording_links, controls.follow_store
+
+
 async def _links_first(
-    src: KnowledgeSource, detail: Mapping[str, Any], run: sync.Pass, result: sync.TurnResult
-) -> tuple[bool, dict[str, Any]]:
+    src: KnowledgeSource,
+    links: bool,
+    detail: Mapping[str, Any],
+    run: sync.Pass,
+    result: sync.TurnResult,
+) -> dict[str, Any]:
     """The turn's links work before the credential is read, since an admin who turned
     links off may have revoked the app too: with links off, blank every stored link;
-    with them on, mark them stored before any is written. Answers whether links are on
-    and the state's `links` as the turn goes on with them."""
-    gate = source_gate.current()
-    links = gate.controls.recording_links if gate is not None else await _links_on(src)
+    with them on, mark them stored before any is written. Answers the state's `links` as
+    the turn goes on with them."""
     applied = _applied_links(detail)
     if not links and (applied["applied"] or applied["stored"]):
         result.kind_state["links"] = await _links_off_leg(src, run, applied)
@@ -722,7 +765,58 @@ async def _links_first(
         applied = await _mark_links_stored(src, applied)
     if links:
         result.kind_state["links"] = applied
-    return links, applied
+    return applied
+
+
+async def record_store_deleted(src: KnowledgeSource, source: ZoomDiscussionSource) -> None:
+    """A `store_deleted` candidate under the source's follow change id for each live copy,
+    transcript and summary, of the instances the store answered deleted or trashed since
+    the last call (`source.deleted_to_record`), for the governance pass to remove.
+    Following is read again first, so a switch turned off during the turn records nothing
+    and the rest of the turn finds nothing more, and once more after, written or failed,
+    so candidates written as it went off are cancelled. A meeting with a copy recorded
+    while the source still follows counts once in `source.store_deleted_count`."""
+    deleted, source.deleted_to_record = source.deleted_to_record, set()
+    if not deleted:
+        return
+    if not await store_check.follows(src):
+        source.follows_store = False
+        return
+    summaries = (a for u in deleted if (a := summary_address(u)) is not None)
+    asked = sorted({*deleted, *summaries})
+    live = await source_store.copies_at(src.org, src.namespace, source_tag(src.name), asked)
+    if not live:
+        return
+    try:
+        await document_removals.record_candidates(
+            src.org,
+            src.namespace,
+            sorted(live),
+            cause="store_deleted",
+            source=src,
+            change_id=follow_change_id(src.source_id),
+            deletes_at=None,
+            # The store named each meeting: in its trash, or in its answer about it.
+            decided=document_removals.decided_for(src, "lookup"),
+        )
+    finally:
+        source.follows_store = await store_check.cancel_unfollowed(src)
+    if source.follows_store:
+        source.store_deleted_count += len({transcript_address(u) or u for u in live})
+
+
+def _store_deleted(detail: Mapping[str, Any], source: ZoomDiscussionSource) -> dict[str, Any]:
+    """The sync state's `store_deleted`: the meetings recorded since the last full listing
+    began (`_STORE_DELETED_IN`, the listing `source.judged_in` names), this turn's added.
+    The first turn of a full listing counts again from 0, and a turn outside one adds to
+    the count; 0 once the source no longer follows the store."""
+    if not source.follows_store:
+        return {"store_deleted": 0, _STORE_DELETED_IN: None}
+    counted, listing = detail.get("store_deleted"), detail.get(_STORE_DELETED_IN)
+    if source.judged_in is not None and source.judged_in != listing:
+        counted, listing = 0, source.judged_in
+    carried = counted if type(counted) is int else 0
+    return {"store_deleted": carried + source.store_deleted_count, _STORE_DELETED_IN: listing}
 
 
 def _settled(meta: ItemMeta, now: datetime) -> bool:
@@ -771,6 +865,8 @@ async def fetch_and_write(
             return "skipped"
         item = source.render(described, rec, await source.download(rec), new=new)
     except MeetingTranscriptGone:
+        if source.follows_store:
+            source.deleted_to_record.add(f["uri"])
         return sync.give_up(f, result, "no_transcript")
     except NoTranscript as e:
         # The store saying no transcript will come gives up before the meeting settles.
@@ -956,15 +1052,6 @@ def _summary_failed(f: Mapping[str, Any], e: Exception) -> None:
 # ======================================================================================
 
 
-async def _links_on(src: KnowledgeSource) -> bool:
-    """The source's switch read outside a gated turn; off when its controls do not
-    decode or cannot be read."""
-    try:
-        return (await source_controls.controls_of(src)).recording_links
-    except ControlsUnreadable:
-        return False
-
-
 def _applied_links(detail: Mapping[str, Any]) -> dict[str, Any]:
     """The sync state's `links`: whether the on walk finished, whether a link may be
     stored, and where the walk stands."""
@@ -980,8 +1067,11 @@ def _applied_links(detail: Mapping[str, Any]) -> dict[str, Any]:
 async def links_stored(src: KnowledgeSource, detail: Mapping[str, Any]) -> bool:
     """Whether a map written outside a turn may hold the recording link: the sync state's
     `detail` says links may be stored, so a turn with links off blanks it, and the switch
-    is on. Off when the controls cannot be read."""
-    return bool(_applied_links(detail)["stored"]) and await _links_on(src)
+    is on (`_switches`). Off when the controls cannot be read."""
+    if not _applied_links(detail)["stored"]:
+        return False
+    links, _ = await _switches(src)
+    return links
 
 
 async def _save_links(src: KnowledgeSource, links: dict[str, Any]) -> dict[str, Any]:
@@ -1113,6 +1203,7 @@ __all__ = [
     "missing_scopes",
     "open_session",
     "participants_state",
+    "record_store_deleted",
     "summary_step",
     "titled_anew",
     "transcript_completed_at",

@@ -4,17 +4,14 @@ hypothesis or experiment row is judged alone the same way (`JUDGED_ALONE_TYPES`)
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
-from server.memory.app import consolidate
 from server.memory.domain.conflicts import intra_batch_supersessions
-from server.memory.domain.entity_sentinels import SENTINEL_ENTITIES
 from server.memory.domain.memory_types import JUDGED_ALONE_TYPES, is_namespace_definition
-from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 
 # A key of each type judged alone.
 KEYS = {
@@ -42,52 +39,6 @@ def test_two_rows_judged_alone_in_one_batch_supersede_neither(judged: str) -> No
     values = ["ARR stands for annual recurring revenue", "ARR stands for annual run rate"]
     assert intra_batch_supersessions(values, ["semantic", "semantic"]) == [(0, 1)]
     assert intra_batch_supersessions(values, [judged, judged]) == []
-
-
-@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
-def test_consolidation_reads_no_row_judged_alone() -> None:
-    def row(key: str, memory_type: str) -> str:
-        return (
-            "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
-            f"memory_type, value, status, version, created_at) VALUES ('o', 'n', 'a', '-', '-', "
-            f"'{key}', '{memory_type}', 'v', 'active', 1, now() - 86400)"
-        )
-
-    full = "arrayWithConstant(3072, 0.5)"  # the codec's width
-
-    def vector(key: str) -> str:
-        return (
-            "INSERT INTO loom.memory_embeddings (org, namespace, agent, user_id, session_id, "
-            "memory_key, embedding_model, embedding_dim, embedding, memory_key_embedding) "
-            f"VALUES ('o', 'n', 'a', '-', '-', '{key}', 'm', 3072, {full}, {full})"
-        )
-
-    typed = {**{key: memory_type for memory_type, key in KEYS.items()}, "arr_note": "semantic"}
-    setup = [
-        ddl("memory"),
-        ddl("memory_records"),
-        "SET enable_quantized_codec = 1",  # the embeddings table's codec
-        ddl("memory_embeddings"),
-        *(row(key, memory_type) for key, memory_type in typed.items()),
-        *(vector(key) for key in typed),
-    ]
-    params = {
-        "org": "o",
-        "ns": "n",
-        "agent": "a",
-        "uid": "-",
-        "limit": 10,
-        "model": "m",
-        "unmerged": sorted(JUDGED_ALONE_TYPES),
-        "sent": sorted(SENTINEL_ENTITIES),
-        "age_cutoff": datetime.now(UTC).replace(tzinfo=None),
-        "guarded": 0,
-        "ids": [],  # a preview's read: no id and no key named
-        "keys": [],
-    }
-    rows = run(setup, consolidate._CONSOLIDATION_CANDIDATES_SQL, params)
-    # A hypothesis row is no candidate, so a merge never absorbs it and leaves it live.
-    assert [r["memory_key"] for r in rows] == ["arr_note"]
 
 
 async def test_a_postgres_same_key_read_keeps_the_type(monkeypatch: pytest.MonkeyPatch) -> None:

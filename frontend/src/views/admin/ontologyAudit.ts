@@ -8,6 +8,29 @@ import { isRecord } from "../../lib/guards";
 
 const REGISTER = "namespace.register_ontology";
 const CONFIRM = "namespace.confirm_ontology";
+const SET_INHERITED = "namespace.set_inherited_ontology";
+
+/** What a set_inherited_ontology row did to a seed relation, by action, and what its dry
+ *  run previewed. */
+const INHERITED: Record<string, [string, string]> = {
+  hide: ["Hid {name} in {namespace}", "hiding {name} in {namespace}"],
+  show: ["Showed {name} again in {namespace}", "showing {name} again in {namespace}"],
+  follow: ["Followed the seed's {name} again", "following the seed's {name} again"],
+  use_for_memory_facts: ["Started using {name} for memory facts", "using {name} for memory facts"],
+  stop_using_for_memory_facts: ["Stopped using {name} for memory facts", "stopping {name}'s use for memory facts"],
+  inherit_memory_facts: [
+    "Inherited {name}'s memory-facts use from the seed again",
+    "inheriting {name}'s memory-facts use from the seed again",
+  ],
+};
+
+function inheritedSentence(text: (k: string) => string, subject: Record<string, unknown>): string {
+  const fill = (s: string) => s.replace("{name}", text("name")).replace("{namespace}", text("namespace"));
+  const [done, doing] = INHERITED[text("action")] ?? ["Changed {name}", "{name}"];
+  if (subject["dry_run"] === true) return `Previewed ${fill(doing)}`;
+  if (subject["written"] === false) return fill("{name} already had that state in {namespace}: nothing changed");
+  return fill(done);
+}
 
 /** The kinds `audit.list` takes as `term_kind`. */
 const KINDS: readonly string[] = ["entity_type", "relation_verb", "attribute"] satisfies OntologyKind[];
@@ -63,5 +86,6 @@ export function ontologySentence(eventType: string, subject: Record<string, unkn
     if (subject["written"] === false) return `Saved ${term}: nothing changed`;
     return `${registerVerb(subject["before"], subject["after"])} ${term}`;
   }
+  if (eventType === SET_INHERITED) return inheritedSentence(text, subject);
   return null;
 }

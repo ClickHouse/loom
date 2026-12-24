@@ -20,6 +20,9 @@ import {
   type CuratorStatus,
   type CuratorStewardship,
 } from "../../api/curator";
+import { CopyButton } from "../../components/CopyButton";
+import { isOwnPlace } from "../../lib/namespace";
+import { shellWord } from "../../lib/shellWord";
 import { UnmetSetup, unmetSetup } from "../../components/CuratorSetup";
 import { ListTime, Loading, Panel, SectionHeading, Stat } from "../../components/ui";
 import { ListState } from "../../components/ui/ListState";
@@ -1014,6 +1017,8 @@ function CurrentFindings({
   selected: CuratorView;
   onShow: (title: ActionTitle) => void;
 }) {
+  const { org, namespace } = useIdentity();
+  const command = `loom curator run --org=${shellWord(org)} --namespace=${shellWord(namespace)}`;
   const actions: { title: ActionTitle; count?: string }[] = [];
   const add = (title: ActionTitle, n: number, capped = false) => {
     if (n > 0) actions.push({ title, count: fmtInt(n) + (capped ? "+" : "") });
@@ -1089,6 +1094,19 @@ function CurrentFindings({
           {missing && <Line>Some checks were incomplete or unavailable. Open the full report for details.</Line>}
         </Panel>
       </nav>
+      {!isOwnPlace(namespace) && selected === "overview" && (
+        <Panel>
+          <SectionHeading label="Preview a team review" level={2} />
+          <Line>
+            Scheduled reviews suggest changes. To check trial results, expiring memories, frequently used facts and
+            unanswered searches together, run this command in a terminal. The preview leaves the team’s data unchanged.
+          </Line>
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <code className="break-all text-sm">{command}</code>
+            <CopyButton text={command} label="Copy command" ariaLabel="Copy team review command" />
+          </div>
+        </Panel>
+      )}
       <div className="flex flex-wrap items-center gap-2">
         {schedule && (
           <>

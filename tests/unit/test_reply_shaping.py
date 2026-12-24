@@ -820,7 +820,7 @@ def test_a_field_only_the_live_sections_op_results_carry_is_unknown():
 
 
 def test_every_hit_field_of_every_section_is_a_known_name():
-    assert set(_SearchHit.model_fields) <= SEARCH_HIT_FIELDS
+    assert read_projection.wire_names(_SearchHit) <= SEARCH_HIT_FIELDS
     assert read_projection.resolve_names(SEARCH_HIT_FIELDS, ["title", "memory_key"]) == {
         "title",
         "memory_key",

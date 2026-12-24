@@ -74,11 +74,18 @@ from server.core.datetimes import naive_utc_now
 from server.core.store import governance_outbox
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
-from server.erasure.app import org_delete, saga_steps, speaker_entries, speaker_saga
+from server.erasure.app import (
+    org_delete,
+    saga_steps,
+    speaker_derived,
+    speaker_entries,
+    speaker_saga,
+)
 from server.erasure.domain.held_scope import HeldScope, include
 from server.erasure.domain.speaker_match import HashedPerson, runs_record
 from server.erasure.store import (
     census,
+    derived_rows,
     hold_waits,
     removal_markers,
     speaker_code_rows,
@@ -92,6 +99,7 @@ from server.erasure.store import (
 from server.erasure.store.org_deletions import Deletion
 from server.erasure.store.predicates import CONSENT_PERSON
 from server.erasure.store.speaker_items import (
+    PREVIEW_DERIVED,
     PREVIEW_DOC,
     PREVIEW_NAMESPACE,
     PREVIEW_ROWS,
@@ -675,6 +683,81 @@ async def _speaker_release(client: _SettingsRecorder) -> None:
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(speaker_entries, "entry", entry)
         await speaker_saga.erase_released("acme", "docs", [doc], erasure_id="e-1", rows=rows)
+
+
+async def _speaker_derived_release(client: _SettingsRecorder) -> None:
+    """The release runners of a person erasure's held derived documents, which read the
+    holds and the rows a release deletes: the whole document, or its quoting revisions."""
+    doc = "doc://acme/notes"
+    rows = [{"source_uri": doc, "decision_keys": ["revision:1"]}]
+    await speaker_derived.release_scrub("acme", "docs", [doc], erasure_id="e-1", rows=rows)
+    await speaker_derived.release_erase("acme", "docs", [doc], erasure_id="e-1", rows=rows)
+
+
+async def _speaker_derived_step(client: _SettingsRecorder) -> None:
+    """`speaker.derived` over one recorded memory built from a listed document: the
+    record's pages, the source's selection, runs and loads, the row's head and its stored
+    versions; then the recorded erase, whose judged head a write moved (the head read and
+    the version above it), judged again and kept, and the counts. The step erases, scrubs
+    and keeps by what they answer."""
+    uri = "zoom://acme/meetings/planning"
+    key = derived_rows.memory_key_text("memory", (sw.NS, "bot", "-", "-", "notes/ship"))
+    sources = [[sw.NS, uri]]
+    derived = {"kind": "memory", "namespace": sw.NS, "sources": sources}
+    record = {
+        PREVIEW_DERIVED: {"key": key, "value": dumps(derived)},
+        PREVIEW_DOC: {"key": uri, "value": dumps({"matched": ["h1"]})},
+        PREVIEW_RUNS: {"key": uri, "value": dumps({"runs": ["r1"]})},
+        speaker_derived.ITEM: {
+            "key": key,
+            "value": dumps({**derived, "action": "erase", "head": 1}),
+        },
+    }
+
+    def items(p: dict[str, Any]) -> Rows:
+        found = record.get(p["kind"])
+        # The judged rows a page reads; none judged yet when read by key.
+        if found is None or (p["kind"] == speaker_derived.ITEM and "keys" in p):
+            return []
+        return [{"namespace": sw.NS, **found}]
+
+    head = {
+        **dict(
+            zip(
+                ("namespace", "agent", "user_id", "session_id", "memory_key"),
+                (sw.NS, "bot", "-", "-", "notes/ship"),
+                strict=True,
+            )
+        ),
+        "memory_id": "m-1",
+        "top": 2,
+        "value": '"Kept for later"',
+        "label_set_id": 0,
+        "gone": False,
+        "tombstoned": False,
+        "sensitivity": "",
+    }
+    answers = {"FROM loom.speaker_erasure_items": items, "max(version) AS top": [head]}
+    read: list[str] = []
+    one = client.query_one
+
+    async def head_read(sql: str, *args: Any, **kw: Any) -> dict[str, Any] | None:
+        # The erase's head read by key finds no row at the judged version.
+        row = await one(sql, *args, **kw)
+        return None if "memory_key = {key:String}" in sql else row
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(client, "query_all", _answering(client, answers, read))
+        patch.setattr(client, "query_one", head_read)
+        assert await speaker_derived.step(_speaker_run()) == 1
+    assert sum("max(version) AS top" in r for r in read) == 2, read
+    assert any("HAVING max(redacted_at IS NOT NULL) = 0" in r for r in read), read
+
+
+async def _speaker_derived_gate(client: _SettingsRecorder) -> None:
+    """The confirmation gate's read of whether a preview record holds a derived row: a
+    short answer lets a replica without `speaker.derived` run the saga."""
+    assert not await speaker_derived.holds_derived("acme", sw.PREVIEW_ID, ["docs"])
 
 
 async def _hold_release_residue(client: _SettingsRecorder) -> None:
@@ -1514,6 +1597,9 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         limit=10,
         ch=c,  # type: ignore[arg-type]
     ),
+    "speaker derived step": _speaker_derived_step,
+    "speaker derived gate": _speaker_derived_gate,
+    "speaker derived release runners": _speaker_derived_release,
     "hold release residue": _hold_release_residue,
     # The live grants a person's spellings fold onto, which decide the grants a reconciler
     # writes (`grants.resolve`).
@@ -1765,6 +1851,15 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         cause="credential_revoked",
         source_name="notes",
         since=_REVOCATION.learned_at,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # The follow candidates of a source governance holds over the absent share.
+    "open follow candidates": lambda c: document_removals.count_candidates(
+        "acme",
+        "docs",
+        cause="store_deleted",
+        change_id="follow_store:11111111-2222-4333-8444-000000000001",
+        source_name="calls",
         ch=c,  # type: ignore[arg-type]
     ),
     "deferring holds": lambda c: document_removals.deferring_holds(

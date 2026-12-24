@@ -11,13 +11,15 @@ here is invented.
 A meeting may have no cloud transcript file (`meeting(..., transcript=False)`): its
 meeting transcript is the store's answer in `meeting_transcripts`, by uuid (a 404 when
 none is named). `add_summary` gives a meeting the store's summary, listed by the dated
-summaries listing of the user it is added for and read by uuid.
+summaries listing of the user it is added for and read by uuid. `trash_meeting` moves a
+user's meeting to their trash, which the recordings listing answers with `trash=true`.
 
 A test makes the store refuse: `gone` users answer 404 on their listing, `expire` counts
 the page tokens a user's listing refuses with 400, `rate_limited` names the (user,
 first day) listings that answer 429 with `Retry-After`, and `broken` the meetings whose
 transcript download answers 500. `participants` are every meeting's, paged as listings
-are. `listings` reads the request log back as (user, from, to, page token) tuples."""
+are. `listings` reads the request log back as (user, from, to, page token) tuples, and
+`trash_listings` those of the trash."""
 
 from __future__ import annotations
 
@@ -58,8 +60,9 @@ class RecordingStore:
     requests: list[httpx.Request] = field(default_factory=list)
     # A user's record, by every name a config may give it (its id and its email).
     users: dict[str, dict[str, str]] = field(default_factory=dict)
-    # A user's meetings, by the name a config gives it.
+    # A user's meetings, by the name a config gives it; and those in their trash.
     meetings: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
+    trash: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     gone: set[str] = field(default_factory=set)
     expire: dict[str, int] = field(default_factory=dict)
     rate_limited: set[tuple[str, str]] = field(default_factory=set)
@@ -165,15 +168,26 @@ class RecordingStore:
     def add_meeting(self, user: str, meeting: dict[str, Any]) -> None:
         self.meetings.setdefault(user, []).append(meeting)
 
+    def trash_meeting(self, user: str, uuid: str) -> None:
+        """Moves a user's meeting to their trash, its summary with it."""
+        found = [m for m in self.meetings.get(user, []) if m["uuid"] == uuid]
+        self.meetings[user] = [m for m in self.meetings.get(user, []) if m["uuid"] != uuid]
+        self.trash.setdefault(user, []).extend(found)
+        rows = self.summary_rows.get(user, [])
+        self.summary_rows[user] = [r for r in rows if r["meeting_uuid"] != uuid]
+
     # what the store was asked
 
-    def listings(self) -> list[tuple[str, str, str, str]]:
-        """Each recordings listing request: (user, from, to, page token or '')."""
+    def listings(self, *, trash: bool = False) -> list[tuple[str, str, str, str]]:
+        """Each recordings listing request, of the trash with `trash`: (user, from, to,
+        page token or '')."""
         out = []
         for r in self.requests:
             parts = r.url.path.split("/")
             if r.url.host == "api.zoom.us" and parts[-1] == "recordings" and parts[2] == "users":
                 p = r.url.params
+                if (p.get("trash") == "true") != trash:
+                    continue
                 out.append(
                     (
                         unquote(parts[3]),
@@ -183,6 +197,9 @@ class RecordingStore:
                     )
                 )
         return out
+
+    def trash_listings(self) -> list[tuple[str, str, str, str]]:
+        return self.listings(trash=True)
 
     def downloads(self) -> list[str]:
         return [str(r.url) for r in self.requests if r.url.host == "files.zoom.us"]
@@ -263,7 +280,13 @@ class RecordingStore:
         elif user in self.gone or user not in self.users:
             return httpx.Response(404, json={"code": 1001})
         first, last = date.fromisoformat(start), date.fromisoformat(end)
-        held = (self.summary_rows if summaries else self.meetings).get(user, [])
+        if summaries:
+            held = self.summary_rows.get(user, [])
+        elif params.get("trash") == "true":
+            assert params.get("trash_type") == "meeting_recordings"
+            held = self.trash.get(user, [])
+        else:
+            held = self.meetings.get(user, [])
         found = sorted(
             (m for m in held if first <= _day(m) <= last),
             key=lambda m: m["start_time"],

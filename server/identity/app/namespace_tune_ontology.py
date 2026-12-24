@@ -45,7 +45,6 @@ from server.identity.app.namespace_tune import (
     memories_phrase,
     proposal_id,
 )
-from server.identity.domain import relations
 from server.identity.domain.vocabulary import DESCRIPTION_CHARS
 from server.identity.domain.vocabulary_fold import key_text
 from server.identity.store import namespace_tune as store
@@ -177,21 +176,23 @@ async def ontology_drafts(run: TuneRun, out: NamespaceTuneOutput) -> list[TunePr
     listed = await run.guarded(
         "ontology",
         lambda: handle_namespace_list_ontology(
-            NamespaceListOntologyInput(
-                org=i.org, namespace=i.namespace, status=None, origin="namespace"
-            )
+            NamespaceListOntologyInput(org=i.org, namespace=i.namespace, status=None)
         ),
         None,
     )
     if listed is None:
         return []
+    # Every origin: a draft of a seed relation's name would make the namespace's row of it,
+    # and a rejected one asks for a hide the register refuses (`inherited_term`).
     taken = {(e.kind, spelled) for e in listed.entries for spelled in _spelled(e.kind, e.name)}
-    # A seed relation's own name: a rejected draft of it would retire the relation for links.
-    taken |= {("relation_verb", d.name) for d in relations.seed()}
-    # The register refuses a new name that folds as an accepted entry's name or alias, of
-    # any kind (`name_taken`, `alias_taken`): such a draft could never be accepted.
+    # The register refuses a new name that folds as the name or alias of a term that
+    # applies, of any kind, a seed relation's included (`name_taken`, `alias_taken`), and a
+    # hidden seed relation's comes back on its show: such a draft could never be accepted.
     accepted_keys = {
-        key_text(n) for e in listed.entries if e.status == "accepted" for n in (e.name, *e.aliases)
+        key_text(n)
+        for e in listed.entries
+        if e.status == "accepted" or e.hidden
+        for n in (e.name, *e.aliases)
     }
     drafts = await _verb_drafts(run, taken, accepted_keys)
     if i.draft_entity_types:

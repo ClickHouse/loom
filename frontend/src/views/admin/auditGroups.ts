@@ -69,6 +69,7 @@ const DOCUMENT_LABELS: Record<string, string> = {
 const ONTOLOGY_LABELS: Record<string, string> = {
   "namespace.register_ontology": "Term saved",
   "namespace.confirm_ontology": "Term confirmed",
+  "namespace.set_inherited_ontology": "Inherited term changed",
 };
 /** A document check's timeline labels; an exclusion and a refused restore read by row. */
 const TIMELINE_LABELS: Record<string, string> = {
