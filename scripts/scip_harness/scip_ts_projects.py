@@ -2141,10 +2141,11 @@ def sources_moved(
 
 
 class SourcesMoved(NamedTuple):
-    """What a window moves (`sources_moved_for`): an alias the rewrite writes, or the
-    resolution of a package another config reaches through a link, which can move an
-    import of every member; and the projects whose files import a package by its own name
-    whose resolution the window moves, `""` for a config of no project."""
+    """What a window moves (`sources_moved_for`): an alias the rewrite writes, the
+    resolution of a package another config reaches through a link, or a copy of a package
+    in a `node_modules` (`_Links.copied`), which can move an import of every member; and
+    the projects whose files import a package by its own name whose resolution the window
+    moves, `""` for a config of no project."""
 
     aliased: bool
     by_name: frozenset[str]
@@ -2182,8 +2183,9 @@ def sources_moved_for(
     patches, so the compiler resolves a package such a config reaches through a link as
     it does without the rewrite. So does a config the rewrite patches, for an entry it can
     resolve through a link (`_through_link`): one with no source at an end of the window,
-    the bare name, where the package's `exports` lists subpaths alone, which Node10
-    resolves by its fields, or a subpath below an entry of a pattern export, which it
+    the bare name, where the package's `exports` lists subpaths alone, which
+    Node10 and `bundler` with `resolvePackageJsonExports: false` resolve by
+    its fields, or a subpath below an entry of a pattern export, which it
     never aliases; one an alias in effect for the config takes, its own or one its
     `extends` chain gives it, which the rewrite leaves as it is and which is not resolved
     here, so it counts whether it finds a file or not; or one whose alias names a file no
@@ -2378,7 +2380,8 @@ def sources_moved_for(
                 unknown.add(pkg[1])
     at_base = _FilesAtBase(root, added, deleted)
     # each moved own-name resolution, then those of packages a source of which names them
-    window = (at_base, added | deleted, relinked)
+    touched = added | deleted
+    window = (at_base, touched, relinked)
     own_at = _OwnAt(root, rewrite, links, window)
     moving = _named_moving(root, rewrite, named, window, linked_back, own_at)
     moved_packages = [pkg for pkg, _reaching in moving]
@@ -2388,15 +2391,11 @@ def sources_moved_for(
         project for pkg, reaching in moving if pkg[1] in naming for project in reaching
     )
     reach = _Reach(aliased, linked, patching, suffixes, unknown, bare, own_at)
-    # with the rewrite or without it, a link the window changes on the way from a
-    # `node_modules/<name>` the configs read, or a copy of a package it adds or deletes in
-    # a `node_modules`, moves the import of the name: where the rewrite writes an alias of
-    # it, which resolves first, that rebuilds more, never less (`_Links`)
+    # with the rewrite or without it: a link on the way from an entry, or a copy (`_Links`)
     moved = (
-        bool(relinked)
-        and links.passed(relinked)
-        or links.copied(added | deleted)
-        or _aliased_moved(root, rewrite, reach, at_base, added | deleted, relinked)
+        (relinked and links.passed(relinked))
+        or links.copied(touched)
+        or _aliased_moved(root, rewrite, reach, at_base, touched, relinked)
     )
     return SourcesMoved(moved, by_name)
 
@@ -2561,12 +2560,16 @@ def _extensionless(root: Path, own: Path) -> str:
     `packages/`, that is `packages/lib` for `@x/lib`, which takes `packages/lib.native.ts`
     under `.native`, `packages/chart` for `@x/chart.js`, and `packages/lib` for
     `@x/lib.v2`, whose declaration it tries as `packages/lib.d.v2.ts` (tsc 5.9.3)."""
-    name = own.name
+    return os.path.relpath(os.path.join(os.path.realpath(own.parent), _stem(own.name)), root)
+
+
+def _stem(name: str) -> str:
+    """The file name `name` less a known extension (`_SUFFIXED_EXT`), or else less the text
+    from its last dot, which the compiler reads as one: `chart` for `chart.js`, `lib` for
+    `lib.v2`, the text it joins a module suffix and an extension to (tsc 5.9.3)."""
     if found := _SUFFIXED_EXT.search(name):
-        name = name[: found.start()]
-    elif "." in name:
-        name = name[: name.rfind(".")]
-    return os.path.relpath(os.path.join(os.path.realpath(own.parent), name), root)
+        return name[: found.start()]
+    return name[: name.rfind(".")] if "." in name else name
 
 
 # the module suffixes a config tries, None where unknown, whether it reads an export's
@@ -3104,13 +3107,13 @@ def _through_link(
 def _entry_keys(rewrite: Any, data: dict[str, Any]) -> list[str]:
     """The keys of the entries of a package whose `package.json` holds `data`
     (`scip_ts_paths.export_entries`, of the module `rewrite`), and `.` where its `exports`
-    lists subpaths alone: Node10, which reads no `exports`, as `bundler` with
-    `resolvePackageJsonExports: false` does not either, resolves the bare name through a
-    link all the same, by the package's own path as a file, its `types`, `main` and
-    `index` (`resolution_candidates`), while the rewrite maps it to no source
-    (`package_sources`). Under a resolution that reads `exports` the bare name then finds
-    no file at either end; counting it there rebuilds more, never less. A subpath no entry
-    names, which the compiler resolves by path, under Node10, under `bundler` with
+    lists subpaths alone: Node10 and `bundler` with `resolvePackageJsonExports: false`,
+    which read no `exports`, resolve the bare name through a link all the same, by the
+    package's own path as a file, its `types`, `main` and `index`
+    (`resolution_candidates`), while the rewrite maps it to no source (`package_sources`).
+    Under a resolution that reads `exports` the bare name then finds no file at either
+    end; counting it there rebuilds more, never less. A subpath no entry names, which the
+    compiler resolves by path, under Node10, under `bundler` with
     `resolvePackageJsonExports: false`, or for a package with no `exports`, is no key
     here: the check reads no import of one."""
     return list(dict.fromkeys([".", *(key for key, _target in rewrite.export_entries(data))]))
@@ -3282,6 +3285,11 @@ class _Links:
                 self.groups.setdefault(group, {})[leaf] = name
             else:
                 self.odd.append(name)
+        # each last part of those names by its directory, less its extension (`_stem`)
+        self.stems = {
+            group: frozenset(_stem(leaf) or leaf for leaf in leaves)
+            for group, leaves in self.groups.items()
+        }
         self.held: dict[str, frozenset[str] | None] = {}
         self.read: dict[str, frozenset[Path]] = {}
         self.above: dict[str, frozenset[Path]] = {}
@@ -3414,12 +3422,16 @@ class _Links:
         return _reads_through(Path(self.root), relinked, asked)
 
     def copied(self, touched: frozenset[str]) -> bool:
-        """Whether a path the window adds or deletes (`touched`) lies in a `node_modules`
-        at the name of a package of the checkout, `<nm>/@x/lib/index.ts`, or starts with
-        it before a dot, `<nm>/@x/lib.ts`: a copy of the package there, which git tracks
-        where `.gitignore` names the root's `/node_modules/` alone, takes the import of
-        its name from a file below that directory before one further up (tsc 5.9.3), as a
-        link there does (`passed`). A path in a `node_modules` by any other name, as a
+        """Whether a path the window adds or deletes (`touched`) lies in a `node_modules`,
+        any of those on its way, at a name that begins with that of a package of the
+        checkout less its extension (`_stem`): `<nm>/@x/lib/index.ts`, or `<nm>/@x/lib.ts`,
+        `<nm>/@x/chart.ts` for `@x/chart.js` and `<nm>/@x/lib-native.ts` under `-native`, as
+        the compiler tries the package's own path as a file, a suffix and an extension
+        joined to it as text. Such a copy of the package, which git tracks where
+        `.gitignore` names the root's `/node_modules/` alone, takes the import of its name
+        from a file below that directory before one further up (tsc 5.9.3), as a link
+        there does (`passed`); a name that begins so, `lib-extra` for `lib`, counts too,
+        which rebuilds more, never less. A path in a `node_modules` by any other name, as a
         dependency a checkout commits, counts for nothing here."""
         for path in touched:
             parts = path.split("/")
@@ -3427,10 +3439,9 @@ class _Links:
                 group, rest = parts[at + 1], parts[at + 2 :]
                 if not group.startswith("@"):
                     group, rest = "", parts[at + 1 :]
-                leaves = self.groups.get(group, {})
-                leaf = rest[0] if rest else ""
-                ends = [len(leaf), *(end for end, char in enumerate(leaf) if char == ".")]
-                if any(leaf[:end] in leaves for end in ends):
+                stems = self.stems.get(group, frozenset())
+                first = rest[0] if rest else ""
+                if any(first[:end] in stems for end in range(1, len(first) + 1)):
                     return True
         return False
 

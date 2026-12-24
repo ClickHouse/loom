@@ -6697,6 +6697,75 @@ def test_an_import_moves_by_a_copy_of_a_package_in_a_tracked_node_modules(
 
 @pytest.mark.parametrize("rewrite", [False, True], ids=["compiler", "rewrite"])
 @pytest.mark.parametrize(
+    ("name", "copy", "suffixes", "importer"),
+    [
+        ("@x/chart.js", "@x/chart.ts", None, "src"),
+        ("@x/lib.v2", "@x/lib.d.v2.ts", None, "src"),
+        ("@x/lib", "@x/lib-native.ts", ["-native", ""], "src"),
+        ("lib", "lib/index.ts", None, "src"),
+        ("lib", "b/node_modules/lib/index.ts", None, "src/node_modules/b"),
+    ],
+    ids=["js-name", "other-name", "suffix", "unscoped", "two-levels"],
+)
+def test_an_import_moves_by_a_deleted_copy_of_a_package_s_path_in_a_tracked_node_modules(
+    tmp_path: Path, name: str, copy: str, suffixes: list[str] | None, importer: str, rewrite: bool
+) -> None:
+    """`name` lies in `packages/<its last part>` and holds `index.ts`, and the root's
+    `node_modules` leads to it; `.gitignore` names the root's `/node_modules/` alone, so
+    git tracks `apps/web/src/node_modules`, which holds `copy` and nothing else. A source
+    of `web` in `importer`, under Node10 and `suffixes`, imports `name`: the compiler
+    tries the package's own path as a file, less its extension, `chart` for `chart.js`
+    and `lib` for `lib.v2`, a suffix and an extension joined to it as text, so it takes
+    `@x/chart.ts`, `@x/lib.d.v2.ts` or `@x/lib-native.ts` in the nearer `node_modules`,
+    or the copy `lib/index.ts`, there or in a `node_modules` below it. The window deletes
+    the copy, and git the directories that empties, so the import takes
+    `packages/.../index.ts` at the head (tsc 5.9.3), which moves it."""
+    _write(tmp_path, ".gitignore", "/node_modules/\n")
+    group, _, leaf = name.rpartition("/")
+    (tmp_path / "node_modules").mkdir()
+    if group:
+        (tmp_path / "node_modules" / group).symlink_to("../packages")
+    else:
+        (tmp_path / "node_modules" / leaf).symlink_to(f"../packages/{leaf}")
+    _write(tmp_path, f"packages/{leaf}/package.json", json.dumps({"name": name}))
+    _write(tmp_path, f"packages/{leaf}/index.ts", "export const v = 1;\n")
+    _write(tmp_path, "apps/web/package.json", json.dumps({"name": "web"}))
+    options: dict[str, Any] = {"module": "CommonJS", "moduleResolution": "Node10"}
+    options |= {"moduleSuffixes": suffixes} if suffixes else {}
+    config = {"compilerOptions": options, "include": ["src"]}
+    _write(tmp_path, "apps/web/tsconfig.json", json.dumps(config))
+    use = f'import * as lib from "{name}";\nexport {{ lib }};\n'
+    _write(tmp_path, f"apps/web/{importer}/use.ts", use)
+    if importer != "src":
+        _write(tmp_path, "apps/web/src/main.ts", 'export * from "./node_modules/b/use";\n')
+    at = tmp_path / "apps/web/src/node_modules" / copy
+    _write(tmp_path, str(at.relative_to(tmp_path)), "export const v = 9;\n")
+    base = _commit(tmp_path, "base")
+    at.unlink()
+    for up in at.parents:  # as a checkout of the head holds none, the emptied ones go
+        if any(up.iterdir()):
+            break
+        up.rmdir()
+    _commit(tmp_path, "head")
+    gone = [str(at.relative_to(tmp_path))]
+    moved = _MOD.sources_moved_for(tmp_path, base, [], gone, ["apps/web"], paths=rewrite)
+    assert moved == (True, frozenset())
+    paths = ["--workspace-paths"] if rewrite else []
+    out = _run(
+        "has-config",
+        tmp_path,
+        gone[0],
+        "--base",
+        base,
+        *paths,
+        "apps/web",
+        listed_as="--deleted-file-list",
+    )
+    assert out.returncode == 0, out.stderr
+
+
+@pytest.mark.parametrize("rewrite", [False, True], ids=["compiler", "rewrite"])
+@pytest.mark.parametrize(
     ("manifest", "link", "ends", "moves"),
     [
         (True, "docs/current.md", ("../../../docs/a.md", "../../../docs/b.md"), False),
