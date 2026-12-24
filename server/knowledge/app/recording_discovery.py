@@ -27,11 +27,11 @@ recordings.
 
 While the source follows the store, a full listing also lists each user's trash for the
 window, and once the user's window is written records for removal the stored copies of
-each trashed meeting no listing of the turn names live (`record_store_deleted`); a
-meeting listed both ways was restored, and the live listing wins. A trash listing the
-store refuses records nothing: absence is never evidence. Following turned off during the
-turn stops the trash requests at the next save of the position, or at once when the turn
-has a trashed meeting to record.
+each trashed meeting no listing of the turn names live (`record_store_deleted`). A
+meeting in both listings moved between the two requests, so it is kept and the next full
+listing settles it. A trash listing the store refuses records nothing: absence is never
+evidence. Following turned off during the turn stops the trash requests at the next save
+of the position, or at once when the turn has a trashed meeting to record.
 
 The position is the last user whose window was listed to its end with every meeting
 written (`WindowCursor`, a user named by `user_key`). It moves in memory at each user, is
@@ -337,7 +337,7 @@ async def _turn(
                 if not await _write(src, walk, run, source, entries, stored):
                     return  # this user's window is not done
                 walk.user_done(key)
-                await record_store_deleted(src, source, result)
+                await record_store_deleted(src, source)
                 if _monotonic() - saved >= CHECKPOINT_EVERY_S:
                     await walk.checkpoint()
                     saved = _monotonic()

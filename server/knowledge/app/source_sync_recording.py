@@ -103,6 +103,8 @@ LINK_BLANK_BATCH = 500  # not a setting: a bound on one statement
 LINK_FETCHES_PER_TURN = 20  # not a setting: the store's request quota one turn spends on links
 # The turn statuses that mean the store refuses more requests this turn.
 _STORE_STOPPED = ("rate_limited", "credential_invalid")
+# The sync-state key naming the full listing `store_deleted` counts from (`_store_deleted`).
+STORE_DELETED_IN = "store_deleted_in"
 
 
 class NoTranscript(Exception):
@@ -380,9 +382,10 @@ class ZoomDiscussionSource:
         self.recording_links = recording_links
         # While the source follows the store (off once a re-read finds it turned off), the
         # addresses of the instances the store answered deleted or trashed this turn, until
-        # `record_store_deleted` records them.
+        # `record_store_deleted` records them, and the meetings it recorded.
         self.follows_store = follows_store
         self.deleted: set[str] = set()
+        self.store_deleted = 0
         # The source's options; a config this build does not read (one the turn backfill
         # reads a stored transcript of) takes the defaults.
         self.scope = recording_scope.stored_or_none(src.config) or recording_scope.RecordingScope(
@@ -643,7 +646,6 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
     result.kind_state["participants"] = participants_state(session)._asdict()
     result.kind_state["missing_scopes"] = source.missing_scopes
     result.kind_state |= dict.fromkeys(recording_summaries.COUNTS, 0)
-    result.kind_state["store_deleted"] = 0
     if rs.scope == "ids":
         await _listed_turn(src, state, detail, run, result, source)
     else:
@@ -651,7 +653,8 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
 
         await recording_discovery.turn(src, detail, run, rs, result, source)
     # What the store deleted that the turn found and has not recorded yet.
-    await record_store_deleted(src, source, result)
+    await record_store_deleted(src, source)
+    result.kind_state |= _store_deleted(detail, source)
     # This turn's counts: the instances written from their first transcript file alone,
     # and those with no transcript (yet), waiting or given up.
     result.kind_state["transcript_files_skipped"] = source.files_skipped
@@ -730,9 +733,9 @@ async def _listed_turn(
 
 
 async def _switches(src: KnowledgeSource) -> tuple[bool, bool]:
-    """The turn's recording links and follow-the-store switches, from one read: the gate's
-    controls in a gated turn, else the controls row now. Both off when the row does not
-    decode or cannot be read, so such a turn stores no link and records no deletion."""
+    """The source's recording links and follow-the-store switches, from one read: the
+    gate's controls in a gated turn, else the controls row now. Both off when the row does
+    not decode or cannot be read, so such a turn stores no link and records no deletion."""
     gate = source_gate.current()
     if gate is not None:
         return gate.controls.recording_links, gate.controls.follow_store
@@ -764,15 +767,14 @@ async def _links_first(
     return applied
 
 
-async def record_store_deleted(
-    src: KnowledgeSource, source: ZoomDiscussionSource, result: sync.TurnResult
-) -> None:
+async def record_store_deleted(src: KnowledgeSource, source: ZoomDiscussionSource) -> None:
     """A `store_deleted` candidate under the source's follow change id for each live copy,
     transcript and summary, of the instances the store answered deleted or trashed since
-    the last call (`source.deleted`), which the governance pass removes. Following is read
+    the last call (`source.deleted`), for the governance pass to remove. Following is read
     again first, so a switch turned off during the turn records nothing and the rest of
-    the turn finds nothing more, and once more after, so candidates written as it went off
-    are cancelled. A meeting with a copy recorded counts once in `store_deleted`."""
+    the turn finds nothing more, and once more after, written or failed, so candidates
+    written as it went off are cancelled. A meeting with a copy recorded while the source
+    still follows counts once in `source.store_deleted`."""
     deleted, source.deleted = source.deleted, set()
     if not deleted:
         return
@@ -784,19 +786,36 @@ async def record_store_deleted(
     live = await source_store.copies_at(src.org, src.namespace, source_tag(src.name), asked)
     if not live:
         return
-    await document_removals.record_candidates(
-        src.org,
-        src.namespace,
-        sorted(live),
-        cause="store_deleted",
-        source=src,
-        change_id=follow_change_id(src.source_id),
-        deletes_at=None,
-        # The store named each meeting: in its trash, or in its answer about it.
-        decided=document_removals.decided_for(src, "lookup"),
-    )
-    result.kind_state["store_deleted"] += len({transcript_address(u) or u for u in live})
-    await store_check.cancel_unfollowed(src)
+    try:
+        await document_removals.record_candidates(
+            src.org,
+            src.namespace,
+            sorted(live),
+            cause="store_deleted",
+            source=src,
+            change_id=follow_change_id(src.source_id),
+            deletes_at=None,
+            # The store named each meeting: in its trash, or in its answer about it.
+            decided=document_removals.decided_for(src, "lookup"),
+        )
+    finally:
+        source.follows_store = await store_check.cancel_unfollowed(src)
+    if source.follows_store:
+        source.store_deleted += len({transcript_address(u) or u for u in live})
+
+
+def _store_deleted(detail: Mapping[str, Any], source: ZoomDiscussionSource) -> dict[str, Any]:
+    """The sync state's `store_deleted`: the meetings recorded since the last full listing
+    began (`STORE_DELETED_IN`, the listing `source.judged_in` names), this turn's added.
+    The first turn of a full listing counts again from 0, and a turn outside one adds to
+    the count; 0 once the source no longer follows the store."""
+    if not source.follows_store:
+        return {"store_deleted": 0, STORE_DELETED_IN: None}
+    counted, listing = detail.get("store_deleted"), detail.get(STORE_DELETED_IN)
+    if source.judged_in is not None and source.judged_in != listing:
+        counted, listing = 0, source.judged_in
+    carried = counted if type(counted) is int else 0
+    return {"store_deleted": carried + source.store_deleted, STORE_DELETED_IN: listing}
 
 
 def _settled(meta: ItemMeta, now: datetime) -> bool:
@@ -1032,15 +1051,6 @@ def _summary_failed(f: Mapping[str, Any], e: Exception) -> None:
 # ======================================================================================
 
 
-async def _links_on(src: KnowledgeSource) -> bool:
-    """The source's switch read outside a gated turn; off when its controls do not
-    decode or cannot be read."""
-    try:
-        return (await source_controls.controls_of(src)).recording_links
-    except ControlsUnreadable:
-        return False
-
-
 def _applied_links(detail: Mapping[str, Any]) -> dict[str, Any]:
     """The sync state's `links`: whether the on walk finished, whether a link may be
     stored, and where the walk stands."""
@@ -1056,8 +1066,11 @@ def _applied_links(detail: Mapping[str, Any]) -> dict[str, Any]:
 async def links_stored(src: KnowledgeSource, detail: Mapping[str, Any]) -> bool:
     """Whether a map written outside a turn may hold the recording link: the sync state's
     `detail` says links may be stored, so a turn with links off blanks it, and the switch
-    is on. Off when the controls cannot be read."""
-    return bool(_applied_links(detail)["stored"]) and await _links_on(src)
+    is on (`_switches`). Off when the controls cannot be read."""
+    if not _applied_links(detail)["stored"]:
+        return False
+    links, _ = await _switches(src)
+    return links
 
 
 async def _save_links(src: KnowledgeSource, links: dict[str, Any]) -> dict[str, Any]:
@@ -1172,6 +1185,7 @@ async def _link_one(
 __all__ = [
     "LINK_BLANK_BATCH",
     "LINK_FETCHES_PER_TURN",
+    "STORE_DELETED_IN",
     "ZOOM_LISTING_DAYS",
     "MeetingTranscriptGone",
     "NoTranscript",
@@ -1189,6 +1203,7 @@ __all__ = [
     "missing_scopes",
     "open_session",
     "participants_state",
+    "record_store_deleted",
     "summary_step",
     "titled_anew",
     "transcript_completed_at",

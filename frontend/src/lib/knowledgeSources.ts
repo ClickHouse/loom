@@ -154,9 +154,10 @@ export interface KnowledgeSourceSync {
   /** A page store source that holds its own token: its id pass against its unshare bound;
    *  null or absent for any other source, before its first turn and from an older server. */
   unshare?: KnowledgeSourceUnshare | null;
-  /** A recording source that follows Zoom: meetings its last turn found deleted or in the
-   *  trash at Zoom, whose copies the next governance pass removes. Null or absent for every
-   *  other source and from an older server. */
+  /** A recording source that follows Zoom: meetings found deleted or in the trash at Zoom
+   *  since its last full listing began, whose copies Loom recorded for removal; those
+   *  `store_deleted_held` counts are not removed yet. Null or absent for every other source
+   *  and from an older server. */
   store_deleted?: number | null;
   /** A recording source that follows Zoom: copies Zoom deleted that Loom holds because
    *  they are more than it removes at once; none was removed. Null or absent when none is

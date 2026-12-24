@@ -5,7 +5,9 @@ a meeting whose transcript the store answers deleted or trashed does the same on
 scope; governance removes them. Absence from a listing is never evidence, and a source
 that does not follow lists no trash. Over the in-memory registry and documents of
 test_knowledge_source_sync and the meeting stores of tests/fixtures/recording_store.py and
-test_knowledge_source_recordings. Every meeting here is invented."""
+test_knowledge_source_recordings; list and inspect over the stores of
+test_knowledge_sources, and governance over tests/unit/source_governance_fake.py. Every
+meeting here is invented."""
 
 from __future__ import annotations
 
@@ -16,14 +18,22 @@ from typing import Any
 import pytest
 
 from server.clients import recording
+from server.knowledge.api.models_sources import (
+    KnowledgeSourceInspectInput,
+    KnowledgeSourceListInput,
+    KnowledgeSourceSync,
+)
 from server.knowledge.app import document_removals, source_sync
+from server.knowledge.app import sources as source_ops
 from server.knowledge.domain import source_controls as controls_domain
+from server.knowledge.domain.legal_holds import HeldSet
 from server.knowledge.domain.recording_copies import summary_address
 from server.knowledge.domain.removals import Decided
 from server.knowledge.domain.sources import SYNC_FIELDS
 from server.knowledge.store import source_controls as store_controls
 from server.knowledge.store import sources as source_store
 from tests.fixtures.recording_store import RecordingStore
+from tests.unit.source_governance_fake import GovWorld
 from tests.unit.test_knowledge_source_recordings import (  # noqa: F401
     _ago,
     _Stores,
@@ -34,6 +44,9 @@ from tests.unit.test_knowledge_source_sync import (  # noqa: F401
     _World,
     world,
 )
+from tests.unit.test_knowledge_sources import _Governed, _Store
+from tests.unit.test_knowledge_sources import fake as fake  # the fixture
+from tests.unit.test_knowledge_sources import governed as governed  # the fixture
 from tests.unit.test_recording_summaries import (  # noqa: F401
     ADA,
     MARKDOWN,
@@ -45,6 +58,7 @@ from tests.unit.test_recording_summaries import (  # noqa: F401
     _summary,
     store,
 )
+from tests.unit.test_source_governance import _pass
 
 FOLLOW = "follow_store:id-team-calls"
 M1 = "https://api.zoom.us/v2/meetings/m-1/recordings"
@@ -121,6 +135,76 @@ def test_a_full_listing_records_a_trashed_meeting_s_transcript_and_summary(
     assert _detail(world, "team-calls")["store_deleted"] == 1  # one meeting
     assert follow.cancelled == []  # still following
     assert store.trash_listings() and {u for u, *_ in store.trash_listings()} == {ADA}
+
+
+def _listed_and_inspected(
+    world: _World,  # noqa: F811
+    request: pytest.FixtureRequest,
+) -> list[KnowledgeSourceSync]:
+    """The source's sync block, as `knowledge.source.list` and `inspect` answer an admin
+    once its turns are done: its row and sync state handed to the stores the handlers
+    read, with following on."""
+    src = world.sources[0]
+    stored: _Store = request.getfixturevalue("fake")
+    gov: _Governed = request.getfixturevalue("governed")
+    stored.rows[(src.org, src.namespace, src.name)] = src
+    stored.states[src.name] = world.states[src.name]
+    gov.controls_row(src, 0, follow_store=1)
+    listed = asyncio.run(
+        source_ops.handle_knowledge_source_list(
+            KnowledgeSourceListInput(org=src.org, namespace=src.namespace)
+        )
+    )
+    body = KnowledgeSourceInspectInput(org=src.org, namespace=src.namespace, name=src.name)
+    return [
+        listed.sources[0].sync,
+        asyncio.run(source_ops.handle_knowledge_source_inspect(body)).sync,
+    ]
+
+
+# Fails when the count of what a full listing recorded never reaches the sync block list
+# and inspect answer, or reads 0 once a turn outside the listing runs.
+def test_a_trashed_meeting_is_counted_on_the_listed_source_until_the_next_full_listing(
+    world: _World,  # noqa: F811
+    store: RecordingStore,  # noqa: F811
+    follow: _Follow,
+    request: pytest.FixtureRequest,
+) -> None:
+    _written_and_summarised(world, store)
+    store.trash_meeting(ADA, "m-1")
+    asyncio.run(source_sync.run_sync(full=True))
+    asyncio.run(source_sync.run_sync())  # an incremental turn keeps the listing's count
+    assert len(follow.recorded) == 1 and _detail(world, "team-calls")["store_deleted"] == 1
+    # The next full listing counts again from 0: the trashed meeting once more, not twice.
+    asyncio.run(source_sync.run_sync(full=True))
+    assert len(follow.recorded) == 2
+    for sync in _listed_and_inspected(world, request):
+        assert (sync.store_deleted, sync.store_deleted_held) == (1, None)
+
+
+# Fails when the follow candidates a turn records for a trashed meeting are not the ones
+# governance removes: its transcript and its summary at the next pass.
+def test_the_next_governance_pass_removes_a_trashed_meeting_s_transcript_and_summary(
+    world: _World,  # noqa: F811
+    store: RecordingStore,  # noqa: F811
+    follow: _Follow,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _written_and_summarised(world, store)
+    store.trash_meeting(ADA, "m-1")
+    asyncio.run(source_sync.run_sync(full=True))
+    [(change_id, uris, _)] = follow.recorded
+    src = world.sources[0]
+    gov = GovWorld().install(monkeypatch)
+    gov.sources.append(src)
+    gov.held[src.namespace] = HeldSet({}, {})
+    gov.retention(src, 0, follow_store=True)
+    for uri in uris:
+        gov.doc(src, uri, 1)
+        gov.store_candidate(src, uri, change_id)
+    _pass(gov)
+    assert sorted(gov.removed()) == sorted([M1, summary_address(M1)])
+    assert set(gov.store_states(change_id).values()) == {"removed"}
 
 
 def test_a_meeting_missing_from_every_listing_is_no_evidence(
@@ -221,12 +305,14 @@ def test_following_turned_off_during_a_listing_records_nothing_and_reads_no_more
 
 
 # Fails when follow candidates recorded while following goes off stay open for governance
-# to remove.
+# to remove, those of a write that failed after it landed among them.
+@pytest.mark.parametrize("fails", [False, True])
 def test_candidates_recorded_as_following_goes_off_are_cancelled(
     world: _World,  # noqa: F811
     store: RecordingStore,  # noqa: F811
     follow: _Follow,
     monkeypatch: pytest.MonkeyPatch,
+    fails: bool,
 ) -> None:
     _written_and_summarised(world, store)
     store.trash_meeting(ADA, "m-1")
@@ -234,7 +320,10 @@ def test_candidates_recorded_as_following_goes_off_are_cancelled(
 
     async def turned_off(*args: Any, **kw: Any) -> int:
         follow.on = False
-        return await record(*args, **kw)
+        written = await record(*args, **kw)
+        if fails:
+            raise TimeoutError("the insert landed, and its answer timed out")
+        return written
 
     monkeypatch.setattr(document_removals, "record_candidates", turned_off)
     asyncio.run(source_sync.run_sync(full=True))

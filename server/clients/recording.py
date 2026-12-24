@@ -455,6 +455,25 @@ async def meeting_transcript(token: str, uuid: str) -> MeetingTranscript:
     return NotReady()
 
 
+async def meeting_transcript_state(token: str, uuid: str) -> str:
+    """A meeting transcript in `recording_state`'s words: `present` when it can be
+    downloaded, `deleted` when it was deleted or is in the trash, `not_found` (a 404) or
+    `no_transcript` when the store holds none, and `unknown` while it is being made or for
+    a meeting the store makes none for. Every other answer raises as `meeting_transcript`
+    does."""
+    match await meeting_transcript(token, uuid):
+        case Ready():
+            return "present"
+        case Gone():
+            return "deleted"
+        case NoData(reason="not_found"):
+            return "not_found"
+        case NoData(reason="no_transcript_data"):
+            return "no_transcript"
+        case _:
+            return "unknown"
+
+
 @dataclass(frozen=True, slots=True)
 class Summary:
     """A meeting's summary, as the store wrote it."""
@@ -548,6 +567,7 @@ __all__ = [
     "get_user",
     "lacking",
     "meeting_transcript",
+    "meeting_transcript_state",
     "recording_state",
     "summary",
     "user_recordings",

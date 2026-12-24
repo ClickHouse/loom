@@ -1006,11 +1006,10 @@ two configs whether or not it follows the store.
 
 ### Evidence of deletion
 
-Loom acts on positive evidence only. The store check reads cloud transcripts alone: a
-copy read from a meeting transcript (revision `<start>#meeting`) has no cloud recording
-to ask about, and a meeting's summary retires with its transcript. It asks Zoom's "get
-meeting recordings" (`GET /meetings/{uuid}/recordings`, `recording.recording_state`) for
-each stored transcript's meeting instance (`metadata.ingested_from`):
+Loom acts on positive evidence only. The store check asks about each stored transcript;
+a meeting's summary is not asked about, since it retires with its transcript. For a cloud
+transcript it asks Zoom's "get meeting recordings" (`GET /meetings/{uuid}/recordings`,
+`recording.recording_state`) about its meeting instance (`metadata.ingested_from`):
 
 | Zoom's answer                      | Series visible to the credential | Verdict                                                    |
 | ---------------------------------- | -------------------------------- | ---------------------------------------------------------- |
@@ -1032,6 +1031,15 @@ transcript with no meeting id is visible only when every configured id is. When 
 configured id is visible the check fails: "Zoom no longer shows this source's meetings
 to its credential." Only a missing verdict writes a candidate record
 (`document_removals`, cause `store_deleted`); the check itself never deletes.
+
+A copy read from a meeting transcript (revision `<start>#meeting`) has no cloud recording
+to ask about, so the check asks Zoom's meeting transcript of its instance
+(`GET /meetings/{uuid}/transcript`, `recording.meeting_transcript_state`) instead. Zoom
+answering it `DELETED_OR_TRASHED` is missing whether or not the series is visible: it is
+the answer the sync records ([from the sync](#evidence-from-the-sync)). A 404 and
+`NO_TRANSCRIPT_DATA` are judged as a 404 and no transcript file are above, a transcript
+Zoom can give is present, and one it is still making or answers `UNSUPPORTED` for is
+unknown. Errors are judged as for a cloud transcript.
 
 A source that reads people's meetings configures no meeting id. Its transcripts name the
 person they were listed for (`metadata.source_host_key`, the key the walk gives each
@@ -1089,18 +1097,22 @@ deletions itself, on Zoom's word alone:
 - On a full listing of a source that reads people's meetings, each person's trash for the
   same window (`GET /users/{user}/recordings` with `trash=true` and
   `trash_type=meeting_recordings`): a meeting there that none of the turn's live listings
-  names. A meeting listed both ways was restored, and the live listing wins. A trash
-  listing Zoom refuses records nothing; a rate limit ends the turn as on any listing. An
-  incremental listing reads no trash, and a source that does not follow the store sends
-  no trash request.
+  names. A meeting in both listings moved between the two requests, so it is kept, and
+  the next full listing settles it. A trash listing Zoom refuses records nothing; a rate
+  limit ends the turn as on any listing. An incremental listing reads no trash, and a
+  source that does not follow the store sends no trash request.
 
 When the turn found any, after each person's window and at the turn's end, it reads the
 controls again, and while the source still follows the store it records a
 `store_deleted` candidate under `follow_store:<source id>` for each live copy of those
 meetings, the transcript and the summary (`record_store_deleted`), with the `lookup`
-mechanism. It then reads the controls once more and cancels the follow id's candidates if
-following went off meanwhile. `sync.store_deleted` counts the meetings the turn recorded.
-The governance pass removes them with the follow sweeps' candidates.
+mechanism. It then reads the controls once more, after the write whether or not it
+completed, and cancels the follow id's candidates if following went off meanwhile.
+`sync.store_deleted` counts the meetings recorded since the last full listing began: the
+first turn of a full listing starts it again from 0, a turn outside one adds to it, and a
+turn of a source that no longer follows the store writes 0. The governance pass removes
+them with the follow sweeps' candidates, unless [the share guard](#the-share-guard) holds
+them.
 
 #### The share guard
 
@@ -1115,10 +1127,11 @@ so a later pass that finds them inside the share removes them and writes 0. A co
 check's candidates are not held: an admin reviewed their count. That review is the way
 out: turning following off cancels the follow candidates and writes the held count 0,
 and a store check then finds the same deletions for the admin to review and turn on
-again. The check finds a recording held on the trash listing's word only once Zoom
+again. The check finds a meeting transcript Zoom answered deleted or trashed at once, as
+the turn did. It finds a cloud recording held on the trash listing's word only once Zoom
 answers it missing ([a recording in Zoom's trash](#a-recording-in-zooms-trash)): at once
 in the first case, and in the second only after Zoom deletes it for good, 30 days after
-it was trashed. Until then the check finds none of them, turning following on again
+it was trashed. Until then the check finds none of those, turning following on again
 takes effect at once when nothing else is missing, and the next full listing records the
 same meetings from the trash and holds them again while they are over the share.
 

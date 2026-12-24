@@ -1769,9 +1769,11 @@ class KnowledgeSourceSync(BaseModel):
     )
     store_deleted: int | None = Field(
         default=None,
-        description="Recording source that follows the store: meetings the last sync pass "
-        "found in the store's trash or deleted there, whose transcripts and summaries the "
-        "next governance pass removes. Null for every other source.",
+        description="Recording source that follows the store: meetings found in the store's "
+        "trash or answered deleted there since the last full listing began, whose "
+        "transcripts and summaries Loom recorded for removal; governance removes them unless "
+        "store_deleted_held holds them. 0 while the source does not follow the store. Null "
+        "for every other source.",
     )
     store_deleted_held: int | None = Field(
         default=None,
@@ -1779,8 +1781,9 @@ class KnowledgeSourceSync(BaseModel):
         "they are more than knowledge_source_absent_share_max of the source's copies; none "
         "is removed. To remove them: turn follow-the-store off, run a store check, then turn "
         "follow-the-store on again and confirm what the check found. The check finds a "
-        "recording in the store's trash only once the store answers it missing, which may be "
-        "when the store deletes it for good. Null when none is held.",
+        "meeting transcript the store deleted at once, but a recording in the store's trash "
+        "only once the store answers it missing, which may be when the store deletes it for "
+        "good. Null when none is held.",
     )
     revocation: KnowledgeSourceRevocation | None = Field(
         default=None,

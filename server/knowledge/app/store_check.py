@@ -5,8 +5,9 @@ recording source whose store check runs or which follows the store
 Only positive evidence counts: a transcript is missing at the store when Zoom answers it
 has no transcript or no recording for the instance while it still shows the meeting
 series to the source's credential, or for a source that reads people's meetings, still
-knows the user it was listed for. A refusal, a rate limit, a server error or absence from
-a listing window is never a deletion.
+knows the user it was listed for. A copy read from a meeting transcript is asked about as
+one, and is missing too when Zoom answers it deleted or in the trash. A refusal, a rate
+limit, a server error or absence from a listing window is never a deletion.
 
 A check writes a `candidate` removal record (cause `store_deleted`) for each missing
 transcript under its check id; an admin then turns follow-the-store on against them
@@ -384,16 +385,18 @@ async def follows(src: KnowledgeSource) -> bool:
     return row is not None and str(row["source_id"]) == src.source_id and bool(row["follow_store"])
 
 
-async def cancel_unfollowed(src: KnowledgeSource) -> None:
+async def cancel_unfollowed(src: KnowledgeSource) -> bool:
     """After follow candidates were recorded, failed recordings too (records are written
     before a later page or the save raises): when the source no longer follows, its
     follow candidates are cancelled. `follow_store: false` or a removal may have
     cancelled them before these records were written, and nothing else is sure to cancel
-    them later."""
-    if not await follows(src):
-        await document_removals.cancel_candidates(
-            src.org, src.namespace, check.follow_change_id(src.source_id)
-        )
+    them later. Answers whether the source still follows."""
+    if await follows(src):
+        return True
+    await document_removals.cancel_candidates(
+        src.org, src.namespace, check.follow_change_id(src.source_id)
+    )
+    return False
 
 
 def _left(state: CheckState, mode: str, now: datetime) -> bool:
@@ -636,8 +639,9 @@ class _Run:
             return "unknown"  # no instance to ask about: no evidence
         if pass_context.stop_requested() or not await self.lane.pacer.wait(self.until):
             raise _Stop(TIME)
+        read = recording.meeting_transcript_state if t.meeting else recording.recording_state
         try:
-            answer = await recording.recording_state(self.token, t.uuid)
+            answer = await read(self.token, t.uuid)
         except recording.RateLimited:
             raise _Stop(RATE) from None
         except recording.CredentialRefused as e:

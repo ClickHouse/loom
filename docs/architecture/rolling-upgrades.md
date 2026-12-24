@@ -18656,6 +18656,10 @@ in ClickHouse as before.
        finds none, and fails the check ("Zoom no longer shows this source's meetings to
        its credential.") or makes the follow sweep wait an hour; it records nothing. N's
        slice judges each transcript by the person it was listed for.
+     - N's check and follow sweeps ask about a copy read from a meeting transcript
+       through that meeting transcript, and find it missing when the store answers it
+       deleted or trashed; N-1's ask about cloud transcripts alone and never find such a
+       copy missing.
      - N's full listing of a source that follows the store reads each person's trash
        and records the stored copies of the trashed meetings as follow candidates, and
        N's turn records those of a meeting whose meeting transcript the store answers
