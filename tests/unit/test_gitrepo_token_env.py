@@ -135,6 +135,11 @@ def test_remote_port_names_the_port_the_egress_proxy_must_allow() -> None:
     assert gitrepo.remote_port("ssh://git@example.com:2222/o/r.git") == 2222
     assert gitrepo.remote_port("git@github.com:o/r.git") == 22
     assert gitrepo.remote_port("/srv/mirror.git") is None
+    # A port stands after a `:`: a host written as a number names none.
+    assert gitrepo.remote_port("https://8443/acme/api.git") == 443
+    assert gitrepo.remote_port("https://ci@8443/acme/api.git") == 443
+    assert gitrepo.remote_port("ssh://git@2222/acme/api.git") == 22
+    assert gitrepo.remote_port("https://8443:2222/acme/api.git") == 2222
 
 
 def test_remote_port_reads_at_most_five_digits_after_the_leading_zeros() -> None:
@@ -184,3 +189,24 @@ def test_git_error_text_never_carries_the_token(monkeypatch) -> None:
             gitrepo.fetch("/tmp/x.git", "https://github.com/o/r.git", "master", token="tok_abc")
         )
     assert "tok_abc" not in str(ei.value) and "<token>" in str(ei.value)
+    # The text names the command and its remote, without the `--` git is handed.
+    assert str(ei.value).startswith("git fetch --prune https://github.com/o/r.git rc=128: ")
+
+
+def test_a_timed_out_command_is_named_by_its_command_and_its_remote(monkeypatch) -> None:
+    """Fails when the text of a timed-out command of a helper that takes a remote is
+    built from the list git is handed, which holds `--` before the remote, and not from
+    the command and the remote."""
+    remote = "https://git.example/acme/api.git"
+    seen = {}
+
+    async def _job(argv, **kw):
+        seen["argv"] = tuple(argv)
+        raise TimeoutError
+
+    monkeypatch.setattr(sandbox, "run_job", _job)
+    with pytest.raises(gitrepo.GitTimedOut) as ei:
+        asyncio.run(gitrepo.remote_pull_heads("/tmp/x.git", remote))
+    assert str(ei.value) == f"git ls-remote {remote} timed out after 60.0s"
+    argv = seen["argv"]
+    assert argv[argv.index("ls-remote") :] == ("ls-remote", "--", remote, "refs/pull/*/head")
