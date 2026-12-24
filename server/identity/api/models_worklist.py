@@ -213,6 +213,9 @@ class WorklistEntry(BaseModel):
     # to open: the newest replacement that marks it, as a search hit carries it; absent under
     # every other kind.
     replaced: NamesReplaced | None = None
+    # Under `names_replaced`, the memory's source class: over MCP the mark of a memory
+    # copied from outside Loom is fenced as its text is; absent under every other kind.
+    source_class: str | None = None
     # On a `stale_section` entry, to a writer of the namespace: the document's open
     # drafts, each with the sections publishing it clears (leave those to the draft).
     # Null to another reader and when the drafts could not be read; absent under every
@@ -247,7 +250,7 @@ _UPSTREAM_FIELDS = (
 )
 # Fields absent from an entry when unset, so a row without them answers the JSON a server
 # that does not know them answers.
-_UNLESS_SET = ("dependent_kind", "dependent_state", "replaced")
+_UNLESS_SET = ("dependent_kind", "dependent_state", "replaced", "source_class")
 
 
 class WorklistNotListed(BaseModel):

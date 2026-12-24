@@ -785,19 +785,21 @@ def _init_source_field_instruments(meter: Any) -> None:
 
 
 def _init_facet_instruments(meter: Any) -> None:
-    """The instrument of the facet statements a search runs."""
+    """The instrument of the facet reads of a search and of a facets dataset."""
     global _facet_query_ms
     _facet_query_ms = meter.create_histogram(
         name="loom.facet.query_ms",
-        description="Wall time of one facet statement of a search, by kind (counts)",
+        description="Wall time of the facet reads of a request, by kind: counts (a search's "
+        "counts statement) or aggregate (a knowledge.query facets dataset's aggregate "
+        "statement and presence read, run together)",
         unit="ms",
     )
 
 
 @public_only
 def record_facet_query(kind: str, ms: float) -> None:
-    """One facet statement's wall time. The label is bounded: a fixed set of kinds, no
-    namespace, no field name."""
+    """The wall time of a request's facet reads of `kind` (`counts` or `aggregate`). The
+    label is bounded: a fixed set of kinds, no namespace, no field name."""
     if _facet_query_ms is None:
         return
     try:

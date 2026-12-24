@@ -1587,8 +1587,9 @@ written or confirmed
 ([a name a replaced decision was about](memory/history-and-provenance.md#a-name-a-replaced-decision-was-about)).
 Each memory is one entry, under the newest decision that marks it: `target_key` and `ref` are
 its key and id, `agent`, `user_id` and `session_id` its writer identity, `state` is `replaced`
-or `set_aside`, `waiting_since` when that happened, and `replaced` the mark as a search hit
-carries it. The entries of one decision stand together, those of the newest replacement first,
+or `set_aside`, `waiting_since` when that happened, `replaced` the mark as a search hit
+carries it, and `source_class` the memory's class: over MCP a copied memory's mark is fenced as
+on its search hit. The entries of one decision stand together, those of the newest replacement first,
 and `groups_total` counts the decisions.
 
 The read stops after 1 second, or what is left of the call's budget if that is shorter, after
