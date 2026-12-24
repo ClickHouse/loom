@@ -280,6 +280,26 @@ def test_every_class_is_known_and_downgrades_are_a_subset() -> None:
     } == prov.SOURCE_CLASSES
 
 
+@pytest.mark.parametrize(
+    ("stored", "served"),
+    [
+        ((), ""),
+        (("asserted", "derived"), ""),
+        (("asserted", "external"), "external"),
+        (("external", "imported"), "imported"),
+        (("external", ""), "imported"),
+        (("derived", "unknown"), "imported"),
+    ],
+)
+def test_text_from_several_records_is_served_under_their_strictest_copied_class(
+    stored: tuple[str, ...], served: str
+) -> None:
+    """Fails when text built from records of the `stored` classes is not served under
+    `imported` while one of them names it or no known class, else `external` while one
+    names it, else '' (`copied_of`)."""
+    assert prov.copied_of(*stored) == served
+
+
 _CANDIDATE = "0b7e4a52-6a39-4d0c-9c1e-3f1f5a8d2e11"
 
 

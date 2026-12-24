@@ -19314,7 +19314,31 @@ in ClickHouse as before.
      `tests/integration/test_past_time_heads_pg.py` check N's side; the mixed-version
      gate does not check this rule.
 
-806. **A chunk or summary hit names the class of the text it repeats** (no migration).
+806. **What the suggestion, demonstration and user-correction reads fence of copied text**
+     (`405_suggestion_source_class.sql`). N's suggestion pass stores the class of each
+     suggestion's prompt in `loom.memory_suggestions.source_class`: `imported` or `external`
+     when a memory of the prompt was copied, else `derived`. N-1 writes and rewrites
+     suggestions without the column, which keeps its default '', and N reads '' as
+     `imported`, so a suggestion stored before the migration, or one N-1 made or refreshed,
+     reads as copied on N until N's pass makes it again. N's answers name a `source_class` on
+     each `memory.suggestions` suggestion, on each `memory.demonstrate` example and on its
+     answer, and on each `memory.user_corrections.list` event and offer; N-1's carry none,
+     which a client reads as `""`. N records a user correction found in a capture that
+     declared `imported` or `external` with that class, and N's accept writes a copied
+     offer's instruction, or a copied stated memory's words, with their class; N-1 writes
+     `derived` in both, so a correction N-1 recorded during the upgrade reads as not copied
+     on N. Over MCP N fences a copied suggestion's excerpts, reason and quote, a copied
+     demonstration's vote, predicted label and examples' text and label, a copied
+     correction's claim, instruction and excerpt, a copied offer's claim and instruction,
+     and a check flag's word on any record; N-1 serves them unfenced. On every
+     transport N's `few_shot_block` fences a copied example's pair and opens with the
+     sentence that says what the markers mean, and N-1's holds no markers, so while both
+     builds serve, the same call reads them fenced from N and unfenced from N-1. A rollback
+     leaves the column, which N-1 neither reads nor writes.
+     `tests/unit/test_untrusted_fence.py` checks N's side; the mixed-version gate does not
+     check this rule.
+
+807. **A chunk or summary hit names the class of the text it repeats** (no migration).
      N's chunk hits of `memory.search`, the neighbours served beside them and the chunks
      `memory.ask` injects name the copied class of the memory each chunk was cut from, the
      strictest of that key's live rows, and of the chunk's own trace (an OKF import's

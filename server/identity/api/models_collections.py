@@ -15,6 +15,7 @@ from server.identity.api.models import (
     ArchivedOnField,
     DownRankFactorField,
     FacetPersonGroupingField,
+    LabelPersonWritesField,
     PreferredNamespacesField,
 )
 from server.identity.api.models_attribution import (
@@ -171,8 +172,9 @@ class CollectionBudgetSetOutput(BaseModel):
 class CollectionSettingsSetInput(BaseModel):
     """Change only the settings sent of a collection: its archive (the date it is archived
     from, the namespaces that replace it and the factor a down-ranked search multiplies its
-    hits by), its attribution opt-out list, previewed then confirmed, and whether reads may
-    group by its person facets."""
+    hits by), its attribution opt-out list, previewed then confirmed, whether reads may
+    group by its person facets, and whether people's writes into it are labelled from their
+    runs' reads."""
 
     org: str
     namespace: str
@@ -184,6 +186,7 @@ class CollectionSettingsSetInput(BaseModel):
     facet_person_grouping: FacetPersonGroupingField = None
     dry_run: DryRunField = False
     preview_sha256: PreviewShaField = None
+    label_person_writes: LabelPersonWritesField = None
 
 
 class CollectionSettingsSetOutput(BaseModel):
@@ -203,6 +206,12 @@ class CollectionSettingsSetOutput(BaseModel):
         description="The stored down-rank factor; null uses the server's setting.",
     )
     attribution_preview: AttributionPreviewField = None
+    label_person_writes: bool | None = Field(
+        default=None,
+        description="Whether people's writes here are labelled from their runs' reads, as "
+        "this call stores it (a dry run: would store it); null when the call did not name "
+        "label_person_writes.",
+    )
 
 
 class CollectionDocumentRulesSetInput(BaseModel):
@@ -289,6 +298,9 @@ class _CollectionEntry(BaseModel):
     # `deny` when facet counts and facets group_by over person-typed fields are refused
     # here, else `allow`; null when it could not be read.
     facet_person_grouping: GroupingPolicy | None = None
+    # Whether people's writes here are labelled from their runs' reads
+    # (`label_person_writes`); null when the label settings could not be read.
+    label_person_writes: bool | None = None
 
 
 class CollectionListOutput(AudienceEcho):
