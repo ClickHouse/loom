@@ -348,7 +348,7 @@ async def test_an_empty_dry_run_answers_the_limits_and_writes_nothing(w: World) 
     assert e.to_detail() == {
         "code": "MODE_REQUIRED",
         "message": "a dry run needs upload_ids",
-        "modes": ["dry_run", "confirm", "cancel_job"],
+        "modes": ["dry_run", "confirm", "cancel_job", "undo_job"],
         "max_bytes": settings.knowledge_source_archive_max_bytes,
         "max_parts": MAX_ARCHIVE_PARTS,
     }
@@ -369,7 +369,7 @@ async def test_a_call_names_one_mode() -> None:
     with pytest.raises(ValidationError) as none:
         archive_import.mode_of(_input())
     assert _code(none.value) == "MODE_REQUIRED"
-    assert none.value.extra["modes"] == ["dry_run", "confirm", "cancel_job"]
+    assert none.value.extra["modes"] == ["dry_run", "confirm", "cancel_job", "undo_job"]
     assert "no default mode" in none.value.message
 
     for over in (
@@ -743,7 +743,7 @@ async def test_a_cancel_of_a_job_the_worker_runs_asks_for_the_turn_that_stops_it
     assert w.turns() == 1
 
 
-@pytest.mark.parametrize("state", ["done", "cancelling", "undoing"])
+@pytest.mark.parametrize("state", ["done", "cancelling", "undone"])
 async def test_a_cancel_of_a_job_that_cannot_stop_answers_it_unchanged(
     w: World, state: str
 ) -> None:

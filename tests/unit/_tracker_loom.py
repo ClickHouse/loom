@@ -15,6 +15,8 @@ import server.tracker.store.source as src
 from server.auth import authz
 from server.core import label_scope
 from server.identity.domain import relations
+from server.knowledge.app import copy_freshness
+from server.knowledge.app.copy_freshness import Withheld
 from server.settings import settings
 from server.tracker.app import loom_gate, registry_sources
 from server.tracker.domain import sources as tracker_sources
@@ -71,13 +73,18 @@ def loom_row(
 
 def bind(monkeypatch: pytest.MonkeyPatch, *rows: DbSource) -> None:
     """Self-service on, no operator source, and `rows` (a default binding when none) as the
-    registry snapshot, which the test's end restores."""
-    monkeypatch.setattr(tracker_sources, "_registered", tracker_sources._registered)
-    monkeypatch.setattr(registry_sources, "_LOADED_AT", registry_sources._LOADED_AT)
+    registry snapshot, which the test's end restores with the tracker map built from it."""
     monkeypatch.setattr(settings, "tracker_self_service_enabled", True)
     monkeypatch.setattr(settings, "tracker_sources_json", "")
     monkeypatch.setattr(settings, "tracker_credentials_json", "")
     monkeypatch.setattr(settings, "tracker_live_serve", True)
+    for module, name in (
+        (tracker_sources, "_registered"),
+        (tracker_sources, "_generation"),
+        (tracker_sources, "_memo"),
+        (registry_sources, "_LOADED_AT"),
+    ):
+        monkeypatch.setattr(module, name, getattr(module, name))
     tracker_sources.reset_for_tests()
     store_loom.reset_for_tests()
     src.reset_cache_for_tests()
@@ -91,11 +98,13 @@ def reach(
     restricted: Sequence[str] = (),
     strong: Sequence[tuple[str, str]] = (),
     rules: Sequence[str] = (),
+    held: Withheld | None = None,
 ) -> None:
     """The caller's view verdict of each read namespace (False for any other), which read
     namespaces the directory classifies restricted, the `(namespace, asserter)` extractor
     versions whose links serve strong, the relations each read namespace registers as
-    derived rules, and no label loader: the plain filter."""
+    derived rules, what a read of the namespaces withholds (nothing for None), and no
+    label loader: the plain filter."""
     from server.identity.app import namespace_classification
     from server.knowledge.app import link_audits
     from server.knowledge.app.item_links_read import StrongOnly
@@ -112,7 +121,11 @@ def reach(
     async def load_relations(org: str, namespace: str) -> relations.RelationIndex:
         return relations.index([relations.RelationDef(r, derived=RULE) for r in rules])
 
+    async def withheld(org: str, namespaces: Sequence[str]) -> Withheld:
+        return held if held is not None else Withheld()
+
     monkeypatch.setattr(authz, "row_reach", row_reach)
+    monkeypatch.setattr(copy_freshness, "withheld", withheld)
     monkeypatch.setattr(namespace_classification, "is_restricted", is_restricted)
     monkeypatch.setattr(link_audits, "downgrade_for", downgrade_for)
     monkeypatch.setattr(loom_gate, "load_relations", load_relations)

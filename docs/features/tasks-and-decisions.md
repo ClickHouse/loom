@@ -1322,8 +1322,7 @@ loom decisions extract --org O --namespace NS --source-uri URI --repo OWNER/NAME
 - **Model and exit code**: the run refuses before any model call when it would read the document with the fake model,
   whose decisions pass grounding by construction: a keyed provider (`LOOM_LLM_PROVIDER=openai` or `anthropic`)
   with no API key set, or no provider configured at all. `LOOM_LLM_PROVIDER=fake` set explicitly runs on it on purpose.
-  Otherwise a window the fake model answers (a fallback model, `LOOM_LLM_FALLBACK_MODEL`, with no key) is dropped as
-  unread. A run whose every window's model call failed or came back unreadable, or answered nothing and failed when read
+  A run whose every window's model call failed or came back unreadable, or answered nothing and failed when read
   again, reads nothing and retires nothing. The command exits 1 when it could not run on the document (no document, no
   chunks, no usable model, a refusal under **Repository** above, the extractor's own rows unreadable before any model
   call, or in a dry run without their lineage edge yet, no window read), 2 when a write, or a read it needed, was

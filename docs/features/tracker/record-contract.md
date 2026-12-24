@@ -98,10 +98,10 @@ mapping is `server/tracker/domain/mapping.py`, and the columns read per table ar
    the gate at `admin`, and a restricted one by the restricted gate's rules except that the
    token need not name it; registering the source is not enough once the registrant's grant is
    revoked ([restricted namespaces](../../architecture/security.md#restricted-namespaces)). A
-   dashboard session of anyone but a platform admin is a `writer` token, so it cannot change or
-   retire a source with a private (restricted) namespace: that takes a token with the `admin`
-   role, which an operator mints with `loom mint-token --roles admin`. The page shows those
-   buttons disabled with the reason; the server decides.
+   dashboard session of anyone but an org or platform admin is a `writer` token, so it cannot
+   change or retire a source with a private (restricted) namespace: that takes a token with
+   the `admin` role, which an operator mints with `loom mint-token --roles admin`. The page
+   shows those buttons disabled with the reason; the server decides.
 
    A source's changes take turns. `tracker.source.add`, `set_mapping`, `set_audience`,
    `rotate` and `remove` run their checks first, then hold the source while they read its

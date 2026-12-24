@@ -2149,14 +2149,14 @@ def _no_label_state(request: pytest.FixtureRequest) -> Iterator[None]:
 
         namespace_labels._load = _none  # type: ignore[assignment]
         namespace_labels._load_removals = _no_removals  # type: ignore[assignment]
-    # A test that boots the token state installs the label scope loader; the next one
-    # starts without it.
-    loader = label_scope._loader
+    # A test that boots the token state installs the label scope loader and its bot
+    # resolver; the next one starts without them.
+    loader, bot_of = label_scope._loader, namespace_labels._bot_of
     yield
     namespace_labels._load = before  # type: ignore[assignment]
     namespace_labels._load_removals = removals  # type: ignore[assignment]
     namespace_labels._unread_at.clear()
-    label_scope._loader = loader
+    label_scope._loader, namespace_labels._bot_of = loader, bot_of
 
 
 @pytest.fixture(autouse=True)

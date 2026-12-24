@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 318 tables + 8 views + 29 materialized views.
+-- Counts: 320 tables + 8 views + 29 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (318)
+-- Tables (320)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -6768,6 +6768,36 @@ CREATE TABLE IF NOT EXISTS loom.org_directory
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY org
+SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
+
+-- loom.org_identity_groups
+CREATE TABLE IF NOT EXISTS loom.org_identity_groups
+(
+    `org` LowCardinality(String),
+    `group_id` String,
+    `display_name` String,
+    `emails` Array(String),
+    `member_groups` Array(String),
+    `complete` UInt8,
+    `synced_at` DateTime64(3, 'UTC'),
+    `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9)))
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY (org, group_id)
+SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
+
+-- loom.org_identity_people
+CREATE TABLE IF NOT EXISTS loom.org_identity_people
+(
+    `org` LowCardinality(String),
+    `address_sha256` String,
+    `state` LowCardinality(String),
+    `has_account` UInt8,
+    `synced_at` DateTime64(3, 'UTC'),
+    `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9)))
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY (org, address_sha256)
 SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
 
 -- loom.org_model_calls

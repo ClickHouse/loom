@@ -93,7 +93,9 @@ from server.erasure.store.rows import RequestRow
 from server.identity.app import ontology_refs
 from server.knowledge.app import (
     ingest_jobs,
+    org_identity,
     source_claims,
+    speaker_documents,
     vector_copy_backfill,
     vector_ivf_maintenance,
 )
@@ -382,6 +384,19 @@ async def _forget_recorded_reads(org: str) -> None:
     every run, whatever the delete counted: a rerun after a delete that landed before a
     crash finds no row, and must still move it."""
     await grant_cache.changed(org, kind=ERASED_KIND)
+
+
+async def _step_delete_label_sets_by_user(org: str, user_id: str) -> int:
+    """The label sets that hold a person entry of the user, plain or in a bot's form, under
+    any spelling the directory ties to the user."""
+    return await label_steps.delete_label_sets_by_user(org, await folded_spellings(org, user_id))
+
+
+async def _step_delete_pg_label_sets_by_user(org: str, user_id: str) -> int:
+    """`_step_delete_label_sets_by_user` under the Postgres authority."""
+    return await pg_steps.delete_pg_label_sets_by_user(
+        org, user_id, await folded_spellings(org, user_id)
+    )
 
 
 async def _step_recompute_kinds_of_user(org: str, user_id: str) -> int:
@@ -1155,6 +1170,29 @@ async def _step_forget_collection_owner_by_user(org: str, user_id: str) -> int:
     return await _forget_owner(
         org, user_id, created, principal_steps.forget_collection_owner_by_user
     )
+
+
+async def _step_rewrite_org_identity_members_by_user(org: str, user_id: str) -> int:
+    """The user out of the org identity source's memberships, while their spellings still
+    hold their verified aliases: their addresses written `erased` first, so every later
+    write of a turn holds them out; then, once the designated source's turns that read the
+    lists before those rows have ended, each membership row naming them rewritten without
+    them, and every older version that names them deleted. A turn still running past the
+    wait fails the step (SpeakerTurnsRunning) and the saga's rerun repeats it."""
+    from server.erasure.app import speaker_saga  # it imports this module
+
+    spellings = await folded_spellings(org, user_id)
+    await org_identity.write_erased(org, [s for s in spellings if "@" in s])
+    src = await org_identity.source_of(org)
+    if src is not None:
+        running = await speaker_documents.running_turns(org, [src.namespace])
+        await speaker_documents.wait_turns_end(
+            running,
+            deadline=time.monotonic() + speaker_saga.turn_wait_max_s(),
+            poll_s=speaker_saga.TURN_WAIT_POLL_S,
+        )
+    rewritten = await org_identity.rewrite_members(org, spellings)
+    return rewritten + await ledger_steps.delete_org_identity_members_by_user(org, spellings)
 
 
 async def _alias_names(org: str, user_id: str) -> tuple[list[str], list[str]]:
@@ -2364,6 +2402,9 @@ USER_STEPS: tuple[UserStep, ...] = (
     ("archive_imports.delete", _step_delete_archive_imports_by_user),
     # The user's name on the evidence pack exports they made; the exports stay.
     ("compliance_exports.scrub", _step_scrub_compliance_exports_by_user),
+    # The user in the org identity source's memberships, found by their spellings while
+    # those still hold their verified aliases: before the alias steps.
+    ("org_identity_members.rewrite", _step_rewrite_org_identity_members_by_user),
     # The user's email aliases, found by the spellings the directory ties to them while it
     # still does, and their name on the aliases they entered for others: the head's rows
     # under Postgres, then the ClickHouse rows.
@@ -2424,8 +2465,8 @@ USER_STEPS: tuple[UserStep, ...] = (
     # row back, and the user's later calls write a new one.
     ("subject_last_seen.delete", memory_steps.delete_last_seen_by_user),
     *_LATE_STEPS_USER,
-    ("label_state.delete", label_steps.delete_label_sets_by_user),
-    ("pg_label_state.delete", pg_steps.delete_pg_label_sets_by_user),
+    ("label_state.delete", _step_delete_label_sets_by_user),
+    ("pg_label_state.delete", _step_delete_pg_label_sets_by_user),
     # The saga runs it after the external backends too: it fails while a read after its
     # last rewrite still finds a name, so only the removal from a pre-copy, the record
     # of held documents and the census stand behind it. Every run of the saga runs it,
@@ -2551,6 +2592,9 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     # After every step that removes memory content: the pre-copy's next pass copies the
     # namespace again from what they left.
     ("authority_copy.forget", forget_copy_by_ns),
+    # Before the catalogue lines' delete, so a refresh that read an approved version
+    # before this step leaves no composite line behind.
+    ("knowledge_composites.delete", ledger_steps.delete_composites_by_namespace),
     ("knowledge_source_listings.delete", ledger_steps.delete_source_listings_by_namespace),
     ("knowledge_source_stats.delete", ledger_steps.delete_source_stats_by_namespace),
     ("knowledge_catalog_index.delete", _step_delete_catalog_index_by_ns),

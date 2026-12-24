@@ -1004,7 +1004,7 @@ async def test_run_retention_announces_the_rows_it_revises(
     monkeypatch.setattr(run_retention, "load_run_rows", load)
     monkeypatch.setattr(run_retention, "promoted_keys_of", no_promoted)
     monkeypatch.setattr(memory_repo, "write_versions_by_ids", write)
-    monkeypatch.setattr(memory_apply, "_mirror", mirror)
+    monkeypatch.setattr(memory_apply, "mirror", mirror)
     await run_retention.apply(
         org="acme",
         namespace="chat",

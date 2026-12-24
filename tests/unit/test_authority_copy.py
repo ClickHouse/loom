@@ -1038,6 +1038,7 @@ def test_the_steps_run_after_every_step_that_removes_memory_content() -> None:
             []
             if saga == "user"
             else [
+                "knowledge_composites.delete",
                 "knowledge_source_listings.delete",
                 "knowledge_source_stats.delete",
                 "knowledge_catalog_index.delete",

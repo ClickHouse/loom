@@ -128,9 +128,11 @@ async def install(
     item: dict[str, Any] | None = None,
     kind_options: dict[str, Any] | None = None,
     public_uri: str = "",
+    config: dict[str, Any] | None = None,
 ) -> MirroredCopy:
-    """Register the source `name` of `kind`, with its one `item` and `kind_options`, and
-    its mirror and write the copy at `public_uri` under `access`, embedded as `embed`, or
+    """Register the source `name` of `kind`, with its one `item` and `kind_options`, or with
+    its `config` and no item (a recording source), and its mirror and write the copy at
+    `public_uri` under `access`, embedded as `embed`, or
     as its own text, with `tags` beside its `source-id:` tag, as `actor` (the sync
     worker's own copy, which a removal of the source reaches, needs its) with `metadata`
     and `source_class` (the sync's copy says where it came from with both)."""
@@ -151,7 +153,10 @@ async def install(
             kind=kind,
             source_id=copy.source,
             created_at=now,
-            items=[item or {"type": "file", "id": "synthetic-file"}],
+            items=[item]
+            if item
+            else ([] if config else [{"type": "file", "id": "synthetic-file"}]),
+            config=config or {},
             kind_options=kind_options or {},
             access="mirrored",
             active=True,

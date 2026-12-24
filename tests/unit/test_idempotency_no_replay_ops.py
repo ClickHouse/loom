@@ -46,6 +46,9 @@ NO_REPLAY_WRITES = {
     "knowledge.source.push_confirm": "a pending challenge",
     "knowledge.source.worker.claim": "work a source worker holds, kept out of every store",
     "knowledge.source.worker.put": "work a source worker holds, kept out of every store",
+    "knowledge.source.worker.put_identities": (
+        "work a source worker holds, kept out of every store"
+    ),
     "knowledge.source.worker.renew": "a share of an upstream budget that ends within seconds",
     "grants.invite": "an invite link",
     "grants.accept_invite": "the role its caller holds now",

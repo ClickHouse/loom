@@ -49,6 +49,7 @@ from server.tracker.api.models import (
     AudienceCheck,
     CurrentRuleView,
     DanglingEdges,
+    StoreHealth,
     TemplateReadiness,
     TrackerContractInput,
     TrackerContractOutput,
@@ -575,9 +576,10 @@ def _held(
     """`_namespace_view`'s `held_role`: the role the caller holds the namespace with. A
     delegated token's is the role its gate admits it at (`authz.delegated_role`): its
     creator's live grant within the token's own claim, and on a restricted namespace also at
-    most the token's own grant. Any other caller's is its own active grant, else, off a
-    restricted namespace, an inheriting service account's creator's (`authz._lookup_grant`);
-    a restricted namespace's gate also needs the token to name it. "" for none."""
+    most the token's own grant and at most `writer`. Any other caller's is its own active
+    grant, else, off a restricted namespace, an inheriting service account's creator's
+    (`authz._lookup_grant`); a restricted namespace's gate also needs the token to name it.
+    "" for none."""
     from server.identity.app.namespace_classification import is_restricted_cached
 
     own = (grant or {}).get("role", "")
@@ -2017,8 +2019,11 @@ async def _admits(auth: AuthInfo, org: str, namespace: str, *, flagged: bool) ->
 
 async def _administers_restricted(auth: AuthInfo, org: str, namespace: str) -> bool:
     """`authz._check_restricted` at admin, mirrored rule for rule but the naming
-    rule; the rules and why: docs/architecture/security.md, Restricted namespaces."""
-    from server.auth.delegation import creator_account_active, write_ceiling
+    rule; the rules and why: docs/architecture/security.md, Restricted namespaces. A
+    delegated token's own role there is `writer` at most (`authz.restricted_own_role`), so
+    only a token with no creator administers one: a flat one, or one whose role map holds
+    the namespace."""
+    from server.auth.delegation import write_ceiling
 
     if not settings.restricted_serve or auth.org != org:
         return False
@@ -2026,16 +2031,10 @@ async def _administers_restricted(auth: AuthInfo, org: str, namespace: str) -> b
     # subject's: it is held to the naming rule the subject's registration lifts.
     if auth.impersonated_by and not authz.names_namespace(auth, org, namespace):
         return False
-    own = write_ceiling(auth, org, namespace)
+    own = authz.restricted_own_role(auth, write_ceiling(auth, org, namespace))
     if own is None or own.value < Role.ADMIN.value:
         return False
-    if not await _holds_admin(org, namespace, auth.subject):
-        return False
-    if auth.creator:
-        if not await creator_account_active(org, auth.creator):
-            return False
-        return await _holds_admin(org, namespace, auth.creator)
-    return True
+    return await _holds_admin(org, namespace, auth.subject)
 
 
 async def _holds_admin(org: str, namespace: str, subject: str) -> bool:
@@ -2163,7 +2162,12 @@ async def handle_tracker_source_check(input: TrackerSourceCheckInput) -> Tracker
     ep = sources.endpoint(key) if key is not None else None
     entries = [e for e in sources.namespace_entries_for(input.org).values() if e.source == key]
     if ep is not None and ep.store == "loom":
-        return _check_on_loom(name, store_loom.parse_spec(ep.store_spec_json), entries)
+        return await _check_on_loom(
+            registry_sources.find(input.org, name),
+            name,
+            store_loom.parse_spec(ep.store_spec_json),
+            entries,
+        )
     if key is None or ep is None or not sources.credential_configured(key):
         raise ValidationError(
             f"{name!r} is not a configured tracker source (endpoint or credential missing)",
@@ -2218,34 +2222,56 @@ async def handle_tracker_source_check(input: TrackerSourceCheckInput) -> Tracker
     )
 
 
-def _check_on_loom(
-    name: str, spec: store_loom.StoreSpec | None, entries: Iterable[NamespaceEntry]
+async def _check_on_loom(
+    row: DbSource | None,
+    name: str,
+    spec: store_loom.StoreSpec | None,
+    entries: Iterable[NamespaceEntry],
 ) -> TrackerSourceCheckOutput:
     """`tracker.source.check` of a binding on Loom's store: its report from its stored
     spec and the audience check of each restricted namespace of `entries` against it, with
-    no external client and no credential."""
-    rep = store_loom.report_for(spec, name) if spec is not None else None
+    no external client and no credential, and its health counted under the caller's reach
+    from its registry row (`row`); null when that reach cannot be read."""
     restricted = sorted((e for e in entries if e.restricted), key=lambda e: e.namespace)
-    # no container is sampled, so no check lists one an admin alone may read
-    audiences = [
-        _audience_verdict(rep, e.namespace, e.audience, admin=False, present=_LOOM_UNSAMPLED)
-        for e in restricted
-    ]
-    if rep is None:
+
+    def audiences(rep: record_contract.ContractReport | None) -> list[AudienceCheck]:
+        # no container is sampled, so no check lists one an admin alone may read
+        return [
+            _audience_verdict(rep, e.namespace, e.audience, admin=False, present=_LOOM_UNSAMPLED)
+            for e in restricted
+        ]
+
+    if spec is None:
         return TrackerSourceCheckOutput(
             name=name,
             contract={"ok": False, "summary": _SPEC_UNPARSED},
-            audiences=audiences,
+            audiences=audiences(None),
             readiness=template_readiness(None),
             store="loom",
         )
+    rep = store_loom.report_for(spec, name)
     return TrackerSourceCheckOutput(
         name=name,
         contract=_contract_shown(rep, name),
-        audiences=audiences,
+        audiences=audiences(rep),
         readiness=template_readiness(rep),
         store="loom",
+        health=await _health(row, spec) if row is not None else None,
     )
+
+
+async def _health(row: DbSource, spec: store_loom.StoreSpec) -> StoreHealth | None:
+    """The binding's health under the caller's reach; None when that reach cannot be read,
+    such as with no signed-in caller where auth is required, and while tracker reads are
+    off. A figure that cannot be read is null in it (`loom_reads.health`)."""
+    from server.tracker.app import loom_reads
+
+    try:
+        return await loom_reads.health(row, spec)
+    except Exception as e:  # noqa: BLE001 — the check reports what it could not read
+        logger.warning("tracker loom store health failed: %s", type(e).__name__)
+        degradations.partial("tracker", "loom_health_unread", e)
+        return None
 
 
 async def handle_tracker_source_rotate(
