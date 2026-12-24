@@ -596,6 +596,9 @@ def test_the_code_backfill_index_run_sends_nothing_for_a_switched_off_org(monkey
         async def all_state(self, org: str, ns: str) -> dict[str, Any]:
             return {}
 
+        async def state_entries(self, pairs: list[Any], key: str) -> dict[Any, Any]:
+            return {}
+
         async def set_state(self, org: str, ns: str, key: str, value: str, **k: Any) -> None:
             self.state[key] = value
 

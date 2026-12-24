@@ -1300,7 +1300,10 @@ async def _first_index_commit(
     at or past the run's file total then belongs to a finished run, and resuming it would
     index nothing and retire the files added since, so it is dropped and the run indexes
     every file of `head`; a cursor short of it is the re-index that run started, and is
-    resumed. The watermark is read with the pin and the cursor. A run git cannot answer for, about
+    resumed while the watermark is the one that run started behind, which the pin's
+    detail names: the walk re-ingests files at the newer commit, those before the cursor
+    too, so the run starts over once the watermark moved. The watermark is read with the
+    pin and the cursor. A run git cannot answer for, about
     the pin's place on the branch or behind the watermark or its files, prints why and returns
     "": it indexes nothing. The files listed to size the cursor are returned with `head`, so
     the run indexes that listing."""
@@ -1309,8 +1312,10 @@ async def _first_index_commit(
 
     with sequential_reads():
         indexed = str(await repo.get_state(org, ns, "git_head") or "")
-        pinned = str(await repo.get_state(org, ns, HEAD_KEY) or "")
+        pin = (await repo.state_entries([(org, ns)], HEAD_KEY)).get((org, ns)) or {}
         cursor = await repo.get_state(org, ns, CURSOR_KEY)
+    # the pin's detail: the watermark the run that pinned it started behind
+    pinned, behind = str(pin.get("value") or ""), str(pin.get("detail") or "")
     listed = None
     if pinned == head and cursor and indexed and indexed != head:
         try:
@@ -1328,9 +1333,12 @@ async def _first_index_commit(
                 file=sys.stderr,
             )
             return "", None
-        # a finished run leaves the cursor at the file total
-        if passed is not False and not (listed and int(cursor) < len(listed[0])):
+        # a finished run leaves the cursor at the file total; one behind another
+        # watermark left files before it that the walk has re-ingested since
+        short = listed and int(cursor) < len(listed[0]) and behind == indexed
+        if passed is not False and not short:
             await repo.set_state(org, ns, CURSOR_KEY, "")
+            cursor = ""
     if pinned != head and cursor:
         if pinned and not getattr(args, "commit", "") and not indexed:
             # the run's own namespace, which a fallback entry's config does not name
@@ -1341,8 +1349,9 @@ async def _first_index_commit(
                 print(f"backfill refused: {e}", file=sys.stderr)
                 return "", None
         await repo.set_state(org, ns, CURSOR_KEY, "")
-    if pinned != head:
-        await repo.set_state(org, ns, HEAD_KEY, head)
+        cursor = ""
+    if pinned != head or (not cursor and behind != indexed):
+        await repo.set_state(org, ns, HEAD_KEY, head, detail=indexed)
     return head, listed
 
 

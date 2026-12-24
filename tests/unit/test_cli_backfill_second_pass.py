@@ -65,6 +65,7 @@ class _Store:
 
     def __init__(self) -> None:
         self.state: dict[str, str] = {}
+        self.details: dict[str, str] = {}  # a row's `detail`, by key
         self.live: list[str] = []  # the paths of the namespace's live files
         self.repair_evidence: set[RetiredRow] = set()
 
@@ -74,8 +75,18 @@ class _Store:
     async def get_state(self, org: str, ns: str, key: str) -> str:
         return self.state.get(key, "")
 
-    async def set_state(self, org: str, ns: str, key: str, value: str, **_k: Any) -> None:
-        self.state[key] = value
+    async def set_state(
+        self, org: str, ns: str, key: str, value: str, detail: str = "", **_k: Any
+    ) -> None:
+        self.state[key], self.details[key] = value, detail
+
+    async def state_entries(
+        self, pairs: list[tuple[str, str]], key: str
+    ) -> dict[tuple[str, str], dict[str, str]]:
+        if key not in self.state:
+            return {}
+        row = {"value": self.state[key], "detail": self.details.get(key, "")}
+        return dict.fromkeys(pairs, row)
 
     async def set_repair_done(
         self, org: str, ns: str, head: str, evidence: set[RetiredRow]
@@ -730,6 +741,36 @@ def test_a_rerun_given_a_pin_the_walk_passed_resumes_its_own_reindex(
     assert plan["batches"] == ["f226.py", "f339.py"]
     assert store.state["git_head"] == pinned
     assert store.state["backfill_cursor:index"] == ""
+
+
+def test_a_rerun_given_a_pin_starts_over_once_the_walk_moved_the_watermark(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    """The stopped run re-indexed the pin behind one watermark. The walk has since moved
+    the watermark and re-ingested files before the cursor at the newer commit: resuming
+    would publish the pin with those files as the newer commit holds them."""
+    from server.code.app.index import gitrepo
+
+    store, plan = _harness(monkeypatch, tmp_path, _PATHS)
+    pinned, watermark, later = "f" * 40, "c" * 40, "d" * 40
+    store.state |= {
+        "git_head": watermark,
+        "backfill_head:index": pinned,
+        "backfill_cursor:index": "450",
+    }
+
+    async def _contains(_dir: str, ancestor: str, head: str) -> bool:
+        return ancestor == pinned and head in (watermark, later)
+
+    monkeypatch.setattr(gitrepo, "is_ancestor", _contains)
+    plan["fail_batch"] = "f226.py"
+    with pytest.raises(_Interrupted):
+        _backfill(commit=pinned)
+    store.state["git_head"] = later  # the walk re-ingested f0.py at `later`
+    plan.update(fail_batch=None, batches=[])
+    assert _backfill(commit=pinned) == 0
+    assert plan["batches"] == ["f0.py", "f113.py", "f226.py", "f339.py"]
+    assert store.state["git_head"] == pinned
 
 
 @pytest.mark.parametrize("fails", [False, True], ids=["listed", "listing-git-error"])

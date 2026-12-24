@@ -256,6 +256,11 @@ def _prepare(log: str, opts: dict[str, Any]) -> None:
     async def _get_state(self: object, org: str, ns: str, key: str) -> str:
         return state.get(key, "")
 
+    async def _state_entries(
+        self: object, pairs: list[tuple[str, str]], key: str
+    ) -> dict[tuple[str, str], dict[str, str]]:
+        return {pair: {"value": state[key], "detail": ""} for pair in pairs} if key in state else {}
+
     async def _set_state(self: object, org: str, ns: str, key: str, value: str, **_k: Any) -> None:
         state[key] = value
         saved.write_text(json.dumps(state))
@@ -370,6 +375,7 @@ def _prepare(log: str, opts: dict[str, Any]) -> None:
     CodeRepo.registry_rows = _rows
     CodeRepo.get_state = _get_state
     CodeRepo.set_state = _set_state
+    CodeRepo.state_entries = _state_entries
     CodeRepo.live_path_set = _live_path_set
     CodeRepo.file_identities = _file_identities
     CodeRepo.inherits_written_since = _rewritten

@@ -53,7 +53,11 @@ class _Replica:
             state = self._state()
             if "{key:String}" in sql or "'table_counts'" in sql:
                 key = params.get("key", "table_counts")
-                return [dict(state[key])] if key in state else []
+                if key not in state:
+                    return []
+                # `state_entries` names each (org, namespace) it reads
+                pairs = params.get("pairs") or [("", "")]
+                return [{"org": o, "namespace": n, **state[key]} for o, n in pairs]
             keys = params.get("keys") or sorted(state)
             return [{"state_key": k, **state[k]} for k in sorted(keys) if k in state]
         if "AS described" in sql:  # the coverage's chunks per language
