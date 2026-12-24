@@ -1,5 +1,6 @@
-"""A request served a grant-cache entry in the second half of its TTL starts the entry's
-next read without waiting for it (server/core/grant_cache.py, `_read_ahead`)."""
+"""Under the ClickHouse authority a request served a grant-cache entry in the second half of
+its TTL starts the entry's next read without waiting for it (server/core/grant_cache.py,
+`_read_ahead`)."""
 
 from __future__ import annotations
 
@@ -9,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from server.core import ch, grant_cache
+from server.core import ch, grant_cache, pg, request_work, ttl_cache
 from server.settings import settings
 from tests.unit.clock_fake import ManualClock
 
@@ -18,8 +19,8 @@ ORG = "acme"
 
 class _Reads:
     """A grant read that counts its calls and answers each with the next rank, holding
-    each answer until `go` is set; it raises while `fail` is set. `tags`: each call's
-    query tag."""
+    each answer until `go` is set; it raises while `fail` is set. `tags` and `bags`: each
+    call's query tag and request work bag."""
 
     def __init__(self) -> None:
         self.calls = 0
@@ -27,10 +28,12 @@ class _Reads:
         self.go.set()
         self.fail = False
         self.tags: list[str] = []
+        self.bags: list[request_work.RequestWork | None] = []
 
     async def __call__(self, org: str, subject: str) -> grant_cache.GrantMap:
         self.calls += 1
         self.tags.append(ch.current_query_tag())
+        self.bags.append(request_work.current())
         rank = self.calls
         await self.go.wait()
         if self.fail:
@@ -40,9 +43,10 @@ class _Reads:
 
 @pytest.fixture(autouse=True)
 def clock(monkeypatch: pytest.MonkeyPatch) -> ManualClock:
-    """The cache's monotonic clock, moved by the test, and a TTL of 10 s."""
+    """The clock of the cache and of its TTL maps, moved by the test, and a TTL of 10 s."""
     now = ManualClock(t=1000.0)
     monkeypatch.setattr(grant_cache, "time", now)
+    monkeypatch.setattr(ttl_cache, "time", now)
     monkeypatch.setattr(settings, "grant_cache_ttl_seconds", 10.0)
     return now
 
@@ -54,8 +58,8 @@ def reads(monkeypatch: pytest.MonkeyPatch) -> _Reads:
     return read
 
 
-async def _rank() -> int | None:
-    return (await grant_cache.grant_map(ORG, "alice")).rank("team")
+async def _rank(subject: str = "alice") -> int | None:
+    return (await grant_cache.grant_map(ORG, subject)).rank("team")
 
 
 async def _settled() -> None:
@@ -75,7 +79,7 @@ async def test_an_entry_in_its_ttls_first_half_starts_no_read(
 
 
 @pytest.mark.asyncio
-async def test_an_entry_in_its_ttls_second_half_is_read_again_behind_the_request(
+async def test_each_entry_is_read_again_behind_a_request_in_its_ttls_second_half(
     reads: _Reads, clock: ManualClock
 ) -> None:
     assert await _rank() == 1
@@ -85,9 +89,6 @@ async def test_an_entry_in_its_ttls_second_half_is_read_again_behind_the_request
     assert await _rank() == 1
     await asyncio.sleep(0)
     assert reads.calls == 2
-    # A request while that read is in flight starts no other.
-    assert await _rank() == 1
-    assert reads.calls == 2
     clock.advance(1.0)
     reads.go.set()
     await _settled()
@@ -95,8 +96,37 @@ async def test_an_entry_in_its_ttls_second_half_is_read_again_behind_the_request
     # TTL and in the new one's first half, it is served without a read.
     clock.advance(4.5)
     assert await _rank() == 2
-    await _settled()
+    await asyncio.sleep(0)
     assert reads.calls == 2
+    # Once the new entry is in its second half, it is read ahead in turn.
+    clock.advance(0.5)
+    assert await _rank() == 2
+    await _settled()
+    assert reads.calls == 3
+
+
+@pytest.mark.asyncio
+async def test_no_read_ahead_starts_while_a_read_of_the_key_is_in_flight(
+    reads: _Reads, clock: ManualClock
+) -> None:
+    assert await _rank() == 1
+    clock.advance(5.0)
+    reads.go.clear()
+    key = (ORG, "alice")
+    in_flight = asyncio.create_task(
+        grant_cache.shared_load(
+            grant_cache._loading, key, None, lambda: grant_cache._load(key, None, None)
+        )
+    )
+    # The request's task starts the read's task, which then begins the read.
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    assert reads.calls == 2
+    assert await _rank() == 1
+    await asyncio.sleep(0)
+    assert reads.calls == 2
+    reads.go.set()
+    await in_flight
 
 
 @pytest.mark.asyncio
@@ -143,12 +173,14 @@ async def test_a_failed_read_ahead_keeps_nothing(
     gc.collect()
     assert "never retrieved" not in caplog.text
     assert reads.calls == 2
-    clock.advance(1.0)
+    # Served to the end of its TTL with no other read.
+    clock.advance(4.9)
     assert await _rank() == 1
+    await asyncio.sleep(0)
     assert not grant_cache._running
     # The entry read at 1000 ages out at 1010, and the next request reads in the foreground.
     reads.fail = False
-    clock.advance(4.0)
+    clock.advance(0.1)
     assert await _rank() == 3
     assert reads.calls == 3
 
@@ -194,27 +226,52 @@ async def test_a_request_past_the_ttl_joins_the_read_ahead_in_flight(
 
 
 @pytest.mark.asyncio
-async def test_no_read_ahead_starts_while_the_pool_has_no_free_slot(
+async def test_read_aheads_take_the_pool_slots_free_beside_those_running(
     reads: _Reads, clock: ManualClock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(ch, "pool_has_room", lambda slots: False)
-    assert await _rank() == 1
+    """Two entries cross half their TTL on one request: with one slot free, one of them is
+    read ahead."""
+    asked: list[int] = []
+
+    def one_free(slots: int) -> bool:
+        asked.append(slots)
+        return slots <= 1
+
+    assert await _rank("alice") == 1
+    assert await _rank("bob") == 2
     clock.advance(5.0)
-    assert await _rank() == 1
-    assert not grant_cache._running
-    assert reads.calls == 1
+    monkeypatch.setattr(ch, "pool_has_room", one_free)
+    assert await asyncio.gather(_rank("alice"), _rank("bob")) == [1, 2]
+    await _settled()
+    assert asked == [1, 2]
+    assert reads.calls == 3
 
 
 @pytest.mark.asyncio
-async def test_a_read_ahead_carries_its_step_after_the_requests_tag(
+async def test_a_read_ahead_carries_its_step_and_no_requests_work_bag(
     reads: _Reads, clock: ManualClock
 ) -> None:
+    bag = request_work.begin()
     with ch.query_tag("memory.get req-1"):
         assert await _rank() == 1
         clock.advance(5.0)
         assert await _rank() == 1
     await _settled()
     assert reads.tags == ["memory.get req-1", "memory.get req-1 grant_cache.read_ahead"]
+    assert reads.bags == [bag, None]
+
+
+@pytest.mark.asyncio
+async def test_no_read_ahead_under_the_postgres_authority(
+    reads: _Reads, clock: ManualClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    assert await _rank() == 1
+    clock.advance(5.0)
+    assert await _rank() == 1
+    await asyncio.sleep(0)
+    assert not grant_cache._running
+    assert reads.calls == 1
 
 
 @pytest.mark.asyncio
@@ -243,19 +300,3 @@ async def test_the_org_values_are_read_ahead_the_same_way(clock: ManualClock) ->
     await _settled()
     assert await grant_cache.org_value(grant_cache.COLLECTIONS, ORG, load) == 2
     assert loads == [ORG, ORG]
-
-
-@pytest.mark.asyncio
-async def test_a_principals_groups_are_read_ahead_the_same_way(clock: ManualClock) -> None:
-    loads: list[tuple[str, str]] = []
-
-    async def load(org: str, principal: str) -> int:
-        loads.append((org, principal))
-        return len(loads)
-
-    assert await grant_cache.member_value(ORG, "alice", load) == 1
-    clock.advance(5.0)
-    assert await grant_cache.member_value(ORG, "alice", load) == 1
-    await _settled()
-    assert await grant_cache.member_value(ORG, "alice", load) == 2
-    assert loads == [(ORG, "alice"), (ORG, "alice")]

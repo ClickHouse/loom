@@ -402,12 +402,12 @@ either: neither comes from a grant.
   accounts that tie a person's spellings, to the links that verify an account's email
   (`loom.sso_links`), or to a person's email aliases (`alias_rows.write`, and a user
   erasure's deletion of them), drops the org's.
-- A request served an entry in the second half of its TTL starts the entry's next read
-  without waiting for it, so the subject's next request after the TTL finds that read's
-  entry instead of waiting for one. An entry is read ahead once, and only while a
-  ClickHouse pool slot is free. No entry is served past the TTL, and a read that ran
-  across a change is not served, as for any read. Every value the cache keeps per org or
-  per principal is read ahead the same way.
+- Under the ClickHouse authority, a request served an entry in the second half of its TTL
+  starts the entry's next read without waiting for it, so the subject's next request after
+  the TTL finds that read's entry instead of waiting for one. An entry is read ahead once,
+  and only while the ClickHouse pool has a free slot for it. No entry is served past the
+  TTL, and a read that ran across a change is not served, as for any read. Every value
+  the cache keeps per org is read ahead the same way.
 - Every other process, on this server or another, drops the org's entries within
   `acl_watermark_poll_seconds` (1 s). The write adds one change for its org to
   `loom.acl_versions` (a `SummingMergeTree`, counted per org and kind of change), and each
