@@ -35,6 +35,7 @@ from .conformance.harness import Subject
 from .conformance.spec import Conformance
 from .readers.sitemap import Resolver, SitemapSite
 from .readers.table import TableSource
+from .readers.table_contract import ContractRefused
 from .sync_binding import SyncBinding
 from .sync_types import ReaderError, SourceReader
 
@@ -137,7 +138,8 @@ class Profile:
     """One approved profile. `config` holds the reader's own keys: the file without
     `reader`, `origin`, `credential_file`, `conformance` and `link_pattern`. `upstream`
     is None for a profile that names no origin, `conformance` for one that claims no
-    word; `link_pattern` is '' for one that declares none."""
+    word; `link_pattern` is '' for one that declares none. `name` is the file it was read
+    from, '' for one read from no directory."""
 
     reader: str
     digest: str
@@ -145,6 +147,7 @@ class Profile:
     upstream: Upstream | None
     conformance: Conformance | None = None
     link_pattern: str = ""
+    name: str = ""
 
 
 class ProfileReader(Protocol):
@@ -250,7 +253,9 @@ def load_profiles(directory: Path) -> dict[str, Profile]:
     # `os.listdir` raises for a path that is absent, no directory or not readable; a
     # glob answers nothing for one, which would start a worker that claims nothing.
     profiles = {
-        name: parse_profile(read_file(directory / name, PROFILE_BYTES))
+        name: dataclasses.replace(
+            parse_profile(read_file(directory / name, PROFILE_BYTES)), name=name
+        )
         for name in sorted(os.listdir(directory))
         if name.endswith(".json")
     }
@@ -261,10 +266,21 @@ def load_profiles(directory: Path) -> dict[str, Profile]:
     return profiles
 
 
+def _built(reader: ReaderClass, profile: Profile) -> ProfileReader:
+    """`reader` of `profile`. A contract refusal names the profile's file."""
+    try:
+        return reader(profile)
+    except ContractRefused as refused:
+        if not profile.name:
+            raise
+        raise ContractRefused(refused.code, f"{profile.name}: {refused.text}") from None
+
+
 class ServiceBackend:
     """`SyncBackend` over the profiles a service holds. Each profile whose reader has a
     class in `readers` is built here, so a profile its reader does not admit raises
-    `ValueError` before the first claim."""
+    `ValueError` before the first claim, and one that breaks its table contract
+    `ContractRefused`, whose text names the profile's file."""
 
     def __init__(
         self, profiles: Iterable[Profile], readers: Mapping[str, ReaderClass] = READERS
@@ -272,7 +288,7 @@ class ServiceBackend:
         self._profiles = {profile.digest: profile for profile in profiles}
         self._readers = readers
         self._built = {
-            digest: readers[profile.reader](profile)
+            digest: _built(readers[profile.reader], profile)
             for digest, profile in self._profiles.items()
             if profile.reader in readers
         }

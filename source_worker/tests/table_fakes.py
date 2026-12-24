@@ -49,7 +49,17 @@ OPTIONAL = {
     "private": "is_private",
     "fresh_until": "fresh_until",
     "container": "repository",
+    "acl_emails": "acl_emails",
+    "acl_groups": "acl_groups",
+    "acl_domains": "acl_domains",
+    "acl_anyone": "acl_anyone",
+    "acl_checked_at": "acl_checked_at",
+    "author": "author",
+    "created_at": "created_at",
+    "body_format": "body_format",
 }
+# The access columns a per-document profile maps.
+ACL = ("acl_emails", "acl_groups", "acl_domains", "acl_anyone", "acl_checked_at")
 # A column a field profile keeps, as the body statement reads it: `name` AS kept_<n>.
 _KEPT = re.compile(r"`(\w+)`\)? AS (kept_\d+)")
 # 2026-01-05T00:00:00Z in milliseconds: the time of the first scripted row.
@@ -76,9 +86,12 @@ def secret(path: Path, text: str) -> Path:
 
 def document(password_file: Path, *optional: str, **keys: Any) -> dict[str, Any]:
     """A table profile's JSON: the required columns, the `optional` ones, and `keys`
-    over the rest."""
+    over the rest. It holds to contract 1 as a namespace snapshot table."""
     return {
         "reader": "table",
+        "contract": 1,
+        "access": "namespace",
+        "deletion_mode": "snapshot",
         "origin": ORIGIN,
         "database": "feed",
         "table": "documents",
@@ -110,6 +123,15 @@ class Row:
     deleted: int = 0
     private: int | None = 0
     container: str = ""
+    # The row's access list, and when it was read upstream in milliseconds since 1970.
+    acl_emails: list[Any] | None = field(default_factory=list)
+    acl_groups: list[Any] | None = field(default_factory=list)
+    acl_domains: list[Any] | None = field(default_factory=list)
+    acl_anyone: int | None = 0
+    acl_checked_at: int | None = None
+    author: str | None = None
+    created_at: int | None = None
+    body_format: str | None = None
     # The row's other columns, by name: only a field profile reads them.
     extra: dict[str, Any] = field(default_factory=dict)
 
@@ -173,6 +195,8 @@ class Table(httpx.AsyncBaseTransport):
     def _kind(statement: str) -> str:
         if "getSetting('readonly')" in statement:
             return "readonly"
+        if statement.startswith("SELECT count() AS total "):
+            return "count"
         if " AS stale" in statement:
             return "stale"
         if " AS too_large" in statement:
@@ -223,6 +247,14 @@ class Table(httpx.AsyncBaseTransport):
             marks["private"] = row.private
         return marks
 
+    @staticmethod
+    def _ms(value: int | None) -> str | None:
+        return None if value is None else str(value)
+
+    def _count(self, statement: str, values: dict[str, str]) -> list[dict[str, Any]]:
+        # ClickHouse writes a UInt64 as text.
+        return [{"total": str(len(self._inside(values)))}]
+
     def _listing(self, statement: str, values: dict[str, str]) -> list[dict[str, Any]]:
         seconds, _, fraction = values["at"].partition(".")
         after = (int(seconds) * 1000 + int(fraction), values["id"])
@@ -230,10 +262,15 @@ class Table(httpx.AsyncBaseTransport):
             (row for row in self._inside(values) if (row.at, row.id) > after),
             key=lambda row: (row.at, row.id),
         )
-        return [
-            {"id": row.id, "at": str(row.at), **self._marks_of(statement, row)}
-            for row in found[: int(values["page_rows"])]
-        ]
+        listed = []
+        for row in found[: int(values["page_rows"])]:
+            answer = {"id": row.id, "at": str(row.at), **self._marks_of(statement, row)}
+            if " AS acl_at" in statement:
+                answer["acl_at"] = self._ms(row.acl_checked_at)
+            if " AS total" in statement:
+                answer.update(self._count(statement, values)[0])
+            listed.append(answer)
+        return listed
 
     def _one(self, values: dict[str, str]) -> Row | None:
         found = [row for row in self._inside(values) if row.id == values["id"]]
@@ -250,9 +287,23 @@ class Table(httpx.AsyncBaseTransport):
             "date": None if date is None else str(date),
             **self._marks_of(statement, row),
         }
+        if " AS acl_emails" in statement:
+            answer.update(
+                acl_emails=row.acl_emails,
+                acl_groups=row.acl_groups,
+                acl_domains=row.acl_domains,
+                acl_anyone=None if row.acl_anyone is None else int(row.acl_anyone != 0),
+                acl_at=self._ms(row.acl_checked_at),
+            )
+        if " AS created_at" in statement:
+            answer["created_at"] = self._ms(row.created_at)
+        if " AS body_format" in statement:
+            answer["body_format"] = row.body_format
+        if " AS author" in statement:
+            answer["author"] = row.author
         if " AS kept_" in statement:
             named = {COLUMNS["id"]: row.id, "title": row.title, "body": row.body, "link": row.link}
-            named = {**named, "tags": row.tags, **row.extra}
+            named = {**named, "tags": row.tags, "author": row.author, **row.extra}
             kept = [(name, named[name], alias) for name, alias in _KEPT.findall(statement)]
             assert "length(toJSONString(tuple(" in statement, statement
             too_large = _json_size([value for _, value, _ in kept]) > bound
