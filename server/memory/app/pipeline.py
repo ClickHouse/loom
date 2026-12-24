@@ -620,8 +620,8 @@ def _forget_actor() -> str:
     one user of a single-user server. With no principal: the transport's `anonymous`
     inside a request, and outside one the stage (the queue's worker, for an item with no
     enqueuer), else `process:loom`, as the store names a write of Loom's own jobs
-    (`pg_publish.audit_row_for`) and as a worker's own replay of a session
-    (`observe_extract`) is named.
+    (`pg_publish.audit_row_for`), which is what a worker's own replay of a session
+    (`observe_extract`, no stage) names.
 
     Two rows name another actor than their principal's own `memory.delete` row. A queued
     window the one user of a single-user server sent names the queue's worker. An
