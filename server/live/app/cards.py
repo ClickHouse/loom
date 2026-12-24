@@ -154,9 +154,9 @@ VALUES_SQL: Final = (
 _VALUES_COMMENT: Final = {"loom_check": checks.CHECK_ITEMS["objects"].number, "part": "values"}
 
 _STEPS = asyncio.Semaphore(CARDS_STEPS_AT_ONCE)
-# Maps (org, namespace, name) -> source_id for runs that stopped early (owed timeout or
-# step cap), tying pending work to the registration's lifetime.
-_INCOMPLETE: dict[tuple[str, str, str], str] = {}
+# not a setting: how long a shared incomplete-cards resume mark lives in the lease store
+# before self-expiring if orphaned
+_RESUME_MARK_TTL_S: Final = 86_400.0
 
 
 def owed_wait_s() -> float:
@@ -165,23 +165,64 @@ def owed_wait_s() -> float:
     return max(OWED_WAIT_S, float(settings.pg_delivery_idle_interval_seconds))
 
 
-def clear_incomplete(org: str, ns: str, name: str) -> None:
-    """Discard any pending resume mark for `(org, ns, name)` (e.g. after removal)."""
-    _INCOMPLETE.pop((org, ns, name), None)
+def _resume_mark(org: str, ns: str, name: str) -> str:
+    """Shared lease key recording that a registration's cards run stopped early (owed
+    publication timeout or step cap), held under the registration's `source_id` so any
+    replica running `recheck` can resume it and name reuse cannot misfire."""
+    return f"live.cards.resume/{org}/{ns}/{name}"
 
 
-def needs_resume(org: str, ns: str, name: str, *, source_id: str | None = None) -> bool:
+async def _mark_incomplete(org: str, ns: str, name: str, source_id: str) -> None:
+    """Record in the shared lease store that `source_id`'s cards run stopped early so any
+    replica running `recheck` will resume it."""
+    mark = _resume_mark(org, ns, name)
+    try:
+        existing = await leases.holder_row(mark)
+        if existing is not None:
+            if existing.holder == source_id and not existing.stale:
+                return
+            await leases.release_as(mark, existing.holder)
+        await leases.take(mark, ttl_s=_RESUME_MARK_TTL_S, holder=source_id, renew=False)
+    except Exception as e:  # noqa: BLE001 — best-effort resume marker
+        log.debug("live cards %s/%s: could not record resume mark: %s", ns, name, type(e).__name__)
+
+
+async def clear_incomplete(org: str, ns: str, name: str, *, source_id: str | None = None) -> None:
+    """Discard any shared resume mark for `(org, ns, name)` (e.g. on run completion or
+    removal)."""
+    mark = _resume_mark(org, ns, name)
+    try:
+        if source_id is not None:
+            await leases.release_as(mark, source_id)
+            return
+        existing = await leases.holder_row(mark)
+        if existing is not None:
+            await leases.release_as(mark, existing.holder)
+    except Exception as e:  # noqa: BLE001 — best-effort resume marker cleanup
+        log.debug("live cards %s/%s: could not clear resume mark: %s", ns, name, type(e).__name__)
+
+
+async def needs_resume(org: str, ns: str, name: str, *, source_id: str | None = None) -> bool:
     """Whether a prior cards run for this registration stopped before finishing (e.g. owed
-    publication timeout or step cap) and should be resumed on the next re-check. When
-    `source_id` is given and differs from the recorded registration's id (the name was
-    removed and reused), the stale entry is discarded and False is returned."""
-    recorded = _INCOMPLETE.get((org, ns, name))
-    if recorded is None:
+    publication timeout or step cap) and should be resumed on the next re-check. Read from
+    the shared lease store so a different replica running `recheck` observes it. When
+    `source_id` is given and differs from the recorded holder (the name was removed and
+    reused), the stale mark is released and False is returned."""
+    mark = _resume_mark(org, ns, name)
+    try:
+        row = await leases.holder_row(mark)
+    except Exception as e:  # noqa: BLE001 — best-effort resume check
+        log.debug("live cards %s/%s: could not read resume mark: %s", ns, name, type(e).__name__)
         return False
-    if source_id is not None and recorded != source_id:
-        _INCOMPLETE.pop((org, ns, name), None)
+    if row is None or row.stale:
+        return False
+    if source_id is not None and row.holder != source_id:
+        with contextlib.suppress(Exception):
+            await leases.release_as(mark, row.holder)
         return False
     return True
+
+
 _Ops = dict[tuple[str, str], tuple[ActiveOp, ...]]
 _Headers = dict[tuple[str, str], Mapping[str, Any]]
 _OPS: TtlCache[tuple[str, frozenset[tuple[str, str, str]]], tuple[_Ops, _Headers]] = TtlCache(
@@ -603,7 +644,7 @@ async def retiring(org: str, ns: str, name: str) -> AsyncIterator[None]:
                 retry_after_s=int(math.ceil(owed_wait_s())),
             )
         yield
-        clear_incomplete(org, ns, name)
+        await clear_incomplete(org, ns, name)
 
 
 def publish(org: str, ns: str) -> None:
@@ -648,7 +689,7 @@ async def run_cards(org: str, ns: str, name: str) -> bool:
             # Read under the claim: a step never writes from a stale head.
             row = await registrations.row(org, ns, name, fresh=True)
             if row is None or row.deleted or row.check_state not in ("pending", "ready"):
-                clear_incomplete(org, ns, name)
+                await clear_incomplete(org, ns, name)
                 return True
             last_source_id = row.source_id
             # A page of the stored cards misses a card owed to ClickHouse, which the step
@@ -670,7 +711,7 @@ async def run_cards(org: str, ns: str, name: str) -> bool:
         if out is None:
             if waits == OWED_WAITS:
                 if last_source_id is not None:
-                    _INCOMPLETE[(org, ns, name)] = last_source_id
+                    await _mark_incomplete(org, ns, name, last_source_id)
                 log.info("live cards %s/%s: a card still waits on its publication", ns, name)
                 return True
             waits += 1
@@ -679,10 +720,10 @@ async def run_cards(org: str, ns: str, name: str) -> bool:
         refused.update(out.refused)
         steps, waits = steps + 1, 0
         if not out.more or not (out.written or out.retired or out.refused):
-            clear_incomplete(org, ns, name)
+            await clear_incomplete(org, ns, name, source_id=last_source_id)
             return True
     if last_source_id is not None:
-        _INCOMPLETE[(org, ns, name)] = last_source_id
+        await _mark_incomplete(org, ns, name, last_source_id)
     return True
 
 

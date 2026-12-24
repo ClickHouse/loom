@@ -97,6 +97,7 @@ class Store:
     published: list[tuple[str, str]] = field(default_factory=list)
     retirement: cards.Retirement = field(default_factory=cards.Retirement)
     cards_left: cards.Retirement = field(default_factory=cards.Retirement)
+    lease_holders: dict[str, str] = field(default_factory=dict)
 
     def newest(self, org: str, ns: str, name: str) -> dict[str, Any] | None:
         mine = [
@@ -325,7 +326,28 @@ def store(monkeypatch: pytest.MonkeyPatch) -> Iterator[Store]:
         monkeypatch.setattr(sources, name, fake)
     monkeypatch.setattr(machines, "fleet_at", fleet_at)
     monkeypatch.setattr(registrations, "get_client", lambda: object())
+
+    async def take_lease(name: str, *, ttl_s: float, holder: str | None = None, **_: Any) -> Any:
+        if name in s.lease_holders:
+            return None
+        s.lease_holders[name] = holder or "worker"
+        return object()
+
+    async def holder_row(name: str, *, ch: Any = None) -> leases.HolderRow | None:
+        from server.core.datetimes import utc_now
+
+        if (holder := s.lease_holders.get(name)) is None:
+            return None
+        return leases.HolderRow(holder=holder, acquired_at=utc_now(), stale=False)
+
+    async def release_as(name: str, holder: str, *, ch: Any = None) -> None:
+        if s.lease_holders.get(name) == holder:
+            s.lease_holders.pop(name, None)
+
     monkeypatch.setattr(leases, "holding", holding)
+    monkeypatch.setattr(leases, "take", take_lease)
+    monkeypatch.setattr(leases, "holder_row", holder_row)
+    monkeypatch.setattr(leases, "release_as", release_as)
     monkeypatch.setattr(lease_writes, "fenced", fenced)
     monkeypatch.setattr(gaps, "erasure_since", erasure_since)
     monkeypatch.setattr(registrations, "vet", vet)

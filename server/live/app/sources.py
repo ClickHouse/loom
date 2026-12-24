@@ -815,7 +815,7 @@ async def recheck(org: str, ns: str, name: str, *, notify: bool) -> dict[str, An
         or schema_cards.schema_changed(current.objects_json, row["objects_json"])
         or (
             row["check_state"] != "refused"
-            and cards.needs_resume(org, ns, name, source_id=current.source_id)
+            and await cards.needs_resume(org, ns, name, source_id=current.source_id)
         )
     ):
         cards.schedule_refresh(org, ns, name)
@@ -967,7 +967,7 @@ async def handle_remove(input: LiveSourceRemoveInput) -> LiveSourceRemoveOutput:
                 # waits for the cards claim this remove holds, writes them again.
                 cards.schedule_refresh(org, ns, name)
             raise
-    cards.clear_incomplete(org, ns, name)
+    await cards.clear_incomplete(org, ns, name)
     cards.publish(org, ns)
     log.info("live source %s/%s remove: applied", ns, name)
     return answer(head, operations, left)

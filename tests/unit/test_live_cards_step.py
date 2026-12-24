@@ -99,17 +99,11 @@ class World:
     # The answers of the next reads of whether an applied remove waits for the claim; no
     # once they run out.
     removing: list[bool] = field(default_factory=list)
+    # Shared lease-store holders (e.g. live.cards.resume/... -> source_id).
+    lease_holders: dict[str, str] = field(default_factory=dict)
 
     def steps(self) -> int:
         return len(self.claims)
-
-
-@pytest.fixture(autouse=True)
-def _clear_incomplete() -> Iterator[None]:
-    """Keep module-level incomplete-run marks isolated between tests."""
-    live_cards._INCOMPLETE.clear()
-    yield
-    live_cards._INCOMPLETE.clear()
 
 
 @pytest.fixture
@@ -175,8 +169,28 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
         w.stored.pop(uri)
         return live_cards.Retirement(retired=1)
 
+    async def take_lease(name: str, *, ttl_s: float, holder: str | None = None, **_: Any) -> Any:
+        if name in w.lease_holders:
+            return None
+        w.lease_holders[name] = holder or "worker"
+        return object()
+
+    async def holder_row(name: str, *, ch: Any = None) -> leases.HolderRow | None:
+        from server.core.datetimes import utc_now
+
+        if (holder := w.lease_holders.get(name)) is None:
+            return None
+        return leases.HolderRow(holder=holder, acquired_at=utc_now(), stale=False)
+
+    async def release_as(name: str, holder: str, *, ch: Any = None) -> None:
+        if w.lease_holders.get(name) == holder:
+            w.lease_holders.pop(name, None)
+
     monkeypatch.setattr(leases, "holding", holding)
     monkeypatch.setattr(leases, "any_live", any_live)
+    monkeypatch.setattr(leases, "take", take_lease)
+    monkeypatch.setattr(leases, "holder_row", holder_row)
+    monkeypatch.setattr(leases, "release_as", release_as)
     monkeypatch.setattr(registrations, "row", row)
     monkeypatch.setattr(spec_store, "header", header)
     monkeypatch.setattr(live_cards, "read_values", read_values)
@@ -752,38 +766,42 @@ async def test_owed_wait_follows_pg_delivery_idle_interval_and_marks_incomplete(
     world: World, slept: list[float], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """When pg_delivery_idle_interval_seconds exceeds OWED_WAIT_S, owed waits follow it,
-    and giving up marks the source incomplete so a later recheck resumes it."""
+    and giving up records a shared resume mark in the lease store so any replica can
+    resume it."""
     monkeypatch.setattr(live_cards.settings, "pg_delivery_idle_interval_seconds", 60)
     world.owed = [True] * (live_cards.OWED_WAITS + 1)
     assert world.row is not None
 
     assert await live_cards.run_cards(*KEY) is True
     assert slept == [60.0] * live_cards.OWED_WAITS
-    assert live_cards.needs_resume(*KEY, source_id=world.row.source_id) is True
+    assert await live_cards.needs_resume(*KEY, source_id=world.row.source_id) is True
 
-    # Once owed clears, the resumed run finishes and clears the incomplete mark.
+    # Once owed clears, the resumed run finishes and clears the shared resume mark.
     world.owed.clear()
     assert await live_cards.run_cards(*KEY) is True
-    assert live_cards.needs_resume(*KEY, source_id=world.row.source_id) is False
+    assert await live_cards.needs_resume(*KEY, source_id=world.row.source_id) is False
 
 
-async def test_recheck_resumes_incomplete_cards_run_even_without_schema_change(
+async def test_recheck_resumes_incomplete_cards_run_across_workers(
     store: Store, told: Told, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A source whose previous cards run stopped early (e.g. owed timeout) gets resumed
-    on the next passing re-check even when its schema has not changed."""
+    """A source whose previous cards run stopped early on one worker (e.g. owed timeout)
+    records its resume mark in the shared lease store, so a fresh worker running recheck
+    with an unchanged schema still schedules a resume."""
     _ready(store)
     row = await handlers.recheck(*KEY, notify=False)
     assert row is not None
     store.refreshes.clear()
 
-    # Without an incomplete mark, an unchanged recheck schedules nothing.
+    # Without a shared resume mark, an unchanged recheck schedules nothing.
     await handlers.recheck(*KEY, notify=False)
     assert store.refreshes == []
 
-    # With an incomplete mark for this registration's source_id, an unchanged passing
-    # recheck schedules a resume.
-    live_cards._INCOMPLETE[KEY] = row["source_id"]
+    # Worker A hits OWED_WAITS during run_cards and writes the shared lease mark.
+    await live_cards._mark_incomplete(*KEY, row["source_id"])
+    assert live_cards._resume_mark(*KEY) in store.lease_holders
+
+    # Worker B (no process-local state) runs an unchanged recheck and resumes the run.
     await handlers.recheck(*KEY, notify=False)
     assert store.refreshes == [KEY]
 
@@ -791,9 +809,9 @@ async def test_recheck_resumes_incomplete_cards_run_even_without_schema_change(
 async def test_removal_after_owed_timeout_clears_incomplete_and_name_reuse_does_not_misfire(
     store: Store, told: Told, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Removing a source after an owed-wait timeout clears its incomplete mark; and if a
-    stale mark from a prior registration remains when the name is reused with a new
-    source_id, recheck discards it instead of scheduling a spurious resume."""
+    """Removing a source after an owed-wait timeout clears its shared resume mark; and if
+    a stale mark from a prior registration remains when the name is reused with a new
+    source_id, recheck releases it instead of scheduling a spurious resume."""
     from server.live.api.models_sources import LiveSourceRemoveInput
 
     _ready(store)
@@ -803,8 +821,8 @@ async def test_removal_after_owed_timeout_clears_incomplete_and_name_reuse_does_
     store.refreshes.clear()
 
     # Simulate the prior registration exhausting its owed waits.
-    live_cards._INCOMPLETE[KEY] = first_id
-    assert live_cards.needs_resume(*KEY, source_id=first_id) is True
+    await live_cards._mark_incomplete(*KEY, first_id)
+    assert await live_cards.needs_resume(*KEY, source_id=first_id) is True
 
     # Publication finishes and the source is removed via handle_remove (no run_cards).
     async def no_owed(org: str, ns: str, name: str) -> bool:
@@ -819,17 +837,17 @@ async def test_removal_after_owed_timeout_clears_incomplete_and_name_reuse_does_
         LiveSourceRemoveInput(org=KEY[0], namespace=KEY[1], name=KEY[2], apply=True)
     )
     assert out.removed is True
-    assert KEY not in live_cards._INCOMPLETE
-    assert live_cards.needs_resume(*KEY, source_id=first_id) is False
+    assert live_cards._resume_mark(*KEY) not in store.lease_holders
+    assert await live_cards.needs_resume(*KEY, source_id=first_id) is False
 
-    # Even if a stale mark for the old source_id survived (e.g. removal ran elsewhere),
-    # reusing the same name with a new source_id discards the stale mark on recheck.
+    # Even if a stale mark for the old source_id survived, reusing the same name with a
+    # new source_id releases the stale mark on recheck without scheduling a resume.
     _ready(store, source_id="src-reused-name")
     reused = await handlers.recheck(*KEY, notify=False)
     assert reused is not None and reused["source_id"] == "src-reused-name"
     store.refreshes.clear()
 
-    live_cards._INCOMPLETE[KEY] = first_id
+    await live_cards._mark_incomplete(*KEY, first_id)
     await handlers.recheck(*KEY, notify=False)
     assert store.refreshes == []
-    assert KEY not in live_cards._INCOMPLETE
+    assert live_cards._resume_mark(*KEY) not in store.lease_holders
