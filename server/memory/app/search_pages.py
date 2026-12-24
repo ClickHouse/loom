@@ -489,7 +489,8 @@ def parse_handle(handle: str) -> tuple[str, int] | None:
     if not h.startswith(PAGE_PREFIX) or "@" not in h:
         return None
     key, _, off = h.rpartition("@")
-    if not off.isdigit() or len(key) <= len(PAGE_PREFIX):
+    # `str.isdigit` passes digits `int` refuses.
+    if not (off.isascii() and off.isdigit()) or len(key) <= len(PAGE_PREFIX):
         return None
     return key, int(off)
 
