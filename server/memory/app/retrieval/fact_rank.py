@@ -9,8 +9,10 @@ from dataclasses import dataclass
 from typing import Any
 
 from server.memory.app.retrieval.lexical import _lexical_score_expr, bm25_lexical_expr
+from server.memory.domain.query_distillation import distill_query
 from server.memory.domain.search_types import SearchQuery
 from server.memory.domain.temporal_confidence import anchor_weight_sql
+from server.settings import settings
 
 
 def _prior_group_expr(
@@ -331,12 +333,14 @@ def _bm25_hybrid_rank_score(
     # are text-indexed, but the neighbour disjunct ORed into the hasAnyTokens
     # predicate keeps those indexes from pruning a granule.
     from server.memory.domain.lemmatize import (
-        lemma_tokens,
         lemmagen_lemma_tokens,
         snowball_stem_tokens,
     )
 
-    tokens = list(q.bm25_tokens) if q.bm25_tokens else lemma_tokens(q.query_text)
+    distilled = distill_query(
+        q.query_text, min_words=settings.memory_search_query_distill_min_words
+    )
+    tokens = list(q.bm25_tokens) if q.bm25_tokens else distilled.score_tokens()
     params["query_tokens"] = tokens or [""]  # CH dislikes empty arrays
     params["query_stem_tokens"] = snowball_stem_tokens(tokens) or [""]
     params["query_lemma_tokens"] = lemmagen_lemma_tokens(tokens) or [""]
