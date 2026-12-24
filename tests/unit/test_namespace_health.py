@@ -472,7 +472,7 @@ async def test_a_pack_is_answered_without_the_audit_it_starts_and_the_next_one_i
     monkeypatch.setattr(nh, "_compute", held)
     inp = ContextPackInput(org="o", namespace="ns", agent="a", mode="startup")
 
-    first = await context_pack.handle_context_pack(inp)
+    first = await asyncio.wait_for(context_pack.handle_context_pack(inp), 10)
     assert "namespace_health" not in first.sections
     assert _legs(first)["namespace_health"] == ("cut_off", "not_ready")
     assert (first.partial, first.partial_reason) == (False, "")

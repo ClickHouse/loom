@@ -62,7 +62,7 @@ from typing import Any
 from server.auth import org_host
 from server.auth.context import current_auth, org_quota_key
 from server.auth.jwt import AuthInfo
-from server.core import ch
+from server.core import ch, pg
 from server.core.background import create_deferred_task
 from server.core.diagnostics import public_diagnostics
 from server.core.errors import BackendUnavailableError
@@ -488,10 +488,8 @@ async def _read_and_keep(identity: tuple[str, str, str], window_seconds: int) ->
     """Read the agent and keep the read; a failed one is remembered for
     `FAILURE_TTL_SECONDS` at most. Its statements carry their own tag and the org's
     quota key. Never raises."""
-    from server.core.ch import set_query_tag, set_quota_key
-
-    set_query_tag("insights.mentor_read")
-    set_quota_key(org_quota_key(identity[0]))
+    ch.set_query_tag("insights.mentor_read")
+    ch.set_quota_key(org_quota_key(identity[0]))
     started = time.monotonic()
     try:
         profile: MentorProfile | None = await _compute(*identity, window_seconds)
@@ -630,16 +628,17 @@ async def mentor_profile(
         return hit.profile
     return await _telling.run(
         _profile_key(identity, window_seconds, auth),
-        lambda: _told(identity, auth, window_seconds),
-        context=ch.shared_context(),
+        lambda: _tell_and_keep(identity, window_seconds, auth),
+        context=pg.leave_request(ch.shared_context()),
     )
 
 
-async def _told(
-    identity: tuple[str, str, str], auth: AuthInfo | None, window_seconds: int
+async def _tell_and_keep(
+    identity: tuple[str, str, str], window_seconds: int, auth: AuthInfo | None
 ) -> MentorProfile | None:
     """Read the profile as `auth` is told it, and keep it in `_cache`. It runs on past the
-    caller that started it, so its statements carry their own tag. Never raises."""
+    caller that started it, so its statements carry their own tag and its Postgres reads
+    wait as background work does. Never raises."""
     ch.set_query_tag("insights.mentor_profile")
     read = await _agent_read(identity, window_seconds)
     started = time.monotonic()

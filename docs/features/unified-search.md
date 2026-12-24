@@ -1249,7 +1249,8 @@ working memory, profile, pins or a guide change.
   when its home answer is built; a namespace with no answer by then is left out and `degraded` names it. The checks
   a `knowledge` or `memory_stack` section runs after
   the sections are not cut. The coding plugins' per-prompt recall sends its request bound as the deadline; without
-  one the pack waits for every section, and for `mentor` and `namespace_health` only while the others run.
+  one the pack waits for every section but `mentor` and `namespace_health`, which it waits for only while the others
+  run.
 - `vocabulary` holds the namespace's [team vocabulary](./team-vocabulary.md#delivery): at startup an index of the
   terms agents are told, at most 100 tokens; in the other modes the lines of up to five terms `query` names, within
   `vocabulary_section_tokens` (250) or the caller's `section_token_budgets["vocabulary"]`, never under 80. It is
@@ -1270,10 +1271,10 @@ working memory, profile, pins or a guide change.
   lists the sources of the namespaces the knowledge section searched and the copies it withheld, as `loom_search`
   does, in the summary view.
 - `mentor` and `namespace_health` render only when they have something to say (`LOOM_MENTOR_TTL_SECONDS=0` /
-  `LOOM_NAMESPACE_HEALTH_TTL_SECONDS=0` turn them off). Each is read once per server process and cached for the packs
-  that share it, the namespace's health for its namespace and the mentor's profile for the agent and token, and a pack
-  that runs other sections waits for it only while those run: on a cold cache the read goes on without the pack, for
-  the packs after it. `namespace_guide` renders only when the namespace has a
+  `LOOM_NAMESPACE_HEALTH_TTL_SECONDS=0` turn them off). Each server process reads each one once per TTL and caches it
+  for the packs that share it (the health per namespace, the mentor's profile per agent and token). A pack that runs
+  other sections waits for it only while those run; on a cold cache the read goes on for the packs after it.
+  `namespace_guide` renders only when the namespace has a
   [guide](./namespaces-and-sharing.md#a-namespaces-guide). Neither `mentor` nor `namespace_health` is rendered for
   a request narrowed to one user or session: the mentor's profile counts every user's calls under the agent
   ([the mentor](./namespaces-and-sharing.md#the-mentor)), and the health checks count every user's rows and calls

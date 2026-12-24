@@ -7,13 +7,12 @@ import ast
 import asyncio
 import inspect
 import textwrap
-from collections.abc import Iterator
 from datetime import UTC, datetime
 from typing import Any
 
 import pytest
 
-from server.core import ch, request_work
+from server.core import ch, pg, request_work
 from server.insights.app import mentor, mentor_rules
 from server.memory.api.models_context import ContextPackInput, ContextPackOutput
 from server.memory.api.models_search import MemorySearchOutput, _MemorySearchHit
@@ -22,6 +21,7 @@ from server.memory.app.context_pack import handle_context_pack
 from server.memory.app.search_tag_filter import stamp_row_tags
 from server.memory.domain.search_types import SearchHit
 from server.observability import degradations
+from server.settings import settings
 
 _RECORD = "- [ns/fix_record_serializer by=ana] EnumSerializer writes the member's name"
 _STEPS = "- [ns/procedure_release by=ana] release: tag; build; publish"
@@ -189,7 +189,7 @@ async def test_the_pack_waits_for_an_advisory_section_only_while_its_other_secti
     for released in legs.release.values():
         released.set()
 
-    out = await handle_context_pack(_advised(deadline_ms=deadline_ms))
+    out = await asyncio.wait_for(handle_context_pack(_advised(deadline_ms=deadline_ms)), 10)
 
     assert _sections(out) == ["memories", "procedures"]
     assert (out.partial, out.partial_reason) == (False, "")
@@ -233,14 +233,7 @@ async def test_a_pack_that_asks_for_the_advice_alone_waits_for_it(
     assert advice.stopped == []
 
 
-@pytest.fixture
-def no_mentor_cache() -> Iterator[None]:
-    mentor.reset_cache()
-    yield
-    mentor.reset_cache()
-
-
-def _mentor_read(monkeypatch: pytest.MonkeyPatch, for_caller: Any) -> None:
+def _patch_mentor_reads(monkeypatch: pytest.MonkeyPatch, for_caller: Any) -> None:
     """The real `mentor_profile` over an agent read that fires `writes_never_read`, with the
     token's part (`_for_caller`) replaced by `for_caller`."""
     usage, facts = {"memory.set": 43}, {"every_agent_reads": 0}
@@ -264,7 +257,6 @@ def _mentor_read(monkeypatch: pytest.MonkeyPatch, for_caller: Any) -> None:
     monkeypatch.setattr(mentor, "_for_caller", for_caller)
 
 
-@pytest.mark.usefixtures("no_mentor_cache")
 async def test_the_mentor_read_a_pack_stops_waiting_for_is_served_to_the_next_pack(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -279,10 +271,10 @@ async def test_the_mentor_read_a_pack_stops_waiting_for_is_served_to_the_next_pa
         await told.wait()
         return read, True
 
-    _mentor_read(monkeypatch, for_caller)
+    _patch_mentor_reads(monkeypatch, for_caller)
     pack = _advised("mentor", "memories", "decisions", "procedures")
 
-    first = await handle_context_pack(pack)
+    first = await asyncio.wait_for(handle_context_pack(pack), 10)
     told.set()
     await mentor.mentor_profile("o", "ns", "a", auth=None)  # joins the first pack's read
     second = await handle_context_pack(pack)
@@ -293,23 +285,25 @@ async def test_the_mentor_read_a_pack_stops_waiting_for_is_served_to_the_next_pa
     assert tellings == [None]
 
 
-@pytest.mark.usefixtures("no_mentor_cache")
-async def test_the_mentor_read_for_a_token_holds_none_of_its_first_callers_slots(
+async def test_the_mentor_read_for_a_token_runs_as_background_work(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The read outlives the caller that started it, so it runs outside the caller's
-    best-effort block (`ch.shared_context`)."""
-    claims: list[Any] = []
+    """The read outlives the caller that started it: it keeps none of the caller's
+    best-effort deadline (`ch.shared_context`) and waits for a Postgres connection as
+    background work does (`pg.leave_request`)."""
+    seen: list[tuple[float, float]] = []
 
     async def for_caller(read: Any, auth: Any) -> Any:
-        claims.append(ch._best_effort_var.get())
+        seen.append((ch.class_timeout_s("read"), pg.acquire_wait_s()))
         return read, True
 
-    _mentor_read(monkeypatch, for_caller)
-    claim = ch.BestEffortClaim(ch.BestEffortSlots(limit=1), width=asyncio.Semaphore(1))
-    with ch.best_effort(claim):
+    _patch_mentor_reads(monkeypatch, for_caller)
+    pg.answer_request()
+    past = ch.BestEffortClaim(ch.BestEffortSlots(limit=1), asyncio.Semaphore(1), deadline=1.0)
+    with ch.best_effort(past):
         await mentor.mentor_profile("o", "ns", "a", auth=None)
-    assert claims == [None]
+    background = (float(settings.ch_timeout_read_s), settings.pg_statement_timeout_ms / 1000)
+    assert seen == [background]
 
 
 async def test_a_deadline_cuts_an_advisory_section_as_it_cuts_the_others(
