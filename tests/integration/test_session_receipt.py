@@ -86,14 +86,12 @@ class Desk:
         return await self.post(op, {"namespace": TEAM, "agent": "dev", **body}, conversation_id=S)
 
     async def mcp(self, op: str, connection: str, session: str = "", **arguments: Any) -> None:
-        """One tool call over the MCP connection `connection`, which declares `session`."""
-        params: dict[str, Any] = {
-            "name": "loom_op",
-            "arguments": {
-                "op": op,
-                "arguments": {"org": self.org, "namespace": TEAM, "agent": "dev", **arguments},
-            },
-        }
+        """One op called over the MCP connection `connection`, which declares `session`."""
+        sent = {"org": self.org, "namespace": TEAM, "agent": "dev", **arguments}
+        await self.tool("loom_op", connection, session, op=op, arguments=sent)
+
+    async def tool(self, name: str, connection: str, session: str = "", **arguments: Any) -> None:
+        params: dict[str, Any] = {"name": name, "arguments": arguments}
         if session:
             params["_meta"] = {"loom": {"conversation_id": session}}
         r = await self.http.post(
