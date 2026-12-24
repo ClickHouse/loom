@@ -195,11 +195,11 @@ _KEYED_HASHES = frozenset(
 # value it hashes, or why it hashes none a caller sends.
 _KEYED_CALLERS: dict[str, list[tuple[str, str]] | str] = {
     "server.identity.app.grants:resolve_spelling_hmac": [("grants.resolve", "subjects")],
-    "server.identity.app.person_aliases:address_hmac": [
+    "server.auth.alias_rows:address_hmac": [
         ("person.alias_add", "address"),
         ("person.alias_remove", "address"),
     ],
-    "server.identity.app.person_aliases:person_hmac": [
+    "server.auth.alias_rows:person_hmac": [
         ("person.alias_add", "person"),
         ("person.alias_remove", "person"),
     ],
@@ -330,15 +330,12 @@ def test_the_row_of_a_call_is_the_same_whatever_its_hidden_field_holds(
     assert "_sha256" in first and other["_sha256"] != first["_sha256"]
 
 
-@pytest.mark.parametrize(
-    ("op_name", "own"),
-    [
-        ("grants.resolve", _SCOPE),
-        ("knowledge.suites.publish", {**_SCOPE, "suite": "core"}),
-        ("knowledge.source.remove", {**_SCOPE, "name": "people"}),
-        ("knowledge.source.set_rules", {**_SCOPE, "name": "people"}),
-    ],
-)
+# Each op of `_HIDDEN` once, with the rest of its first call there: read last to first, so
+# an op's first entry is the one its key keeps.
+_HIDDEN_OPS = sorted({op_name: rest for op_name, _, rest, _ in reversed(_HIDDEN)}.items())
+
+
+@pytest.mark.parametrize(("op_name", "own"), _HIDDEN_OPS, ids=[op for op, _ in _HIDDEN_OPS])
 def test_an_argument_the_input_does_not_declare_is_left_out(
     stored: Callable[[str, dict[str, Any]], dict[str, str]], op_name: str, own: dict[str, Any]
 ) -> None:

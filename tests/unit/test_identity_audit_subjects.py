@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 from pydantic import BaseModel
 
+from server.auth import alias_rows
 from server.identity.api.models_aliases import (
     AliasAddOutput,
     AliasRemoveInput,
@@ -40,7 +41,7 @@ from server.identity.api.models_org_sso import (
     OrgSsoSetInput,
     OrgSsoSetOutput,
 )
-from server.identity.app import org_sso, person_aliases
+from server.identity.app import org_sso
 from server.live.api.models_sources import LiveSourceRemoveOutput
 from server.observability import audit
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
@@ -211,8 +212,8 @@ def _retention(changed: bool) -> OrgRetentionOutput:
 _ISSUER_ROW = {"org": "acme", "issuer": ISSUER, "jwks_url": JWKS, "audiences": ["api", "loom"]}
 # The row of a set that created the issuer.
 _CREATED_ROW = _ISSUER_ROW | {"enabled": True, "version": 1, "created": True}
-_PERSON_ROW = {"org": "acme", "person": {"hmac": person_aliases.person_hmac("acme", PERSON)}}
-_PERSON_ROW["address"] = {"hmac": person_aliases.address_hmac("acme", ADDRESS)}
+_PERSON_ROW = {"org": "acme", "person": {"hmac": alias_rows.person_hmac("acme", PERSON)}}
+_PERSON_ROW["address"] = {"hmac": alias_rows.address_hmac("acme", ADDRESS)}
 _SOURCE = {"org": "acme", "namespace": "team", "name": "events"}
 # What a removal answers, and its row records: of a source it removed, and of a name no
 # source holds with no card left under it.
@@ -727,10 +728,10 @@ def test_an_address_or_a_person_is_held_as_a_hash_keyed_by_the_root_secret_and_b
     assert added["address"] == removed["address"] == {"hmac": _PINNED_ALIAS}
     assert added["person"] == removed["person"] == {"hmac": _PINNED_PERSON}
     assert connected["email_domains"] == [{"hmac": _PINNED_SSO_ENTRY}]
-    assert person_aliases.address_hmac("other", ADDRESS) != _PINNED_ALIAS
-    assert person_aliases.person_hmac("other", PERSON) != _PINNED_PERSON
-    assert person_aliases.address_hmac("acme", PERSON) != _PINNED_PERSON
+    assert alias_rows.address_hmac("other", ADDRESS) != _PINNED_ALIAS
+    assert alias_rows.person_hmac("other", PERSON) != _PINNED_PERSON
+    assert alias_rows.address_hmac("acme", PERSON) != _PINNED_PERSON
     assert org_sso.entry_hmac("other", ADDRESS) != _PINNED_SSO_ENTRY
     monkeypatch.setattr(settings, "jwt_secret", _PINNED_SECRET + "-rotated")
-    assert person_aliases.address_hmac("acme", ADDRESS) != _PINNED_ALIAS
-    assert person_aliases.person_hmac("acme", PERSON) != _PINNED_PERSON
+    assert alias_rows.address_hmac("acme", ADDRESS) != _PINNED_ALIAS
+    assert alias_rows.person_hmac("acme", PERSON) != _PINNED_PERSON

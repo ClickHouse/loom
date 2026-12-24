@@ -17692,6 +17692,20 @@ in ClickHouse as before.
      search as on N-1. Rollback: nothing stored. The mixed-version gate does not check this
      rule.
 
+754. **A proved alias's audit row holds its address as the alias's add and removal do** (no
+     migration, no statement; the stored form is the `subject` of an `auth.alias_verified`
+     row of `loom.audit_log`): N's row holds `address`, `{"hmac"}` of the alias's address
+     keyed by the root secret and bound to the org (`alias_rows.address_hmac`), the value
+     the alias's `person.alias_add` and `person.alias_remove` rows hold, and `origin`.
+     N-1's holds `alias_id`, the alias's id, an unkeyed SHA-256 of the org, the person and
+     the address, and `origin`. No server, dashboard, CLI or SDK reader reads the subject,
+     so a reader of `audit.list` matches a proof to its alias's add and removal only by a
+     row N wrote. Each build writes its own rows and no build rewrites one, so a row N-1
+     wrote keeps the id, from which a reader who knows the row's org and actor (the
+     person) tests a guessed address, until the audit retention removes it. Rolled back,
+     N-1 writes the id again. `tests/unit/test_alias_proof.py` checks N's side; the
+     mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

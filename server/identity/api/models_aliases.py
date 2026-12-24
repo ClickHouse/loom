@@ -22,7 +22,7 @@ _HOLDER = (
 )
 _ADDRESS = "The alias, an email address; stored in lower case."
 # The ledger keeps nothing of a person or an address an alias's audit rows hold as a keyed
-# hash (`person_aliases.person_hmac`, `person_aliases.address_hmac`).
+# hash (`alias_rows.person_hmac`, `alias_rows.address_hmac`).
 _KEYED = Annotated[str, LEDGER_HIDDEN]
 
 
