@@ -509,6 +509,13 @@ async def _describe_reset(args: argparse.Namespace) -> int:
     org, ns = _identity(args)
     repo = CodeRepo()
     embedder = get_embedder()
+    # Reset rows are versioned at the read, not at the write: a tombstone (or
+    # any newer row) ingestion writes while an embedding call is in flight
+    # carries a higher version and stays the row FINAL returns, so the reset
+    # cannot publish a stale live row over it.
+    from server.code.store.index.rows import version_now
+
+    read_at = version_now()
     rows = await repo._ch.query_all(
         """
         SELECT * EXCEPT (embedding) FROM loom.code_chunks FINAL
@@ -550,6 +557,7 @@ async def _describe_reset(args: argparse.Namespace) -> int:
             context_text=ctx,
             embedding=vec,
             embedding_dim=len(vec),
+            version=max(read_at, int(r.get("version") or 0) + 1),
         )
         await repo.insert_rows("code_chunks", [row])
         reset += 1
