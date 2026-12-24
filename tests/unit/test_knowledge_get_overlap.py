@@ -28,7 +28,7 @@ URI = "docs/runbook.md"
 
 
 def _row(**fields: Any) -> documents.DocumentRow:
-    own = {
+    defaults = {
         "org": "acme",
         "namespace": "team",
         "source_uri": URI,
@@ -40,7 +40,7 @@ def _row(**fields: Any) -> documents.DocumentRow:
         "content_sha256": "a" * 64,
         "ingested_at": datetime(2025, 1, 1, tzinfo=UTC),
     }
-    return documents.DocumentRow(**{**own, **fields})
+    return documents.DocumentRow(**(defaults | fields))
 
 
 def _get() -> KnowledgeGetInput:
@@ -107,11 +107,10 @@ async def test_under_the_postgres_authority_the_own_document_is_read_after_the_p
     assert order == ["plan started", "plan read", "own document read"]
 
 
-async def test_a_failed_plan_answers_its_error_and_retrieves_the_own_reads(
+async def test_a_failed_plan_answers_its_error_and_retrieves_the_own_read_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The plan's error is the get's. The own read that failed first leaves no error
-    nobody retrieved."""
+    """The plan's error is the get's, and the own read's earlier error is retrieved."""
     own_failed = asyncio.Event()
 
     async def prepare(*_: Any, **__: Any) -> Any:
@@ -216,6 +215,19 @@ async def test_a_failed_read_of_the_answer_cancels_the_legal_holds_read(
         await document_reads.handle_knowledge_get(_get())
     await asyncio.sleep(0)  # the cancellation is delivered on the read's next step
     assert cancelled == ["legal holds read"]
+
+
+async def test_a_failed_legal_holds_read_is_the_get_s_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def admin_held_sets(org: str, namespaces: Any) -> dict[str, HeldSet]:
+        raise RuntimeError("the admin check failed")
+
+    monkeypatch.setattr(source_access, "prepare", _plan)
+    monkeypatch.setattr(documents, "get_one", _own_row)
+    monkeypatch.setattr(legal_holds, "admin_held_sets", admin_held_sets)
+    with pytest.raises(RuntimeError, match="the admin check failed"):
+        await document_reads.handle_knowledge_get(_get())
 
 
 async def test_a_stale_turns_cursor_is_refused_before_the_legal_holds_are_read(

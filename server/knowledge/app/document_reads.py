@@ -1158,9 +1158,8 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
             draft_id=input.draft_id,
         )
     )
-    # Beside the plan, which is still awaited first: it marks the call whichever document
-    # answers. Under the Postgres authority both reads take a pooled connection, so they run
-    # in turn.
+    # Beside the plan, awaited first: it marks the call mirrored whichever document answers.
+    # Under the Postgres authority both reads take a pooled connection, so they run in turn.
     own_task = None if pg.enabled() else asyncio.create_task(_ordinary_get_row(input))
     held_task: asyncio.Task[dict[str, HeldSet]] | None = None
     try:
@@ -1170,7 +1169,7 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
         _price_turn_read(input, row)
         # A stale cursor is refused here, before any read the gather or `fresh` starts.
         start = discussion_hits.turns_start(row, input.turns_cursor) if row is not None else 0
-        if row is not None and not mirrored:  # the own document; a mirrored copy is held by none
+        if own is not None:
             held_task = asyncio.create_task(
                 legal_holds.admin_held_sets(input.org, [input.namespace])
             )
