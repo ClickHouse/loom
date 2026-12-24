@@ -2007,7 +2007,8 @@ class SourceExtractor(BaseModel):
     labels: int | None = None
     # The Wilson lower bound of its precision; null also with no label yet.
     lower_bound: float | None = None
-    # More correct labels after which it serves strong; null when it passes or cannot.
+    # More correct labels after which its links serve strong (as the audit op answers
+    # it); null when they serve strong already or no number does.
     labels_to_pass: int | None = None
 
 

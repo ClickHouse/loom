@@ -58,7 +58,8 @@ export function intervalWords(a: Pick<LinkAudit, "lower_bound" | "upper_bound">)
   return `${pct(a.lower_bound)} to ${pct(a.upper_bound)}`;
 }
 
-/** What it takes to promote the version, in words; null when nothing does or it passes. */
+/** What it takes to promote the version, in words; null when nothing does or its links
+ *  serve strong. */
 export function promoteWords(a: Pick<LinkAudit, "serving" | "verdict" | "labels_to_pass">): string | null {
   if (a.serving !== "lead") return null;
   const k = a.labels_to_pass;

@@ -467,9 +467,10 @@ async def test_a_rule_changed_at_its_version_is_refused(profile_world: ProfileWo
     assert profile_world.retired == []
     answer = await source_profile.apply(SOURCE, _profile(extractors=[{**NARROWED, "version": 2}]))
     assert answer.changed
-    # The version it stopped running goes before the profile rows that stop it.
-    assert profile_world.retired == [("ticket_refs", 1)]
-    assert profile_world.order[-3:] == ["audit", "retire", "rows"]
+    # The version it stopped running goes before the profile rows that stop it, and again
+    # after them, with any label written in between.
+    assert profile_world.retired == [("ticket_refs", 1)] * 2
+    assert profile_world.order[-4:] == ["audit", "retire", "rows", "retire"]
 
 
 async def test_an_inline_rule_s_audits_go_with_the_apply_that_stops_it(
@@ -497,12 +498,12 @@ async def test_an_inline_rule_s_audits_go_with_the_apply_that_stops_it(
     assert profile_world.retired == [] and profile_world.inserts == []
 
     assert (await source_profile.apply(SOURCE, _profile(extractors=[]))).changed
-    assert profile_world.retired == [("url_references", url.version)]
+    assert profile_world.retired == [("url_references", url.version)] * 2
     assert profile_world.audited == set()
     assert (await source_profile.apply(SOURCE, shipped)).changed
     profile_world.audited = {("url_references", url.version)}  # the shipped rule's own
     assert (await source_profile.apply(SOURCE, _profile(extractors=[]))).changed
-    assert profile_world.retired == [("url_references", url.version)]
+    assert profile_world.retired == [("url_references", url.version)] * 2
     assert profile_world.audited == {("url_references", url.version)}
 
 

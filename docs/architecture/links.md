@@ -1071,9 +1071,7 @@ Wilson score interval at 95% (`server/knowledge/domain/link_audits.py`) is compa
 | `below_floor` | as many labels, and both the lower bound and the share of correct labels are under the floor               |
 | `undecided`   | any other count, no label included                                                                         |
 
-At the defaults, 73 correct labels and none incorrect pass a version. The answer's
-`labels_to_pass` is the number of further correct labels that would pass it, null when it
-passes or when no number does (a floor of 1.0).
+At the defaults, 73 correct labels and none incorrect pass a version.
 
 **Serving.** The verdict decides the authority the version's links are read at, wherever
 links are read, and is never stored: a changed floor, an erased label or a new version
@@ -1082,7 +1080,15 @@ is `below_floor`; an inline rule of the profile (`deployment`) serves them only 
 `passing`. A new version starts with no labels, so an inline rule's links are leads until
 it is audited. A link stored strong by a version that serves leads reads as a lead: a read
 with `strong` leaves it out, and `all` answers it as `lead`. An earlier version of a rule
-the profile no longer runs serves leads until the backfill derives its owners again.
+the profile no longer runs serves leads until the backfill derives its owners again; its
+`status` answers no `origin`, since the profile names the current version's alone.
+
+The answer's `labels_to_pass` is the number of further correct labels after which the
+version's links serve strong: those that pass an inline rule, and those that lift a
+shipped rule's share of correct labels to the floor, which ends `below_floor` well before
+a pass (from 51 correct of 60 at the default floor, 120 rather than 277). It is null when
+the links serve strong already, for an earlier version, and when no number does (a floor
+of 1.0).
 
 **A version names one rule.** A version's links and labels are told apart by the source,
 the extractor id and the version alone, whichever origin the rule has, so
@@ -1091,13 +1097,18 @@ to another rule (`extractor_version_reused`, 422): one the stored profile runs w
 text, or an inline rule the stored profile does not run at a version that still holds
 samples or labels (one read of the table's key, only for such a rule). An apply that stops
 running an inline version retires its samples and labels in one statement
-(`link_audits.retire_versions`), before it writes the profile rows, so the shipped rule of
-that id and version reads none of them, whether the profile names it next or a later
-release ships it at that version. A shipped rule names one text at each version, so its
-labels stay when the profile drops it. Removing a source, or retiring it when its
-namespace goes away or its owner's authority ends, retires its samples and labels in one
-statement (`link_audits.retire_sources`), so a source added again under the name, whose
-asserters are the old one's, starts from no label.
+(`link_audits.retire_versions`), before it writes the profile rows and again after them,
+so the shipped rule of that id and version reads none of them, whether the profile names
+it next or a later release ships it at that version. A shipped rule names one text at each
+version, so its labels stay when the profile drops it. Removing a source, or retiring it
+when its namespace goes away or its owner's authority ends, retires its samples and labels
+in one statement (`link_audits.retire_sources`), after the source's row goes inactive, so
+a source added again under the name, whose asserters are the old one's, starts from no
+label. A label read the source and its profile before it was written, so once it is
+written `label` reads them again on every replica's writes: when the source went or the
+profile no longer runs the inline rule as it was, it retires the label it wrote and
+answers 409 `extractor_version_not_current`. A retirement that ran before the label was
+written is seen by that check, and one that runs after it sees the label.
 
 **Serving index.** `serving_index` reads every current extractor version of an org's
 active sources with its labels: the sources in one statement over the org's whole
@@ -1114,7 +1125,8 @@ behind it and takes the held one, so a links read waits on the read only when th
 index is missing: none was read within its life, or a label dropped it. The reads that
 miss an org's entry at once share one read, and a label drops the labelling replica's
 entry: the label counts are read on every replica's writes, so the next read holds the
-label. A source whose links are off, a worker's source and a mirrored source in a
+label. A read of the index already running when a label drops it began before the label,
+so the label starts one in its place, which the reads that miss the entry share. A source whose links are off, a worker's source and a mirrored source in a
 namespace with no mirror list nothing.
 `item_links_read.scope_for` binds the pairs of owner namespace and asserter that serve
 strong, within the reader's namespaces, as `StrongOnly`, in one parameter. Past what one
@@ -1176,8 +1188,12 @@ retires it, after the fresh samples, so stale samples never fill an answer. The 
 samples are read 50 at a time, in sample-id order, until the call holds as many with text
 as it answers, and never more than one batch past what its count takes, so a call reads
 what it answers, and samples the caller cannot read, which another admin may label, cost
-it at most that batch. An answer that serves a span records a read receipt for the owner, and only the
-samples answered are built, so no receipt names an owner whose text the answer leaves out.
+it at most that batch. An answer that serves a span records a read receipt for the owner,
+and it retains the proof of each mirrored copy its samples rest on, their owners and ends,
+so access to one that ends before the answer is sent refuses it. Only the samples
+answered are built, so neither a receipt nor a proof names an owner the answer leaves
+out. An owner is checked on the head a links read reads, with the label columns its
+check reads (`item_links_read.head_rows`, `visible`).
 The reads of `link_audit_labels` read every replica's writes, so a call sees the samples
 and labels an earlier one wrote, and so does the liveness check of the found links, as the
 write path reads them; the draw's arms and its reads of the items do not wait on them.
@@ -1188,8 +1204,10 @@ it still needs (`state`: `too_few_labels`, `undecided` or `below_floor`).
 `knowledge.source.list` answers each extractor's `serving`, `labels`, `lower_bound` and
 `labels_to_pass` to a namespace admin. Each `knowledge_source_governance` pass counts the
 versions below the floor across the deployment, over the orgs that hold labels, into
-`loom.extractors.below_floor`; a count the pass's deadline cuts short is not published, and
-the last one ages out
+`loom.extractors.below_floor`. A pass reads the orgs in turn from the one past the org the
+last pass read, and counts an org its deadline leaves unread as the last pass that read it
+did, so a pass cut short goes on at the next and every org is counted in turn; a failed
+count publishes nothing, and the last one ages out
 ([LoomExtractorBelowPrecisionFloor](../operations/alerts.md#loomextractorbelowprecisionfloor)).
 
 **Gate.** `sample` and `label` wait for the link writers' gate (`links_open`, 503
@@ -2031,7 +2049,7 @@ build writes is erased by this one.
   `with_keys`, `resolve`, `visible`, `node_links`, `read_links`, `read_item_links`,
   `answer_graph`, `expand`.
 - `server/knowledge/domain/link_audits.py`: `wilson`, `Verdict`, `verdict`,
-  `labels_to_pass`, `Serving`, `serving_of`.
+  `labels_to_promote`, `Serving`, `serving_of`.
 - `server/knowledge/store/link_audits.py`: `candidates`, `live_samples`, `sample_row`,
   `recut_row`, `retired_row`, `insert_samples`, `samples`, `sample`, `label_row`,
   `insert_label`, `label_counts`, `org_label_counts`, `audited_versions`,

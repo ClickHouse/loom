@@ -1062,7 +1062,7 @@ Audit one extractor version of a source: read its label counts and Wilson interv
 | `source` | `str` |  |
 | `extractor` | `str` |  |
 | `version` | `int` |  |
-| `origin` | `Literal['default', 'deployment']` | default: a rule Loom ships; deployment: one the profile holds inline. |
+| `origin` | `Literal['default', 'deployment'] \| None` | default: a rule Loom ships; deployment: one the profile holds inline. |
 | `serving` | `Literal['strong', 'lead']` | What its links are read as: strong, or lead wherever links are read. |
 | `verdict` | `Literal['passing', 'undecided', 'below_floor']` |  |
 | `labels` | `int` |  |
@@ -1073,7 +1073,7 @@ Audit one extractor version of a source: read its label counts and Wilson interv
 | `upper_bound` | `float \| None` |  |
 | `floor` | `float` |  |
 | `min_labels` | `int` |  |
-| `labels_to_pass` | `int \| None` | More correct labels after which the version passes; null when it passes or cannot pass (a floor of 1.0). |
+| `labels_to_pass` | `int \| None` | More correct labels after which the version's links serve strong: those that pass an inline rule, those that lift a shipped rule's share of correct labels to the floor. |
 | `samples` | `list[LinkAuditSample]` | The samples the caller may read: every owner and end readable. |
 
 ## `knowledge.list`

@@ -6,7 +6,8 @@ interval and leaves the sample out of the next draw. Until the labels pass a ver
 links a trust entry stores strong, a links read serves them as leads and the admins'
 worklist lists it; once they pass, both change at the next read. A shipped rule's links
 read strong until labels put it below the floor, then as leads, counted for the alert, and
-stay leads when a new version is applied before any backfill. Another org's admin, or an
+stay leads when a new version is applied before any backfill; once the backfill derives
+the new version's links and their labels pass it, they read strong again. Another org's admin, or an
 admin of another namespace, with a source of the same name, who names a sample gets the
 answer for a sample nobody drew and labels nothing; an end in a namespace the admin does
 not read is never sampled; and the labelling admin's erasure, then the namespace's, leave
@@ -26,6 +27,7 @@ import json
 from collections.abc import Awaitable, Callable, Iterator
 from datetime import UTC, datetime
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -41,6 +43,7 @@ from server.knowledge.api.models_link_audits import (
 )
 from server.knowledge.api.models_links import LinksRequest
 from server.knowledge.app import (
+    item_derive,
     item_links_read,
     item_links_write,
     link_audits,
@@ -318,14 +321,26 @@ async def test_twelve_then_thirty_eight_labels_promote_and_settle(
     assert set().union(*strong_after.values()) == {"strong"}
 
 
+def _extractor_versions(ch_client: Any, org: str) -> set[str]:
+    """The versions of the extractors that assert a live link of `org`."""
+    rows = ch_client.query(
+        "SELECT DISTINCT asserter FROM loom.item_links FINAL "
+        "WHERE org = {org:String} AND removed = 0 AND startsWith(asserter, 'extractor:')",
+        parameters={"org": org},
+    ).result_rows
+    return {str(r[0]).rsplit("@", 1)[1] for r in rows}
+
+
 async def test_a_shipped_rule_below_the_floor_reads_lead_until_a_new_version(
-    ch_client: Any, gate_open: None
+    ch_client: Any, gate_open: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The shipped issue-link rule's links, stored strong, read strong while it has no
     label. 51 correct labels of 60 put it below the floor: its links read as leads, a read
     of strong links leaves them out, the worklist names why and the floor leg counts it.
     The rule applied inline at version 2, before any backfill, leaves version 1's links
-    leads, since no current version serves them, and lists version 2 for its labels."""
+    leads, since no current version serves them, and lists version 2 for its labels. The
+    backfill derives version 2's links, and 50 correct labels at a floor of 0.90 pass it:
+    its links read strong and the worklist settles."""
     org = unique_org("audit-floor")
     async with stores():
         src = await _source(ch_client, org, NS, SHIPPED)
@@ -343,6 +358,17 @@ async def test_a_shipped_rule_below_the_floor_reads_lead_until_a_new_version(
         every_v2 = await _extractor_links(org, "all", ISSUES)
         strong_v2 = await _extractor_links(org, uris=ISSUES)
         due_v2 = await _due(org)
+        monkeypatch.setattr(sources_store, "all_active_sources", AsyncMock(return_value=[src]))
+        for _ in range(10):  # each pass derives a page of the source's lap
+            await item_derive.run_pass(deadline_s=60)
+            if _extractor_versions(ch_client, org) == {"2"}:
+                break
+        await drain()
+        backfilled = _extractor_versions(ch_client, org)
+        monkeypatch.setattr(settings, "knowledge_extractor_precision_floor", 0.90)
+        promoted = await _label_next(org, 50, extractor=URL_REFS)
+        strong_after = await _extractor_links(org, uris=ISSUES)
+        due_after = await _due(org)
     assert set().union(*before.values()) == {"strong"}
     last = labelled[-1]
     assert (last.origin, last.correct, last.incorrect, last.verdict, last.serving) == (
@@ -358,9 +384,17 @@ async def test_a_shipped_rule_below_the_floor_reads_lead_until_a_new_version(
     assert [a.ref for a in index.versions if a.serving.verdict == "below_floor"] == [
         "tickets/url_references@1"
     ]
-    assert counted is not None and counted >= 1
+    assert counted >= 1
     assert set().union(*every_v2.values()) == {"lead"} and all(not a for a in strong_v2.values())
     assert [(e.ref, e.state) for e in due_v2] == [("tickets/url_references@2", "too_few_labels")]
+    assert backfilled == {"2"}
+    assert (promoted[-1].version, promoted[-1].origin, promoted[-1].verdict) == (
+        2,
+        "deployment",
+        "passing",
+    )
+    assert promoted[-1].serving == "strong" and due_after == []
+    assert set().union(*strong_after.values()) == {"strong"}
 
 
 SECRET = "https://tracker.example.com/acme/99"

@@ -24763,7 +24763,7 @@ class KnowledgeLinksAuditOutput(TypedDict, total=False):
     source: Required[str]
     extractor: Required[str]
     version: Required[int]
-    origin: Required[Literal["default", "deployment"]]
+    origin: NotRequired[Optional[Literal["default", "deployment"]]]
     serving: Required[Literal["strong", "lead"]]
     verdict: Required[Literal["passing", "undecided", "below_floor"]]
     labels: Required[int]

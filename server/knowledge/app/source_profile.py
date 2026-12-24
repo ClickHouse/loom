@@ -984,6 +984,10 @@ async def apply(src: KnowledgeSource, sent: SourceProfile) -> ProfileAnswer:
             await link_audit_store.retire_versions(src.org, src.namespace, src.name, stopped)
             row_version = await source_rules.rules_next_version(src.org, src.namespace, src.name)
             await source_rules.insert(_rows(src, rows, p, version, before, actor, row_version))
+            # And after them: a label written since the first retirement was checked
+            # against the profile these rows replace, and is retired here; a later one
+            # finds them when it checks (`link_audits._holds_labels`).
+            await link_audit_store.retire_versions(src.org, src.namespace, src.name, stopped)
     key_outputs.forget_declared(src.org)
     log.info(
         "source profile applied: source=%s version=%d digest=%s",

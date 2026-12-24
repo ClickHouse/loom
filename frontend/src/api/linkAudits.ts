@@ -42,7 +42,8 @@ export interface LinkAudit {
   source: string;
   extractor: string;
   version: number;
-  origin: string;
+  /** Null for an earlier version, whose origin the profile no longer names. */
+  origin?: string | null;
   /** strong, or lead wherever links are read. */
   serving: string;
   verdict: string;
@@ -55,7 +56,8 @@ export interface LinkAudit {
   upper_bound?: number | null;
   floor: number;
   min_labels: number;
-  /** Null when it passes or no number of correct labels would. */
+  /** More correct labels after which its links serve strong; null when they do already
+   *  or no number of correct labels would. */
   labels_to_pass?: number | null;
   samples: LinkAuditSample[];
 }

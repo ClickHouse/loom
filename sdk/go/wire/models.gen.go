@@ -12159,7 +12159,7 @@ type KnowledgeLinksAuditOutput struct {
 	Source       string             `json:"source"`
 	Extractor    string             `json:"extractor"`
 	Version      int64              `json:"version"`
-	Origin       string             `json:"origin"`
+	Origin       Optional[string]   `json:"origin,omitempty"`
 	Serving      string             `json:"serving"`
 	Verdict      string             `json:"verdict"`
 	Labels       int64              `json:"labels"`

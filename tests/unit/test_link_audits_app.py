@@ -3,19 +3,23 @@ drawn and shown, a label, the serving index, the downgrade a links read binds, t
 worklist's versions and the source list's audit fields.
 
 A defect these fail on: a sample drawn twice or from an owner or end the caller may not
-read, a span cut from text of another revision or counted from the body alone, a read
-receipt for an owner the answer does not show, a label of a sample the caller may not
+read, an owner checked on a head without the namespace and label columns a links read's
+check reads, a span cut from text of another revision or counted from the body alone, a
+read receipt for an owner the answer does not show, a mirrored sample answered without
+retaining the proof of the copies it rests on, a label of a sample the caller may not
 read answered otherwise than a missing one, a label of a sample whose text changed, a
-sample or label of a version the profile no longer runs, a mirrored source left out of
-its audit, waiting samples read past those a call answers, a sample whose owner or match
-is gone read again by every call, a link of a retired sample that a later draw cannot take
-again, a draw that keeps two samples of one arm in a round or opens the same starts
-first in every call, draw positions kept past the hour from the first draw or moved by a
-draw whose samples were not stored, a serving index read per source or with no source to
-list, a due index read on a links read's path or answering past its life, an index that
-cannot be read serving extractor rows strong or saying
-nothing of it, a downgrade bound past what one parameter holds as it is rendered, and a
-source list or worklist that names a version's audit wrongly."""
+sample or label of a version the profile no longer runs, a label written as its version
+stops running left counting, a mirrored source left out of its audit, waiting samples
+read past those a call answers, a sample whose owner or match is gone read again by every
+call, a link of a retired sample that a later draw cannot take again, a draw that keeps
+two samples of one arm in a round or opens the same starts first in every call, draw
+positions kept past the hour from the first draw or moved by a draw whose samples were
+not stored, a serving index read per source or with no source to list, a due index read
+on a links read's path or answering past its life, an index read begun before a label
+answering the read after it, an index that cannot be read serving extractor rows strong
+or saying nothing of it, a downgrade bound past what one parameter holds as it is
+rendered, a floor count a deadline leaves short of some org at every pass, and a source
+list or worklist that names a version's audit wrongly."""
 
 from __future__ import annotations
 
@@ -23,7 +27,7 @@ import asyncio
 import dataclasses
 import time
 import uuid
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
@@ -40,6 +44,7 @@ from server.core.errors import (
     PreconditionFailedError,
     ValidationError,
 )
+from server.core.label_scope import LabelScope
 from server.identity.domain import relations
 from server.knowledge.api.models_link_audits import KnowledgeLinksAuditInput
 from server.knowledge.api.models_sources import KnowledgeSourceEntry, SourceExtractor
@@ -48,13 +53,18 @@ from server.knowledge.app import (
     item_links_read,
     item_links_write,
     link_audits,
+    link_targets,
     mirrors,
     source_profile,
+    source_publication,
 )
 from server.knowledge.app import worklist as knowledge_worklist
-from server.knowledge.app.item_links_read import EVERY_EXTRACTOR, Resolved, StrongOnly
+from server.knowledge.app.item_links_read import EVERY_EXTRACTOR, LinkScope, Resolved, StrongOnly
+from server.knowledge.app.source_access import Admitted
+from server.knowledge.domain import reference_rules
 from server.knowledge.domain.addresses import key
-from server.knowledge.domain.source_profile import SourceProfile, StoredProfile
+from server.knowledge.domain.link_audits import Verdict
+from server.knowledge.domain.source_profile import SourceProfile, StoredProfile, extractor_specs
 from server.knowledge.domain.sources import (
     MIRRORED_ACCESS,
     KnowledgeSource,
@@ -154,8 +164,15 @@ class World:
         self.gate = True
         self.fail_insert = False
         self.docs: dict[str, DocumentRow] = {}
-        # owners the caller may not read
+        # owners the caller may not read: out of its reach, or copies the plan refuses
         self.hidden: set[str] = set()
+        # the caller's label scope, and the removals each owner's head carries
+        self.labels = LabelScope(targets=(NS,))
+        self.removed: dict[str, tuple[str, ...]] = {}
+        # the copies each end rests on, by its address
+        self.end_copies: dict[str, tuple[Admitted, ...]] = {}
+        # each proof an answer retained, as (plan, admissions)
+        self.retained: list[tuple[Any, tuple[Admitted, ...]]] = []
         # the live links of the version, read in key order past each arm's position
         self.candidates: list[dict[str, Any]] = []
         # sample ids of links a later version retracted
@@ -172,6 +189,8 @@ class World:
         self.noted: list[tuple[str, str, int]] = []
         self.starts = [A, B, C]
         self.starts_reads: list[tuple[str, str]] = []
+        # what changes once a label is written, before the label's check reads it
+        self.after_label: Callable[[], None] | None = None
 
     def install(self, monkeypatch: pytest.MonkeyPatch) -> None:
         w = self
@@ -250,39 +269,71 @@ class World:
         async def insert_label(row: dict[str, Any]) -> None:
             w.inserted.append(row)
             w.rows[row["sample_id"]] = row
+            if w.after_label is not None:
+                w.after_label()
 
         async def label_counts(*audit: Any) -> tuple[int, int, int]:
             labels = [r["label"] for r in w.rows.values() if not r["removed"]]
             return labels.count("correct"), labels.count("incorrect"), labels.count("unlabelled")
 
-        async def scope_for(org: str, namespace: str) -> Any:
+        async def check(candidates: list[dict[str, str]]) -> list[Admitted]:
+            return [
+                Admitted(NS, c, {"version": 1})
+                for c in candidates
+                if c["source_uri"] not in w.hidden
+            ]
+
+        plan = SimpleNamespace(check=check)
+
+        async def scope_for(org: str, namespace: str, **_: Any) -> LinkScope:
             w.scopes += 1
-            return SimpleNamespace(org=org)
+            mirrored = (w.mirror,) if w.mirror else ()
+            return LinkScope(org, (NS,), 0, plan, mirrored, w.labels, EVERY_EXTRACTOR)  # type: ignore[arg-type]
 
         async def head_columns(
             org: str, ns: str, uris: list[str], cols: Any, *, deleted: bool
         ) -> dict:
+            """The heads as the store selects them: the address, version and deletion,
+            then the columns asked for alone."""
             w.head_owners.append(list(uris))
-            return {
-                u: {
-                    "title": w.docs[u].title,
-                    "tags": w.docs[u].tags,
-                    "revision": w.docs[u].revision,
+            out = {}
+            for u in uris:
+                if (doc := w.docs.get(u)) is None:
+                    continue
+                row = {
+                    "source_uri": u,
+                    "namespace": ns,
+                    "version": doc.version,
+                    "superseded_at": None,
+                    "title": doc.title,
+                    "tags": doc.tags,
+                    "revision": doc.revision,
+                    "source_class": "",
+                    "actor": "",
+                    "label_set_id": 0,
+                    "reach_removed": list(w.removed.get(u, ())),
                 }
-                for u in uris
-                if u in w.docs
-            }
+                out[u] = {c: row[c] for c in ("source_uri", "version", "superseded_at", *cols)}
+            return out
 
-        async def visible(
-            org: str, scope: Any, owners: Any, ends: Any = ()
+        async def readable(
+            org: str, targets: Iterable[tuple[str, str]], **_: Any
         ) -> set[tuple[str, str]]:
-            return {(w.owner_ns, u) for u in w.docs if u not in w.hidden}
+            return {t for t in targets if t[1] not in w.hidden}
 
         async def resolve(
             scope: Any, ends: Mapping[str, Any], owners: Any = (), **_: Any
         ) -> tuple[dict[str, Resolved], dict[Any, Any]]:
             found = {
-                k: Resolved(e.address, NS, NS, e.address, "live", title=e.address)
+                k: Resolved(
+                    e.address,
+                    NS,
+                    NS,
+                    e.address,
+                    "live",
+                    title=e.address,
+                    copies=w.end_copies.get(e.address, ()),
+                )
                 for k, e in ends.items()
                 if e.address not in w.hidden
             }
@@ -311,10 +362,12 @@ class World:
         ):
             monkeypatch.setattr(store, name, fn)
         monkeypatch.setattr(item_links_read, "scope_for", scope_for)
-        monkeypatch.setattr(item_links_read, "visible", visible)
+        monkeypatch.setattr(link_targets, "readable", readable)
         monkeypatch.setattr(item_links_read, "resolve", resolve)
         monkeypatch.setattr(documents_store, "head_columns", head_columns)
         monkeypatch.setattr(documents_store, "get_many_by_uris", get_many_by_uris)
+        monkeypatch.setattr(link_audits, "Proofs", lambda plan, items: (plan, items))
+        monkeypatch.setattr(source_publication, "retain", w.retained.append)
         monkeypatch.setattr(
             link_audits,
             "note_document",
@@ -391,7 +444,8 @@ async def test_only_the_current_version_is_sampled_or_labelled(world: World) -> 
     earlier = await link_audits.handle_knowledge_links_audit(_input(version=1))
     # An earlier version's rows read as leads, whatever its labels, and no label it could
     # be given would promote it.
-    assert (earlier.version, earlier.serving, earlier.origin) == (1, "lead", "deployment")
+    # Its origin is not stored: the profile names the current version's alone.
+    assert (earlier.version, earlier.serving, earlier.origin) == (1, "lead", None)
     assert earlier.labels_to_pass is None
 
 
@@ -770,14 +824,20 @@ async def test_waiting_samples_are_read_until_the_count_is_held(
 
 async def test_a_mirrored_source_is_drawn_from_its_mirror(world: World) -> None:
     """A mirrored source's links live in its namespace's mirror, under its id: the draw
-    starts from the mirror's copies, reads its asserter there, and shows each owner by
-    its address, the copy's suffix left out."""
+    starts from the mirror's copies, admitted by their access list, reads its asserter
+    there, and shows each owner by its address, the copy's suffix left out. The answer
+    retains one proof over the copies its sample rests on, its owner's and its end's, so
+    access to either that ends before it is sent refuses it."""
     world.source, world.owner_ns, world.mirror = MIRRORED, MIRROR, MIRROR
     copy = mirror_uri(A, MIRRORED.source_id)
     tags = (source_id_tag(MIRRORED.source_id),)
     world.docs = {
         copy: _doc(copy, "Login fails", "Blocked by OPS-7.", tags=tags),
         TARGET: _doc(TARGET, "Root", "x"),
+    }
+    target_copy = mirror_uri(TARGET, MIRRORED.source_id)
+    world.end_copies = {
+        TARGET: (Admitted(NS, {"namespace": MIRROR, "source_uri": target_copy}, {}),)
     }
     world.starts = [copy]
     world.candidates = [{**_link(A, sample_id="00000000000000a1"), "owner_uri": copy}]
@@ -792,6 +852,14 @@ async def test_a_mirrored_source_is_drawn_from_its_mirror(world: World) -> None:
     [row] = world.inserted
     assert (row["namespace"], row["owner_namespace"], row["owner_uri"]) == (NS, MIRROR, copy)
     assert world.noted == [(MIRROR, copy, 4)]
+    [(plan, held)] = world.retained
+    assert plan is (await item_links_read.scope_for(ORG, NS)).plan
+    assert sorted(a.candidate["source_uri"] for a in held) == sorted([copy, target_copy])
+    # A copy the access list no longer admits is not drawn, and none of it is answered.
+    link_audits._arms.clear()
+    world.rows, world.hidden = {}, {copy}
+    refused = await link_audits.handle_knowledge_links_audit(_input(action="sample", count=1))
+    assert refused.samples == [] and "Login fails" not in refused.model_dump_json()
     # In a namespace with no mirror the source holds no copy: nothing is drawn.
     world.mirror, world.rows, world.starts_reads = "", {}, []
     empty = await link_audits.handle_knowledge_links_audit(_input(action="sample", count=1))
@@ -890,6 +958,72 @@ async def test_label_of_an_unreadable_sample_is_not_found(world: World) -> None:
     assert world.rows["00000000000000a1"]["label"] == "unlabelled"
 
 
+async def test_an_owner_the_label_scope_leaves_out_is_neither_sampled_nor_labelled(
+    world: World,
+) -> None:
+    """Owners are checked as a links read checks them, on heads carrying their namespace
+    and label columns: one whose head carries a removal the caller does not hold is not
+    drawn, and its sample, drawn by an admin who held it, answers as a missing one."""
+    world.docs = {
+        A: _doc(A, "Login fails", "Blocked by OPS-7."),
+        B: _doc(B, "Quarterly close", "Blocked by OPS-7."),
+        TARGET: _doc(TARGET, "Root", "x"),
+    }
+    world.removed = {B: ("eng#1:finance",)}
+    world.labels = LabelScope(targets=(NS,), unheld={NS: ("eng#1:finance",)})
+    withheld = _link(B, sample_id="00000000000000b1")
+    world.candidates = [_link(A, sample_id="00000000000000a1"), withheld]
+    world.starts = [A, B]
+
+    answer = await link_audits.handle_knowledge_links_audit(_input(action="sample", count=2))
+
+    assert [s.sample_id for s in answer.samples] == ["00000000000000a1"]
+    assert "Quarterly close" not in answer.model_dump_json()
+    world.rows[withheld["sample_id"]] = _stored(withheld, 4, (0, 5))
+    with pytest.raises(NotFoundError, match="no such audit sample"):
+        await link_audits.handle_knowledge_links_audit(
+            _input(action="label", sample_id="00000000000000b1", label="correct")
+        )
+    assert world.rows["00000000000000b1"]["label"] == "unlabelled"
+
+
+async def test_a_label_written_as_its_version_stops_is_retired_and_refused(
+    world: World,
+) -> None:
+    """An apply that stops the inline version, or a removal of the source, between the
+    label's reads and its write retired the version's labels before the label landed:
+    the check after the write finds it, retires the label and refuses it, so it never
+    counts. An apply that changes something else leaves the label standing, and a shipped
+    rule's labels outlive a profile that drops it."""
+    world.docs = {A: _doc(A, "Login fails", "Blocked by OPS-7."), TARGET: _doc(TARGET, "Root", "x")}
+    world.candidates = [_link(A, sample_id="00000000000000a1")]
+    await link_audits.handle_knowledge_links_audit(_input(action="sample", count=1))
+    drawn = dict(world.rows["00000000000000a1"])
+    label = {"action": "label", "sample_id": "00000000000000a1", "label": "correct"}
+    narrowed = SourceProfile.model_validate({"extractors": [{**TICKET, "version": 3}]})
+    for change in (
+        lambda: setattr(world, "profile", StoredProfile(narrowed, version=4)),
+        lambda: setattr(world, "source", dataclasses.replace(SRC, source_id=str(uuid.uuid4()))),
+    ):
+        world.profile, world.source, world.rows["00000000000000a1"] = PROFILE, SRC, dict(drawn)
+        world.after_label = change
+        link_audits._serving.put(ORG, link_audits.ServingIndex((), frozenset(), time.monotonic()))
+        with pytest.raises(PreconditionFailedError) as e:
+            await link_audits.handle_knowledge_links_audit(_input(**label))
+        assert e.value.to_detail()["reason"] == "extractor_version_not_current"
+        retired = world.rows["00000000000000a1"]
+        assert (retired["label"], retired["removed"]) == ("correct", 1)
+        assert retired["version"] == world.inserted[-2]["version"] + 1
+        assert link_audits._serving.get(ORG) is None
+
+    world.profile, world.source, world.rows["00000000000000a1"] = PROFILE, SRC, dict(drawn)
+    world.after_label = lambda: setattr(world, "profile", StoredProfile(PROFILE.profile, version=4))
+    assert (await link_audits.handle_knowledge_links_audit(_input(**label))).correct == 1
+    [shipped] = extractor_specs(DEFAULTS.profile.extractors, reference_rules.default_rules())
+    world.profile = StoredProfile(SourceProfile.model_validate({"extractors": []}), version=5)
+    assert await link_audits._holds_labels(SRC, shipped)
+
+
 async def test_a_label_of_a_sample_whose_item_changed_is_refused(world: World) -> None:
     """A label judges the text the labeller was shown: once the owner changed, the sample
     is labelled only after a draw cuts it again."""
@@ -973,9 +1107,11 @@ def _counts(
 def fresh() -> Iterator[None]:
     link_audits._serving.clear()
     link_audits._failed.clear()
+    link_audits._floor.by_org, link_audits._floor.last = {}, ""
     yield
     link_audits._serving.clear()
     link_audits._failed.clear()
+    link_audits._floor.by_org, link_audits._floor.last = {}, ""
 
 
 async def test_serving_index_reads_sources_profiles_and_labels(
@@ -1107,6 +1243,41 @@ async def test_a_due_index_answers_while_one_read_replaces_it_behind(
     assert len(reads.calls) == 9
 
 
+async def test_a_label_does_not_take_an_index_read_begun_before_it(
+    monkeypatch: pytest.MonkeyPatch, fresh: None
+) -> None:
+    """A read of the index runs, its labels read, when a label drops the index: the links
+    read that misses it next takes a read begun after the label, which holds it, and the
+    earlier read's answer is neither kept nor served to it."""
+    labels: list[dict[str, Any]] = []
+    IndexReads(monkeypatch, labels)
+    reading, gate = asyncio.Event(), asyncio.Event()
+    calls = 0
+
+    async def org_label_counts(org: str) -> list[dict[str, Any]]:
+        nonlocal calls
+        calls += 1
+        seen = list(labels)
+        if calls == 1:
+            reading.set()
+            await gate.wait()
+        return seen
+
+    monkeypatch.setattr(store, "org_label_counts", org_label_counts)
+    before = asyncio.ensure_future(link_audits.serving_index(ORG))
+    await reading.wait()
+
+    labels.append(_counts(NS, "tickets", "ticket_refs", 2, 73, 0))
+    link_audits._drop_serving(ORG)
+    after = await asyncio.wait_for(link_audits.serving_index(ORG), 5)
+    gate.set()
+    earlier = await before
+
+    assert after is not None and earlier is not None
+    assert (NS, ASSERTER) in after.strong and (NS, ASSERTER) not in earlier.strong
+    assert link_audits._serving.get(ORG) is after and calls == 2
+
+
 async def test_serving_index_unreadable_fails_closed(
     monkeypatch: pytest.MonkeyPatch, fresh: None
 ) -> None:
@@ -1176,7 +1347,7 @@ async def test_a_below_floor_default_is_due_and_counted(
     assert due == {
         "board/closing_references@1": (
             "below_floor",
-            "board: closing_references v1: 277 more correct labels to promote",
+            "board: closing_references v1: 120 more correct labels to promote",
         )
     }
     [fresh_inline] = await link_audits.due_versions(ORG, NS)
@@ -1190,8 +1361,40 @@ async def test_a_below_floor_default_is_due_and_counted(
 
     monkeypatch.setattr(store, "labelled_orgs", labelled_orgs)
     assert await link_audits.below_floor_count(stop_at=time.monotonic() + 60) == 1
-    # A count the deadline cuts short is no count, not a part of one.
-    assert await link_audits.below_floor_count(stop_at=time.monotonic()) is None
+    # A count the deadline cuts short counts the org as the last count that read it.
+    assert await link_audits.below_floor_count(stop_at=time.monotonic()) == 1
+
+
+async def test_a_floor_count_cut_short_goes_on_at_the_next(
+    monkeypatch: pytest.MonkeyPatch, fresh: None
+) -> None:
+    """Each count's deadline lets it read one org: the counts read the orgs in turn, each
+    counting the orgs it did not reach as the last count that read them did, so every
+    org is counted; an org with no label left drops out."""
+    below = {"acme": 1, "beta": 2, "gamma": 0}
+    orgs = sorted(below)
+    read: list[str] = []
+    now = [time.monotonic()]
+
+    async def labelled_orgs() -> list[str]:
+        return list(orgs)
+
+    async def read_index(org: str) -> Any:
+        read.append(org)
+        now[0] += 1
+        version = SimpleNamespace(serving=SimpleNamespace(verdict=Verdict.BELOW_FLOOR))
+        return SimpleNamespace(versions=[version] * below[org])
+
+    monkeypatch.setattr(store, "labelled_orgs", labelled_orgs)
+    monkeypatch.setattr(link_audits, "read_index", read_index)
+    monkeypatch.setattr(time, "monotonic", lambda: now[0])
+
+    counts = [await link_audits.below_floor_count(stop_at=now[0] + 1) for _ in range(4)]
+
+    assert read == ["acme", "beta", "gamma", "acme"] and counts == [1, 3, 3, 3]
+    orgs.remove("beta")
+    assert await link_audits.below_floor_count(stop_at=now[0] + 1) == 1
+    assert read[-1] == "gamma"
 
 
 async def test_a_due_entry_waits_since_its_profile_was_applied(

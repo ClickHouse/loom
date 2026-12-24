@@ -11167,7 +11167,7 @@ export interface KnowledgeLinksAuditOutput {
   source: string;
   extractor: string;
   version: number;
-  origin: "default" | "deployment";
+  origin?: "default" | "deployment" | null;
   serving: "strong" | "lead";
   verdict: "passing" | "undecided" | "below_floor";
   labels: number;

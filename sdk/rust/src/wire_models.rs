@@ -62326,7 +62326,8 @@ pub struct KnowledgeLinksAuditOutput {
     pub source: String,
     pub extractor: String,
     pub version: Integer,
-    pub origin: KnowledgeLinksAuditOutputOrigin,
+    #[serde(default = "default_knowledge_links_audit_output_origin")]
+    pub origin: Option<KnowledgeLinksAuditOutputOrigin>,
     pub serving: KnowledgeLinksAuditOutputServing,
     pub verdict: KnowledgeLinksAuditOutputVerdict,
     pub labels: Integer,
@@ -156498,6 +156499,9 @@ fn default_knowledge_legal_hold_update_output_audience() -> Option<String> {
 }
 fn default_knowledge_legal_hold_update_output_warnings() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_links_audit_output_origin() -> Option<KnowledgeLinksAuditOutputOrigin> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_links_audit_output_lower_bound() -> Option<f64> {
     serde_json::from_str("null").expect("schema default")

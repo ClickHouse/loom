@@ -97,8 +97,9 @@ class KnowledgeLinksAuditOutput(BaseModel):
     source: str
     extractor: str
     version: int
-    # default: a rule Loom ships; deployment: one the profile holds inline.
-    origin: Literal["default", "deployment"]
+    # default: a rule Loom ships; deployment: one the profile holds inline. Null for an
+    # earlier version, whose origin the profile no longer names.
+    origin: Literal["default", "deployment"] | None = None
     # What its links are read as: strong, or lead wherever links are read.
     serving: Literal["strong", "lead"]
     verdict: Literal["passing", "undecided", "below_floor"]
@@ -111,8 +112,10 @@ class KnowledgeLinksAuditOutput(BaseModel):
     upper_bound: float | None = None
     floor: float
     min_labels: int
-    # More correct labels after which the version passes; null when it passes or cannot
-    # pass (a floor of 1.0).
+    # More correct labels after which the version's links serve strong: those that pass
+    # an inline rule, those that lift a shipped rule's share of correct labels to the
+    # floor. Null when they serve strong already, for an earlier version, and when no
+    # number does (a floor of 1.0).
     labels_to_pass: int | None = None
     # The samples the caller may read: every owner and end readable.
     samples: list[LinkAuditSample] = Field(default_factory=list)

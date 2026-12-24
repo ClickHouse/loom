@@ -1,19 +1,20 @@
 """The audit arithmetic of a source extractor: the Wilson interval of its labels, the verdict
-against the precision floor, the correct labels that would pass it and the authority its
-links serve at by origin. A defect these fail on: an interval that is not Wilson's (a
-normal interval passes 50 of 50 at a 0.95 floor), a verdict reached below the label
-minimum, a version passed or failed on its observed share alone, a labels-to-pass one off
-or answered when no number passes, and a default extractor demoted, or an inline one
-promoted, by a verdict that should leave it as it is."""
+against the precision floor, the authority its links serve at by origin and the correct
+labels that would make them serve strong. A defect these fail on: an interval that is not
+Wilson's (a normal interval passes 50 of 50 at a 0.95 floor), a verdict reached below the
+label minimum, a version passed or failed on its observed share alone, a labels-to-promote
+one off, answered when no number promotes or counted to a pass a default extractor does
+not need, and a default extractor demoted, or an inline one promoted, by a verdict that
+should leave it as it is."""
 
 from __future__ import annotations
 
 import pytest
 
 from server.knowledge.domain.link_audits import (
-    LABELS_TO_PASS_MAX,
+    LABELS_TO_PROMOTE_MAX,
     Verdict,
-    labels_to_pass,
+    labels_to_promote,
     serving_of,
     verdict,
     wilson,
@@ -61,8 +62,10 @@ def test_verdict(correct: int, incorrect: int, floor: float, expected: Verdict) 
         (0, 0, 1.0, None),  # no number of labels reaches a floor of 1.0
     ],
 )
-def test_labels_to_pass(correct: int, incorrect: int, floor: float, expected: int | None) -> None:
-    k = labels_to_pass(correct, incorrect, floor=floor, min_labels=MIN)
+def test_labels_to_promote_a_deployment_extractor_pass_it(
+    correct: int, incorrect: int, floor: float, expected: int | None
+) -> None:
+    k = labels_to_promote("deployment", correct, incorrect, floor=floor, min_labels=MIN)
     assert k == expected
     if k is not None:
         # k passes and k - 1 does not.
@@ -70,7 +73,35 @@ def test_labels_to_pass(correct: int, incorrect: int, floor: float, expected: in
         if k > 0:
             before = verdict(correct + k - 1, incorrect, floor=floor, min_labels=MIN)
             assert before is not Verdict.PASSING
-    assert k is None or k <= LABELS_TO_PASS_MAX
+    assert k is None or k <= LABELS_TO_PROMOTE_MAX
+
+
+@pytest.mark.parametrize(
+    ("correct", "incorrect", "floor", "expected"),
+    [
+        # 171 of 180 is a share of 0.95: off the floor, so strong, long before a pass.
+        (51, 9, FLOOR, 120),
+        (40, 20, 0.90, 140),
+        (0, 0, FLOOR, None),  # serves strong already, with no label
+        (60, 0, FLOOR, None),  # undecided serves strong
+        (49, 1, 1.0, None),  # no share of correct labels reaches a floor of 1.0
+    ],
+)
+def test_labels_to_promote_a_default_extractor_lift_it_off_the_floor(
+    correct: int, incorrect: int, floor: float, expected: int | None
+) -> None:
+    k = labels_to_promote("default", correct, incorrect, floor=floor, min_labels=MIN)
+    assert k == expected
+    if k is not None:
+        # k serves strong and k - 1 does not.
+        assert (
+            serving_of("default", correct + k, incorrect, floor=floor, min_labels=MIN).serving
+            == "strong"
+        )
+        assert (
+            serving_of("default", correct + k - 1, incorrect, floor=floor, min_labels=MIN).serving
+            == "lead"
+        )
 
 
 def test_a_default_extractor_serves_strong_until_below_the_floor() -> None:
@@ -84,19 +115,19 @@ def test_a_default_extractor_serves_strong_until_below_the_floor() -> None:
     undecided = serving_of("default", 60, 0, floor=FLOOR, min_labels=MIN)
     assert undecided.serving == "strong"
     below = serving_of("default", 51, 9, floor=FLOOR, min_labels=MIN)
-    assert (below.serving, below.verdict, below.labels_to_pass) == (
+    assert (below.serving, below.verdict, below.labels_to_promote) == (
         "lead",
         Verdict.BELOW_FLOOR,
-        277,
+        120,
     )
 
 
 def test_a_deployment_extractor_serves_lead_until_it_passes() -> None:
     fresh = serving_of("deployment", 0, 0, floor=FLOOR, min_labels=MIN)
-    assert (fresh.serving, fresh.labels_to_pass, fresh.upper) == ("lead", 73, None)
+    assert (fresh.serving, fresh.labels_to_promote, fresh.upper) == ("lead", 73, None)
     assert serving_of("deployment", 60, 0, floor=FLOOR, min_labels=MIN).serving == "lead"
     passing = serving_of("deployment", 73, 0, floor=FLOOR, min_labels=MIN)
-    assert (passing.serving, passing.verdict, passing.labels_to_pass) == (
+    assert (passing.serving, passing.verdict, passing.labels_to_promote) == (
         "strong",
         Verdict.PASSING,
         None,
