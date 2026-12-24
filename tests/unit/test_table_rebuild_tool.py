@@ -3416,13 +3416,15 @@ def _scripts_imported(source: str) -> list[PurePosixPath]:
 
 
 def test_a_scripts_import_names_the_files_it_loads() -> None:
-    """Fails when the image test maps a module imported by name to a file of its parent's
-    name, or follows an attribute as a module."""
+    """Fails when the helper misses a file an import form loads. Each form names a module of
+    its own (one imported by name from its package, one a name is imported from, one
+    imported whole, a package imported from its parent), so a defect in one drops its
+    file."""
     assert set(
         _scripts_imported(
             "from scripts.ops import vector_codes_recall\n"
-            "from scripts.ops.vector_codes_recall import meets_bar\n"
-            "import scripts.ops.table_rebuild\n"
+            "from scripts.ops.table_rebuild import main\n"
+            "import scripts.ops.materialize_partitions\n"
             "from scripts import ops\n"
             "import json\n"
         )
@@ -3431,6 +3433,7 @@ def test_a_scripts_import_names_the_files_it_loads() -> None:
         PurePosixPath("scripts/ops/__init__.py"),
         PurePosixPath("scripts/ops/vector_codes_recall.py"),
         PurePosixPath("scripts/ops/table_rebuild.py"),
+        PurePosixPath("scripts/ops/materialize_partitions.py"),
     }
 
 

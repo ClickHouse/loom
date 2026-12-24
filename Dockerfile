@@ -223,11 +223,11 @@ COPY schemas ./schemas
 # harness missing, whatever toolchain the image carries.
 COPY scripts/scip_harness ./scripts/scip_harness
 COPY scripts/serve.sh ./scripts/serve.sh
-# The operator tools the server's messages name, which run from the image: the table
-# rebuild an upgrade's refusal names (it reads its target from schemas/migrations), the
-# vector codec rebuild the migration runner's notes on plain vector tables name, with
-# vector_codes_recall.py, which it imports, and the partition materializer the health
-# checks name.
+# The operator tools the server's messages name, so a deployment with only the image has
+# them: the table rebuild an upgrade's refusal names (it reads its target from
+# schemas/migrations), the vector codec rebuild the migration runner's notes on plain
+# vector tables name, with vector_codes_recall.py, which it imports, and the partition
+# materializer the health checks name.
 COPY scripts/__init__.py ./scripts/__init__.py
 COPY scripts/ops/__init__.py scripts/ops/table_rebuild.py scripts/ops/materialize_partitions.py \
      scripts/ops/vector_codec_rebuild.py scripts/ops/vector_codes_recall.py ./scripts/ops/
