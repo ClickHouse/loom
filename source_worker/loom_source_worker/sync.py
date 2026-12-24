@@ -521,10 +521,11 @@ class _Turn:
         self._deadline = now() + _read(claimed, "turn_ends_in_s", int) - COMMIT_RESERVE_S
         self._seq = 0
         self._counts = dict.fromkeys(_COUNTS, 0)
-        # The listing's pages whose commit carried their checkpoint, and the rows they named,
-        # excluded and removed ones too, as the reader's estimate counts them: how far the
-        # source's listing has come, which every commit carries. A page a deadline cut is
-        # listed again by the next turn, so it counts in neither.
+        # The listing's pages whose checkpoint a commit that landed carried, and the rows
+        # they named, excluded and removed ones too, as the reader's estimate counts them:
+        # how far the source's listing has come, which every commit carries. A page a
+        # deadline cut, or whose commit failed, is listed again by the next turn, so it
+        # counts in neither.
         self._pages = self._passed = 0
         # The upstream's estimate of the documents the listing names, from its last page
         # that gave one; every commit carries it.
@@ -774,11 +775,14 @@ class _Turn:
         error: str = "",
         observations: list[tuple[str, str]] | None = None,
         checkpoint: str | None = None,
+        passed: int | None = None,
         disabled_action: str = "",
     ) -> None:
         """Send one commit. `checkpoint` is the cursor it moves to; None keeps the
         cursor. The turn takes the cursor only when the commit landed, so a later commit
-        never carries one that a failed commit asked for. The last commit carries the
+        never carries one that a failed commit asked for. A commit that carries a page's
+        checkpoint counts the page and the `passed` rows it named, and the turn keeps
+        them only when it landed too, as it keeps the cursor. The last commit carries the
         reader's options and counts, from a reader that reports them, `absence_cut` when
         the deadline cut the absence check, and `absence_checked` when that check ran to
         its end. Each commit once the reader is bound names the digest of its field
@@ -788,12 +792,15 @@ class _Turn:
         what an upstream admin does to turn the API on again after `upstream_disabled`."""
         if checkpoint is None:
             checkpoint = self._checkpoint
+        pages, rows = self._pages, self._passed
+        if passed is not None:
+            pages, rows = pages + 1, rows + passed
         self._seq += 1
         arguments: dict[str, Any] = {
             **self._scope(),
             "seq": self._seq,
             "checkpoint": checkpoint,
-            "counts": {**self._counted(), "pages": self._pages, "passed": self._passed},
+            "counts": {**self._counted(), "pages": pages, "passed": rows},
             "done": done,
             "listing": listing,
             "error": error,
@@ -830,6 +837,7 @@ class _Turn:
                 status if isinstance(status, str) and status else "ignored",
             )
         self._checkpoint = checkpoint
+        self._pages, self._passed = pages, rows
         retired = answer.get("retired")
         if type(retired) is int:
             self._retired += retired
@@ -841,15 +849,12 @@ class _Turn:
     ) -> None:
         """Commit `observations`, OBSERVATIONS_PER_COMMIT a commit, and `checkpoint` with
         the last of them: the cursor never passes a removal that was not reported. A page
-        the listing passed counts, with the `passed` rows it named, from that last commit
-        on; a page a deadline cut (None) counts in neither."""
+        the listing passed counts, with the `passed` rows it named, once that last commit
+        landed; a page a deadline cut (None) counts in neither."""
         while len(observations) > OBSERVATIONS_PER_COMMIT:
             await self._commit(observations=observations[:OBSERVATIONS_PER_COMMIT])
             observations = observations[OBSERVATIONS_PER_COMMIT:]
-        if passed is not None:
-            self._pages += 1
-            self._passed += passed
-        await self._commit(observations=observations, checkpoint=checkpoint)
+        await self._commit(observations=observations, checkpoint=checkpoint, passed=passed)
 
     async def _stored(self, ids: list[str] | None = None) -> dict[str, _Copy]:
         """The source's copies by document id: those of the documents `ids`, at most

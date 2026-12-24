@@ -19,10 +19,11 @@ codes and times where its counts are not shown."""
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Container, Mapping, Sequence
 from contextlib import nullcontext
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import timedelta
 from typing import Any
 
@@ -166,10 +167,13 @@ async def coverage(
         with query_tag("knowledge.source_passes.read"), private_work() if mirror else nullcontext():
             if await machines.fleet_at_cached(store.PASSES_MIGRATION):
                 nss = sorted({namespace, mirror} - {""})
-                ids = [s.source_id for s in srcs]
                 synced = [s.source_id for s in srcs if s.name in sync_shown]
-                rows = await store.last_good(org, nss, synced, now - GOOD_WINDOW)
-                rates = await store.written_since(org, nss, ids, now - RATE_WINDOW)
+                # Only a source whose counts the caller is shown answers its rate.
+                rated = [s.source_id for s in srcs if shown[s.name]]
+                rows, rates = await asyncio.gather(
+                    store.last_good(org, nss, synced, now - GOOD_WINDOW),
+                    store.written_since(org, nss, rated, now - RATE_WINDOW),
+                )
             else:
                 rates = None  # nothing is recorded yet
     except Exception as e:  # noqa: BLE001 — the pass records must not fail the answer
@@ -197,18 +201,7 @@ async def coverage(
             now=stamp,
         )
         out[src.name] = Coverage(
-            progress=KnowledgeSourceProgress(
-                engine=view.engine,
-                scope=view.scope,
-                pages_listed=view.pages_listed,
-                documents_done=view.documents_done,
-                documents_total_estimate=view.documents_total_estimate,
-                rate_per_hour=view.rate_per_hour,
-                items_done=view.items_done,
-                items_total=view.items_total,
-                listing_started_at=view.listing_started_at,
-                listing_ended_at=view.listing_ended_at,
-            ),
+            progress=KnowledgeSourceProgress(**asdict(view)),
             last_good_pass=sorted(good.get(src.name, []), key=lambda p: p.engine),
         )
     return out

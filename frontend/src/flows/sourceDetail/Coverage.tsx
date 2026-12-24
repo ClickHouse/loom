@@ -12,7 +12,7 @@ import {
   type SourceCaller,
 } from "../../lib/knowledgeSources";
 import { fmtInt, listTimeTitle, utcDay } from "../../lib/format";
-import { progressText } from "../../lib/sourceColumns";
+import { progressWords } from "../../lib/sourceColumns";
 import { BusyButton } from "../../components/ui/BusyButton";
 import { ListTime, MetaList, MetaRow, SectionHeading } from "../../components/ui";
 import { SlackNotice } from "../SlackNotice";
@@ -152,7 +152,7 @@ export function Coverage({
   return (
     <div className="space-y-4">
       <MetaList>
-        <MetaRow label="Progress">{progressText(detail)}</MetaRow>
+        <MetaRow label="Progress">{progressWords(detail.progress)}</MetaRow>
         {detail.sync.first_full_at && (
           <MetaRow label={FIRST_COMPLETE}>
             <ListTime time={detail.sync.first_full_at} />

@@ -46,8 +46,6 @@ Scope = Literal["all", "admitted"]
 
 # The worker readers that read an upstream through an approved mapping.
 MAPPED_READERS = frozenset({"mcp_mapped", "http_mapped"})
-# The engines whose turns commit a listing page by page.
-PAGED_ENGINES = frozenset({"worker", "mapped", "table", "push"})
 # The sync state's keys: the current listing's progress, and of the worker turn its
 # commits name, when it was claimed and the estimate its listing sent.
 LISTING = "listing"
@@ -164,9 +162,9 @@ def documents_passed(counts: Mapping[str, Any]) -> int:
 class ListingProgress:
     """A source's current listing, as the sync state keeps it: when its first turn started
     and when it ended ('' while it runs), ISO UTC; the pages and documents of the turns
-    that ended, its pages None once one of them came from a worker that counts none; the
-    listing's estimate of its documents; and the worker turn whose counts the base holds
-    ('' for a native source)."""
+    that ended, its pages None once one of them counted none (a native turn, or one of a
+    worker that counts none); the listing's estimate of its documents; and the worker turn
+    whose counts the base holds ('' for a native source)."""
 
     started_at: str
     ended_at: str = ""
@@ -240,14 +238,14 @@ def advance_native(
 ) -> ListingProgress:
     """`advance` for a native turn, which lists from the source's own stamp each time: a
     listing has reached the most documents one of its turns saw (`seen`). No native kind
-    estimates its listing."""
+    counts its listing's pages or estimates its documents."""
     if prev is not None and not prev.ended_at:
         seen = max(0, seen - prev.base_done)  # what the listing had not reached yet
     return advance(
         prev,
         started=started,
         now=now,
-        pages=0,
+        pages=None,
         done=seen,
         complete=complete,
         total_estimate=None,
@@ -430,7 +428,7 @@ def progress_view(
         current = fold(listing, running, now=now, complete=False)
     return ProgressView(
         engine,
-        pages_listed=current.base_pages if current and engine in PAGED_ENGINES else None,
+        pages_listed=current.base_pages if current is not None else None,
         documents_done=current.base_done if current is not None else None,
         documents_total_estimate=current.total_estimate if current is not None else None,
         rate_per_hour=rate,

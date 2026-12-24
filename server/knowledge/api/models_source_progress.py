@@ -39,8 +39,9 @@ class KnowledgeSourceProgress(BaseModel):
     )
     pages_listed: int | None = Field(
         None,
-        description="Pages the listing committed; null for a native source, and once a turn "
-        "of the listing came from a worker that counts no pages.",
+        description="Pages the listing's worker turns committed; null for a listing the "
+        "server's own sync reads, which counts no pages, and once a turn of the listing came "
+        "from a worker that counts none.",
     )
     documents_done: int | None = Field(
         None, description="Documents the listing has read so far; null before its first turn."

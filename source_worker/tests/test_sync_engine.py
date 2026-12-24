@@ -526,9 +526,9 @@ def _four() -> _Upstream:
 
 
 async def test_each_commit_says_how_far_the_listing_came() -> None:
-    """Fails when a commit counts a page its checkpoint does not carry, or the rows a page
-    reports removed, drops the upstream's estimate, or the turn's report counts pages as
-    documents."""
+    """Fails when a commit counts a page its checkpoint does not carry, or one whose commit
+    failed, or leaves out the rows a page reports removed, drops the upstream's estimate,
+    or the turn's report counts pages as documents."""
     upstream, server = _four(), _Server()
     upstream.estimate = 4
 
@@ -559,6 +559,16 @@ async def test_each_commit_says_how_far_the_listing_came() -> None:
         ("4", 0, 2, OBSERVATIONS_PER_COMMIT + 6),
         ("4", 0, 2, OBSERVATIONS_PER_COMMIT + 6),
     ]
+    # A page whose commit failed is listed again by the next turn: the last commit, which
+    # keeps the cursor before it, counts neither the page nor its rows.
+    upstream, server = _four(), _Server()
+    server.scripted["commit"] = [_refused("VALIDATION_FAILED")]
+    report = await _turn(server, upstream)
+    assert report.error == "internal"
+    assert [
+        (c["checkpoint"], c["counts"]["pages"], c["counts"]["passed"], c["done"])
+        for c in server.sent("commit")
+    ] == [("2", 1, 2, False), ("", 0, 0, True)]
 
 
 @pytest.mark.parametrize("lean", [True, False])

@@ -2988,7 +2988,7 @@ listed nothing and did not end `ok` leaves the listing as it was.
 | -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `engine`                                     | How the source is read, as a record names it                                                                                                                                                                             |
 | `scope`                                      | `all` for a source with a shared connection or assigned to a worker subject whose copies every reader of the namespace reads, and for any source to a platform admin; otherwise `admitted`, with every other figure null |
-| `pages_listed`                               | Pages a worker's listing committed; null for a native source, and once a pass of the listing came from a worker that counts no pages                                                                                     |
+| `pages_listed`                               | Pages a worker's listing committed; null for a listing the server's own sync reads, which counts no pages, and once a pass of the listing came from a worker that counts none                                            |
 | `documents_done`, `documents_total_estimate` | Documents the listing read, and the upstream's estimate of its total, null when it gives none; a worker turn that runs counts as if it ended now                                                                         |
 | `rate_per_hour`                              | Documents the source's passes wrote in the last hour; null with no record in it                                                                                                                                          |
 | `items_done`, `items_total`                  | A Slack source's channels it reads and those a walk reached the end of; a Notion source's listed pages and databases, and a Linear source's projects, and those its last pass read whole; null for any other kind        |
@@ -2998,8 +2998,8 @@ listed nothing and did not end `ok` leaves the listing as it was.
 one per engine, with its counts, to a caller shown the source's `sync`; where `progress`
 answers `admitted` it shows only the pass's codes and times, with every count 0.
 `sync.last_full_at` and `sync.first_full_at` say when a full listing last and first
-completed, for every source; a mirrored source answers them to every reader of its
-namespace, as times. `knowledge.catalog` answers
+completed, for every source; a mirrored source answers them, as times, to every reader
+shown its `sync`. `knowledge.catalog` answers
 `progress` on each card under its `progress` field, with the card's own `engine` word,
 and for a mirrored source the documents the caller may read.
 `loom knowledge source list --progress` prints one row a source:

@@ -60,11 +60,6 @@ export function progressWords(p: KnowledgeSourceProgress | null | undefined): st
   return `${parts.join(", ")}${p.listing_ended_at ? "" : " so far"}${written}`;
 }
 
-/** A source's progress in words (`progressWords`); "—" while the server sends none. */
-export function progressText(s: Pick<KnowledgeSource, "progress">): string {
-  return progressWords(s.progress);
-}
-
 /** A source's list columns, in order. Each reads only what the answer carries, so an older
  *  server's row shows "—" where it sends no field. `admin`: the caller administers the
  *  namespace, which adds the Rate column the server answers to them alone. */
@@ -87,7 +82,7 @@ export function sourceColumns(s: KnowledgeSource, admin = false): SourceColumn[]
     },
     // How a source worker's registration reads ("read live") until the server sends a mode.
     { key: "mode", label: "Mode", text: s.mode || workerModeWords(s) || ABSENT },
-    { key: "progress", label: "Progress", text: progressText(s) },
+    { key: "progress", label: "Progress", text: progressWords(s.progress) },
     { key: "who_reads", label: "Who reads", text: readerPolicyShort(s.access_rule) },
     successText
       ? { key: "last_success", label: "Last success", text: successText, time: success }

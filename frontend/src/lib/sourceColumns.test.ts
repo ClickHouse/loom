@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { listTimeTitle } from "./format";
 import type { KnowledgeSource, KnowledgeSourceRate } from "./knowledgeSources";
-import { progressText, progressWords, sourceColumns } from "./sourceColumns";
+import { progressWords, sourceColumns } from "./sourceColumns";
 
 const SOURCE: KnowledgeSource = {
   name: "design-docs",
@@ -51,7 +51,7 @@ describe("a source's list columns", () => {
       who_reads: "—",
       last_success: "—",
     });
-    expect(progressText({ progress: null })).toBe("—");
+    expect(progressWords(null)).toBe("—");
   });
 
   it("read the server's mode, progress and rule", () => {

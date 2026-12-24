@@ -121,10 +121,10 @@ def test_a_listing_adds_its_turns_until_it_ends_and_the_next_starts_afresh() -> 
         unknown, started=T2, now=T2, pages=3, done=5, complete=False, total_estimate=None
     )
     assert after.base_pages is None
-    # A native listing counts the most documents one of its turns listed.
+    # A native listing counts the most documents one of its turns listed, and no pages.
     native = passes.advance_native(None, started=T0, now=T1, seen=30, complete=False)
     native = passes.advance_native(native, started=T1, now=T2, seen=25, complete=False)
-    assert native.base_done == 30
+    assert (native.base_pages, native.base_done) == (None, 30)
     assert passes.advance_native(native, started=T1, now=T2, seen=45, complete=True).base_done == 45
 
 
@@ -174,7 +174,8 @@ def test_a_kind_counts_the_items_its_listing_read_whole() -> None:
 
 
 def test_a_reader_not_shown_a_sources_counts_sees_only_what_it_may_read() -> None:
-    """Fails when a mirrored source's listing reaches anyone but a platform admin."""
+    """Fails when a mirrored source's listing reaches anyone but a platform admin, or a
+    listing whose pages no turn counted shows a number of them."""
     listing = passes.ListingProgress(T0, "", 3, 60, 100)
     running = passes.TurnCounts("7.abc", T1, 1, 10, None)
     shown = passes.progress_view(
@@ -193,6 +194,19 @@ def test_a_reader_not_shown_a_sources_counts_sees_only_what_it_may_read() -> Non
         100,
     )
     assert (shown.rate_per_hour, shown.listing_started_at, shown.listing_ended_at) == (12, T0, "")
+    # The server's own sync counts no pages, whatever the engine: a worker registration
+    # whose copy it keeps shows none.
+    synced = passes.progress_view(
+        engine="worker",
+        listing=passes.advance_native(None, started=T0, now=T1, seen=30, complete=False),
+        running=None,
+        kind=passes.KindProgress(),
+        rate=None,
+        shown=True,
+        admitted_documents=None,
+        now=T2,
+    )
+    assert (synced.pages_listed, synced.documents_done) == (None, 30)
     hidden = passes.progress_view(
         engine="native",
         listing=listing,
@@ -304,7 +318,7 @@ def test_list_shows_a_served_sources_progress_and_its_last_good_pass(
     mirrored one shows a reader its counts."""
     _coverage_ch(monkeypatch, [_good_row("sid-docs"), _good_row("sid-private")])
     served, mirrored = _source(), _source("private", access=MIRRORED_ACCESS)
-    listing = passes.ListingProgress(T0, T1, 0, 9, None).stored()
+    listing = passes.ListingProgress(T0, T1, None, 9, None).stored()
     covered = asyncio.run(
         app.coverage(
             ORG,
@@ -340,7 +354,8 @@ def test_a_last_good_pass_goes_only_to_a_caller_shown_the_sources_sync(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when a source whose sync block the caller is not shown answers a last good
-    pass, its records are read at all, or the read reaches back past its window."""
+    pass, its records are read at all, the read reaches back past its window, or the rate
+    of a source whose counts the caller is not shown is read."""
     ch = _coverage_ch(monkeypatch, [_good_row("sid-docs")])
     connected = _source("private", credential_mode="connected", owner_subject="pat")
     covered = asyncio.run(
@@ -359,7 +374,9 @@ def test_a_last_good_pass_goes_only_to_a_caller_shown_the_sources_sync(
     [read] = ch.statements("last_ended_at")
     assert read.params["ids"] == ["sid-docs"] and "ended_at >= {since:" in read.sql
     assert read.params["since"] >= app.utc_now() - app.GOOD_WINDOW - timedelta(minutes=1)
-    # Nobody shown a sync: no record is read for a last good pass.
+    [rate] = ch.statements("sum(written)")
+    assert rate.params["ids"] == ["sid-docs"]
+    # Nobody shown a sync or the counts: no record is read.
     ch.calls.clear()
     asyncio.run(
         app.coverage(
@@ -372,7 +389,7 @@ def test_a_last_good_pass_goes_only_to_a_caller_shown_the_sources_sync(
             sync_shown=(),
         )
     )
-    assert ch.statements("last_ended_at") == [] and ch.statements("sum(written)")
+    assert ch.statements("last_ended_at") == ch.statements("sum(written)") == []
 
 
 def test_a_mirrored_turn_keeps_its_counts_and_listing_in_the_mirror(
@@ -411,7 +428,7 @@ def test_a_native_turn_that_listed_nothing_and_failed_leaves_the_listing() -> No
     of one that ended, or when a turn that listed documents is left out."""
     from server.knowledge.app import source_sync
 
-    ended = passes.ListingProgress(T0, T1, 0, 9, None).stored()
+    ended = passes.ListingProgress(T0, T1, None, 9, None).stored()
     for status in ("credential_invalid", "blocked"):
         turn = source_sync.TurnResult()
         turn.fail(status, "the source connection is unavailable")
@@ -423,4 +440,4 @@ def test_a_native_turn_that_listed_nothing_and_failed_leaves_the_listing() -> No
     turn.fail("failed", "a project could not be read")
     detail = {passes.LISTING: ended}
     source_sync._advance_listing(detail, turn, T2)
-    assert passes.ListingProgress.of(detail) == passes.ListingProgress(T2, "", 0, 4, None)
+    assert passes.ListingProgress.of(detail) == passes.ListingProgress(T2, "", None, 4, None)

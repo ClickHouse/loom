@@ -7549,7 +7549,7 @@ export interface KnowledgeSourceProgress {
   engine: string;
   /** `all`: the listing's own figures, of a source with a shared connection or assigned to a worker subject whose copies every reader of the namespace reads, or of a */
   scope?: "all" | "admitted";
-  /** Pages the listing committed; null for a native source, and once a turn of the listing came from a worker that counts no pages. */
+  /** Pages the listing's worker turns committed; null for a listing the server's own sync reads, which counts no pages, and once a turn of the listing came from a wo */
   pages_listed?: number | null;
   /** Documents the listing has read so far; null before its first turn. */
   documents_done?: number | null;

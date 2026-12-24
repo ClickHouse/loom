@@ -1711,7 +1711,7 @@ _NO_PROGRESS = "This server does not report progress."
 
 def _print_progress(out: dict[str, Any]) -> None:
     """`list --progress`: one row a source, its engine, when its first and its last
-    complete listing ended, how far its current listing has come (`progress_words`), the
+    complete listing ended, how far its current listing has come (`_progress_words`), the
     documents its passes wrote in the last hour and when its newest good pass ended;
     dashes for what the answer leaves empty."""
     sources = [s for s in out.get("sources") or [] if isinstance(s, dict)]
@@ -1742,7 +1742,7 @@ def _print_progress(out: dict[str, Any]) -> None:
                 str(progress.get("engine") or "—"),
                 str(synced.get("first_full_at") or "—"),
                 str(synced.get("last_full_at") or "—"),
-                progress_words(progress),
+                _progress_words(progress),
                 f"{rate:,}" if type(rate) is int else "—",
                 ended or "—",
             )
@@ -1754,7 +1754,7 @@ def _print_progress(out: dict[str, Any]) -> None:
         )
 
 
-def progress_words(progress: dict[str, Any]) -> str:
+def _progress_words(progress: dict[str, Any]) -> str:
     """A source's `progress` in words: its items and documents done, of the upstream's
     estimate, and whether its listing runs or ended; only the documents the caller may
     read of a mirrored source. '—' when it says nothing."""
@@ -1765,7 +1765,7 @@ def progress_words(progress: dict[str, Any]) -> str:
 
     done, estimate = number("documents_done"), number("documents_total_estimate")
     if progress.get("scope") == "admitted":
-        return "—" if done is None else f"{done:,} documents you may read"
+        return "—" if done is None else f"{done:,} documents you can read"
     parts = []
     items, total = number("items_done"), number("items_total")
     if items is not None and total is not None:

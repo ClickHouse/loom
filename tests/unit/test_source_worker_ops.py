@@ -3746,8 +3746,10 @@ def test_a_turns_last_commit_folds_its_counts_into_the_listing_and_records_its_p
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a worker turn's pages and documents are not added to the source's
-    listing once, the listing's estimate is lost between turns, or the pass leaves no
-    record past the lease."""
+    listing once, the listing's estimate is lost between turns, a completed listing's
+    documents differ from the estimate its pages named, the pass leaves no record past
+    the lease, or a commit from an older worker, without the pages, the documents they
+    named and the estimate, is not read as pages and estimate unknown."""
     recorded: list[Any] = []
 
     async def record(records: list[Any]) -> None:
@@ -3757,13 +3759,13 @@ def test_a_turns_last_commit_folds_its_counts_into_the_listing_and_records_its_p
     world.assign()
     claim = _claim().claim
     counts = {"listed": 3, "uploaded": 2, "unchanged": 1, "pages": 1, "passed": 3}
-    assert _commit(claim, counts=counts, total_estimate=10).status == "ok"
+    assert _commit(claim, counts=counts, total_estimate=7).status == "ok"
     assert "listing" not in world.detail() and recorded == []
     counts |= {"listed": 5, "uploaded": 4, "pages": 2, "passed": 5}
     assert _done(claim, 2, counts=counts, listing="partial").status == "ok"
     detail = world.detail()
     listing = detail["listing"]
-    assert (listing["base_pages"], listing["base_done"], listing["total_estimate"]) == (2, 5, 10)
+    assert (listing["base_pages"], listing["base_done"], listing["total_estimate"]) == (2, 5, 7)
     assert listing["ended_at"] == "" and listing["turn"] == detail["turn"]
     [first] = recorded
     assert (first.status, first.engine, first.trigger, first.full) == (
@@ -3772,14 +3774,28 @@ def test_a_turns_last_commit_folds_its_counts_into_the_listing_and_records_its_p
         "schedule",
         True,
     )
-    assert (first.listed, first.written, first.unchanged, first.total_estimate) == (5, 4, 1, 10)
+    assert (first.listed, first.written, first.unchanged, first.total_estimate) == (5, 4, 1, 7)
     assert first.pass_id == detail["turn"] and first.namespace == first.home_namespace == HOME
-    # The next turn goes on with the listing and ends it; its own estimate is none.
+    # The next turn goes on with the listing and ends it, at the documents its pages named,
+    # the estimate; its own estimate is none.
     again = _claim().claim
     counts = {"listed": 2, "uploaded": 2, "pages": 1, "passed": 2}
     assert _done(again, counts=counts).status == "ok"
     listing = world.detail()["listing"]
-    assert (listing["base_pages"], listing["base_done"], listing["total_estimate"]) == (3, 7, 10)
+    assert (listing["base_pages"], listing["base_done"], listing["total_estimate"]) == (3, 7, 7)
     assert listing["ended_at"] != "" and listing["started_at"] == detail["listing"]["started_at"]
     assert [r.status for r in recorded] == ["partial", "ok"]
     assert recorded[1].total_estimate is None
+    # An older worker counts no pages and sends no estimate: the next listing's pages and
+    # estimate are unknown, and the documents it listed stand for the ones its pages named.
+    world.tick(INTERVAL)
+    older = _claim().claim
+    counts = {"listed": 4, "uploaded": 1, "unchanged": 3}
+    assert _done(older, counts=counts, listing="partial").status == "ok"
+    listing = world.detail()["listing"]
+    assert (listing["base_pages"], listing["base_done"], listing["total_estimate"]) == (
+        None,
+        4,
+        None,
+    )
+    assert listing["ended_at"] == "" and recorded[2].total_estimate is None

@@ -869,7 +869,7 @@ def test_list_progress_prints_a_row_a_source(
         "orders   table   2026-02-01T08:00:00+00:00  2026-02-27T08:00:00+00:00  "
         "40 of ~120,000 documents, 2 pages (listing)  1,210      2026-03-01T12:00:00+00:00",
         "private  native  —                          —                          "
-        "7 documents you may read                     —          —",
+        "7 documents you can read                     —          —",
     ]
     _answers(monkeypatch, 200, {"sources": [{"name": "older", "sync": {"status": "ok"}}]})
     assert _run(["list", "--namespace", "docs", "--org", "acme", "--progress"]) == 0

@@ -18,6 +18,7 @@ import { getSuiteAt, readSuiteResults } from "../api/suiteResults";
 import { ConfirmViewport } from "../components/ConfirmDialog";
 import { ToastViewport } from "../components/Toast";
 import { SourceDetailsDialog } from "./SourceDetailsDialog";
+import { FIRST_COMPLETE, LAST_COMPLETE } from "./sourceDetail/Coverage";
 
 /** A reader of the place: no standing on any source. */
 const READER: SourceCaller = { subject: "rae", admin: false, writer: false, platformAdmin: false, closed: false };
@@ -2124,12 +2125,36 @@ describe("the details' sections by role", () => {
     expect(sectionHeadings()).toEqual(["Overview", "Coverage"]);
     for (const name of ["Overview", "Coverage"]) expect(screen.getByRole("region", { name })).toBeInTheDocument();
     const coverage = screen.getByRole("region", { name: "Coverage" });
-    // A server without the field sends no progress.
+    // A server without the fields sends no progress and no complete listing.
     expect(within(coverage).getByText("Progress", { selector: "dt" }).nextElementSibling).toHaveTextContent("—");
+    expect(within(coverage).queryByText(FIRST_COMPLETE)).toBeNull();
+    expect(within(coverage).queryByText(LAST_COMPLETE)).toBeNull();
     expect(within(coverage).queryByRole("button")).toBeNull();
     // The documents stay in Overview.
     expect(within(screen.getByRole("region", { name: "Overview" })).getByText("Runbook")).toBeInTheDocument();
     expect(await axeViolations(baseElement)).toEqual([]);
+  });
+
+  // Fails when a source still backfilling shows a complete listing, or a reader is not
+  // shown how far its listing has come and at what rate.
+  it("a backfilling source shows its progress and no complete listing yet", async () => {
+    open(READER, {
+      progress: {
+        engine: "table",
+        documents_done: 40,
+        documents_total_estimate: 120000,
+        rate_per_hour: 1210,
+        listing_ended_at: "",
+      },
+      sync: { ...DETAIL.sync, first_full_at: "", last_full_at: "" },
+    });
+    await screen.findByRole("heading", { name: "Overview" });
+    const coverage = screen.getByRole("region", { name: "Coverage" });
+    expect(within(coverage).getByText("Progress", { selector: "dt" }).nextElementSibling).toHaveTextContent(
+      "40 of about 120,000 documents so far · 1,210/h",
+    );
+    expect(within(coverage).queryByText(FIRST_COMPLETE)).toBeNull();
+    expect(within(coverage).queryByText(LAST_COMPLETE)).toBeNull();
   });
 
   // Fails when a section leaves its place in the order, or an empty section says nothing.
