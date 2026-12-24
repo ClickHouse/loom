@@ -180,6 +180,44 @@ def test_a_profile_its_reader_does_not_admit_stops_the_process(
             assert stopped.value.code == "loom-source-sync: invalid reader profile"
 
 
+def test_a_table_profile_that_breaks_its_contract_names_its_file_and_rule(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Fails when the process starts, or `--check` passes, with a table profile that
+    breaks its contract, or the refusal leaves out the file, the rule's keys or its
+    code."""
+    settings = _settings(tmp_path)
+    password = table_fakes.secret(tmp_path / "password", "table-password")
+    path = tmp_path / "profiles" / "wiki.json"
+    broken = [
+        (
+            {"deletion_mode": ["column", "snapshot"]},
+            "deletion_mode names one mode, not both (deletion_mode_both)",
+        ),
+        (
+            {"namespaces": ["team", "other"]},
+            "a contract 1 profile names exactly one namespace (namespaces_not_one)",
+        ),
+    ]
+    for keys, refused in broken:
+        path.write_text(json.dumps(table_fakes.document(password, **keys)))
+        for arguments in ((), ("--check",)):
+            with pytest.raises(SystemExit) as stopped:
+                _run_main(monkeypatch, tmp_path, settings, *arguments)
+            assert stopped.value.code == (
+                f"loom-source-sync: invalid reader profile wiki.json: {refused}"
+            )
+    unmarked = table_fakes.document(password)
+    del unmarked["contract"]
+    path.write_text(json.dumps(unmarked))
+    with pytest.raises(SystemExit) as stopped:
+        _run_main(monkeypatch, tmp_path, settings, "--check")
+    assert stopped.value.code == (
+        "loom-source-sync: invalid reader profile wiki.json: "
+        "contract: 1 is required in a table profile (contract_missing)"
+    )
+
+
 def test_a_missing_token_file_stops_the_process_and_names_no_path(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

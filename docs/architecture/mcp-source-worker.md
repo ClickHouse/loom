@@ -403,7 +403,7 @@ A profile digest that changed with the field profile as it was sets no mark and 
 nothing again, since a revision folds in the field profile alone. Each commit of a full
 turn claimed after the mark notes on it a document it sent no put for that may hold a
 copy (`profile_refused`, `failed`, `too_large`, `over_budget`, `access_missing`,
-`withheld_n1`, or `over_cap_moved`: a document the source's limit kept out that moved,
+`acl_stale`, `withheld_n1`, or `over_cap_moved`: a document the source's limit kept out that moved,
 whose copy stays at the id listed, or at the id it moved to when the id listed holds
 none), so a listing that spans turns is judged whole (`profile_noted`). The full listing
 that completes clears the mark when none of its turns noted one and its last commit

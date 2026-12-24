@@ -1,0 +1,491 @@
+"""Table contract 1 over the scripted ClickHouse: the refusals of a profile that breaks
+it, the access mode a profile and its assignment must agree on, each row's access list
+and its age, the end count of a snapshot listing, each mode's deletions, and a row's own
+body format and descriptive columns. No test sends a request."""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+import logging
+import time
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+from loom_source_worker.readers import table as table_reader
+from loom_source_worker.readers.html_text import Converted
+from loom_source_worker.readers.table import TableSource
+from loom_source_worker.readers.table_contract import ContractRefused, access_of
+from loom_source_worker.service_backend import Profile, ServiceBackend, parse_profile
+from loom_source_worker.sync_binding import SyncBinding
+from loom_source_worker.sync_types import SyncAccess
+from table_fakes import ACL, BINDING, START_MS, Row, Table, document, profile, secret
+from test_table_reader import _Held, _ids, _pages, _refused, _rows, _soon, _turn
+
+# The seconds since 1970 a reader's clock reads: an hour after the first row's time.
+NOW_S = START_MS // 1000 + 3600
+NOW_MS = NOW_S * 1000
+# A mirrored assignment of the scripted source, which trusts a list for an hour.
+MIRRORED = dataclasses.replace(BINDING, access="mirrored", permission_lag_bound_s=3600)
+
+
+@pytest.fixture
+def password(tmp_path: Path) -> Path:
+    return secret(tmp_path / "password", "first-password")
+
+
+def _per_document(password: Path, *optional: str, **keys: Any) -> Profile:
+    """A per-document profile that sends a list read up to an hour before."""
+    keys = {"access": "per_document", "permission_lag_s": 3600, **keys}
+    return profile(password, *ACL, *optional, **keys)
+
+
+def _refusal(document: dict[str, Any]) -> ContractRefused:
+    with pytest.raises(ContractRefused) as refused:
+        TableSource(parse_profile(json.dumps(document).encode()))
+    return refused.value
+
+
+def _without(document: dict[str, Any], key: str) -> dict[str, Any]:
+    return {name: value for name, value in document.items() if name != key}
+
+
+def test_a_profile_that_breaks_the_contract_is_refused_by_its_rule(password: Path) -> None:
+    """Fails when a profile that declares no contract or no deletion mode, names both
+    modes or the reserved one, names other than one namespace, deletes by a column it
+    does not map, or declares an access mode its access columns or lag contradict loads,
+    or is refused by another rule than the one it breaks."""
+    plain = document(password)
+    acl = document(password, *ACL, access="per_document", permission_lag_s=3600)
+    broken = [
+        (_without(plain, "contract"), "contract_missing"),
+        (_without(plain, "deletion_mode"), "deletion_mode_missing"),
+        ({**plain, "deletion_mode": ["column", "snapshot"]}, "deletion_mode_both"),
+        ({**plain, "deletion_mode": "column,snapshot"}, "deletion_mode_both"),
+        ({**plain, "deletion_mode": "feed"}, "deletion_mode_reserved"),
+        ({**plain, "namespaces": ["team", "other"]}, "namespaces_not_one"),
+        ({**plain, "namespaces": []}, "namespaces_not_one"),
+        ({**plain, "deletion_mode": "column"}, "deleted_column_missing"),
+        (_without(acl, "permission_lag_s"), "permission_lag_missing"),
+        ({**acl, "columns": _without(acl["columns"], "acl_groups")}, "acl_columns_missing"),
+        (document(password, "acl_emails"), "acl_columns_present"),
+        (document(password, *ACL), "acl_columns_present"),
+    ]
+    for wrong, code in broken:
+        refused = _refusal(wrong)
+        assert refused.code == code, wrong
+        # The text names keys, never a value the profile holds.
+        assert "documents" not in refused.text and "item_id" not in refused.text
+    # A value outside a key's type is refused as any other profile's is.
+    for wrong in (
+        {**plain, "contract": 2},
+        {**plain, "access": "mirrored"},
+        {**acl, "permission_lag_s": 59},
+        {**acl, "permission_lag_s": 604_801},
+        {**plain, "acl_columns": "skip"},
+    ):
+        with pytest.raises(ValueError) as error:
+            TableSource(parse_profile(json.dumps(wrong).encode()))
+        assert not isinstance(error.value, ContractRefused), wrong
+    # Each mode as declared, and access columns a namespace table says it reads none of.
+    TableSource(parse_profile(json.dumps(document(password, "deleted")).encode()))
+    column = document(password, "deleted", deletion_mode="column")
+    TableSource(parse_profile(json.dumps(column).encode()))
+    TableSource(parse_profile(json.dumps({**acl, "deletion_mode": "snapshot"}).encode()))
+    ignored = document(password, *ACL, acl_columns="ignore")
+    TableSource(parse_profile(json.dumps(ignored).encode()))
+
+
+def test_a_refusal_at_start_names_the_profile_file(tmp_path: Path, password: Path) -> None:
+    """Fails when a backend built of a profile read from a directory refuses it without
+    naming its file."""
+    held = profile(password, deletion_mode="feed")
+    named = dataclasses.replace(held, name="wiki.json")
+    with pytest.raises(ContractRefused) as refused:
+        ServiceBackend([named])
+    assert (refused.value.code, refused.value.text) == (
+        "deletion_mode_reserved",
+        "wiki.json: deletion_mode feed is reserved",
+    )
+    with pytest.raises(ContractRefused) as refused:
+        ServiceBackend([held])
+    assert refused.value.text == "deletion_mode feed is reserved"
+
+
+async def test_access_columns_a_namespace_table_ignores_are_never_read(password: Path) -> None:
+    """Fails when a namespace profile that maps access columns under `acl_columns:
+    ignore` reads one of them, or a put of its source carries a list."""
+    rows = _rows(2, acl_emails=["pat@example.com"], acl_checked_at=START_MS)
+    table, loom = Table(rows), _Held()
+    report = await _turn(loom, table, profile(password, *ACL, acl_columns="ignore"))
+    assert (report.error, report.counts["uploaded"]) == ("", 2)
+    for _, statement, _ in table.sent:
+        assert "acl_" not in statement
+    assert all("access" not in put for put in loom.sent("put"))
+
+
+async def test_a_profile_serves_only_an_assignment_of_its_access_mode(
+    password: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when a per-document profile serves a namespace assignment, a namespace
+    profile a mirrored one, or a per-document profile an assignment that trusts a list
+    longer than the profile's lag, when a request is sent before the refusal, or when
+    the refusal is not logged with both sides."""
+    table = Table(_rows(1))
+    acl = table.source(_per_document(password))
+    plain = table.source(profile(password))
+    refused = [
+        (acl, BINDING, "profile=per_document assigned=namespace"),
+        (plain, MIRRORED, "profile=namespace assigned=mirrored"),
+        (acl, dataclasses.replace(MIRRORED, permission_lag_bound_s=7200), "bound=7200 lag=3600"),
+        (acl, dataclasses.replace(MIRRORED, namespace="other"), ""),
+    ]
+    for source, binding, logged in refused:
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger="loom_source_worker.readers.table"):
+            with pytest.raises(Exception) as error:
+                source.reader(binding)
+        assert getattr(error.value, "code", "") == "tool_not_allowed"
+        assert logged in caplog.text
+    assert table.requests == []
+    acl.reader(MIRRORED)
+    acl.reader(dataclasses.replace(MIRRORED, permission_lag_bound_s=1800))
+    # A server that names no bound leaves the profile's lag.
+    acl.reader(dataclasses.replace(MIRRORED, permission_lag_bound_s=0))
+
+
+def _acl_row(name: str, checked_at: int | None, **keys: Any) -> Row:
+    return Row(name, START_MS, body=f"Text of {name}.", acl_checked_at=checked_at, **keys)
+
+
+async def test_each_row_sends_its_own_list_while_it_is_fresh(password: Path) -> None:
+    """Fails when a row whose list was never read, cannot be read or is older than the
+    lag is sent, or a fresh row is sent without its list as read, entries trimmed and
+    blanks left out."""
+    fresh = NOW_MS - 600_000
+    rows = [
+        _acl_row(
+            "listed",
+            fresh,
+            acl_emails=[" pat@example.com ", ""],
+            acl_groups=["writers"],
+            acl_domains=["example.com"],
+        ),
+        _acl_row("open", fresh, acl_anyone=1),
+        _acl_row("never", None, acl_emails=["pat@example.com"]),
+        _acl_row("stale", NOW_MS - 3_600_001, acl_emails=["pat@example.com"]),
+        _acl_row("edge", NOW_MS - 3_600_000, acl_emails=["pat@example.com"]),
+        _acl_row("nobody", fresh),
+        _acl_row("unknown", fresh, acl_anyone=None),
+        _acl_row("no-list", fresh, acl_emails=None),
+        _acl_row("wrong", fresh, acl_groups=[1]),
+    ]
+    reader = Table(rows).reader(_per_document(password), MIRRORED, wall=lambda: NOW_S)
+
+    async def read(name: str) -> SyncAccess | str:
+        try:
+            return (await reader.fetch(name, deadline=_soon())).access or ""
+        except Exception as e:  # noqa: BLE001 — the test reads each refusal's code
+            return str(getattr(e, "code", e))
+
+    checked = "2026-01-05T00:50:00+00:00"
+    assert await read("listed") == SyncAccess(
+        ("pat@example.com",), ("writers",), ("example.com",), False, checked
+    )
+    assert await read("open") == SyncAccess(anyone=True, checked_at=checked)
+    # Empty lists admit nobody: sent, so the copy loses the readers it had.
+    assert await read("nobody") == SyncAccess(checked_at=checked)
+    assert await read("edge") == SyncAccess(
+        ("pat@example.com",), checked_at="2026-01-05T00:00:00+00:00"
+    )
+    for name in ("never", "unknown", "no-list", "wrong"):
+        assert await read(name) == "access_missing", name
+    assert await read("stale") == "acl_stale"
+
+
+async def test_a_shorter_bound_than_the_lag_ages_a_list_sooner(password: Path) -> None:
+    """Fails when a list is measured against the profile's lag where the assignment
+    trusts one for less."""
+    rows = [_acl_row("half-hour", NOW_MS - 1_900_000, acl_emails=["pat@example.com"])]
+    table = Table(rows)
+    tight = dataclasses.replace(MIRRORED, permission_lag_bound_s=1800)
+    reader = table.reader(_per_document(password), tight, wall=lambda: NOW_S)
+    assert await _refused(reader.fetch("half-hour", deadline=_soon())) == "acl_stale"
+    reader = table.reader(_per_document(password), MIRRORED, wall=lambda: NOW_S)
+    assert (await reader.fetch("half-hour", deadline=_soon())).access is not None
+
+
+def test_a_list_is_read_by_its_own_rules() -> None:
+    """Fails when the age rule or a column's type rule differs from the contract's: a
+    list read later than now, as a clock a little behind the table's reads one, is
+    fresh."""
+    row: dict[str, Any] = {
+        "acl_at": str(NOW_MS + 5_000),
+        "acl_emails": [],
+        "acl_groups": [],
+        "acl_domains": ["\ud800"],
+        "acl_anyone": 0,
+    }
+    assert access_of(row, now_ms=NOW_MS, lag_s=60) == "access_missing"
+    row["acl_domains"] = []
+    assert isinstance(access_of(row, now_ms=NOW_MS, lag_s=60), SyncAccess)
+    for at in ("", "soon", "-1", None):
+        assert access_of({**row, "acl_at": at}, now_ms=NOW_MS, lag_s=60) == "access_missing"
+
+
+async def test_a_list_read_again_changes_the_listed_revision(password: Path) -> None:
+    """Fails when a row whose list alone was read again lists the revision its copy
+    holds, which would leave the copy with the older list, or a namespace row's revision
+    depends on an access column."""
+    rows = [_acl_row("row-1", START_MS, acl_emails=["pat@example.com"])]
+    table = Table(rows)
+    reader = table.reader(_per_document(password), MIRRORED, wall=lambda: NOW_S)
+    (before,) = (item.revision for page in await _pages(reader) for item in page.items)
+    rows[0].acl_checked_at = START_MS + 60_000
+    (after,) = (item.revision for page in await _pages(reader) for item in page.items)
+    assert before != after
+    fetched = await reader.fetch("row-1", deadline=_soon())
+    assert fetched.revision == after
+
+    # A revision that is no UTF-8 is listed as none, and the fetch refuses the row.
+    rows[0].revision = "\ud800"
+    held = _per_document(password, "revision")
+    reader = table.reader(held, MIRRORED, wall=lambda: NOW_S)
+    assert [item.revision for page in await _pages(reader) for item in page.items] == [""]
+    assert await _refused(reader.fetch("row-1", deadline=_soon())) == "protocol"
+
+    plain = Table([_acl_row("row-1", START_MS)])
+    held = profile(password, *ACL, acl_columns="ignore")
+    (first,) = (item.revision for page in await _pages(plain.reader(held)) for item in page.items)
+    plain.rows[0].acl_checked_at = START_MS + 60_000
+    (second,) = (item.revision for page in await _pages(plain.reader(held)) for item in page.items)
+    assert first == second
+
+
+class _Mirrored(_Held):
+    """`_Held` whose source is mirrored, trusted for an hour, on a server that stores
+    access lists and dates."""
+
+    async def claim(self, readers: list[str], digests: list[str]) -> dict[str, Any]:
+        answer = await super().claim(readers, digests)
+        answer["source"].update(access="mirrored", permission_lag_bound_s=3600)
+        answer["server_features"] = ["access_lists", "put_dates"]
+        return answer
+
+
+async def test_a_mirrored_turn_sends_each_fresh_list_and_counts_the_rest(password: Path) -> None:
+    """Fails when a mirrored turn sends a row without a usable list, does not count it by
+    its reason, ends on it, or sends a fresh row without the list it carries."""
+    now = int(time.time() * 1000)
+    rows = [
+        _acl_row("emails", now - 60_000, acl_emails=["pat@example.com"]),
+        _acl_row("groups", now - 60_000, acl_groups=["writers"]),
+        _acl_row("never", None, acl_emails=["pat@example.com"]),
+        _acl_row("stale", now - 7_200_000, acl_emails=["pat@example.com"]),
+    ]
+    for n, row in enumerate(rows):
+        row.at = START_MS + n
+    loom = _Mirrored()
+    report = await _turn(loom, Table(rows), _per_document(password))
+    assert (report.error, report.outcome) == ("", "done")
+    counts = report.counts
+    assert (counts["uploaded"], counts["access_missing"], counts["acl_stale"]) == (2, 1, 1)
+    assert counts["failed"] == 0
+    sent = {put["document_id"]: put["access"] for put in loom.sent("put")}
+    assert sent["emails"]["emails"] == ["pat@example.com"] and sent["emails"]["groups"] == []
+    assert sent["groups"]["groups"] == ["writers"] and sent["groups"]["emails"] == []
+    assert loom.sent("commit")[-1]["counts"]["acl_stale"] == 1
+
+
+async def _listed(reader: Any, *, between: Any = None) -> list[Any]:
+    """Every page of a full listing; `between` runs after the first."""
+    pages = []
+    async for page in reader.list_since(None, full=True, deadline=_soon()):
+        pages.append(page)
+        if between is not None and len(pages) == 1:
+            between()
+    return pages
+
+
+async def test_a_snapshot_listing_is_complete_only_while_its_count_holds(
+    password: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when a snapshot listing reads the count other than with its first page and
+    once after its last, reports a listing complete while a row was added or removed as
+    it was read, or does not log the counts of one that changed."""
+    table = Table(_rows(5))
+    pages = await _listed(table.reader(profile(password, page_rows=1)))
+    assert pages[-1].complete and len(_ids(pages)) == 5
+    assert table.kinds() == ["readonly", *["listing"] * 6, "count"]
+    listings = [statement for kind, statement, _ in table.sent if kind == "listing"]
+    assert ") AS total FROM" in listings[0]
+    assert all(" AS total" not in statement for statement in listings[1:])
+
+    def add() -> None:
+        table.rows.append(Row("row-9", START_MS + 9000))
+
+    def drop() -> None:
+        del table.rows[4]
+
+    for change, counted in ((add, "total=5 ended=6 seen=6"), (drop, "total=5 ended=4 seen=4")):
+        table.rows = _rows(5)
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger="loom_source_worker.readers.table"):
+            pages = await _listed(table.reader(profile(password, page_rows=2)), between=change)
+        assert not pages[-1].complete
+        assert (
+            f"table snapshot changed during its listing: source='team/wiki' {counted}"
+            in caplog.text
+        )
+
+    # A row added and another dropped past the cursor leave the counts as they were: the
+    # listing named the table as it ended.
+    table.rows = _rows(5)
+
+    def swap() -> None:
+        table.rows[4] = Row("row-8", START_MS + 8000)
+
+    pages = await _listed(table.reader(profile(password, page_rows=2)), between=swap)
+    assert pages[-1].complete and _ids(pages)[-1] == "row-8"
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        httpx.Response(200, json={"meta": [], "data": [{"total": "x"}], "rows": 1}),
+        httpx.Response(200, json={"meta": [], "data": [], "rows": 0}),
+        httpx.Response(200, json={"meta": [], "data": [{"total": "4"}], "rows": 1}),
+    ],
+)
+async def test_an_end_count_that_cannot_be_read_or_differs_leaves_the_listing_partial(
+    password: Path, answer: httpx.Response
+) -> None:
+    """Fails when an end count that is no number, is missing or differs from the first
+    reports the listing complete."""
+    table = Table(_rows(5))
+    table.instead[("count", 1)] = answer
+    pages = await _listed(table.reader(profile(password)))
+    assert not pages[-1].complete and len(_ids(pages)) == 5
+
+
+async def test_rows_listed_twice_or_a_resumed_listing_are_never_complete(password: Path) -> None:
+    """Fails when a snapshot listing that skipped a second row of one key, or one that
+    went on from an earlier call's checkpoint, reports itself complete, or when a
+    resumed listing reads a count."""
+    table = Table([*_rows(3), Row("row-2", START_MS + 2000)])
+    pages = await _listed(table.reader(profile(password)))
+    assert _ids(pages) == ["row-1", "row-2", "row-3"] and not pages[-1].complete
+
+    table = Table(_rows(3))
+    reader = table.reader(profile(password, page_rows=1), pages_per_call=1)
+    (first,) = await _pages(reader)
+    assert not first.complete
+    del table.sent[:]
+    pages = await _pages(reader, first.checkpoint)
+    assert "count" not in table.kinds() and not any(page.complete for page in pages)
+
+
+async def test_a_column_table_retires_only_the_rows_it_marks(password: Path) -> None:
+    """Fails when a column table reads a count, retires the copy of a row it no longer
+    holds, sends an absence observation, or keeps the copy of a row it marks deleted; a
+    snapshot table retires the copy of a row it no longer holds."""
+    rows = _rows(3)
+    table, loom = Table(rows), _Held()
+    held = profile(password, "deleted", deletion_mode="column")
+    loom.copies = {"row-1": "r", "row-2": "r", "row-3": "r", "row-7": "r"}
+    report = await _turn(loom, table, held)
+    assert (report.error, report.listing, report.counts["absent"]) == ("", "complete", 0)
+    assert loom.retired == [] and "row-7" in loom.copies
+    assert "count" not in table.kinds()
+    commits = loom.sent("commit")
+    assert all(seen["kind"] != "absent" for c in commits for seen in c["observations"])
+    assert not commits[-1].get("absence_checked")
+
+    rows[1].deleted, rows[1].at = 1, START_MS + 10_000
+    report = await _turn(loom, table, held)
+    assert (loom.retired, report.retired) == (["row-2"], 1)
+
+    report = await _turn(loom, table, profile(password, "deleted"))
+    assert (report.counts["absent"], loom.retired) == (1, ["row-2", "row-7"])
+
+
+async def test_a_row_names_its_own_body_format(
+    password: Path, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an HTML row is sent as HTML, a row's format is not the media type it
+    is sent with, a row without one is not sent in the profile's, a row of a format the
+    contract does not name is sent or ends the turn, or such rows are logged more than
+    once a turn or with their format."""
+    rows = [
+        Row("html", START_MS + 1, body="<h1>Plan</h1><p>Ship <b>it</b>.</p>", body_format="html"),
+        Row("md", START_MS + 2, body="# Plan", body_format="markdown"),
+        Row("text", START_MS + 3, body="Plan.", body_format="text"),
+        Row("default", START_MS + 4, body="# Plan"),
+        Row("odd-1", START_MS + 5, body="{}", body_format="transcript_json"),
+        Row("odd-2", START_MS + 6, body="{}", body_format="pdf"),
+    ]
+    table, loom = Table(rows), _Held()
+    held = profile(password, "body_format", body_format="markdown")
+    with caplog.at_level(logging.WARNING, logger="loom_source_worker.readers.table"):
+        report = await _turn(loom, table, held)
+    assert (report.error, report.counts["uploaded"], report.counts["failed"]) == ("", 4, 2)
+    puts = {put["document_id"]: (put["payload"], put["mime_type"]) for put in loom.sent("put")}
+    assert puts == {
+        "html": ("# Plan\n\nShip it.", "text/markdown"),
+        "md": ("# Plan", "text/markdown"),
+        "text": ("Plan.", "text/plain"),
+        "default": ("# Plan", "text/markdown"),
+    }
+    logged = [r.getMessage() for r in caplog.records if "unknown body format" in r.getMessage()]
+    assert logged == ["table source row names an unknown body format: source='team/wiki' length=15"]
+
+    # HTML whose Markdown passes the text bound is too large, as any other row's text.
+    monkeypatch.setattr(table_reader, "to_markdown", lambda html: Converted("", "x" * 4_000_001))
+    reader = table.reader(held)
+    assert await _refused(reader.fetch("html", deadline=_soon())) == "too_large"
+
+
+@pytest.mark.parametrize("features", [None, ["put_dates"]])
+async def test_a_row_sends_its_author_and_creation_time_to_a_server_that_stores_them(
+    password: Path, features: list[str] | None
+) -> None:
+    """Fails when a row's author or creation time is left out of a put to a server that
+    stores them, or sent to one that does not; a field profile reads the author only
+    when it keeps the column."""
+    rows = [Row("row-1", START_MS, body="Text.", author="Pat Example", created_at=START_MS - 1)]
+    table, loom = Table(rows), _Held()
+    loom.features = features
+    await _turn(loom, table, profile(password, "author", "created_at"))
+    (put,) = loom.sent("put")
+    if features is None:
+        assert "created_at" not in put and "source_author" not in put
+    else:
+        assert (put["created_at"], put["source_author"]) == (
+            "2026-01-04T23:59:59.999000+00:00",
+            "Pat Example",
+        )
+    fields = {"keep": ["item_id", "body"]}
+    profiled = Table(rows)
+    await _pages(reader := profiled.reader(profile(password, "author", fields=fields)))
+    assert (await reader.fetch("row-1", deadline=_soon())).author == ""
+    assert all("`author`" not in statement for _, statement, _ in profiled.sent)
+
+
+def test_the_contract_binding_defaults_to_a_namespace_source() -> None:
+    """Fails when a binding built without an access mode reads as mirrored."""
+    binding = SyncBinding(
+        org="acme",
+        namespace="team",
+        name="wiki",
+        source_id="source-1",
+        reader="table",
+        profile_digest="d" * 64,
+        ref="docs",
+        generation=1,
+        selection="listed",
+        changed_since=True,
+        items=("*",),
+    )
+    assert (binding.access, binding.permission_lag_bound_s) == ("namespace", 0)

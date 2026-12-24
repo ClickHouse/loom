@@ -623,13 +623,27 @@ One reader over a table serves every source a team can write into a table, so no
 vendor needs a connector of its own. The team's job owns the upstream's API, its
 credential and its schedule; the reader owns only the copy.
 
+**Contract.** A profile holds to table contract 1 (`readers/table_contract.py`): it
+declares `contract: 1`, an `access` mode, `namespace` or `per_document`, and a
+`deletion_mode`, `column` or `snapshot`, and names exactly one namespace. A profile that
+breaks a rule raises `ContractRefused` with the rule's code when it is loaded: before
+its types are read for the keys it declares, and after them for the columns a mode
+needs. `ServiceBackend` adds the profile's file name, so the worker stops at start with
+`invalid reader profile <file>: <rule> (<code>)`, and `spec-check` reports the code as
+its finding's.
+
 **Binding.** A profile names the namespaces it serves and, with a `container` column,
 the values of that column it serves; both are inside the digest an administrator
 approves. `TableSource.reader` raises `tool_not_allowed` before any request for a
 binding in another namespace, for one whose single item is not one of those values,
 and for a `selected` source. Without a `container` column the only item is `*`. The
 assignment alone therefore cannot point an approved profile at another namespace or
-another container.
+another container. It raises `tool_not_allowed` too, with a log line that names both
+sides, when a `per_document` profile is bound to an assignment that is not mirrored, a
+`namespace` profile to a mirrored one, or a `per_document` profile to an assignment whose
+`permission_lag_bound_s` is longer than the profile's `permission_lag_s`. The age up to
+which a row's list is sent is that bound, or the profile's lag from a server that sends
+none.
 
 **Statements.** The statements are built once, when the profile is loaded, from the
 profile's database, table and column names, each of which matches
@@ -653,11 +667,16 @@ value among the item's rows has passed by the server's clock, and raises
 `upstream_unavailable` when it has. It then yields a `Page` for each statement:
 
 ```sql
-SELECT <id>, <updated_at> [, <revision>, <deleted>, <private>]
+SELECT <id>, <updated_at> [, <revision>, <deleted>, <private>, <acl_checked_at>]
 FROM <database>.<table> [FINAL]
 WHERE (<updated_at>, <id>) > ({at:DateTime64(3)}, {id:String}) [AND <container> = {item:String}]
 ORDER BY <updated_at>, <id> LIMIT {page_rows:UInt32}
 ```
+
+A `per_document` profile's listing reads `acl_checked_at`, and an item's revision folds
+it in as `@acl:<milliseconds>` (`@acl:-` for `NULL`), so a row whose list alone was read
+again is fetched and uploaded with its new list. A mirrored source's every turn is full,
+so each listing reads every row's check time.
 
 The statement also keeps only rows whose id is 1 to 2,048 bytes. The cursor is the
 pair, so rows that share one time are each listed once. Its time is sent as seconds
@@ -677,7 +696,20 @@ unless its checkpoint is an unfinished listing that began there, which it goes o
 with. Any other call goes on with an unfinished listing, or starts 60 seconds before
 the time of a finished one. The last page is `complete` only when one call read the
 listing from the table's start to a page shorter than `page_rows`. One call lists 1,000
-pages at most and leaves `more` true on its last page when rows are left. A row that
+pages at most and leaves `more` true on its last page when rows are left.
+
+A `snapshot` profile's listing from the table's start reads the item's row count, as
+the listing bounds its rows, with its first page, as a scalar subquery of that page's
+statement, and once more after its last page. Its last page is `complete` only when both
+counts and the rows the listing named are equal. A row written or removed during the
+listing, before the cursor passed it, changes one of them, and the reader logs
+`table snapshot changed during its listing` with the three numbers. A row added and
+another removed both past the cursor change none, and the listing then named the table
+as it ended. Two rows of one key and one time are named once and counted twice, so such
+a listing is never complete: it fails closed, and retires nothing by absence. A `column`
+profile reads no count. The reader's `absence_retires` is true for `snapshot` and false
+for `column`, and the engine runs no absence check for a reader whose absence retires
+nothing ([the engine's turn](#the-engines-turn)). A row that
 sorts before the cursor, as a time column finer than a millisecond causes, raises
 `protocol`: the cursor holds milliseconds, so no later page would name that row. A
 full page that does not move the cursor raises `protocol` too.
@@ -689,9 +721,23 @@ or revision, or the title, link or a tag the reader keeps, holds half of a surro
 pair is not UTF-8 and refuses with `protocol` too. A title, link, date or revision that
 is `NULL`, and a date before 1970, read as none. The statement answers an empty body
 for a row over 4,000,000 bytes, and `fetch` raises `too_large`. The document's date is
-the `date` column, and the row's time when the profile maps none; its media type
-follows `body_format`. Its tags are the row's, without a tag over 64 characters, a tag
-that starts with a prefix the put sets itself, and any tag after the 32nd.
+the `date` column, and the row's time when the profile maps none. Its format is the
+row's `body_format` column, or the profile's `body_format` when the row names none: a
+`text` row is sent as `text/plain`, a `markdown` row as `text/markdown`, and an `html`
+row converted to Markdown, `too_large` when that is over the bound. Any other format
+raises `protocol`, logged once a turn with its length. Its tags are the row's, without a
+tag over 64 characters, a tag that starts with a prefix the put sets itself, and any
+tag after the 32nd. The `created_at` column is read as a time and the `author` column as
+a content column, so a field profile reads the author only when it keeps it; the engine
+sends both only to a server that lists `put_dates`.
+
+A `per_document` row is read with its access columns. A row whose `acl_checked_at` is
+`NULL`, or whose lists are no arrays of strings, or whose `acl_anyone` is neither 0 nor 1,
+raises `access_missing`, and one whose list was read longer ago than the age above raises
+`acl_stale`, each by the worker's clock: the engine counts it under its code, sends
+nothing of it and goes on, and the copy keeps the list it holds until that list passes
+the server's bound. Any other row's document carries its list, each entry trimmed and a
+blank one left out, with `checked_at` from the row.
 
 **Field profile.** A profile with `fields` reads a row as the record of the columns its
 keep paths name, each a plain column name: the fetch statement selects those columns
@@ -800,7 +846,7 @@ The engine reports a removal only for a copy the source holds, and only on evide
 | ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `gone`      | A page's `gone` list names the id, its fetch failed with `protocol` and `removed` answered so, or its fetch answered the document under another id that the source now holds |
 | `denied`    | Its fetch failed with `denied`                                                                                                                                               |
-| `absent`    | A listing that this turn read whole, of a `listed` source in a `full` turn, did not name the id                                                                              |
+| `absent`    | A listing that this turn read whole, of a `listed` source in a `full` turn, did not name the id, and the reader's `absence_retires` is true                                  |
 
 A reader that is a `FollowsMoves`, and whose `follows_moves` answers true, may fetch a
 listed document under an id the listing does not name, and only the upstream tells
@@ -826,6 +872,11 @@ start it at once, to be cut at the same place. The commit op refuses `absence_cu
 commit that is not `done`, on a listing that runs no absence check (one an `absent`
 observation is refused on), and on a turn that reported a copy `absent`.
 
+A reader whose upstream marks each document it deletes, a `column` table, sets
+`absence_retires` false: the engine runs no absence check for it, sends no `absent`
+observation and no `absence_checked`, and a copy its listing no longer names stays.
+Every other reader sets it true.
+
 A listing is read whole when one call of `list_since` read it from its start to its
 end, its last page is `complete` and it named at least one document. A time-out, a
 listing that was cut, a listing that is not `complete` and an empty listing report
@@ -850,6 +901,7 @@ What is counted and what ends the turn:
 | `put` answers `over_cap`                                                                                       | `over_cap` counts it and each later document with no copy, which is not fetched and gets no put  |
 | `put` answers `over_budget`                                                                                    | `over_budget` counts it and each later document that needs an upload; no `put` is sent           |
 | `put` answers `access_missing`                                                                                 | `access_missing` counts it and the turn goes on                                                  |
+| A fetch fails with `access_missing` or `acl_stale`                                                             | The code counts the document, no `put` is sent, and the turn goes on                             |
 | A fetched document carries an access list and the claim answer does not list `access_lists`                    | `withheld_n1` counts it and no `put` is sent                                                     |
 | `bind`, the listing or a fetch fails with any other code that a commit's `error` can name                      | The turn ends with that `error` and `listing: partial`                                           |
 | `bind` or the listing fails with `too_large` or `denied`                                                       | The turn ends with `protocol`                                                                    |

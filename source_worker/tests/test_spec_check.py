@@ -487,6 +487,21 @@ def test_a_key_a_field_profile_does_not_have_is_named_by_its_object(
     assert _CANARY not in out + err
 
 
+def test_a_table_profile_that_breaks_its_contract_is_named_by_the_rule() -> None:
+    """Fails when a table profile that breaks its contract is not one finding with the
+    rule's code, whether the rule reads the profile's own keys or its columns."""
+    table = json.loads((_FIXTURES / "conformance_table" / "meets" / "spec.json").read_text())
+    profile = table["profile"]
+    assert _profile_findings({**profile, "deletion_mode": "feed"}) == [
+        Finding("$", "deletion_mode feed is reserved", "deletion_mode_reserved")
+    ]
+    assert _profile_findings({**profile, "deletion_mode": "column"}) == [
+        Finding("$", "deletion_mode column maps a deleted column", "deleted_column_missing")
+    ]
+    unmarked = {key: value for key, value in profile.items() if key != "contract"}
+    assert [f.code for f in _profile_findings(unmarked)] == ["contract_missing"]
+
+
 def test_a_profiles_conformance_block_is_checked_by_its_keys() -> None:
     """Fails when a malformed `conformance` block is one finding with no key path, as
     against a finding for each key the block's format refuses."""

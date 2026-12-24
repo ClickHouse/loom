@@ -320,6 +320,12 @@ class KnowledgeSourceWorkerCounts(BaseModel):
         ge=0,
         description="Documents not stored: a mirrored source's upload had no usable access list.",
     )
+    acl_stale: int = Field(
+        default=0,
+        ge=0,
+        description="Documents the worker sent nothing of: their access list was read "
+        "upstream longer ago than the source's permission lag.",
+    )
     withheld_n1: int = Field(
         default=0,
         ge=0,

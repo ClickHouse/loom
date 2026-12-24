@@ -52,6 +52,7 @@ class _Site:
     between turns. A page's revision is its text's length and first word."""
 
     budgeted = True
+    absence_retires = True
 
     def __init__(self, profile: Profile) -> None:
         self.pages: dict[str, str] = dict(profile.config["pages"])
@@ -633,6 +634,9 @@ class _Records:
     def profile(self) -> dict[str, Any]:
         return {
             "reader": "table",
+            "contract": 1,
+            "access": "namespace",
+            "deletion_mode": "snapshot",
             "origin": self.origin,
             "database": self.database,
             "table": "records",

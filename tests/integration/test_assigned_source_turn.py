@@ -61,6 +61,7 @@ _NO_COUNTS = dict.fromkeys(
         "over_budget",
         "absent",
         "access_missing",
+        "acl_stale",
         "withheld_n1",
     ),
     0,
@@ -441,6 +442,7 @@ class _Permissioned:
     fetched, by document."""
 
     budgeted = True
+    absence_retires = True
 
     def __init__(self) -> None:
         self.lists: dict[str, SyncAccess] = {}

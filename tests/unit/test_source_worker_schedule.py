@@ -648,7 +648,7 @@ def test_a_full_listing_that_left_a_copy_unsent_keeps_the_mark() -> None:
     )
     assert "profile_changed" not in third
 
-    unsent = ("too_large", "failed", "over_cap_moved", "over_budget", "access_missing")
+    unsent = ("too_large", "failed", "over_cap_moved", "over_budget", "access_missing", "acl_stale")
     for name in (*unsent, "withheld_n1"):
         assert noted(marked, {name: 1})["profile_changed"]["unsent"] is True, name
     for quiet in (

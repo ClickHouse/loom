@@ -27,7 +27,9 @@ READER = "mcp_mapped"
 # A connection id at the worker: the stricter of the server's bound and this one.
 _REF = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
 # The codes the engine counts on one document before it goes on with the turn.
-_ONE_DOCUMENT = frozenset({"protocol", "too_large", "denied", "profile_refused"})
+_ONE_DOCUMENT = frozenset(
+    {"protocol", "too_large", "denied", "profile_refused", "access_missing", "acl_stale"}
+)
 
 # The host's two functions: `call_tool(ref, tool, arguments)` and `list_tools(ref)`.
 # Each raises `ReaderError` with one of the reader's codes, and nothing else.

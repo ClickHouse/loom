@@ -208,10 +208,10 @@ async def test_a_session_that_is_not_readonly_2_is_refused(password: Path, reado
     reader = table.reader(profile(password, page_rows=2))
     await _pages(reader)
     await reader.fetch("row-1", deadline=_soon())
-    assert table.kinds() == ["readonly", "listing", "listing", "body"]
+    assert table.kinds() == ["readonly", "listing", "listing", "count", "body"]
     asked, *bounded = table.requests
     assert not {*_LIMITS, "max_result_rows"} & set(asked.url.params)
-    for request, most in zip(bounded, ("2", "2", "1"), strict=True):
+    for request, most in zip(bounded, ("2", "2", "1", "1"), strict=True):
         settings = {name: request.url.params[name] for name in _LIMITS}
         assert (settings, request.url.params["max_result_rows"]) == (_LIMITS, most)
 
@@ -254,7 +254,15 @@ async def test_values_are_parameters_never_spliced(password: Path) -> None:
             Row(hostile, START_MS, body="Another container's row.", container="other"),
         ]
     )
-    held = profile(password, "container", "deleted", "private", items=[item], page_rows=1)
+    held = profile(
+        password,
+        "container",
+        "deleted",
+        "private",
+        items=[item],
+        page_rows=1,
+        deletion_mode="column",
+    )
     reader = table.reader(held, dataclasses.replace(BINDING, items=(item,)))
     assert _ids(await _pages(reader)) == [hostile, "plain"]
     assert (await reader.fetch(hostile, deadline=_soon())).text == "The hostile row."
@@ -311,7 +319,7 @@ async def test_the_password_is_read_each_turn_and_sent_in_a_header_only(password
     await _pages(source.reader(BINDING))
 
     keys = [request.headers["x-clickhouse-key"] for request in table.requests]
-    assert keys == ["first-password"] * 3 + ["second-password"] * 2
+    assert keys == ["first-password"] * 4 + ["second-password"] * 3
     for request in table.requests:
         assert request.headers["x-clickhouse-user"] == "reader"
         assert "authorization" not in request.headers
@@ -426,7 +434,7 @@ async def test_the_body_read_repeats_the_container_predicate(password: Path) -> 
     for kind, statement, values in table.sent[1:]:
         assert "`feed`.`documents`.`repository` = {item:String}" in statement, kind
         assert values["item"] == "acme/widgets"
-    assert table.kinds() == ["readonly", "listing", "body", "body", "marks"]
+    assert table.kinds() == ["readonly", "listing", "count", "body", "body", "marks"]
 
 
 async def test_a_stale_table_ends_the_turn_and_retires_nothing(
@@ -456,7 +464,7 @@ async def test_a_stale_table_ends_the_turn_and_retires_nothing(
     # A profile that maps no `fresh_until` asks no such statement.
     plain = Table(_rows(1))
     await _pages(plain.reader(profile(password)))
-    assert plain.kinds() == ["readonly", "listing"]
+    assert plain.kinds() == ["readonly", "listing", "count"]
 
 
 _WHOLE = b'{"meta":[],"data":[{"id":"row-1","at":"1767571201000"}],"rows":1}'

@@ -1050,6 +1050,7 @@ def test_the_lease_row_the_log_and_the_audit_row_hold_no_claim(
                 "over_budget",
                 "absent",
                 "access_missing",
+                "acl_stale",
                 "withheld_n1",
                 "fields_dropped",
                 "redactions_domain",

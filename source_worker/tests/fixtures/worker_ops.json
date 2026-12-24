@@ -314,6 +314,11 @@
               "minimum": 0,
               "type": "integer"
             },
+            "acl_stale": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
             "failed": {
               "default": 0,
               "minimum": 0,

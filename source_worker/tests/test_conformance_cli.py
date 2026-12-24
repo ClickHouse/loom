@@ -107,6 +107,31 @@ def test_a_table_profile_is_qualified_as_the_source_its_assignment_names(
     assert f"{'listing':<22} failed duplicate_id  (fixtures)" in capsys.readouterr().out
 
 
+def test_a_per_document_table_profile_is_qualified_as_a_mirrored_source(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Fails when a table profile whose rows carry their own access lists is qualified
+    as a namespace source, which its reader refuses before any request, or one without
+    them as a mirrored source."""
+    password = secret(tmp_path / "password", "table-password")
+    bound: list[Any] = []
+
+    def plan(backend: Any, binding: Any) -> None:
+        bound.append(binding)
+
+    monkeypatch.setattr(cli.ServiceBackend, "qualification_plan", plan)
+    acl = ("acl_emails", "acl_groups", "acl_domains", "acl_anyone", "acl_checked_at")
+    for access in ("namespace", "per_document"):
+        document = profile_document(TABLE_PAIRS / "meets", password_file=password)
+        if access == "per_document":
+            columns = {**document["columns"], **{name: name for name in acl}}
+            document.update(access=access, permission_lag_s=3600, columns=columns)
+        path = tmp_path / f"{access}.json"
+        path.write_text(json.dumps(document))
+        assert _qualify(monkeypatch, "--offline", "--profile", str(path), "--namespace", "team")
+    assert [binding.access for binding in bound] == ["namespace", "mirrored"]
+
+
 def test_a_spec_that_cannot_be_qualified_exits_2(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

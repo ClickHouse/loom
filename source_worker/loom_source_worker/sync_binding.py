@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Literal, Protocol
 
 from .sync_types import SourceReader
 
@@ -15,7 +15,10 @@ if TYPE_CHECKING:
 class SyncBinding:
     """The source a claim answered, as its assignment registered it. `ref` and
     `generation` name the host's connection; `items` are the selected documents, or the
-    one container of a `listed` source."""
+    one container of a `listed` source. `access` is `mirrored` for a source whose copies
+    are read through their own access lists, read for at most `permission_lag_bound_s`
+    seconds after the list was read upstream (0 for none named); `namespace`, as from a
+    server that names none, for a source every reader of its namespace reads."""
 
     org: str
     namespace: str
@@ -28,6 +31,8 @@ class SyncBinding:
     selection: str
     changed_since: bool
     items: tuple[str, ...]
+    access: Literal["namespace", "mirrored"] = "namespace"
+    permission_lag_bound_s: int = 0
 
 
 class SyncBackend(Protocol):

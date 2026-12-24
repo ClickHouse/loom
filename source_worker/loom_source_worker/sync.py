@@ -22,7 +22,13 @@ each put carries the document's list, and one without a list is answered
 every reader of the namespace. A mirrored turn sends a document again when the list its
 copy holds was read more than half the turn's `permission_lag_bound_s` ago, so the list
 is read again before readers stop trusting it, and a put answered `unchanged` spends
-none of the turn's uploads.
+none of the turn's uploads. A reader that finds no list it can read for a document, or
+one read upstream too long ago, sends none of it: the document counts `access_missing`
+or `acl_stale`, and its copy keeps the list it holds until that one is too old to read.
+
+A document a complete full listing no longer names loses its copy, unless the reader
+says absence retires nothing (`absence_retires`): such an upstream marks each document
+it removes, which the listing reports gone, and may drop a row it no longer keeps.
 
 A put carries a document's `created_at` and `source_author` only to a server that stores
 them, one whose claim answer lists `put_dates`. An older server would drop both, and the
@@ -130,8 +136,12 @@ _COUNTS = (
     # The copies a full listing that completed no longer names, all of them: the server
     # measures that total against the share of a source one turn may retire.
     "absent",
-    # Uploads of a mirrored source the server did not store: they had no usable list.
+    # Documents of a mirrored source with no usable list: the server did not store the
+    # upload, or the reader read none and sent nothing.
     "access_missing",
+    # Documents the reader sent nothing of: their list was read upstream longer ago than
+    # the source's permission lag.
+    "acl_stale",
     # Documents with an access list that were not sent to a server that stores none.
     "withheld_n1",
 )
@@ -140,7 +150,11 @@ _PUT_COUNTED = frozenset({"unchanged", "too_large", "over_cap", "over_budget", "
 # What a put answers when the source holds the document at its revision afterwards.
 _PUT_HELD = frozenset({"stored", "unchanged"})
 # A reader's codes that concern one document: it is counted and the turn goes on.
-_ONE_DOCUMENT = frozenset({"protocol", "too_large", "denied", "profile_refused"})
+_ONE_DOCUMENT = frozenset(
+    {"protocol", "too_large", "denied", "profile_refused", "access_missing", "acl_stale"}
+)
+# Those that keep a document back for its access list: each is a count of its name.
+_WITHHELD = frozenset({"access_missing", "acl_stale"})
 # The codes a commit's `error` may name.
 _TURN_ERRORS = frozenset(
     {
@@ -259,6 +273,7 @@ class _LiveReader:
 
     def __init__(self, reader: SourceReader, live: _Live) -> None:
         self._reader, self._live = reader, live
+        self.absence_retires = reader.absence_retires
 
     async def list_since(
         self, checkpoint: str | None, *, full: bool, deadline: float
@@ -435,6 +450,7 @@ class _Turn:
     ) -> None:
         source = _read(claimed, "source", dict)
         items = _read(source, "items", list)
+        bound = source.get("permission_lag_bound_s")
         self._loom, self._backend, self._limits, self._now = loom, backend, limits, now
         self._wall = wall
         self._claim: str = _read(claimed, "claim", str)
@@ -450,6 +466,10 @@ class _Turn:
             selection=_read(source, "selection", str),
             changed_since=_read(source, "changed_since", bool),
             items=tuple(_read(item, "id", str) for item in items if isinstance(item, dict)),
+            # An older server names no access: its sources are all namespace ones.
+            access="mirrored" if source.get("access") == "mirrored" else "namespace",
+            # An older server names no bound.
+            permission_lag_bound_s=bound if type(bound) is int and bound > 0 else 0,
         )
         # The source as a log line names it: its namespace and name, never an item.
         self.source = f"{self._binding.namespace}/{self._binding.name}"
@@ -513,11 +533,10 @@ class _Turn:
         self._qualify = isinstance(source.get("qualify"), dict) and CONTRACT_V2 in features
         # The report the turn's last commit carries.
         self._qualification: dict[str, Any] | None = None
-        self._mirrored = _read(source, "access", str) == "mirrored"
+        self._mirrored = self._binding.access == "mirrored"
         # A mirrored copy's list is read again once it is older than half the bound the
-        # server trusts it for; an older server names no bound.
-        bound = source.get("permission_lag_bound_s")
-        self._refresh_after_s = bound // 2 if type(bound) is int and bound > 0 else 0
+        # server trusts it for.
+        self._refresh_after_s = self._binding.permission_lag_bound_s // 2
         # The turn's share of the upstream budget, from a server that answers one.
         self.pacer = pacer
         pacer.take(claimed, features=features)
@@ -873,10 +892,16 @@ class _Turn:
             # The reader stopped at its own bound: the next turn goes on from the cursor.
             return "partial"
         # Absence is evidence only after a full listing that the reader read whole, and
-        # that named every document of the scope and at least one. Finding it reads
-        # every copy the source holds, once, and asks a mover where the documents it
-        # stored nothing for live.
-        if self._full and complete and self._binding.selection == "listed" and seen:
+        # that named every document of the scope and at least one, of a reader whose
+        # absence retires a copy. Finding it reads every copy the source holds, once,
+        # and asks a mover where the documents it stored nothing for live.
+        if (
+            reader.absence_retires
+            and self._full
+            and complete
+            and self._binding.selection == "listed"
+            and seen
+        ):
             try:
                 copies = await self._stored()
                 # An excluded document was dropped from the listing, so the listing is
@@ -1013,8 +1038,9 @@ class _Turn:
             # A fetch that failed after the document moved still names where it lives
             # now, so the absence check keeps a copy there.
             moved = (self._mover.moved_to(item.id) if self._mover is not None else None) or ""
-            if e.code == "too_large":
-                counts["too_large"] += 1
+            if e.code == "too_large" or e.code in _WITHHELD:
+                # The copy it holds stays as it is.
+                counts[e.code] += 1
                 return "", moved
             if e.code == "profile_refused":
                 # Nothing of the record leaves: the copy it holds stays as it is.
