@@ -451,7 +451,8 @@ ROUTES: tuple[Route, ...] = (
 
 OTHER_RECORD = (
     "writes a record this rule does not cover: a document, a link or a link audit's "
-    "labels, a run, a report, a correction, a task, code, identity or configuration"
+    "samples and labels, a run, a report, a correction, a task, code, identity or "
+    "configuration"
 )
 OWN_REVIEW = "a record with its own review path"
 NOT_SERVED = "stores a candidate or a draft that no recall serves"

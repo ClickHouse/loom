@@ -4,7 +4,9 @@ POSTGRES_UNAVAILABLE and writes nothing to ClickHouse: it never falls back to a
 ClickHouse-only path.
 
 Every memory.* and knowledge.* op of the registry is sent here (`BODIES`) or exempt with
-its reason (`EXEMPT`), so a new op fails the census until it is classified. ClickHouse
+its reason (`EXEMPT`), so a new op fails the census until it is classified. An op of a
+source worker's turn, which refuses the test's caller before any row, is sent once more
+as a worker and answers 503 the same way. ClickHouse
 answers a live shared copy, a matching chunk, a matching document and its clock, an anchor
 of the configured repository, and the caller's open user-correction offers, a correction
 event and a decline, so a demotion, a document search, a grep, a covering read, a move and
@@ -27,6 +29,7 @@ from fastapi.testclient import TestClient
 
 from server.core import ch, pg
 from server.core.leases import LOCK_TABLE
+from server.knowledge.app import source_worker_turns
 from server.memory.store import user_corrections
 from server.operations.registry import ALL_OPERATIONS
 from server.settings import settings
@@ -272,8 +275,11 @@ _SIGNED_IN = (
 )
 _STATIC = "answers from the deployment's configuration"
 _NO_WORKER = (
-    "proves its turn before it reads or writes a row, and refuses a caller that is no "
-    "service account, as the test's is, with CLAIM_LOST"
+    "its turn proof refuses a caller that is no service account, as the test's is, with "
+    "CLAIM_LOST before it reads the registry or any other row"
+)
+_NO_WORKER_CLAIM = (
+    "answers a caller that is no service account, as the test's is, `none` before it reads a source"
 )
 _DOCUMENTS_DROPPED = (
     "finds no memory row for the file in the test's ClickHouse, so it asks Postgres for no "
@@ -317,10 +323,6 @@ EXEMPT: dict[str, str] = {
             "knowledge.source.rotate",
             "knowledge.source.sync_now",
             "knowledge.source.update",
-            "knowledge.source.worker.claim",
-            "knowledge.source.worker.put",
-            "knowledge.source.worker.renew",
-            "knowledge.source.worker.stored",
             "knowledge.suites.add_draft",
             "knowledge.suites.dismiss_drafts",
             "knowledge.suites.get",
@@ -443,7 +445,16 @@ EXEMPT: dict[str, str] = {
         _SIGNED_IN,
     ),
     "knowledge.formats": _STATIC,
-    "knowledge.source.worker.put_identities": _NO_WORKER,
+    "knowledge.source.worker.claim": _NO_WORKER_CLAIM,
+    **dict.fromkeys(
+        (
+            "knowledge.source.worker.put",
+            "knowledge.source.worker.put_identities",
+            "knowledge.source.worker.renew",
+            "knowledge.source.worker.stored",
+        ),
+        _NO_WORKER,
+    ),
     "memory.for_file": _DOCUMENTS_DROPPED,
 }
 
@@ -657,15 +668,65 @@ def test_a_file_read_serves_no_document_while_postgres_is_down(down: dict[str, A
     assert _writes(down["ch"].calls) == []
 
 
-def test_an_identity_page_of_no_worker_is_refused_before_any_row(down: dict[str, Any]) -> None:
-    # Fails when knowledge.source.worker.put_identities reads the registry or the turn's
-    # state, Postgres's under its authority, or writes a ClickHouse row, before it has
-    # refused a caller that is no service account.
-    body = {"org": "o", "namespace": "n", "name": "src", "claim": "c", "seq": 1}
-    r = down["client"].post("/v1/knowledge.source.worker.put_identities", json=body)
+_SOURCE = {"org": "o", "namespace": "n", "name": "src"}
+# Each claim is in the form of its turn's kind, so the caller rule is the one refusal
+# left to a caller that is no worker, and the registry read the next step of one that is.
+_TURNS: dict[str, dict[str, Any]] = {
+    "knowledge.source.worker.put": {
+        **_SOURCE,
+        "claim": "w1.1.c",
+        "document_id": "d",
+        "revision": "r",
+        "text_sha256": "0" * 64,
+        "title": "t",
+        "mime_type": "text/plain",
+        "payload": "p",
+    },
+    "knowledge.source.worker.put_identities": {**_SOURCE, "claim": "i1.1.c", "seq": 1},
+    "knowledge.source.worker.renew": {**_SOURCE, "claim": "w1.1.c", "budget_want_rps": 1.0},
+    "knowledge.source.worker.stored": {**_SOURCE, "claim": "w1.1.c"},
+}
+_POLL = {"org": "o", "readers": ["r"], "profile_digests": ["d"]}
+
+
+def test_every_op_exempt_as_no_worker_has_a_turn_to_send() -> None:
+    # Fails when an op takes the reason with no case below that measures it.
+    assert sorted(_TURNS) == sorted(op for op, why in EXEMPT.items() if why == _NO_WORKER)
+
+
+@pytest.mark.parametrize("op", list(_TURNS))
+def test_a_turn_op_of_no_worker_is_refused_before_any_row(down: dict[str, Any], op: str) -> None:
+    # Fails when the op reads the registry or the turn's state, Postgres's under its
+    # authority, or writes a ClickHouse row, before it has refused a caller that is no
+    # service account.
+    r = down["client"].post(f"/v1/{op}", json=_TURNS[op])
     assert r.status_code == 409, r.text
     assert r.json()["detail"]["code"] == "CLAIM_LOST", r.text
     assert down["attempts"] == []
+    assert _writes(down["ch"].calls) == []
+
+
+@pytest.mark.parametrize("op", list(_TURNS))
+def test_a_turn_op_of_a_worker_answers_503_and_writes_no_clickhouse_row(
+    down: dict[str, Any], monkeypatch: pytest.MonkeyPatch, op: str
+) -> None:
+    # Fails when a worker's op answers from ClickHouse alone, or writes a ClickHouse row,
+    # while Postgres is unreachable. The caller rule is made to pass, so the proof goes
+    # on to the registry read, Postgres's under its authority.
+    monkeypatch.setattr(source_worker_turns, "_worker_subject", lambda _org: "svc")
+    r = down["client"].post(f"/v1/{op}", json=_TURNS[op])
+    assert r.status_code == 503, r.text
+    assert r.json()["detail"]["code"] == "POSTGRES_UNAVAILABLE", r.text
+    assert down["attempts"], f"{op} answered 503 without trying Postgres"
+    assert _writes(down["ch"].calls) == []
+
+
+def test_a_poll_of_no_worker_is_answered_none_and_writes_no_row(down: dict[str, Any]) -> None:
+    # Fails when knowledge.source.worker.claim offers a caller that is no service account
+    # a turn, or writes a ClickHouse row for it.
+    r = down["client"].post("/v1/knowledge.source.worker.claim", json=_POLL)
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "none", r.text
     assert _writes(down["ch"].calls) == []
 
 

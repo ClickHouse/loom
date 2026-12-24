@@ -124,7 +124,6 @@ ROUTES: tuple[Route, ...] = (
         (
             "knowledge.source.worker.put",
             "knowledge.source.worker.commit",
-            "knowledge.source.worker.stored",
             "knowledge.source.worker.claim",
             "knowledge.source.remove",
             "knowledge.source.exclude",
@@ -268,9 +267,14 @@ NO_DOCUMENT_CHANGE: Mapping[str, str] = {
         "renews a worker turn's share of its source's upstream budget; the turn's put, "
         "exempt from review, writes its documents"
     ),
+    "knowledge.source.worker.stored": (
+        "lists the copies a worker source holds and renews the turn's share of its "
+        "source's upstream budget; it writes no document"
+    ),
     "knowledge.source.worker.put_identities": (
-        "stores a page of a worker source's users and groups, which decide who reads the "
-        "source's documents, and the turn's state; it writes no document"
+        "stores a page of a worker source's users, as entity records, and a mirrored "
+        "source's group memberships, which its access lists read, and the turn's state; "
+        "it writes no document"
     ),
 }
 
