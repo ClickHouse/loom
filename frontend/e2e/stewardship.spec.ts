@@ -310,6 +310,8 @@ for (const [kind, width] of [
               ? [
                   row,
                   { ...row, agent: "finance", value: "The second policy" },
+                  { ...row, memory_type: "profile", agent: "handbook", value: "The shared profile section" },
+                  { ...row, memory_type: "profile", user_id: "personal", agent: "writer", value: "A private profile" },
                   { ...row, user_id: "someone", value: "Personal" },
                   { ...row, session_id: "session", value: "Session" },
                   { ...row, sensitivity: "high", value: "Sensitive" },
@@ -353,10 +355,14 @@ for (const [kind, width] of [
       .fill("refund");
     const match = choose.getByRole("button", { name: doc ? key : /policy\/refund-window.*support/ });
     await expect(match).toBeVisible();
-    await expect(choose.getByRole("listitem")).toHaveCount(doc ? 3 : 2);
+    await expect(choose.getByRole("listitem")).toHaveCount(3);
     if (doc) await expect(choose.getByRole("button", { name: "copy.md" })).toBeVisible();
     if (doc) await expect(choose.getByRole("button", { name: "repo-doc:policy:returns.md" })).toBeVisible();
-    if (!doc) await expect(choose.getByText("The second policy")).toBeVisible();
+    if (!doc) {
+      await expect(choose.getByText("The second policy")).toBeVisible();
+      await expect(choose.getByText("The shared profile section")).toBeVisible();
+      await expect(choose.getByText("A private profile")).toHaveCount(0);
+    }
     expect(await sideways(page)).toBeLessThanOrEqual(0);
     expect(await violations(page)).toEqual([]);
     await match.click();
@@ -433,4 +439,52 @@ test("a page without eligible items still leads to the next shared item", async 
   await expect(next).toHaveCount(0);
   expect(await sideways(page)).toBeLessThanOrEqual(0);
   expect(await violations(page)).toEqual([]);
+});
+
+test("saving an existing schedule reveals the item without writing and Cancel keeps the filter", async ({ page }) => {
+  await installApi(page);
+  const item = {
+    target_kind: "memory",
+    target_key: "refunds",
+    agent: "support",
+    steward: "owner@example.com",
+    review_every_days: 90,
+    state: "never_reviewed",
+  };
+  let writes = 0;
+  await page.route("**/v1/stewardship.list", (route) => {
+    const items = route.request().postDataJSON().mine ? [] : [item];
+    return route.fulfill({ json: { items, counts: { total: 1 }, truncated: false } });
+  });
+  await page.route("**/v1/memory.list", (route) =>
+    route.request().postDataJSON().limit !== 12
+      ? route.fallback()
+      : route.fulfill({ json: { entries: [{ memory_key: "refunds", agent: "support" }] } }),
+  );
+  await page.route("**/v1/stewardship.get", (route) => route.fulfill({ json: { found: true, item } }));
+  await page.route("**/v1/stewardship.assign", (route) => {
+    writes++;
+    return route.fulfill({ json: { changed: false, item } });
+  });
+  await page.goto("/admin/review_queue?tab=stewardship");
+  const review = page.getByRole("button", { name: "Review memory refunds by support" });
+  await expect(review).toBeVisible();
+  await page.getByRole("button", { name: "Mine", exact: true }).click();
+  await expect(review).toHaveCount(0);
+  for (const action of ["Cancel", "Save"]) {
+    await page.getByRole("button", { name: "Add for review" }).click();
+    const choose = page.getByRole("dialog", { name: "Add for review" });
+    await choose.getByRole("button", { name: /refunds.*support/ }).click();
+    const form = page.getByRole("dialog", { name: "Owner & review date · refunds" });
+    await expect(form.getByRole("combobox", { name: "Review owner" })).toHaveValue(item.steward);
+    await form.getByRole("button", { name: action, exact: true }).click();
+    await expect(form).toHaveCount(0);
+    if (action === "Cancel") {
+      await expect(review).toHaveCount(0);
+      expect(new URL(page.url()).searchParams.get("target_key")).toBeNull();
+    }
+  }
+  await expect(review).toBeVisible();
+  expect(new URL(page.url()).searchParams.get("target_key")).toBe("refunds");
+  expect(writes).toBe(0);
 });

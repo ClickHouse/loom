@@ -46,6 +46,7 @@ export function StewardshipDialog({
   target,
   onClose,
   onChanged,
+  onSaved,
   onOpenDocument,
   onChooseAnother,
 }: {
@@ -54,6 +55,8 @@ export function StewardshipDialog({
   target: StewardTarget;
   onClose: () => void;
   onChanged?: () => void;
+  /** A picker also needs to reveal an existing item when Save needs no write. */
+  onSaved?: (changed: boolean) => void;
   onOpenDocument?: () => void;
   onChooseAnother?: () => void;
 }) {
@@ -100,15 +103,17 @@ export function StewardshipDialog({
     if (named.toLowerCase() !== (item?.steward ?? "")) change.steward = named;
     if (forItem && interval !== (item?.review_every_days ?? 0)) change.review_every_days = interval;
     if (!Object.keys(change).length) {
+      onSaved?.(false);
       onClose();
       return;
     }
     setBusy(true);
     setFailure(null);
     try {
-      await assignStewardship({ org, namespace }, target, change);
+      const saved = await assignStewardship({ org, namespace }, target, change);
       onChanged?.();
       if (!mounted.current) return;
+      onSaved?.(saved.changed);
       toast(forItem ? "Owner and review date saved" : "Backup owner saved", "ok");
       onClose();
     } catch (e) {

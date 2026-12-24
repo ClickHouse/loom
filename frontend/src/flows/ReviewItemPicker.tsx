@@ -12,7 +12,6 @@ import { BusyButton } from "../components/ui/BusyButton";
 import { Modal, ModalFooter } from "../components/ui/Modal";
 import { errorLine } from "../lib/errorWords";
 import { previewValue } from "../lib/format";
-import { useMounted } from "../lib/hooks";
 import { targetName } from "../lib/stewardship";
 import { useLastPageFocus } from "../lib/useLastPageFocus";
 import { drawnRows } from "../lib/useShowMore";
@@ -38,6 +37,8 @@ function appendPage(before: Page | null, page: Page): Page {
 
 async function memories(id: Identity, query: string, signal: AbortSignal, { offset = 0 }: Position): Promise<Page> {
   const page = await listMemories({ ...id, user_id: "-", session_id: "-" }, LIMIT, {
+    // A team profile section can be a shared memory. Apply the same scope checks to it.
+    include_profile: true,
     fields: ["memory_key", "agent", "user_id", "session_id", "memory_type", "value"],
     previewChars: 160,
     contains: query,
@@ -61,7 +62,7 @@ async function memories(id: Identity, query: string, signal: AbortSignal, { offs
     ];
   });
   // The server and client can both omit ineligible rows, even an entire page.
-  const read = page.rows_read ?? page.entries.length + (page.hiddenProfiles ?? 0);
+  const read = page.rows_read ?? page.entries.length;
   if (page.truncated && !read) return { matches, hint: "Loom could not read the next page. Narrow your search." };
   return { matches, next: page.truncated ? { offset: offset + read } : undefined };
 }
@@ -109,10 +110,9 @@ export function ReviewItemPicker({
 }: {
   identity: Identity;
   onClose: () => void;
-  onSaved: (target: ItemTarget) => void;
+  onSaved: (target: ItemTarget, changed: boolean) => void;
 }) {
   const [kind, setKind] = useState<Kind>("memory");
-  const mounted = useMounted();
   const [text, setText] = useState("");
   const [before, setBefore] = useState<Page | null>(null);
   const [target, setTarget] = useState<ItemTarget | null>(null);
@@ -170,7 +170,7 @@ export function ReviewItemPicker({
         target={target}
         onClose={onClose}
         onChooseAnother={() => setTarget(null)}
-        onChanged={() => mounted.current && onSaved(target)}
+        onSaved={(changed) => onSaved(target, changed)}
       />
     );
   const label = isMemory ? "Search shared memories by key or text" : "Search documents by path or text";

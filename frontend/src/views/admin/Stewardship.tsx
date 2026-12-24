@@ -255,7 +255,7 @@ export function StewardshipPanel() {
     setStates((on) => (on.includes(state) ? on.filter((s) => s !== state) : [...on, state]));
   const fallback = list.fallback_steward ?? "";
   const empty = !filtered && items.length === 0;
-  const showSavedItem = (target: ItemTarget) => {
+  const showSavedItem = (target: ItemTarget, changed: boolean) => {
     // A filter or a link to a different item could hide the first review.
     setMine(false);
     setProblemsOnly(false);
@@ -264,7 +264,7 @@ export function StewardshipPanel() {
     setViewParam(STEWARDSHIP_ITEM_KEYS[1], target.kind === "memory" ? target.key : target.uri);
     setViewParam(STEWARDSHIP_ITEM_KEYS[2], target.kind === "memory" ? target.agent : null);
     setReload((n) => n + 1);
-    reviewDecided();
+    if (changed) reviewDecided();
   };
 
   const add = !assignReason && (
