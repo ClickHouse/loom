@@ -352,7 +352,7 @@ _REDACTIONS = (
     "toStringCutToZero(v.content_sha256) AS sha, h.head_sha AS head_sha, "
     "h.head_served AS head_served, h.head_quotes AS head_quotes, h.head_terms AS head_terms, "
     "e.ended AS ended, e.ended_at AS ended_at, e.asked_through AS asked_through, "
-    "t.moved_to AS moved_to, t.moved_at AS moved_at "
+    "e.redacted_by AS redacted_by, t.moved_to AS moved_to, t.moved_at AS moved_at "
     "FROM loom.memory_versions AS v LEFT JOIN ("
     "SELECT namespace, agent, user_id, session_id, memory_key, memory_id, "
     "toStringCutToZero(content_sha256) AS head_sha, {served} AS head_served, "
@@ -390,15 +390,17 @@ _REDACTIONS = (
 # that holds the mark ends each of them. A row names its memory id as its caller spelled
 # it. A profile version a redaction of another memory marked has no row of its own. An
 # apply's row names when the record's last redaction of the key ended (`_redacted`), the
-# bound of the change requests it deleted; the store's names none.
+# bound of the change requests it deleted; the store's names none. Each names its actor,
+# which the mark's `reason|actor` holds cut and joined (`_attribution`).
 _REDACTION_ENDS = (
     "SELECT w.namespace AS namespace, w.agent AS agent, w.user_id AS user_id, "
     "w.session_id AS session_id, w.memory_key AS memory_key, w.memory_id AS memory_id, "
     "w.mark AS mark, 1 AS ended, min(a.ts) AS ended_at, "
-    "argMin(a.asked, a.ts) AS asked_through FROM (SELECT "
+    "argMin(a.asked, a.ts) AS asked_through, argMin(a.by, a.ts) AS redacted_by FROM (SELECT "
     "toUUIDOrNull(JSONExtractString(subject, 'memory_id')) AS mid, "
     "JSONExtractUInt(subject, 'version') AS v, ts, "
-    "JSONExtractString(subject, 'asked_through') AS asked FROM loom.audit_log "
+    "JSONExtractString(subject, 'asked_through') AS asked, "
+    "JSONExtractString(subject, 'redacted_by') AS by FROM loom.audit_log "
     "WHERE org = {org:String} AND event_type = 'memory.redact') AS a INNER JOIN ("
     "SELECT namespace, agent, user_id, session_id, memory_key, memory_id, version, "
     "any(redacted_at) AS mark FROM loom.memory_versions WHERE org = {org:String} "
@@ -418,7 +420,7 @@ _KEPT_HEADS = (
     "h.agent AS agent, h.user_id AS user_id, h.session_id AS session_id, "
     "h.memory_key AS memory_key, "
     "concat({{reason:String}}, '|', a.redactor) AS redaction_reason, a.at AS redacted_at, "
-    "a.asked AS asked_through, "
+    "a.asked AS asked_through, a.redactor AS redacted_by, "
     "h.sha AS sha, h.served AS head_served, h.quotes AS head_quotes, h.terms AS head_terms "
     "FROM (SELECT namespace, toUUIDOrNull(JSONExtractString(subject, 'memory_id')) AS mid, "
     "JSONExtractUInt(subject, 'version') AS v, max(ts) AS at, "
@@ -1264,7 +1266,7 @@ def _redaction_entry(
 
     at, head_sha, head_served = r.pop("redacted_at"), r.pop("head_sha"), r.pop("head_served")
     beside = {"head_quotes": r.pop("head_quotes"), "head_terms": r.pop("head_terms")}
-    ended, ended_at = r.pop("ended"), r.pop("ended_at")
+    ended, ended_at, by = r.pop("ended"), r.pop("ended_at"), r.pop("redacted_by")
     typed = str(r.pop("memory_type")), [str(t) for t in r.pop("tags")]
     carried = restore_carry_redaction(str(r.pop("source_trace")))
     schemas = list(schemas_of(*typed) if carried is None else carried.schemas)
@@ -1274,6 +1276,7 @@ def _redaction_entry(
         | _head_keeps(r["sha"], head_sha, head_served, beside)
         | {"ended_at": _when(ended_at) if ended else "", "head_records": []}
         | {"record_schemas": schemas}
+        | ({"redacted_by": str(by)} if ended else {})
     )
     return entry, key
 
@@ -3882,7 +3885,7 @@ async def _redaction(run: _Apply, e: dict[str, Any], held: Any) -> str:
         return _NOT_HELD
     if target.redacted_at is not None and not again and (org, memory_id, version) in run.scrubbed:
         return await _scrubbed_with_earlier(run, e)
-    reason, _, by = str(e["redaction_reason"]).rpartition("|")
+    reason, by = _attribution(e)
     used: set[tuple[str, int]] = set()  # the shared copies the call takes
     out, copies = await redact_version_with_copies(
         org,
@@ -4320,7 +4323,7 @@ async def _redacted(run: _Apply, e: dict[str, Any], shared: Sequence[Sequence[An
     from server.memory.api.models_crud import MemoryRedactInput
     from server.memory.domain.promotion_source import promotion_source
 
-    reason, _, by = str(e["redaction_reason"]).rpartition("|")
+    reason, by = _attribution(e)
     where = {c: e[c] for c in ("org", "memory_id", "version")}
     input_obj = MemoryRedactInput(**where, reason=reason, redacted_by=by)
     more: dict[str, Any] = {"asked_through": _when(run.asked_through[_entry_key(e)])}
@@ -4332,6 +4335,26 @@ async def _redacted(run: _Apply, e: dict[str, Any], shared: Sequence[Sequence[An
         }
     org, namespace = str(e["org"]), str(e["namespace"])
     await _audit("memory.redact", org, namespace, input_obj, strict=True, more=more)
+
+
+def _attribution(e: dict[str, Any]) -> tuple[str, str]:
+    """The reason and actor of the entry's redaction. The version's mark holds them cut and
+    joined, `reason|actor`, and either may hold the separator: the actor the `memory.redact`
+    row that ended the mark names (`_REDACTION_ENDS`) ends it. A mark without one, a
+    record of an older build's or a call whose row the audit log no longer holds, is split
+    at its one separator; of more, the actor is not known: the mark is the reason, whole,
+    and the actor is left empty."""
+    from server.memory.app.curation import REDACTED_BY_MAX
+
+    mark = str(e["redaction_reason"])
+    if (by := e.get("redacted_by")) is not None:
+        joined = "|" + str(by)[:REDACTED_BY_MAX]
+        if mark.endswith(joined):
+            return mark[: -len(joined)], str(by)
+    if mark.count("|") == 1:
+        reason, _, actor = mark.partition("|")
+        return reason, actor
+    return mark, ""
 
 
 def _fingerprint_rows(e: dict[str, Any]) -> list[dict[str, Any]]:

@@ -8301,3 +8301,25 @@ def test_the_held_fingerprints_read_names_the_identity_that_recorded_each() -> N
     assert [restore_carry._fingerprint_key(r) for r in got] == [
         ("identity", "n", "a", "u1", "-", "value", "0", digest)
     ]
+
+
+@pytest.mark.parametrize(
+    ("mark", "actor", "want"),
+    [
+        ("leak|team|alice", "team|alice", ("leak", "team|alice")),
+        ("a|b|team|alice", "team|alice", ("a|b", "team|alice")),
+        ("leak|", "", ("leak", "")),
+        ("leak|alice", None, ("leak", "alice")),
+        # The mark of an actor no row names: the actor is not guessed.
+        ("leak|team|alice", None, ("leak|team|alice", "")),
+        ("leak|bob", "alice", ("leak", "bob")),
+        ("leak|" + "x" * 128, "x" * 200, ("leak", "x" * 200)),
+    ],
+)
+def test_a_redaction_s_actor_is_the_one_its_row_names(
+    mark: str, actor: str | None, want: tuple[str, str]
+) -> None:
+    """The mark's `reason|actor` is split by the actor the store's `memory.redact` row
+    names, the separator in either part; without one, at its only separator."""
+    e = {"redaction_reason": mark} | ({} if actor is None else {"redacted_by": actor})
+    assert restore_carry._attribution(e) == want

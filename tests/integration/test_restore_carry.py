@@ -2575,7 +2575,13 @@ async def test_a_redaction_of_a_held_version_carries_its_shared_copy_to_another_
     }
     ended = datetime.now(UTC)
     await o.set("u", key, "the second head")
-    scrub = {"memory_id": first["memory_id"], "version": str(first["version"]), "reason": "leak"}
+    # An actor holding the separator of the mark's `reason|actor`.
+    scrub = {
+        "memory_id": first["memory_id"],
+        "version": str(first["version"]),
+        "reason": "leak",
+        "redacted_by": "team|alice",
+    }
     assert (await o.call("memory.redact", scrub))["redacted"]
     if case == "rewritten":  # the store's head holds the version's text again, unshared
         await o.call("memory.set", {**k, "value": f"the first head: {_HEAD_SECRET}"})
@@ -2604,6 +2610,16 @@ async def test_a_redaction_of_a_held_version_carries_its_shared_copy_to_another_
 
     assert not await traced()
 
+    attributed = (
+        "SELECT v.redaction_reason, JSONExtractString(a.subject, 'redacted_by') "
+        "FROM loom.memory_versions AS v, loom.audit_log AS a "
+        "WHERE v.org = {o:String} AND v.memory_id = toUUID({m:String}) "
+        "AND v.redacted_at IS NOT NULL AND a.org = {o:String} "
+        "AND a.event_type = 'memory.redact' "
+        "AND JSONExtractString(a.subject, 'memory_id') = {m:String}"
+    )
+    who = {"o": o.org, "m": first["memory_id"]}
+    assert ch_client.query(attributed, settings=_SEQUENTIAL, parameters=who).result_rows
     record = tmp_path / "carry.jsonl"
     for n in range(2):  # the store's record, then one of the applied copy
         assert await restore_carry.export(store, record, orgs={o.org}) == 0
@@ -2619,6 +2635,11 @@ async def test_a_redaction_of_a_held_version_carries_its_shared_copy_to_another_
         assert rc == 0, out
         assert not shared_held() and not asked_held() and asked_held("later"), (n, out)
         assert not await traced(), (n, out)
+        # The redaction's actor as the store's row names it, in the copy's mark and the
+        # apply's row.
+        assert set(
+            ch_client.query(attributed, settings=_SEQUENTIAL, parameters=who).result_rows
+        ) <= {("leak|team|alice", "team|alice")}, (n, out)
         if older_text:  # the copy's head, which the store never redacted, keeps its text
             got = await o.call("memory.get", k)
             assert _HEAD_SECRET in json.dumps(got["value"]), (n, out)
