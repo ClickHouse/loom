@@ -18209,7 +18209,7 @@ in ClickHouse as before.
      `tests/unit/test_request_metrics.py` checks N's text; the mixed-version gate does
      not check this rule.
 
-770. **A person's erasure removes their entity rows** (`391_entity_person_erasure.sql`: the
+771. **A person's erasure removes their entity rows** (`391_entity_person_erasure.sql`: the
      index `idx_user` of `loom.entity_records`; `entity_kinds.ENTITY_PERSON_MIGRATION`): N's
      user erasure step `entity.erase_person` deletes the person's entity records, the
      records one hop joins to them, their alias rows, the pair rows naming them and the

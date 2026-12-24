@@ -594,7 +594,7 @@ answers links without `entity` and never reads `loom.entity_pairs`; no suggestio
 entity addresses is written until every live replica runs migration 379
 ([rule 745](rolling-upgrades.md#the-rules)). A build that predates the person erasure's entity step
 leaves a person's entity rows behind; no person kind's record is written until every live replica
-runs migration 391 ([rule 770](rolling-upgrades.md#the-rules)). A build without the entity
+runs migration 391 ([rule 771](rolling-upgrades.md#the-rules)). A build without the entity
 suggestions list answers `entity.suggestions` as an unknown op, which the dashboard reads as the
 rollout. One that refuses entity addresses answers `entity.decide` and `entity.history` on an
 `entity:` address with 422 `entity_address_unsupported`, `detail.field` naming the field, and
