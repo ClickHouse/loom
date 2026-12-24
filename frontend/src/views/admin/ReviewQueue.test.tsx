@@ -1908,6 +1908,44 @@ describe("ReviewQueue", () => {
     expect(screen.getAllByRole("region", { name: /^Waiting for the resolver/ })).toHaveLength(1);
   });
 
+  // Fails when the label outlives the fix, when a first read that failed is never made again,
+  // or when a later one that fails takes the label back.
+  it("follows what health says of the resolver each minute, and keeps it through a failed read", async () => {
+    vi.useFakeTimers();
+    const one = { plugin_captured: 1, caller_written: 0, agent_written: 0, unknown: 0 };
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    vi.mocked(countReview).mockResolvedValue({
+      total: 1,
+      backlog: { pending_judgement: one, resolver_judged: one, cosine_only: one },
+    });
+    const off = { code: "conflict_resolver_off", severity: "warn", message: "It is off.", fix: "Turn it on." };
+    let problems: readonly unknown[] | null = null; // null: health does not answer
+    invalidateShared("health");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(JSON.stringify({ problems }), { status: problems ? 200 : 500 })),
+    );
+    onTestFinished(() => {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+      invalidateShared("health");
+    });
+    const label = () => screen.getByRole("region", { name: /^Waiting for the resolver/ }).getAttribute("aria-label");
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    await act(async () => void (await vi.advanceTimersByTimeAsync(0)));
+    expect(label()).toBe("Waiting for the resolver");
+    for (const [next, expected] of [
+      [[off], "Waiting for the resolver, which is off"],
+      [null, "Waiting for the resolver, which is off"],
+      [[], "Waiting for the resolver"],
+    ] as const) {
+      problems = next;
+      await act(async () => void (await vi.advanceTimersByTimeAsync(60_000)));
+      expect(label()).toBe(expected);
+    }
+  });
+
   // Fails when a server one build behind, which sends no `agent_written` and counts those
   // memories as unknown, gets a line that says none was written by an agent or service.
   it("leaves the agent or service count out for a server that sends none", async () => {

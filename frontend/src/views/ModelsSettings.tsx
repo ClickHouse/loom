@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import {
   discardModelConfiguration,
@@ -10,11 +10,10 @@ import {
   type ModelStatus,
 } from "../api/models";
 import { ModelsForm } from "./ModelsForm";
-import { healthProblems, JOB_KEY_MISSING, RESOLVER_OFF, type HealthProblem } from "../components/ProblemsBanner";
+import { JOB_KEY_MISSING, RESOLVER_OFF, useHealthProblems, type HealthProblem } from "../components/ProblemsBanner";
 import { Alert, Loading, Summary } from "../components/ui";
 import { errorLine } from "../lib/errorWords";
-import { useVisiblePoll } from "../lib/hooks";
-import { forgetShared, sharedHealth } from "../lib/sharedReads";
+import { forgetShared } from "../lib/sharedReads";
 
 // The health answer says whether the server runs LLM jobs (`llm_jobs_enabled`) and which of them
 // their model settings stop, which a save or a reset can change: the next read of it asks again.
@@ -33,26 +32,8 @@ const ORDER = Object.keys(PHASES);
 // By these steps every live table holds the new vectors: only a retry can finish.
 const switched = (phase: unknown) => phase === "cleanup" || phase === "activate";
 
-/** The jobs `/v1/health` says their model settings keep from running, in its order, worst
- *  first; read each minute and whenever `change` does. */
-function useStoppedJobs(change: string): HealthProblem[] {
-  const [jobs, setJobs] = useState<HealthProblem[]>([]);
-  const newest = useRef(0);
-  const read = () => {
-    const asked = ++newest.current;
-    sharedHealth()
-      .then((health) => {
-        if (!health || asked !== newest.current) return;
-        setJobs(healthProblems(health).filter((p) => p.code.startsWith(JOB_KEY_MISSING) || p.code === RESOLVER_OFF));
-      })
-      .catch(() => {
-        /* swallow; the list is best-effort, and the next read asks again */
-      });
-  };
-  useEffect(read, [change]);
-  useVisiblePoll(read, 60_000);
-  return jobs;
-}
+/** Whether the entry names a job that its model settings keep from running. */
+const stopsJob = (p: HealthProblem) => p.code.startsWith(JOB_KEY_MISSING) || p.code === RESOLVER_OFF;
 
 function StoppedJobs({ jobs, status }: { jobs: HealthProblem[]; status: ModelStatus }) {
   if (jobs.length === 0) return null;
@@ -137,7 +118,7 @@ export function ModelsSettings() {
   const [discarding, setDiscarding] = useState(false);
   // Outlives the form, which remounts on the new version.
   const [saved, setSaved] = useState(false);
-  const stoppedJobs = useStoppedJobs(`${reload} ${status?.version}`);
+  const stoppedJobs = useHealthProblems(`${reload} ${status?.version}`).filter(stopsJob);
   useEffect(() => {
     const controller = new AbortController();
     let loading = false;

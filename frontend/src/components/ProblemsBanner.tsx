@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { create } from "zustand";
 import type { WhoAmI } from "../api";
 import { useVisiblePoll } from "../lib/hooks";
@@ -49,6 +49,26 @@ function isHealthProblem(p: unknown): p is HealthProblem {
 export const JOB_KEY_MISSING = "job_model_key_missing:";
 /** The code of a conflict resolver that an LLM saved in Models & keys left off. */
 export const RESOLVER_OFF = "conflict_resolver_off";
+
+/** The problems `/v1/health` lists, for a page that acts on some of them: read on mount, each
+ *  minute and whenever `change` does. A failed read keeps the last answer. */
+export function useHealthProblems(change = ""): HealthProblem[] {
+  const [problems, setProblems] = useState<HealthProblem[]>([]);
+  const newest = useRef(0);
+  const read = () => {
+    const asked = ++newest.current;
+    sharedHealth()
+      .then((health) => {
+        if (health && asked === newest.current) setProblems(healthProblems(health));
+      })
+      .catch(() => {
+        /* swallow; the list is best-effort, and the next read asks again */
+      });
+  };
+  useEffect(read, [change]);
+  useVisiblePoll(read, 60_000);
+  return problems;
+}
 
 /** The warn and error entries, errors first — the ones worth a banner. */
 function visibleProblems(all: HealthProblem[]): HealthProblem[] {
