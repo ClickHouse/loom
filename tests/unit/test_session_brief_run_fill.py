@@ -127,8 +127,8 @@ def test_a_save_that_adds_nothing_or_names_no_run_writes_no_summary(stores) -> N
 
 
 def test_a_save_under_a_sessions_run_stores_the_brief_and_reads_no_run(stores) -> None:
-    """The id of an MCP session's run is the server's: the ledger's row under it is
-    neither read nor written, and the save is stored as one that names no run."""
+    """The id of an MCP session's run is the server's: the brief is stored, and the
+    ledger's row under that id is neither read nor written."""
     briefs, runs = stores
     out = _save(run_id="mcp-" + "0a" * 20, sections=_sections(["switched reads"], ["views"]))
     assert out.changed and len(briefs.rows) == 1

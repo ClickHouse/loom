@@ -182,9 +182,10 @@ a close writes above every fill made since it read the row (`run.complete` at th
 clock's version, the idle close one second of the nanosecond clock above the row it
 read), so a close that lands at the same moment stands with the summary it sent or
 kept, and of two saves that land together only one's additions are kept. A run the
-caller's token does not reach, a run under an id the server reserves, an MCP session's
-run or a curator pass or request ([ids the server reserves](#ids-the-server-reserves)),
-and a save that adds no done item or dead end are left alone. With conversation recording off, an automatic save
+caller's token does not reach, a run under an id the server reserves (an MCP session's
+run, a curator pass or a request:
+[ids the server reserves](#ids-the-server-reserves)) and a save that adds no done item
+or dead end are left alone. With conversation recording off, an automatic save
 (`precompact`, `session_end`, `stop`) stores nothing and fills nothing; a `manual` or
 `model` save stores the brief and fills the summary. A fill that fails never fails the
 save: the answer lists `session.brief_save: run_summary_failed` in `degraded`.

@@ -1894,10 +1894,10 @@ async def fill_summary_from_brief(
     """Add what a session brief saved under the run `run_id` added (`done`, `dropped`, each
     item masked as a close's summary is) to the run's summary when the run has none or
     briefs wrote the one it has (`brief_summary`); True when it wrote one. A summary
-    `run.complete` sent is kept, and another user's run and a run under an id the server
-    reserves, an MCP session's or a curator's row, are left as a missing one is, unread.
-    The row is written one version above the one read, never at the clock, so a close
-    that landed meanwhile stands with the summary it wrote or kept."""
+    `run.complete` sent is kept. Another user's run is left as a missing one is, and a
+    run under an id the server reserves (an MCP session's or a curator's row) is not
+    read. The row is written one version above the one read, never at the clock, so a
+    close that landed meanwhile stands with the summary it wrote or kept."""
     if not (any(done) or any(dropped)) or is_reserved_run_id(run_id):
         return False
     ch = get_client()
