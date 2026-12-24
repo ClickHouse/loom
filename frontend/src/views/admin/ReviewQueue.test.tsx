@@ -453,6 +453,34 @@ describe("ReviewQueue", () => {
     expect(listAuditLog).not.toHaveBeenCalled();
   });
 
+  it("allows another suggestion check after the missing peer read times out", async () => {
+    vi.mocked(listConflicts)
+      .mockResolvedValueOnce({ rows: pairOf("a", "b", 30), next_before_version: 30 })
+      .mockImplementationOnce(
+        (_scope, opts) =>
+          new Promise((_resolve, reject) => {
+            opts?.signal?.addEventListener("abort", () => reject(new Error("Read timed out")));
+          }),
+      )
+      .mockResolvedValue({ rows: pairOf("c", "d", 20), next_before_version: null });
+    seed("ns-a", "admin");
+    const user = userEvent.setup();
+    render(<ReviewQueue />);
+    const ask = () => screen.findByRole("button", { name: "Show resolver suggestions" });
+    const button = await ask();
+    const deadline = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(deadline.signal);
+    onTestFinished(() => {
+      timeout.mockRestore();
+    });
+    await user.click(button);
+    act(() => deadline.abort());
+    await user.click(await ask());
+    expect(await screen.findByText(/No resolver judgement was found/)).toBeVisible();
+    expect(listConflicts).toHaveBeenCalledTimes(3);
+    expect(listAuditLog).toHaveBeenCalledTimes(1);
+  });
+
   it("retries the failed history read without adding another page of conflicts", async () => {
     vi.mocked(listConflicts)
       .mockResolvedValueOnce({ rows: pairOf("a", "b", 30), next_before_version: 30 })

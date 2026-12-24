@@ -7,7 +7,6 @@ import { Table } from "@clickhouse/click-ui/Table";
 import { Tabs } from "@clickhouse/click-ui/Tabs";
 import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import {
-  boundedSignal,
   acceptResolverSuggestions,
   type ResolverAcceptItem,
   type ResolverAcceptResult,
@@ -59,6 +58,7 @@ import {
   type FactResolve,
 } from "./CuratorDraftReview";
 import { DuplicatesPanel } from "./Duplicates";
+import { queueReadSignal } from "./queueReadSignal";
 import { ProposalsPanel } from "./Proposals";
 import { restateNoteOf, restateOf, useRestates } from "./restates";
 import {
@@ -939,8 +939,7 @@ function follow(before: QueuedConflict[], after: QueuedConflict[], i: number): n
 // directions before offering a pair: a tied judgement can be on the next page or batch.
 async function resolverHistory(scope: { org: string; namespace: string }, ids: string[], signal: AbortSignal) {
   const events: AuditEntry[] = [];
-  const timeout = boundedSignal();
-  const stop = timeout ? AbortSignal.any([signal, timeout]) : signal;
+  const stop = queueReadSignal(signal);
   for (let start = 0; start < ids.length; start += 500) {
     const seen = new Set<string>();
     let cursor: string | undefined;
@@ -1079,7 +1078,10 @@ function ConflictsPanel() {
       setUnsettled(new Set());
       const goneHere = new Set<string>();
       readsOut.current.add(goneHere);
-      listConflicts({ org: identity.org, namespace: identity.namespace }, { limit: CONFLICT_PAGE, signal })
+      listConflicts(
+        { org: identity.org, namespace: identity.namespace },
+        { limit: CONFLICT_PAGE, signal: queueReadSignal(signal) },
+      )
         .then((r) => {
           if (live()) {
             setRows(r.rows.filter((c) => undecided(c) && !goneHere.has(c.memory_id)));
@@ -1183,7 +1185,7 @@ function ConflictsPanel() {
     try {
       const r = await listConflicts(
         { org: identity.org, namespace: identity.namespace },
-        { limit: forSuggestions ? 500 : CONFLICT_PAGE, before_version: next, signal },
+        { limit: forSuggestions ? 500 : CONFLICT_PAGE, before_version: next, signal: queueReadSignal(signal) },
       );
       if (!current()) return;
       peersLoaded.current = forSuggestions;

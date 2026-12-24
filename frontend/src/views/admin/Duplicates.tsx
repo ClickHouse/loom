@@ -2,7 +2,6 @@ import { useId, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Icon } from "@clickhouse/click-ui/Icon";
 import {
-  boundedSignal,
   collapseMemoryDuplicates,
   listDocumentDuplicates,
   listMemoryDuplicates,
@@ -30,6 +29,7 @@ import { ListState } from "../../components/ui/ListState";
 import { RowMenu } from "../../components/ui/RowMenu";
 import { Loading, Panel, SectionHeading } from "../../components/ui";
 import { DuplicateReview } from "./DuplicateReview";
+import { queueReadSignal } from "./queueReadSignal";
 import { NearDuplicateMerges } from "./NearDuplicateMerges";
 
 /**
@@ -72,9 +72,7 @@ function useDuplicateList<T>(scope: Scope, reload: number, read: (signal: AbortS
     (signal, live) => {
       setError(null);
       setBusy(true);
-      // A view's cancellation signal alone replaces the request timeout.
-      const timeout = boundedSignal();
-      read(timeout ? AbortSignal.any([signal, timeout]) : signal)
+      read(queueReadSignal(signal))
         .then((r) => live() && setRows(r))
         .catch((e) => live() && setError(e))
         .finally(() => live() && setBusy(false));
