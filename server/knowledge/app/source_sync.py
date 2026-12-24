@@ -342,10 +342,10 @@ TURN_STATE_LEASE_WAIT_S = 30.0  # not a setting: each holder reads or writes a f
 # On a workers pod, a source turned less than this share of the sync interval ago is
 # skipped: another pod (or a leader of the previous build) ran it.
 _DUE_SHARE = 0.5  # not a setting: the pods' passes interleave within one interval
-# Not a setting: the archive import leg time one sync pass gives its turns, one leg at a
+# not a setting: the archive import leg time one sync pass gives its turns, one leg at a
 # time across its concurrent turns, so the other sources of the pass keep their share.
 ARCHIVE_LEG_MAX_S = 300.0
-# Not a setting: the leg time one request worker pass gives its turns, so a sync request's
+# not a setting: the leg time one request worker pass gives its turns, so a sync request's
 # turn still starts within a minute behind an import.
 ARCHIVE_PROMPT_LEG_MAX_S = 30.0
 # Uploaded files the extractor reads from their bytes, by the store's type.
@@ -824,6 +824,14 @@ class PassResult:
         self.cut_reason = self.cut_reason or bound
 
 
+@dataclass(slots=True)
+class LegTime:
+    """Seconds a pass's archive import legs may still spend. An object on `Pass`, so each
+    turn's copy of the pass (`_turn_pass`) spends the same seconds."""
+
+    left: float = 0.0
+
+
 @dataclass
 class Pass:
     """What every turn of one pass shares: the time budget, per uploaded format whether an
@@ -842,10 +850,10 @@ class Pass:
     unwatched: set[UUID] = field(default_factory=set)
     # Each source's link profile, read once a pass (`source_profile.pass_profiles`).
     profiles: dict[tuple[str, str, str], StoredProfile] = field(default_factory=dict)
-    # Seconds the pass's archive import legs may still spend (`archive_leg.run_leg`):
+    # The archive import leg time the pass's turns share (`archive_leg.run_leg`):
     # ARCHIVE_LEG_MAX_S for the sync pass, ARCHIVE_PROMPT_LEG_MAX_S for a request worker
-    # pass, 0 for any other pass, which runs no leg.
-    leg_s: float = 0.0
+    # pass, none for any other pass, which runs no leg.
+    leg_time: LegTime = field(default_factory=LegTime)
 
     def cut_by(self) -> str:
         """Which of the pass's bounds is reached: the document bound before the time
@@ -895,7 +903,7 @@ async def run_sync(
     run = Pass(
         budget=_budget(),
         left=int(settings.knowledge_source_sync_documents_per_turn),
-        leg_s=ARCHIVE_LEG_MAX_S,
+        leg_time=LegTime(ARCHIVE_LEG_MAX_S),
     )
     deployment_wide = leader.runs_deployment_part()
     if deployment_wide:
@@ -1095,8 +1103,8 @@ async def _sync_order(
 
 def _turn_pass(run: Pass) -> Pass:
     """A turn's own document budget over the pass's shared time budget, formats,
-    pass id and unwatched workers: `replace` is shallow, so those are the same objects,
-    and a number on `Pass` is the turn's own."""
+    pass id, unwatched workers and leg time: `replace` is shallow, so those are the same
+    objects, and a number on `Pass` is the turn's own."""
     return dataclasses.replace(run, left=int(settings.knowledge_source_sync_documents_per_turn))
 
 

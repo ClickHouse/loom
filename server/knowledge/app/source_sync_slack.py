@@ -3904,7 +3904,7 @@ class _ArchiveSide:
     def start_leg(self) -> bool:
         """The leg's clock, from the pass's leg time left and its own end: False, with
         nothing read, when either is spent."""
-        left = self.t.run.leg_s  # what the pass's earlier legs left: read under the slot
+        left = self.t.run.leg_time.left  # what the pass's earlier legs left: read under the slot
         now, end = time.monotonic(), self.t.run.budget.stop_after
         if left <= 0 or now >= end:
             return False
@@ -3912,7 +3912,7 @@ class _ArchiveSide:
         return True
 
     def end_leg(self) -> None:
-        self.t.run.leg_s -= self.budget.elapsed()
+        self.t.run.leg_time.left -= self.budget.elapsed()
 
     def stopping(self) -> bool:
         """The pass's leg time or its own end; the pass's document bound is the live legs'."""

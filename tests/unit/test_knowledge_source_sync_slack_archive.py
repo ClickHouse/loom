@@ -89,7 +89,8 @@ class Leg:
     asked: list[KnowledgeSource]
     # The Slack requests made while each leg ran a job.
     during: list[list[str]]
-    shared: bool = False  # every turn runs in the first turn's pass
+    # Every turn runs in its own copy of one pass, as a sync pass's turns do (`_turn_pass`).
+    shared: bool = False
     # Whether each leg that ran a job changed what the turn's gate records.
     gate_moved: list[bool] = field(default_factory=list)
 
@@ -127,13 +128,15 @@ def leg(world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch) -> Iterator
 
     def make_pass(left: int = 40) -> source_sync.Pass:
         if state.shared and state.passes:
-            return state.passes[0]
+            return source_sync._turn_pass(state.passes[0])
         start = time.monotonic()
         run = source_sync.Pass(
-            budget=PassBudget(start, start + 450.0), left=left, leg_s=state.leg_s[0]
+            budget=PassBudget(start, start + 450.0),
+            left=left,
+            leg_time=source_sync.LegTime(state.leg_s[0]),
         )
         state.passes.append(run)
-        return run
+        return source_sync._turn_pass(run) if state.shared else run
 
     async def leg_open() -> bool:
         return True
@@ -224,7 +227,7 @@ def test_a_turn_previews_its_import_under_its_own_statuses_asking_slack_nothing(
     old_day = slack_domain.day_address(TEAM, DESIGN, OLD.date())
     assert old_day not in docs.written()
     assert not result.continues and leg.asked == []
-    assert 0 < leg.passes[0].leg_s < 300.0
+    assert 0 < leg.passes[0].leg_time.left < 300.0
 
 
 def test_a_leg_cut_short_by_its_pass_s_leg_time_asks_for_the_next_turn(
@@ -237,7 +240,7 @@ def test_a_leg_cut_short_by_its_pass_s_leg_time_asks_for_the_next_turn(
     result = _turn(world, src, monkeypatch)
 
     assert result.continues and [s.name for s in leg.asked] == [src.name]
-    assert leg.row(job).state == "previewing" and leg.passes[0].leg_s <= 0
+    assert leg.row(job).state == "previewing" and leg.passes[0].leg_time.left <= 0
     leg.leg_s[0] = 300.0
     result = _turn(world, src, monkeypatch)
     assert leg.row(job).state == "previewed" and not result.continues
@@ -276,7 +279,9 @@ def test_a_leg_reached_after_its_pass_s_end_reads_nothing_and_asks_for_a_turn(
     src = _added(world, links=LINKS)
     job = leg.job(world, src)
     now = time.monotonic()
-    run = source_sync.Pass(budget=PassBudget(now - 60.0, now - 1.0), left=40, leg_s=300.0)
+    run = source_sync.Pass(
+        budget=PassBudget(now - 60.0, now - 1.0), left=40, leg_time=source_sync.LegTime(300.0)
+    )
     result = source_sync.TurnResult()
     side = source_sync_slack._ArchiveSide(
         cast(Any, SimpleNamespace(run=run, result=result)), src, TEAM
@@ -284,7 +289,7 @@ def test_a_leg_reached_after_its_pass_s_end_reads_nothing_and_asks_for_a_turn(
     asyncio.run(archive_leg.run_leg(side))
 
     assert result.continues and [s.name for s in leg.asked] == [src.name]
-    assert leg.row(job) == job and leg.uploads.reads == [] and run.leg_s == 300.0
+    assert leg.row(job) == job and leg.uploads.reads == [] and run.leg_time.left == 300.0
 
 
 def test_a_pass_that_gives_no_leg_time_asks_for_a_turn_and_reads_no_export(
@@ -439,7 +444,7 @@ def test_the_turns_of_one_pass_share_its_leg_time(
     job = leg.job(world, src)
     leg.shared, leg.leg_s[0] = True, 1e-9
     _turn(world, src, monkeypatch)
-    assert len(leg.during) == 1 and leg.passes[0].leg_s <= 0
+    assert len(leg.during) == 1 and leg.passes[0].leg_time.left <= 0
     # A later turn of the same pass finds its leg time spent: no export is opened.
     reads = len(leg.uploads.reads)
     result = _turn(world, src, monkeypatch)
@@ -756,7 +761,7 @@ def test_a_request_worker_pass_bounds_its_legs_and_serves_every_marker(
 
     assert [name for name, _ in served] == [first.name, second.name]
     run = served[0][1]
-    assert served[1][1] is run and run.leg_s <= 0
+    assert served[1][1] is run and run.leg_time.left <= 0
     stopped = leg.row(jobs[0])
     assert stopped.state == "previewing" and json.loads(stopped.checkpoint)["channel"] == DESIGN
     # One leg ran a job; the second opened no export and wrote nothing.

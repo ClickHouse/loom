@@ -29,13 +29,13 @@ it opens the export, and a channel whose status changed otherwise starts the pre
 over. The preview ends `previewed` with its hash and an expiry `ARCHIVE_PREVIEW_TTL`
 away, during which the job holds its parts.
 
-One leg runs in a process at a time (`ARCHIVE_LEGS_PER_PROCESS`), whichever sync lanes
-or request worker turns ask, so the process holds one leg's memory at most: two upload
-parts, one member and its parse tree, the channel's thread index and `REPLY_CACHE_BYTES`
-of parsed day files. A leg that finds the slot held, or its pass's leg time spent
-(`Pass.leg_s`), does no work and asks for a turn; so does one that stops with work left,
-once it has left the slot. A request the namespace's sources lease refuses is logged and
-leaves the job to the next sync pass.
+One leg runs in a process at a time (`ARCHIVE_LEGS_PER_PROCESS`), whichever concurrent
+sync or request worker turns ask, so the process holds one leg's memory at most: two
+upload parts, one member and its parse tree, the channel's thread index and
+`REPLY_CACHE_BYTES` of parsed day files. A leg that finds the slot held, or its pass's
+leg time spent (`Pass.leg_time`), does no work and asks for a turn; so does one that
+stops with work left, once it has left the slot. A request the namespace's sources
+lease refuses is logged and leaves the job to the next sync pass.
 """
 
 from __future__ import annotations
@@ -111,13 +111,13 @@ log = logging.getLogger(__name__)
 
 CHECKPOINT_S: Final = 10.0  # not a setting: the most preview work a crash repeats
 CANCEL_CHECK_S: Final = 5.0  # not a setting: how stale a cancel may be when the leg reads it
-# Not a setting: parsed day files kept for gathering replies, each charged PARSED_FACTOR
+# not a setting: parsed day files kept for gathering replies, each charged PARSED_FACTOR
 # times its bytes, about what its parse tree takes (archive_parts).
 REPLY_CACHE_BYTES: Final = 64 * 2**20
 PARSED_FACTOR: Final = 8
 LEG_FAILURES_MAX: Final = 5  # not a setting: failing turns in a row before a job ends failed
-# Not a setting: the legs one process runs at once, whichever sync lanes or request worker
-# turns ask, so a process holds one leg's memory at most. Taken without waiting.
+# not a setting: the legs one process runs at once, whichever concurrent sync or request
+# worker turns ask, so a process holds one leg's memory at most. Taken without waiting.
 ARCHIVE_LEGS_PER_PROCESS: Final = 1
 _LEG_SLOT = asyncio.Semaphore(ARCHIVE_LEGS_PER_PROCESS)
 # The turn's own errors: its handlers end it (a lost lease, a removed source, a rate limit,
@@ -228,7 +228,7 @@ async def _leg(turn: ArchiveTurn) -> None:
     view = _actionable(views, now)
     if view is None:
         return
-    # No await between the check and the take, so a second lane never waits on the slot.
+    # No await between the check and the take, so a second turn never waits on the slot.
     if _LEG_SLOT.locked() or not turn.start_leg():
         # A later turn with the slot free and leg time left takes the job on.
         await _ask_turn(turn)

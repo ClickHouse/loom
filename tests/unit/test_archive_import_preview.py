@@ -1018,14 +1018,14 @@ async def test_a_leg_finding_the_slot_held_asks_for_a_turn_and_reads_nothing(w: 
     assert (w.turn.asked, w.turn.continues, w.turn.legs) == (1, True, 0)
 
 
-async def test_two_lanes_never_run_two_legs_at_once(w: World) -> None:
+async def test_two_turns_never_run_two_legs_at_once(w: World) -> None:
     first = w.job()
     other_src = replace(w.turn.src, name="ops-chat", source_id=OTHER_SID)
     second = w.job(source_name="ops-chat", source_id=OTHER_SID)
     other = ArchiveTurnFake(other_src)
     await asyncio.gather(_leg(w), archive_leg.run_leg(other))
 
-    # The lane that found the slot held read nothing and asked for a turn.
+    # The turn that found the slot held read nothing and asked for a turn.
     assert (w.row(first).state, w.row(second).state) == ("previewed", "previewing")
     assert (w.turn.asked, other.asked, other.continues, other.legs) == (0, 1, True, 0)
     assert not archive_leg._LEG_SLOT.locked()

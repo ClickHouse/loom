@@ -91,7 +91,9 @@ async def run_once() -> source_sync.PassResult:
     now = time.monotonic()
     allowed = process.allowance(now)
     run = source_sync.Pass(
-        budget=source_sync._budget(), left=allowed, leg_s=source_sync.ARCHIVE_PROMPT_LEG_MAX_S
+        budget=source_sync._budget(),
+        left=allowed,
+        leg_time=source_sync.LegTime(source_sync.ARCHIVE_PROMPT_LEG_MAX_S),
     )
     result = source_sync.PassResult()
     process.not_before = {k: at for k, at in process.not_before.items() if at > now}

@@ -4179,10 +4179,10 @@ and an expiry 24 hours later, while the job holds its parts. Other endings and s
 - a channel whose status changed since the walk stopped in it starts the preview over;
 - a new pause asks for one more turn, so an error that passes costs a request gap.
 
-One leg runs in a process at a time, whichever sync lanes or request worker turns ask, so
-a process holds one leg's memory at most: two upload parts, one day file and its parse
+One leg runs in a process at a time, whichever concurrent sync or request worker turns
+ask, so a process holds one leg's memory at most: two upload parts, one day file and its parse
 tree, the channel's thread index and 64 MiB of parsed day files kept to gather replies. A
-sync pass gives its turns 300 seconds of leg time in all
+sync pass gives its turns 300 seconds of leg time in all, which they spend in common
 (`source_sync.ARCHIVE_LEG_MAX_S`), and a request worker pass 30
 (`ARCHIVE_PROMPT_LEG_MAX_S`), so a sync request's turn still starts within a minute behind
 an import; the pass's own end stops a leg too. A leg that finds the process's slot taken,

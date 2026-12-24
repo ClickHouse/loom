@@ -65,7 +65,7 @@ class _Turns:
     async def __call__(self, src: KnowledgeSource, state: Any, run: Any) -> Any:
         self.ran.append(src.name)
         self.left.append(run.left)
-        self.leg_s.append(run.leg_s)
+        self.leg_s.append(run.leg_time.left)
         run.left -= min(run.left, self.spend)
         if self.during is not None:
             await self.during(src)
