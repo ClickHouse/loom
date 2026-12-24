@@ -52,7 +52,7 @@ COUNTS: dict[str, Any] = {
     "documents_held_live": 5,
     "days_total": 40,
     "days_read": 40,
-    "skipped": {"live_window": 300, "opted_out": 20, "source_full": 7},
+    "skipped": {"live_window": 300, "opted_out": 20, "source_full": 7, "org_full": 4},
     "not_read": {"not_read_live": 12, "conversation_not_read": 30},
     "by_channel": [
         {"channel_id": "C0DESIGN01", "name": "design", "reason": "", "messages": 900},
@@ -638,6 +638,9 @@ def test_the_dry_run_polls_until_previewed_and_prints_counts_per_reason(
         f"  {skip['opted_out']} (opted_out): 20 messages",
         f"  {skip['source_full']} (source_full): 7 messages",
         "    Setting: knowledge_source_max_documents",
+        f"  {skip['org_full']} (org_full): 4 messages",
+        "    Limit: the org's own documents limit (/v1/admin/tenant_quota.set)",
+        "    Setting: org_default_max_documents, for an org without its own",
         "not read:",
         f"  {skip['conversation_not_read']} (conversation_not_read): 30 day files",
         f"  {skip['not_read_live']} (not_read_live): 12 day files",

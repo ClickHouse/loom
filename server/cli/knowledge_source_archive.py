@@ -941,7 +941,8 @@ def _count_lines(job: Mapping[str, Any]) -> list[str]:
     messages, threads and documents; the messages skipped per reason and the day files
     never read per reason, most first, each in the dashboard's words with its code; the
     live status of each channel the source does not read live; and the setting behind a
-    count that has one. [] for counts with nothing in them yet."""
+    count that has one, and before it, for a count past the org's limit, the op that sets
+    the org's own. [] for counts with nothing in them yet."""
     from server.knowledge.domain.archive_jobs import ARCHIVE_SETTINGS, is_open
 
     state, preview = _text(job, "state"), job.get("preview")
@@ -976,7 +977,14 @@ def _count_lines(job: Mapping[str, Any]) -> list[str]:
         lines += [f"{title}:"] if reasons else []
         for code, count in reasons:
             lines.append(f"  {_words('skip', code)} ({code}): {count:,} {unit}")
-            if setting := ARCHIVE_SETTINGS.get(code):
+            if code == "org_full":
+                # The default is no limit unless an operator sets one, so an org's own
+                # limit is the one that usually holds it back.
+                lines.append(
+                    "    Limit: the org's own documents limit (/v1/admin/tenant_quota.set)"
+                )
+                lines.append(f"    Setting: {ARCHIVE_SETTINGS[code]}, for an org without its own")
+            elif setting := ARCHIVE_SETTINGS.get(code):
                 lines.append(f"    Setting: {setting}")
     channels = held.get("by_channel")
     unread = (
