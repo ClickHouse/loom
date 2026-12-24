@@ -481,7 +481,7 @@ def test_the_journal_files() -> None:
         "390_namespace_facet_person_grouping.sql",
         "391_entity_person_erasure.sql",
         "392_speaker_unnamed_label_gate.sql",
-        "392_grant_field_classes.sql",
+        "393_grant_field_classes.sql",
     ]
 
 
