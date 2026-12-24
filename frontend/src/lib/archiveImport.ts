@@ -1,8 +1,9 @@
 // A chat source's archive import jobs as knowledge.source.inspect lists them: their words,
 // the figures each state shows, which jobs Cancel and Undo apply to, and the command that
-// confirms a preview. The words copy the server's table (archive_jobs.ARCHIVE_WORDS), and
-// the state sets its archive_jobs.OPEN, ENDED and UNDOING and archive_import.STOPPABLE;
-// tests/unit/test_archive_import_words.py holds both copies equal to the server's.
+// confirms a preview. The words copy the server's table (archive_jobs.ARCHIVE_WORDS), the
+// state sets its archive_jobs.OPEN, ENDED and UNDOING and archive_import.STOPPABLE, and the
+// kinds slack_archive.ARCHIVE_KINDS; tests/unit/test_archive_import_words.py holds both
+// copies equal to the server's.
 import type { Identity } from "../api";
 import STATES from "./archiveImportStates.json";
 import WORDS from "./archiveImportWords.json";
@@ -116,6 +117,13 @@ const STOPPABLE = new Set(STATES.stoppable);
 const ENDED = new Set(STATES.ended);
 /** An undo the worker has yet to end. */
 export const UNDOING = new Set(STATES.undoing);
+// The source kinds whose platform's workspace export a source imports.
+const KINDS = new Set(STATES.kinds);
+
+/** Whether a source of `kind` imports its platform's workspace export. */
+export function importsHistory(kind: string): boolean {
+  return KINDS.has(kind);
+}
 
 /** Whether a job in `state` keeps its source from taking another: open, or a state this
  *  dashboard does not know, as the server counts it. */
@@ -136,11 +144,20 @@ export function imported(job: KnowledgeSourceArchiveImport): boolean {
   return Boolean(job.confirmed_at) && Date.parse(job.started_at) > Date.parse(job.confirmed_at);
 }
 
+/** How the job's last undo ended when it did not finish, and so gave the job back the
+ *  state it ended in before (`failed`, `stalled`, or a code a later server sends); "" for
+ *  none, one that finished, or one that runs. */
+function undoGaveBack(job: KnowledgeSourceArchiveImport): string {
+  const outcome = job.undo?.outcome ?? "";
+  return outcome === "undone" ? "" : outcome;
+}
+
 /** Whether an undo may be asked of `job`: an ended import that wrote documents; once
- *  undone, only while a legal hold kept some of them. */
+ *  undone, only while a legal hold kept some of them, or when a later undo of it did not
+ *  finish, which leaves its figures partial. */
 export function canUndo(job: KnowledgeSourceArchiveImport): boolean {
   if (!ENDED.has(job.state) || !imported(job) || job.counts.documents <= 0) return false;
-  return job.state !== "undone" || (job.undo?.held ?? 0) > 0;
+  return job.state !== "undone" || (job.undo?.held ?? 0) > 0 || Boolean(undoGaveBack(job));
 }
 
 /** The job Undo is offered on: none while any listed job is open (the server refuses an
@@ -163,6 +180,11 @@ function checked(counts: ArchiveCountsOut): string {
 function previewing(counts: ArchiveCountsOut): string {
   return sentenceCase([checked(counts), `${count(counts.messages, "message")} read so far`].filter(Boolean).join("; "));
 }
+
+/** "30 of 116 documents removed", of the count the undo was confirmed with: a dry run after
+ *  an undo that did not finish counts again. */
+const removedOf = (undo: ArchiveUndoOut | null | undefined) =>
+  `${fmtInt(undo?.removed)} of ${fmtInt(undo?.confirmed ?? undo?.documents)} documents removed`;
 
 function wouldHave(preview: ArchiveCountsOut): string {
   return `Would have written ${count(preview.documents, "document")} (${count(preview.messages, "message")}, ${count(preview.threads, "thread")})`;
@@ -213,8 +235,11 @@ export function figures(job: KnowledgeSourceArchiveImport): { headline: string; 
       // The figures of an earlier undo stay on the job until the worker takes this one up.
       return { counts, headline: `${count(undo?.documents, "document")} to remove` };
     case "undoing":
-      return { counts, headline: `${fmtInt(undo?.removed)} of ${fmtInt(undo?.documents)} documents removed` };
+      return { counts, headline: removedOf(undo) };
     case "undone":
+      // An undo that did not finish leaves the figures it reached, which a finished one's
+      // words would overstate.
+      if (undoGaveBack(job)) return { counts, headline: removedOf(undo) };
       return {
         counts,
         headline: `Removed ${count(undo?.removed, "document")}; ${fmtInt(undo?.held)} kept by a legal hold; ${fmtInt(undo?.rewritten)} rewritten or removed since the count`,
@@ -238,15 +263,14 @@ export function errorLine(job: KnowledgeSourceArchiveImport): string {
 const full = (s: string) => (/[.!?…]$/.test(s) ? s : `${s}.`);
 
 /** The job's state line: its state's words, then the error it ended on, why it waits, and
- *  how an undo that gave it back its state ended, each a sentence. */
+ *  how an undo that gave it back its state ended (an undone one's too), each a sentence. */
 export function stateLine(job: KnowledgeSourceArchiveImport): string {
-  const outcome = job.undo?.outcome ?? "";
-  const undoEnded = outcome && outcome !== "undone" && ENDED.has(job.state) && job.state !== "undone";
+  const outcome = ENDED.has(job.state) ? undoGaveBack(job) : "";
   return [
     words("states", job.state),
     errorLine(job),
     job.paused_reason ? words("paused", job.paused_reason) : "",
-    undoEnded ? words("undo_outcomes", outcome) : "",
+    outcome ? words("undo_outcomes", outcome) : "",
   ]
     .filter(Boolean)
     .map(full)

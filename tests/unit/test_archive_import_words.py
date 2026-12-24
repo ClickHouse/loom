@@ -2,7 +2,8 @@
 dashboard's copy: each state, skip reason and live status, each error the leg ends a job
 on and each reason under it (read from the code that raises them), and each pause and
 undo outcome. A failure says what to do, and no entry names an operation or a code. The
-dashboard's copy of the state sets is the server's."""
+dashboard's copy of the state sets, and of the source kinds that import an export, is the
+server's."""
 
 from __future__ import annotations
 
@@ -26,7 +27,7 @@ from server.knowledge.domain.archive_jobs import (
     UNDOING,
 )
 from server.knowledge.domain.slack import FOLLOW_STATES
-from server.knowledge.domain.slack_archive import SkipReason
+from server.knowledge.domain.slack_archive import ARCHIVE_KINDS, SkipReason
 from server.settings import Settings
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -129,9 +130,40 @@ def _raised(paths: tuple[Path, ...], error: str, index: int) -> set[str]:
     return set().union(*(_values(p, error, index) for p in paths))
 
 
+def _default(path: Path, name: str, param: str) -> set[str]:
+    """The text constant the module's function `name` defaults its parameter `param` to,
+    which a call that leaves the parameter out passes; none for no such default."""
+    tree, _ = _parse(path)
+    found: set[str] = set()
+    for fn in ast.walk(tree):
+        if not (isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) and fn.name == name):
+            continue
+        positional = [*fn.args.posonlyargs, *fn.args.args]
+        defaults = [
+            *zip(
+                positional[len(positional) - len(fn.args.defaults) :],
+                fn.args.defaults,
+                strict=True,
+            ),
+            *zip(fn.args.kwonlyargs, fn.args.kw_defaults, strict=True),
+        ]
+        found |= {
+            d.value
+            for a, d in defaults
+            if a.arg == param and isinstance(d, ast.Constant) and isinstance(d.value, str)
+        }
+    return found
+
+
 def test_the_dashboard_copy_is_the_server_table() -> None:
     assert json.loads(COPY.read_text(encoding="utf-8")) == ARCHIVE_WORDS
-    sets = {"open": OPEN, "stoppable": STOPPABLE, "ended": ENDED, "undoing": UNDOING}
+    sets = {
+        "open": OPEN,
+        "stoppable": STOPPABLE,
+        "ended": ENDED,
+        "undoing": UNDOING,
+        "kinds": ARCHIVE_KINDS,
+    }
     assert json.loads(STATES.read_text(encoding="utf-8")) == {
         name: sorted(states) for name, states in sets.items()
     }
@@ -147,7 +179,10 @@ def test_the_dashboard_copy_is_the_server_table() -> None:
         ("errors", lambda: _values(LEG, "end", None, "error")),
         ("error_reasons", lambda: _values(LEG, "end", None, "error_reason")),
         ("paused", lambda: _values(LEG, "pause", 0)),
-        ("undo_outcomes", lambda: frozenset({"failed", "stalled"})),
+        (
+            "undo_outcomes",
+            lambda: _values(LEG, "_restore", 2, "why") | _default(LEG, "_restore", "why"),
+        ),
     ],
 )
 def test_every_code_has_words(kind: str, read: Callable[[], set[str] | frozenset[str]]) -> None:
@@ -164,6 +199,9 @@ def test_the_leg_s_codes_are_read_through_a_helper_s_parameter() -> None:
     assert {"archive_wrong_workspace", "job_stalled", "leg_failed"} <= _values(
         LEG, "end", None, "error"
     )
+    # A stall gives an undo's job back through `_restore`'s default, a failing turn by name.
+    assert "stalled" in _default(LEG, "_restore", "why")
+    assert "failed" in _values(LEG, "_restore", 2, "why")
 
 
 def test_the_reader_follows_a_method_s_parameter_and_names_a_name_it_cannot_follow(

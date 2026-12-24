@@ -1277,7 +1277,7 @@ for (const width of [1400, 375]) {
     test("a source's previewed history import and its confirm command", async ({ page }) => {
       const job = await historyImport(page, ["previewed"]);
       await expect(job.getByRole("button", { name: "Copy the confirm command" })).toBeVisible();
-      // The command scrolls in its own block: neither the page nor the job's group is wider.
+      // The command wraps inside its block: neither the page nor the job's group is wider.
       for (const el of [page.locator("html"), job])
         expect(await el.evaluate((e) => e.scrollWidth - e.clientWidth)).toBeLessThanOrEqual(0);
       expect(await violations(page)).toEqual([]);

@@ -31,6 +31,10 @@ const REFUSED = JOBS.refused.inspect as Job;
 const STOPPED = JOBS.stopped_queued.inspect as Job;
 const PLACE = { org: FIXTURE.org, namespace: FIXTURE.namespace };
 const as = (job: Job, over: Partial<Job>): Job => ({ ...job, ...over });
+// Undone, then undone again after a hold was released: the second undo failed, and gave the
+// job back `undone` with the figures it reached, nothing held among them.
+const UNDO_FAILED = { ...UNDONE.undo!, documents: 3, confirmed: 3, removed: 0, held: 0, rewritten: 0 };
+const UNDONE_AGAIN_FAILED = as(UNDONE, { undo: { ...UNDO_FAILED, outcome: "failed" } });
 
 describe("words", () => {
   // Fails when a code of the table reads as anything but its words, or an unknown code is
@@ -74,13 +78,21 @@ describe("figures", () => {
     );
     expect(figures(DONE).headline).toBe("118 of 120 documents written");
     expect(figures(as(DONE, { counts: { ...DONE.counts, documents: 120 } })).headline).toBe("120 documents written");
-    expect(figures(as(DONE, { state: "undoing", undo: { ...DONE.undo!, removed: 30 } })).headline).toBe(
+    expect(figures(as(DONE, { state: "undoing", undo: { ...DONE.undo!, confirmed: 116, removed: 30 } })).headline).toBe(
       "30 of 116 documents removed",
     );
+    // An older server sends no `confirmed`: the count is the dry run's.
+    expect(
+      figures(as(DONE, { state: "undoing", undo: { ...DONE.undo!, confirmed: undefined, removed: 30 } })).headline,
+    ).toBe("30 of 116 documents removed");
     expect(figures(as(DONE, { state: "undo_queued" })).headline).toBe("116 documents to remove");
     expect(figures(UNDONE).headline).toBe(
       "Removed 85 documents; 3 kept by a legal hold; 2 rewritten or removed since the count",
     );
+    // An undo that did not finish shows how far it got, against the count it was confirmed
+    // with, not a newer dry run's.
+    const again = { ...UNDO_FAILED, documents: 2, removed: 1, outcome: "stalled" };
+    expect(figures(as(UNDONE, { undo: again })).headline).toBe("1 of 3 documents removed");
     expect(figures(REFUSED).headline).toBe("");
     expect(figures(as(DONE, { state: "rehydrating" })).headline).toBe("");
   });
@@ -114,12 +126,16 @@ describe("Cancel and Undo", () => {
   });
 
   // Fails when Undo is offered for an import that wrote nothing, or for an undone one with
-  // nothing a legal hold kept.
-  it("offers Undo on an ended import that wrote documents, an undone one only while a hold kept some", () => {
+  // nothing a legal hold kept, or withheld from an undone one a later undo did not finish.
+  it("offers Undo on an ended import that wrote documents, an undone one while a hold kept some or a later undo failed", () => {
     expect(canUndo(DONE)).toBe(true);
     expect(canUndo(as(DONE, { counts: { ...DONE.counts, documents: 0 } }))).toBe(false);
     expect(canUndo(UNDONE)).toBe(true);
     expect(canUndo(as(UNDONE, { undo: { ...UNDONE.undo!, held: 0 } }))).toBe(false);
+    expect(canUndo(UNDONE_AGAIN_FAILED)).toBe(true);
+    expect(canUndo(as(UNDONE, { undo: { ...UNDO_FAILED, outcome: "stalled" } }))).toBe(true);
+    // An older server sends no outcome: only a hold keeps the Undo.
+    expect(canUndo(as(UNDONE, { undo: { ...UNDO_FAILED, outcome: undefined } }))).toBe(false);
     expect(canUndo(RUNNING)).toBe(false);
     expect(canUndo(REFUSED)).toBe(false);
   });
@@ -185,12 +201,15 @@ describe("the state line", () => {
     );
   });
 
-  // Fails when an undo that gave the job back its state is not said, or is said of a job
-  // that is undone.
+  // Fails when an undo that gave the job back its state is not said, a second undo of an
+  // undone job included, or is said of an undo that finished.
   it("says how an undo that gave the job back its state ended", () => {
     const back = as(DONE, { undo: { ...DONE.undo!, outcome: "failed" } });
     expect(stateLine(back)).toBe(`Imported. ${WORDS.undo_outcomes.failed}.`);
     expect(stateLine(UNDONE)).toBe("Undone.");
+    expect(stateLine(UNDONE_AGAIN_FAILED)).toBe(`Undone. ${WORDS.undo_outcomes.failed}.`);
+    // A new undo waits: the outcome of the one before it is not this one's.
+    expect(stateLine(as(UNDONE_AGAIN_FAILED, { state: "undo_queued" }))).toBe("Undo queued.");
   });
 });
 

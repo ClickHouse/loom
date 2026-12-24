@@ -147,9 +147,9 @@ for (const [name, path] of ROUTES) {
   });
 }
 
-// The Documents page with its Sources open reads 18 times: the page's 17, and the accounts
-// of the source workers its Sources list names (`knowledge.source.worker_accounts`).
-const SOURCES_CALL_BUDGET = 18;
+// The Documents page with its Sources open reads once more than the page: the 1 is the
+// accounts of the source workers its Sources list names (`knowledge.source.worker_accounts`).
+const SOURCES_CALL_BUDGET = ROUTE_CALL_BUDGET["/documents"] + 1;
 
 // A chat source's history import jobs come with its details' one inspect read: the
 // Sources list reads nothing for them, and the details read the source once.

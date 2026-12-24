@@ -17,6 +17,7 @@ import pytest
 
 from server.knowledge.app import archive_import, archive_leg, screening
 from server.knowledge.domain.archive_jobs import (
+    LEG_FAILURES_MAX,
     JobRow,
     effective_state,
     holds_parts,
@@ -382,7 +383,7 @@ async def test_a_failing_import_ends_failed_audited_and_measured(
 ) -> None:
     job = await _confirmed(w)
     w.turn.fail_after = 0
-    for _ in range(archive_leg.LEG_FAILURES_MAX):
+    for _ in range(LEG_FAILURES_MAX):
         await _leg(w)
 
     row = w.row(job)

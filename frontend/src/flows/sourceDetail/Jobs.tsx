@@ -3,6 +3,7 @@ import type { Identity } from "../../api";
 import { setSourceDerivation } from "../../api/knowledgeSources";
 import { Alert } from "../../components/ui";
 import { BusyButton } from "../../components/ui/BusyButton";
+import { importsHistory } from "../../lib/archiveImport";
 import { humanizeError } from "../../lib/errorWords";
 import type { KnowledgeSourceDetail } from "../../lib/knowledgeSources";
 import {
@@ -18,9 +19,6 @@ import { ArchiveImportJob } from "./ArchiveImportJob";
 export const JOBS_EMPTY = "No imports or retries for this source yet.";
 /** A server from before history imports answers no job list. */
 export const IMPORTS_NOT_REPORTED = "This server does not report history imports yet. Try again after the upgrade.";
-
-/** The kinds whose platform's workspace export a source imports. */
-const IMPORTS_HISTORY = new Set(["slack"]);
 
 /** A source's imports and retries: the backfill a change of its link profile started, while
  *  it runs or waits on a resume, and a chat source's history imports, drawn only when it has
@@ -42,7 +40,7 @@ export function Jobs({
   onDerivation: (derivation: SourceDerivation) => void;
 }) {
   const backfill = derivationRunning(detail.derivation) || derivationCancelled(detail.derivation);
-  const jobs = IMPORTS_HISTORY.has(detail.kind) ? detail.archive_imports : [];
+  const jobs = importsHistory(detail.kind) ? detail.archive_imports : [];
   if (!backfill && jobs?.length === 0) return <p className="text-sm text-text-muted">{JOBS_EMPTY}</p>;
   return (
     <div className="space-y-4">

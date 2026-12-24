@@ -35,7 +35,7 @@ import { isRecord } from "../../lib/guards";
 import { useVisiblePoll } from "../../lib/hooks";
 import { useNamespaceRoleRead } from "../../lib/namespaceRole";
 import { notApplied } from "../../lib/notApplied";
-import { usePreviewExpiry } from "../../lib/previewExpiry";
+import { expired, usePreviewExpiry } from "../../lib/previewExpiry";
 import { isPreviewStale } from "../../lib/sourceRules";
 import { useStore } from "../../lib/state";
 import { CodeBlock } from "../../views/assistant/CodeBlock";
@@ -166,6 +166,9 @@ export function ArchiveImportJob({
   const whoami = useStore((s) => s.whoami);
   const reason = callReason("knowledge.source.import_archive", read, whoami, place.namespace);
   const stateRef = useRef<HTMLParagraphElement>(null);
+  // The line of an earlier job Undo is offered on or runs on: the newest job's state line
+  // says nothing of that job, so the focus goes there once its undo is sent.
+  const undoLine = useRef<HTMLLIElement>(null);
   // The job as the last stop or undo answered it, shown until the details are read again.
   const [answered, setAnswered] = useState<{ jobs: readonly Job[]; job: Job } | null>(null);
   // The jobs drawn last: a read can land while a step is open, and the answer replaces the
@@ -302,21 +305,29 @@ export function ArchiveImportJob({
       )}
       {earlier.length > 0 && (
         <ul aria-label="Earlier imports" className="divide-y divide-border">
-          {earlier.map((job) => (
-            <li key={job.job_id} className="space-y-1 py-1.5 text-xs">
-              <div className="flex flex-wrap items-center gap-x-2">
-                <span>{words("states", job.state)}</span>
-                <span className="font-mono break-all">{job.job_id}</span>
-                <span className="text-text-muted">{shortDay(job.ended_at || job.created_at)}</span>
-              </div>
-              {job.job_id === undoJob?.job_id && (
-                <>
-                  <p>{figures(job).headline}</p>
-                  {undoable(job) && undoButton(job)}
-                </>
-              )}
-            </li>
-          ))}
+          {earlier.map((job) => {
+            const target = job.job_id === undoJob?.job_id;
+            return (
+              <li
+                key={job.job_id}
+                ref={target ? undoLine : undefined}
+                tabIndex={target ? -1 : undefined}
+                className="space-y-1 py-1.5 text-xs"
+              >
+                <div className="flex flex-wrap items-center gap-x-2">
+                  <span>{words("states", job.state)}</span>
+                  <span className="font-mono break-all">{job.job_id}</span>
+                  <span className="text-text-muted">{shortDay(job.ended_at || job.created_at)}</span>
+                </div>
+                {target && (
+                  <>
+                    <p>{figures(job).headline}</p>
+                    {undoable(job) && undoButton(job)}
+                  </>
+                )}
+              </li>
+            );
+          })}
         </ul>
       )}
       {error && <ErrorNote>{error}</ErrorNote>}
@@ -335,7 +346,7 @@ export function ArchiveImportJob({
             setNote(why);
           }}
           onClose={() => setStep(null)}
-          focusState={() => stateRef.current?.focus()}
+          focusState={() => (undoLine.current ?? stateRef.current)?.focus()}
         />
       )}
     </div>
@@ -344,8 +355,9 @@ export function ArchiveImportJob({
 
 /** The undo's last step, one layer over the details: the count the dry run answered, and
  *  the source's name typed to confirm it. Escape closes it alone and gives the focus back
- *  to Undo import; once the undo is sent the focus goes to the job's state line, since the
- *  button left with the job's state. A count that expires closes it. */
+ *  to Undo import; once the undo is sent the focus goes to the job's state (`focusState`),
+ *  since the button left with the job's state. A count that expires closes it, and a
+ *  confirm sent past its expiry is not sent. */
 function UndoStep({
   source,
   job,
@@ -364,17 +376,24 @@ function UndoStep({
   /** Closes the step with why its count no longer holds. */
   onStale: (why: string) => void;
   onClose: () => void;
+  /** Focuses the line that shows the job's state: the newest job's state line, or the
+   *  earlier job's own line. */
   focusState: () => void;
 }) {
   const [typed, setTyped] = useState("");
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const sent = useRef(false);
-  // The hook takes Unix seconds.
-  usePreviewExpiry(undo.expires_at ? Date.parse(undo.expires_at) / 1000 : null, () => onStale(COUNT_AGAIN));
+  // Unix seconds, which the hook takes. A confirm in flight is left to its answer, which
+  // refuses a count that expired.
+  const expiresAt = undo.expires_at ? Date.parse(undo.expires_at) / 1000 : null;
+  usePreviewExpiry(expiresAt, () => {
+    if (!sending) onStale(COUNT_AGAIN);
+  });
   const named = typed.trim() === source;
   const confirm = async () => {
     if (!named || sending) return;
+    if (expired(expiresAt)) return onStale(COUNT_AGAIN);
     setSending(true);
     setError(null);
     try {

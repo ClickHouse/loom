@@ -13,7 +13,7 @@ import type { KnowledgeSourceDetail, SourceCaller } from "../../lib/knowledgeSou
 import { useStore } from "../../lib/state";
 import { axeViolations } from "../../test/axe";
 import { ROLE_NAMESPACE, roleState } from "../../test/renderAsRoles";
-import { act, cleanup, render, screen, waitFor, within } from "../../test/rtl";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../../test/rtl";
 import { ConfirmViewport } from "../../components/ConfirmDialog";
 import { SourceDetailsDialog } from "../SourceDetailsDialog";
 import {
@@ -391,15 +391,22 @@ describe("Cancel", () => {
 
 describe("Undo", () => {
   // Fails when Undo is offered for an import that wrote nothing, or an undone one with
-  // nothing a legal hold kept, or withheld from one with held documents.
-  it("is offered on an ended import that wrote documents, an undone one only while a hold kept some", () => {
+  // nothing a legal hold kept, or withheld from one with held documents or one a later undo
+  // did not finish, whose failure must show too.
+  it("is offered on an ended import that wrote documents, an undone one while a hold kept some or a later undo failed", () => {
     show([as(DONE, { counts: { ...DONE.counts, documents: 0 } })]);
     expect(screen.queryByRole("button", { name: UNDO })).toBeNull();
     cleanup();
-    show([as(UNDONE, { undo: { ...UNDONE.undo!, held: 0 } })]);
+    const nothingHeld = { ...UNDONE.undo!, documents: 3, confirmed: 3, removed: 0, held: 0, rewritten: 0 };
+    show([as(UNDONE, { undo: nothingHeld })]);
     expect(screen.queryByRole("button", { name: UNDO })).toBeNull();
     cleanup();
     show([UNDONE]);
+    expect(screen.getByRole("button", { name: UNDO })).toBeInTheDocument();
+    cleanup();
+    show([as(UNDONE, { undo: { ...nothingHeld, outcome: "failed" } })]);
+    expect(stateLine()).toHaveTextContent(`${WORDS.states.undone}. ${WORDS.undo_outcomes.failed}.`);
+    expect(screen.getByText("0 of 3 documents removed")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: UNDO })).toBeInTheDocument();
   });
 
@@ -416,6 +423,10 @@ describe("Undo", () => {
     await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: UNDO }));
     await settle();
     expect(sent().map((b) => b.undo_job)).toEqual([DONE.job_id, DONE.job_id]);
+    // The newest job's state line says nothing of the earlier job: the focus goes to its line.
+    const queued = earlier.getByText(WORDS.states.undo_queued).closest("li");
+    expect(queued).toHaveTextContent("116 documents to remove");
+    await waitFor(() => expect(queued).toHaveFocus());
     cleanup();
     show([as(PREVIEWED, { state: "previewing", preview: null }), DONE]);
     expect(screen.queryByRole("button", { name: UNDO })).toBeNull();
@@ -455,7 +466,7 @@ describe("Undo", () => {
   // Fails when an earlier job's undo under way shows no progress or stops the poll.
   it("shows an earlier job's undo under way, and keeps reading while it runs", () => {
     vi.useFakeTimers();
-    const undoing = as(DONE, { state: "undoing", undo: { ...DONE.undo!, documents: 116, removed: 30 } });
+    const undoing = as(DONE, { state: "undoing", undo: { ...DONE.undo!, confirmed: 116, removed: 30 } });
     const { reload } = show([REFUSED, undoing]);
     expect(
       within(screen.getByRole("list", { name: "Earlier imports" })).getByText("30 of 116 documents removed"),
@@ -538,6 +549,43 @@ describe("Undo", () => {
     act(() => vi.advanceTimersByTime(31_000));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(noteLine()).toHaveTextContent(COUNT_AGAIN);
+  });
+
+  // Fails when a confirm that lands past the expiry, before the timer ran, is sent; or when
+  // the expiry closes the step over a confirm in flight, whose answer then queues the undo
+  // under a line that says to count again.
+  it("sends no confirm past the expiry, and leaves one in flight to its answer", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let resolve: (a: Answer) => void = () => {};
+    const inFlight = new Promise<Answer>((r) => {
+      resolve = r;
+    });
+    const expires = (s: number) => new Date(Date.now() + s * 1000).toISOString();
+    answers = [answer(counted(116, expires(60))), answer(counted(116, expires(180))), inFlight];
+    show([DONE]);
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    await user.click(screen.getByRole("button", { name: UNDO }));
+    let step = await screen.findByRole("dialog");
+    await user.type(within(step).getByLabelText(/to confirm$/), SOURCE);
+    // The clock passes the expiry and the click lands before the timer reads it.
+    act(() => {
+      vi.setSystemTime(Date.now() + 61_000);
+      fireEvent.click(within(step).getByRole("button", { name: UNDO }));
+    });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(noteLine()).toHaveTextContent(COUNT_AGAIN);
+    expect(sent()).toHaveLength(1);
+
+    await user.click(screen.getByRole("button", { name: UNDO }));
+    step = await screen.findByRole("dialog");
+    await user.type(within(step).getByLabelText(/to confirm$/), `${SOURCE}{Enter}`);
+    act(() => vi.advanceTimersByTime(121_000));
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    resolve(answer(as(DONE, { state: "undo_queued" })));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(stateLine()).toHaveTextContent(WORDS.states.undo_queued);
+    expect(noteLine().textContent).toBe("");
+    expect(sent()).toHaveLength(3);
   });
 
   // Fails when Escape in the name step closes the details too or loses the focus, when Enter
