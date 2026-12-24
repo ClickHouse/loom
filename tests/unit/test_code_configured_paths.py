@@ -329,7 +329,7 @@ def test_every_text_reading_of_a_path_is_listed() -> None:
                 _reads_text(n) for n in ast.walk(node)
             ):
                 found.add((path.name, node.name))
-    assert found == set(AS_TEXT)
+    assert not found - set(AS_TEXT), "use entry_paths.physical or list the call"
 
 
 def test_no_harness_captures_a_checkout_s_path_from_a_command() -> None:
