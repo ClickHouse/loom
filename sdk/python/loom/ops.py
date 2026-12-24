@@ -35704,8 +35704,6 @@ class MemoryImportEvidenceOutput(TypedDict, total=False):
     unchecked: NotRequired[int]
     forgotten_chunks: NotRequired[list[str]]
     forgotten_digests: NotRequired[list[str]]
-    copied_chunks: NotRequired[list[str]]
-    copied_digests: NotRequired[list[str]]
 
 
 class MemoryInspectInput(TypedDict, total=False):

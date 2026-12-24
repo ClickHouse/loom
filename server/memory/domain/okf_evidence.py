@@ -30,7 +30,7 @@ import yaml
 from server.core import ifc
 from server.core.hashing import sha256_text
 from server.memory.domain.okf_bundle import slugify, split_frontmatter
-from server.memory.domain.provenance import class_from_trace
+from server.memory.domain.provenance import OKF_TRACE_PREFIX, class_from_trace
 from server.memory.domain.sensitivity import reads_high, value_reads_high
 
 EVIDENCE_DIR = "evidence"
@@ -57,8 +57,8 @@ class ChunkRecord:
     created_at: str = ""
     source_url: str = ""
     # `imported` or `external` when the text was copied from outside Loom, '' for Loom's
-    # own (`evidence_class`); None when the file names no class, which an import reads as
-    # copied.
+    # own (`evidence_class`); None when the export named no class. It tells a reader of
+    # the bundle; an import does not send it.
     source_class: str | None = None
     # The bundle file the record was read from; empty for one an export builds.
     file: str = field(default="", compare=False)
@@ -131,15 +131,14 @@ def evidence_class(item: ChunkLike | DigestLike, own_keys: Collection[str], trac
     return COPIED_EVIDENCE
 
 
-def reads_as_own(item: ChunkLike | DigestLike, heads_own: Collection[str]) -> bool:
-    """Whether a namespace whose keys `heads_own` names (`evidence_marks`: every live
-    head Loom's own) could read `item`'s text as Loom's own once it is written there. The
-    chunk and digest tables keep no class, so a reader can take one only from a memory the
-    item is linked to (a chunk's parent or links, a digest's `derived_from`), and an item
-    linked to any key in `heads_own` may be read as Loom's own. An item linked to no key is
-    taken as Loom's own: no head would name it copied."""
-    keys = {k for k in evidence_keys(item) if k}
-    return not keys or not keys.isdisjoint(heads_own)
+def imported_trace(source_url: str) -> str:
+    """The source an import stores on a chunk: `source_url` when it reads as copied
+    (`provenance.class_from_trace`, as `okf:<file>` does), else `source_url` behind
+    `OKF_TRACE_PREFIX`. The chunk table keeps no class, so its source is what names an
+    imported chunk copied, whatever class the request names."""
+    if ifc.copied_class(class_from_trace(source_url)):
+        return source_url
+    return f"{OKF_TRACE_PREFIX}{source_url}"
 
 
 def evidence_is_high(item: ChunkLike | DigestLike, held_keys: set[str]) -> bool:
@@ -181,8 +180,8 @@ def _render(fm: dict[str, Any], body: str) -> str:
 
 
 def _class_field(source_class: str | None) -> dict[str, str]:
-    """The `loom:` block's class of the text, which an import sends back: '' for Loom's
-    own, and none when the record names none, which an import reads as copied."""
+    """The `loom:` block's class of the text: '' for Loom's own, and none when the record
+    names none."""
     return {} if source_class is None else {"source_class": source_class}
 
 

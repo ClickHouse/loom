@@ -471,12 +471,6 @@ def _copied(hit: Mapping[str, Any]) -> bool:
     return hit.get("source_class") in UNTRUSTED_CLASSES
 
 
-def _fences(line: str) -> bool:
-    """Whether a row's printed lines fence text: a copied row's (`_fenced_on_line`), or a
-    check line's suggested term or quoted words (`_with_checks`)."""
-    return prompt_fence.DATA_FENCE_MARK.search(line) is not None
-
-
 def _fenced_on_line(text: str, lead: str, names: str = "") -> str:
     """A copied row's line text with its value fenced as data, its links written as text
     (`prompt_fence.fence_data`), and the markers kept on the line, as the MCP text fences
@@ -538,6 +532,7 @@ def _team_line(
     decision: bool,
     fence: bool,
     text_chars: int | None = None,
+    checks: int | None = None,
 ) -> str:
     """`- Team rule (by alice, 3 days ago) [constraint]: … [id: key]`
     — who wrote it and when, so a wrong rule is attributable and removable;
@@ -550,7 +545,8 @@ def _team_line(
     alice, …)`, and its value is cut at the line length, a decision or constraint included:
     the request did not name the namespace, and the line's id and namespace read the row.
     A private note of the caller's prints so too, headed `Your note (…)`.
-    `fence` fences a copied row's text and `text_chars` cuts it (`_body`)."""
+    `fence` fences a copied row's text, `text_chars` cuts it (`_body`) and `checks` keeps
+    the first of its check lines (`_with_checks`)."""
     named = bool(hit.get("taken_up"))
     ns = _one_line(str(hit.get("namespace") or ""), _NAMED_KEY_CHARS)
     parts = [
@@ -576,17 +572,19 @@ def _team_line(
     head = f"{kind} ({who})" if who else kind
     marks = _marker(hit, show_decision=False) + _status_notes(hit, decision=decision)
     body = _body(hit, st, decision=decision, whole=not named, fence=fence, text_chars=text_chars)
-    return _with_checks(f"- {head}{marks}: {body} [id: {hit['memory_key']}]", hit, fence=fence)
+    line = f"- {head}{marks}: {body} [id: {hit['memory_key']}]"
+    return _with_checks(line, hit, fence=fence, checks=checks)
 
 
-def _with_checks(line: str, hit: dict[str, Any], *, fence: bool) -> str:
+def _with_checks(line: str, hit: dict[str, Any], *, fence: bool, checks: int | None = None) -> str:
     """A row's line, then under it one `Check …` line for each text of a meeting
-    decision that no person checked (`check_flags.check_lines`): the row prints with them
-    or is left out with them. With `fence`, a check line fences the term it suggests,
-    and a copied row's the words it quotes, on the line."""
+    decision that no person checked (`check_flags.check_lines`), the first `checks` of
+    them when it is set: the row prints with them or is left out with them. With `fence`,
+    a check line fences the term it suggests, and a copied row's the words it quotes, on
+    the line."""
     flags = hit.get("check_flags") or ()
-    checks = check_flags.check_lines(flags, fence=fence, copied=_copied(hit))
-    return "\n".join([line, *(f"  {c}" for c in checks)])
+    said = check_flags.check_lines(flags, fence=fence, copied=_copied(hit))[:checks]
+    return "\n".join([line, *(f"  {c}" for c in said)])
 
 
 def _removal_footer(hits: list[dict[str, Any]], home: str) -> str:
@@ -663,12 +661,15 @@ def _row_line(
     whole: bool = True,
     fence: bool,
     text_chars: int | None = None,
+    checks: int | None = None,
 ) -> str:
-    """A row's line in the block; `fence` fences a copied row's text and `text_chars` cuts
-    it (`_body`)."""
+    """A row's line in the block; `fence` fences a copied row's text, `text_chars` cuts it
+    (`_body`) and `checks` keeps the first of its check lines (`_with_checks`)."""
     decision = _is_decision(h)
     if _is_team(h, home):
-        return _team_line(h, now, st, decision=decision, fence=fence, text_chars=text_chars)
+        return _team_line(
+            h, now, st, decision=decision, fence=fence, text_chars=text_chars, checks=checks
+        )
     # A refuted or set-aside row prints no `[decision]` marker: its label says what it is.
     marks = _marker(h, show_decision=decision and not st.not_current)
     marks += _status_notes(h, decision=decision)
@@ -678,7 +679,7 @@ def _row_line(
     # An out-of-date row the caller did not write names its writer: it is theirs to fix.
     by = author_label([writer]) if (writer := _event(h).get("writer")) else ""
     body = _body(h, st, decision=decision, whole=whole, fence=fence, text_chars=text_chars)
-    return _with_checks(f"- {_own_name(h, home)}{marks}{by}: {body}", h, fence=fence)
+    return _with_checks(f"- {_own_name(h, home)}{marks}{by}: {body}", h, fence=fence, checks=checks)
 
 
 def _key_named(hit: dict[str, Any]) -> str:
@@ -695,8 +696,9 @@ def _own_name(hit: dict[str, Any], home: str) -> str:
     return f'{key} (namespace "{_one_line(str(hit["namespace"]), _NAMED_KEY_CHARS)}")'
 
 
-# The shortest cut of a copied row's text that its listing line prints after Loom's labels:
-# room for a fix record's lead (`_FIX_LEAD_CHARS`), which no cut reaches into, and some text.
+# The shortest cut of a row's text that its listing line prints after Loom's labels when it
+# fences text: room for a fix record's lead (`_FIX_LEAD_CHARS`), which no cut reaches into,
+# and some text.
 _LISTING_TEXT_MIN = _FIX_LEAD_CHARS + 30
 
 
@@ -705,28 +707,34 @@ def listing_line(hit: dict[str, Any], *, chars: int) -> str:
     or constraint: for a listing over several files that keeps its own budget. On every
     transport, a row copied from outside Loom has its text, and what it names of a replaced
     decision, fenced as data after Loom's labels and warnings, as the block prints it
-    (`_fenced_on_line`), at the longest cut, at most the block's, of the text and a
-    decision's source together (`_body`) that keeps the line within `chars`, so a reader's
-    cut there never takes the closing marker. Only when Loom's own labels leave those less
-    than `_LISTING_TEXT_MIN` is the line fenced whole (`prompt_fence.fenced_line`). Any
-    other line fences only the term a check line under it suggests (`_with_checks`)."""
+    (`_fenced_on_line`), and a check line under a row fences the term it suggests
+    (`_with_checks`). A line that fences text is fit within `chars`, so a reader's cut
+    there never takes a closing marker: it keeps the most of its check lines, the last
+    dropped first, that fit beside the shortest cut of its text (`_LISTING_TEXT_MIN`), then
+    the longest cut, at most the block's, of the text and a decision's source together
+    (`_body`) that keeps it within `chars`. Only when Loom's own labels leave less than
+    `_LISTING_TEXT_MIN` beside no check line is the line fenced whole
+    (`prompt_fence.fenced_line`)."""
     home = str(hit.get("namespace") or "")
     now, st = naive_utc_now(), _stage_of(hit)
 
-    def line(cut: int | None, *, fence: bool) -> str:
-        return _row_line(hit, now, home, st, whole=False, fence=fence, text_chars=cut)
+    def line(cut: int | None, checks: int | None = None, *, fence: bool = True) -> str:
+        return _row_line(
+            hit, now, home, st, whole=False, fence=fence, text_chars=cut, checks=checks
+        )
 
-    if not _fences(whole := line(None, fence=True)):
+    if not prompt_fence.has_fence(whole := line(None)):
         return whole
-    # A line grows with its text's cut: the longest cut whose line fits, so a reader's cut
-    # at `chars` never takes a closing marker.
+    said = len(check_flags.check_lines(hit.get("check_flags") or ()))
+    fit = (k for k in range(said, -1, -1) if len(line(_LISTING_TEXT_MIN, k)) <= chars)
+    if (kept := next(fit, None)) is None:
+        return prompt_fence.fenced_line("content", line(None, fence=False), chars)
+    # A line grows with its text's cut: the longest cut whose line fits.
     low, high = _LISTING_TEXT_MIN, _LINE_CHARS
     while low < high:
         mid = (low + high + 1) // 2
-        low, high = (mid, high) if len(line(mid, fence=True)) <= chars else (low, mid - 1)
-    if len(fitted := line(low, fence=True)) <= chars:
-        return fitted
-    return prompt_fence.fenced_line("content", line(None, fence=False), chars)
+        low, high = (mid, high) if len(line(mid, kept)) <= chars else (low, mid - 1)
+    return line(low, kept)
 
 
 class _RowMark(NamedTuple):
@@ -735,7 +743,7 @@ class _RowMark(NamedTuple):
     state: str  # the code state its line shows (`_shown_state`)
     label: str  # the label its line prints (`_Stage.printed`), "" for none
     names_writer: bool  # its line names its writer (`_names_writer`)
-    copied: bool  # its lines fence text (`_fences`)
+    fences: bool  # its lines fence text (`prompt_fence.has_fence`)
     names: str  # what it says of a replaced decision (`replaced_names.lead`), "" for none
 
 
@@ -766,7 +774,7 @@ class _Opening:
             self.states | {mark.state},
             (self.labels | {mark.label}) if mark.label else self.labels,
             self.writer_shown or (bool(mark.label) and mark.names_writer),
-            self.fenced or mark.copied,
+            self.fenced or mark.fences,
             self.names or mark.names,
         )
 
@@ -934,7 +942,9 @@ def render_block(
             # Outside the budget and the sentence on what was compared, but its label and
             # its fence are explained as any other's; its head names its writer.
             opening = opening.with_row(
-                _RowMark("", st.printed, True, _fences(taken[-1]), replaced_names.lead(h))
+                _RowMark(
+                    "", st.printed, True, prompt_fence.has_fence(taken[-1]), replaced_names.lead(h)
+                )
             )
     footer = _removal_footer(hits, home)
     text = _block_text(path, lines, taken, left_out, whole_left, opening, footer, home)
@@ -974,7 +984,7 @@ def _laid_out(
             _shown_state(h),
             st.printed,
             _names_writer(h, home, st),
-            _fences(row),
+            prompt_fence.has_fence(row),
             replaced_names.lead(h),
         )
         for h, st, row in zip(hits, stages, rows, strict=True)

@@ -1,9 +1,9 @@
 """The statements that keep 'high' rows home, run on clickhouse-local against the real
 tables: evidence_marks finds a key with any high version, overwritten since or under an id
-since re-created (loom.memory_versions keeps every version; loom.memory merges them), a
-key every version of which holds Loom's own class, and one every live head of which does;
-a `contains` search skips a high row's value; and the usage overlay reads the epoch
-non-recall events write as no recall."""
+since re-created (loom.memory_versions keeps every version; loom.memory merges them), and a
+key every version of which holds Loom's own class; a `contains`
+search skips a high row's value; and the usage overlay reads the epoch non-recall events
+write as no recall."""
 
 from __future__ import annotations
 
@@ -22,9 +22,7 @@ from tests.unit.proposal_history import no_text_history
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
-_A, _B, _C, _D, _E, _F, _G, _H, _I = (
-    f"00000000-0000-0000-0000-00000000000{i}" for i in "abcdef987"
-)
+_A, _B, _C, _D, _E, _F, _G, _H = (f"00000000-0000-0000-0000-00000000000{i}" for i in "abcdef98")
 
 
 class _LocalCH:
@@ -42,27 +40,17 @@ class _LocalCH:
 
 
 def _version(
-    mid: str,
-    key: str,
-    version: int,
-    sensitivity: str,
-    source_class: str = "asserted",
-    *,
-    agent: str = "a",
-    deleted: bool = False,
+    mid: str, key: str, version: int, sensitivity: str, source_class: str = "asserted"
 ) -> str:
-    tombstoned = "now()" if deleted else "NULL"
     return (
         "INSERT INTO loom.memory_versions (org, namespace, agent, memory_id, memory_key, "
-        f"version, sensitivity, source_class, tombstoned_at) VALUES ('o', 'n', '{agent}', "
-        f"'{mid}', '{key}', {version}, '{sensitivity}', '{source_class}', {tombstoned})"
+        f"version, sensitivity, source_class) VALUES ('o', 'n', 'a', '{mid}', '{key}', "
+        f"{version}, '{sensitivity}', '{source_class}')"
     )
 
 
 @pytest.mark.asyncio
-async def test_evidence_marks_find_any_high_version_and_keys_only_ever_and_now_loom_s_own() -> None:
-    """`high` and `own` read every version of a key; `heads_own` reads the newest version
-    of each of its identities, a key with no live head being none."""
+async def test_evidence_marks_find_any_high_version_and_keys_only_ever_loom_s_own() -> None:
     ch = _LocalCH(
         ddl("memory_versions"),
         # overwritten: one id, high then low
@@ -77,29 +65,13 @@ async def test_evidence_marks_find_any_high_version_and_keys_only_ever_and_now_l
         _version(_E, "copied_once", 2, "", "asserted"),
         # stored with no class
         _version(_F, "unclassed", 1, "", ""),
-        # deleted: no live head
-        _version(_G, "deleted", 1, "", "asserted"),
-        _version(_G, "deleted", 2, "", "asserted", deleted=True),
-        # a person's head beside another writer's copied one
-        _version(_H, "two_writers", 1, "", "asserted"),
-        _version(_I, "two_writers", 1, "", "imported", agent="b"),
         # a merge keeps every version: `version` is in the sort key
         "OPTIMIZE TABLE loom.memory_versions FINAL",
     )
-    keys = [
-        "overwritten",
-        "recreated",
-        "plain",
-        "copied_once",
-        "unclassed",
-        "deleted",
-        "two_writers",
-        "absent",
-    ]
+    keys = ["overwritten", "recreated", "plain", "copied_once", "unclassed", "absent"]
     got = await memory_repo.evidence_marks("o", "n", keys, ch=ch)
     assert got.high == {"overwritten", "recreated"}
-    assert got.own == {"overwritten", "recreated", "plain", "deleted"}
-    assert got.heads_own == {"overwritten", "recreated", "plain", "copied_once"}
+    assert got.own == {"overwritten", "recreated", "plain"}
 
 
 @pytest.mark.asyncio

@@ -45,7 +45,7 @@ def evidence(monkeypatch: pytest.MonkeyPatch, no_blacklisted_values) -> list[lis
 
     async def _marks(_org: str, _ns: str, keys: Any, **_k: Any) -> memory_repo.EvidenceMarks:
         # `vault` had a high version; its current source is a plain fact.
-        return memory_repo.EvidenceMarks({"vault"} & set(keys), set(keys), set(keys))
+        return memory_repo.EvidenceMarks({"vault"} & set(keys), set(keys))
 
     from tests.unit.memory_store import seed_summary_sources
 

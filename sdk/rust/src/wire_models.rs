@@ -101694,10 +101694,6 @@ pub struct MemoryImportEvidenceOutput {
     pub forgotten_chunks: Vec<String>,
     #[serde(default = "default_memory_import_evidence_output_forgotten_digests")]
     pub forgotten_digests: Vec<String>,
-    #[serde(default = "default_memory_import_evidence_output_copied_chunks")]
-    pub copied_chunks: Vec<String>,
-    #[serde(default = "default_memory_import_evidence_output_copied_digests")]
-    pub copied_digests: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -169343,12 +169339,6 @@ fn default_memory_import_evidence_output_forgotten_chunks() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_memory_import_evidence_output_forgotten_digests() -> Vec<String> {
-    serde_json::from_str("[]").expect("schema default")
-}
-fn default_memory_import_evidence_output_copied_chunks() -> Vec<String> {
-    serde_json::from_str("[]").expect("schema default")
-}
-fn default_memory_import_evidence_output_copied_digests() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_memory_inspect_output_audience() -> Option<String> {

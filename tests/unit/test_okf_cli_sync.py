@@ -2148,8 +2148,8 @@ def test_an_own_export_leaves_out_the_chunks_an_import_wrote_and_those_memory_se
 ) -> None:
     """Fails when an own export writes a raw chunk that carries an import's mark or a chunk
     of a `memory.set:` session, an own row's included, or leaves out a chunk this Loom
-    wrote: one whose source its writer named, and one stored with the default source,
-    which reads `okf-import` and is no mark."""
+    wrote: one whose source its writer named, and one whose stored source, `okf-import`,
+    is no mark."""
     monkeypatch.setattr(cli_okf, "_server_build", lambda _url: "")
     _stored(loom, "me", "plan")
     sources = {
@@ -3573,7 +3573,7 @@ def test_a_failed_evidence_batch_exits_1_and_stays_out_of_the_row_count(
 ) -> None:
     async def evidence_fails(*_a: Any) -> dict[str, int]:
         keys = ("chunks_written", "links_written", "digests_written", "skipped", "edited")
-        return dict.fromkeys((*keys, "forgotten", "copied"), 0) | {"failed": 64}
+        return dict.fromkeys((*keys, "forgotten"), 0) | {"failed": 64}
 
     monkeypatch.setattr(cli_okf, "_walk_evidence", lambda _root: ([object()], []))
     monkeypatch.setattr(cli_okf, "_import_evidence", evidence_fails)
@@ -3724,7 +3724,7 @@ def test_a_refused_chunk_at_an_index_two_files_hold_is_printed_with_no_file_the_
 def test_the_evidence_line_names_a_refused_item_once() -> None:
     """Fails when an item the target left out for a deleted text is counted twice on the
     evidence line: the target counts it among its `skipped` and names it apart."""
-    ev = dict.fromkeys(("links_written", "digests_written", "edited", "copied", "failed"), 0)
+    ev = dict.fromkeys(("links_written", "digests_written", "edited", "failed"), 0)
     ev |= {"chunks_written": 1, "skipped": 3, "forgotten": 1}
     assert cli_okf._evidence_line(ev, 4, 0, 0) == (
         "  evidence: 1/4 raw chunks (0 links), 0/0 session digests re-embedded by the "
@@ -3735,60 +3735,22 @@ def test_the_evidence_line_names_a_refused_item_once() -> None:
 def test_the_evidence_line_names_the_digests_not_sent_apart_from_the_skipped() -> None:
     """Fails when a digest the import did not send is counted among the skipped, which
     are the items the target skipped, or is left off the line or its total."""
-    keys = ("chunks_written", "links_written", "edited", "forgotten", "copied", "failed")
-    ev = dict.fromkeys(keys, 0) | {"digests_written": 1, "skipped": 1}
+    ev = dict.fromkeys(("chunks_written", "links_written", "edited", "forgotten", "failed"), 0)
+    ev |= {"digests_written": 1, "skipped": 1}
     assert cli_okf._evidence_line(ev, 0, 4, 2) == (
         "  evidence: 0/0 raw chunks (0 links), 1/4 session digests re-embedded by the "
         "server, 2 digest(s) not sent, 1 skipped"
     )
 
 
-def test_the_evidence_line_names_a_copied_item_apart_from_the_skipped() -> None:
-    """Fails when an item the target left out for its copied text is counted among the
-    skipped, which are the items the target skipped for no reason it names, or is left
-    off the line."""
-    keys = ("links_written", "digests_written", "edited", "forgotten", "failed")
-    ev = dict.fromkeys(keys, 0) | {"chunks_written": 1, "skipped": 3, "copied": 2}
-    assert cli_okf._evidence_line(ev, 4, 0, 0) == (
-        "  evidence: 1/4 raw chunks (0 links), 0/0 session digests re-embedded by the "
-        "server, 1 skipped, 2 left out as copied text"
-    )
-
-
-def test_an_import_names_each_copied_item_it_was_refused_by_its_file_and_reason(
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    """Fails when a chunk or digest the target left out for its copied text is not named
-    by its bundle file with the reason, in the loop that names a refused one, or is not
-    counted apart."""
-    chunk = okf_ev.ChunkRecord("s", 1, "text", file="evidence/s/00001.md")
-    digest = okf_ev.DigestRecord("s", "Digest.", agent="okf-sync", file="digests/s.md")
-
-    class Target:
-        async def post(self, op: str, body: dict[str, Any]) -> dict[str, Any]:
-            if body.get("chunks"):
-                return {"skipped": 1, "copied_chunks": ["s:1"]}
-            return {"skipped": 1, "copied_digests": ["s"]}
-
-    args = argparse.Namespace(namespace="dst", agent="okf-sync", user_id="-")
-    run = cli_okf._import_evidence(Target(), "acme", args, [chunk], [digest])  # type: ignore[arg-type]
-    totals = asyncio.run(run)
-    assert (totals["copied"], totals["forgotten"], totals["skipped"]) == (2, 0, 2)
-    reason = "copied from outside Loom, and this namespace would read it as its own"
-    assert capsys.readouterr().out.splitlines() == [
-        f"  skipped evidence/s/00001.md: {reason}",
-        f"  skipped digests/s.md: {reason}",
-    ]
-
-
-def test_an_export_writes_the_class_each_item_names_and_an_import_sends_it_back(
+def test_an_export_writes_the_class_each_item_names_and_an_import_sends_none(
     tmp_path: Path, loom: _FakeLoom, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when `loom export` writes in a raw chunk's or a session digest's `loom:`
     block another class than the server named, '' for Loom's own included, or writes one
     for an item the server named none (a server a release behind), or when `loom import`
-    sends back another class than the file names, or a class for a file that names none:
-    the target reads an item that names no class as copied, and '' as Loom's own."""
+    sends a class back: the class tells a reader of the bundle, and the target stores
+    each chunk under the mark of its file (`okf:<file>`), which reads as imported."""
     monkeypatch.setattr(cli_okf, "_server_build", lambda _url: "")
     _stored(loom, "me", "plan")
     named = {"own": "", "copied": "imported", "older": None}
@@ -3817,9 +3779,11 @@ def test_an_export_writes_the_class_each_item_names_and_an_import_sends_it_back(
     asyncio.run(cli_okf._import_evidence(loom, "acme", args, chunks, digests))  # type: ignore[arg-type]
     bodies = [body for op, body in loom.calls if op == "memory.import_evidence"]
     sent = [item for body in bodies for item in (body.get("chunks") or [])]
-    assert {c["session_id"]: c["source_class"] for c in sent} == named
-    sent = [item for body in bodies for item in (body.get("digests") or [])]
-    assert {d["session_id"]: d["source_class"] for d in sent} == named
+    assert {c["session_id"]: c["source_url"] for c in sent} == {
+        c.session_id: f"okf:{c.file}" for c in chunks
+    }
+    sent += [item for body in bodies for item in (body.get("digests") or [])]
+    assert len(sent) == 6 and not any("source_class" in item for item in sent)
 
 
 def _sent_digests(loom: _FakeLoom) -> list[tuple[str, list[str]]]:

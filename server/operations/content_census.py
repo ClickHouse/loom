@@ -1646,8 +1646,6 @@ NOT_CONTENT: dict[str, str] = {
     "server.memory.api.models_entity:PairEndView.origin": "id",
     "server.memory.api.models_evidence_transfer:EvidenceDigest.derived_from": "id",
     "server.memory.api.models_evidence_transfer:EvidenceEdge.relation": "enum",
-    "server.memory.api.models_evidence_transfer:MemoryImportEvidenceOutput.copied_chunks": "id",
-    "server.memory.api.models_evidence_transfer:MemoryImportEvidenceOutput.copied_digests": "id",
     "server.memory.api.models_evidence_transfer:MemoryImportEvidenceOutput.edited": "id",
     "server.memory.api.models_evidence_transfer:MemoryImportEvidenceOutput.forgotten_chunks": "id",
     "server.memory.api.models_evidence_transfer:MemoryImportEvidenceOutput.forgotten_digests": "id",

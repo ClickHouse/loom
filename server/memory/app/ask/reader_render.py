@@ -220,7 +220,7 @@ def _check_part(h: Any, copied: bool) -> tuple[str, bool]:
     text = "".join(
         f"\n  {c}" for c in check_lines(_get(h, "check_flags") or (), fence=True, copied=copied)
     )
-    return text, prompt_fence.DATA_FENCE_MARK.search(text) is not None
+    return text, prompt_fence.has_fence(text)
 
 
 def _fenced(text: str, mark: str, nonce: str) -> str:

@@ -8,8 +8,9 @@ importing identity, so the chunk leg — which filters on `embedding_model` —
 sees them on the next search. Same row shapes as the extraction pipeline's
 own writers (`write_memory_chunks`, `_insert_session_summary`).
 Each exported item names the class of its text (`okf_evidence.evidence_class`), and the
-bundle carries no fence marker; an import leaves out an item that names a copied class, or
-none, where the namespace would read its text as Loom's own (`okf_evidence.reads_as_own`)."""
+bundle carries no fence marker. An import ignores the class an item names: it stores every
+chunk under a source that reads as imported (`okf_evidence.imported_trace`), and writes a
+digest only where it repeats its source rows exactly (`summary_sources`)."""
 
 from __future__ import annotations
 
@@ -44,7 +45,7 @@ from server.memory.domain.okf_evidence import (
     evidence_class,
     evidence_is_high,
     evidence_keys,
-    reads_as_own,
+    imported_trace,
 )
 from server.memory.domain.sensitivity import joined_overlaps_high
 from server.observability import audit as _audit
@@ -380,7 +381,7 @@ def _chunk_row(
         "parent_memory_key": c.parent_memory_key or (c.memory_keys[0] if c.memory_keys else ""),
         "line_start": int(c.line_start or 0),
         "line_end": int(c.line_end or 0),
-        "source_url": c.source_url or input.source_trace,
+        "source_url": imported_trace(c.source_url or input.source_trace),
         "created_at": now,
         "tombstoned_at": None,
     }
@@ -410,69 +411,24 @@ async def _held_by_either(
     return [(c, held or held_after) for (c, held), held_after in zip(chunks, again, strict=True)]
 
 
-def _copied(item: EvidenceChunk | EvidenceDigest) -> bool:
-    """Whether `item`'s text is read as copied: it names a class of copied text, or names
-    none (a bundle from a Loom that wrote no class), which fails closed."""
-    return item.source_class is None or bool(item.source_class)
-
-
-async def _heads_own(input: MemoryImportEvidenceInput) -> set[str]:
-    """Of the keys the call's copied items (`_copied`) are linked to, those whose every
-    live head in the namespace holds Loom's own class (`evidence_marks`): one read, and
-    none when no copied item is linked to a key."""
-    import server.memory.store as memory_repo
-
-    items: list[EvidenceChunk | EvidenceDigest] = [*input.chunks, *input.digests]
-    linked = [k for x in items if _copied(x) for k in evidence_keys(x) if k]
-    if not linked:
-        return set()
-    return (await memory_repo.evidence_marks(input.org, input.namespace, linked)).heads_own
-
-
-def _copied_as_own(item: EvidenceChunk | EvidenceDigest, heads_own: set[str]) -> bool:
-    """Whether `item`'s text is copied (`_copied`) and the namespace would read it as
-    Loom's own once written (`okf_evidence.reads_as_own`): an import never makes copied
-    text Loom's own."""
-    return _copied(item) and reads_as_own(item, heads_own)
-
-
 async def _chunks_with_hold(
-    input: MemoryImportEvidenceInput, heads_own: set[str], out: MemoryImportEvidenceOutput
+    input: MemoryImportEvidenceInput, out: MemoryImportEvidenceOutput
 ) -> list[tuple[EvidenceChunk, bool]]:
     """The chunks of the call that may be written, each with whether it is written
     without a vector (`_read_hold`). Each session's text is rebuilt from every chunk of
-    the call that has content and a session, before a chunk is dropped for its copied
-    class (`_copied_as_own`, named in `copied_chunks`) or a blacklist pattern, so the
-    chunk beside a dropped one keeps the hold for the key they share; after a drop the
-    hold is read again over the chunks that are left (`_held_by_either`)."""
+    the call that has content and a session, before a chunk is dropped for a blacklist
+    pattern, so the chunk beside a dropped one keeps the hold for the key they share;
+    after a drop the hold is read again over the chunks that are left
+    (`_held_by_either`)."""
     sent = [c for c in input.chunks if c.content.strip() and c.session_id]
     held = await _read_hold(sent)
-    kept: list[tuple[EvidenceChunk, bool]] = []
-    for c, h in zip(sent, held, strict=True):
-        if _copied_as_own(c, heads_own):
-            out.copied_chunks.append(f"{c.session_id}:{c.chunk_index}")
-        elif not await _refused(input, "chunk", c.session_id, [c.content], out):
-            kept.append((c, h))
+    kept = [
+        (c, h)
+        for c, h in zip(sent, held, strict=True)
+        if not await _refused(input, "chunk", c.session_id, [c.content], out)
+    ]
     out.skipped += len(input.chunks) - len(kept)
     return await _held_by_either(kept) if len(kept) < len(sent) else kept
-
-
-async def _digests_to_write(
-    input: MemoryImportEvidenceInput, heads_own: set[str], out: MemoryImportEvidenceOutput
-) -> list[EvidenceDigest]:
-    """The digests of the call that may be written: those with text and a session, less
-    those dropped for their copied class (`_copied_as_own`, named in `copied_digests`) or
-    a blacklist pattern."""
-    kept: list[EvidenceDigest] = []
-    for d in input.digests:
-        if not (d.summary_text.strip() and d.session_id):
-            continue
-        if _copied_as_own(d, heads_own):
-            out.copied_digests.append(d.session_id)
-        elif not await _refused(input, "digest", d.session_id, [d.summary_text, *d.key_facts], out):
-            kept.append(d)
-    out.skipped += len(input.digests) - len(kept)
-    return kept
 
 
 async def _write_chunks(
@@ -565,13 +521,19 @@ async def handle_memory_import_evidence(
     now = naive_utc_now()
     out = MemoryImportEvidenceOutput(embedding_model=embedder.model_name)
 
-    heads_own = await _heads_own(input)
-    chunks = await _chunks_with_hold(input, heads_own, out)
+    chunks = await _chunks_with_hold(input, out)
     importer_user = _importer_user(input)
     if chunks:
         await _write_chunks(input, chunks, importer_user, embedder, now, out)
 
-    digests = await _digests_to_write(input, heads_own, out)
+    digests = [
+        d
+        for d in input.digests
+        if d.summary_text.strip()
+        and d.session_id
+        and not await _refused(input, "digest", d.session_id, [d.summary_text, *d.key_facts], out)
+    ]
+    out.skipped += len(input.digests) - len(digests)
     if digests:
         drows = [
             build_session_summary_row(

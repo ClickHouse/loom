@@ -104,6 +104,12 @@ DATA_FENCE_OPEN: Final = re.compile(rf"<<data [{_LABEL_CHARS}]+ ([0-9a-f]{{{NONC
 DATA_FENCE_MARK: Final = re.compile(rf"<<data [{_LABEL_CHARS}]+ [0-9a-f]{{{NONCE_CHARS}}}>>")
 
 
+def has_fence(text: str) -> bool:
+    """Whether `text` holds the opening marker of a `data` block (`DATA_FENCE_MARK`), so a
+    block that prints it says what the markers mean."""
+    return DATA_FENCE_MARK.search(text) is not None
+
+
 def fence(label: str, text: str, nonce: str) -> str:
     """`fence_block("memory", ...)`: the label keeps the `[memory_key]` citation the
     synthesizer is told to use."""

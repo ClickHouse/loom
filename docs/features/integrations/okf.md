@@ -121,9 +121,9 @@ without what an import wrote:
   row's own agent. A row written with `memory.set` under an import's agent carries its
   writer's trace, so it is this Loom's own.
 - **Raw chunks.** A chunk an import wrote carries the mark as its `source_url` and stays
-  home. So does every chunk of a `memory.set:` session, the chunks `memory.set` derives
-  from a long value, a copy's value included: the importing Loom derives them again when
-  it writes the row.
+  home, as every chunk `memory.import_evidence` writes does. So does every chunk of a
+  `memory.set:` session, the chunks `memory.set` derives from a long value, a copy's value
+  included: the importing Loom derives them again when it writes the row.
 - **Session digests.** A digest repeats the rows it was built from: those under its own
   agent, user and session at the keys its `derived_from` names. The export writes it
   only when each of them is a row this Loom wrote, and a digest that names no row stays
@@ -365,23 +365,20 @@ A raw chunk is stored with the mark a concept carries in its `source_trace`, as 
 `source_url`: `okf:<path inside the bundle>`, such as `okf:evidence/sess-a/00000.md`.
 The mark takes the place of the `source_url` the chunk's file holds, so the copy does not
 keep the value the chunk had where it was written, and an export of the importing Loom
-writes the mark in the chunk's file. Every import sends every chunk of its bundle, so a
-bundle that comes back to the namespace it was exported from marks the chunks of that
-namespace's own that the target writes again: pass `--no-evidence` to leave them as they
-were written.
-Each evidence and digest file names the class of its text in its `loom:` block:
-`source_class: ''` for text written in Loom, and `imported` or `external` for text copied
-from outside Loom, as the export read it from the memories the chunk or digest is linked
-to ([provenance](../provenance.md#copied-text-reaching-a-model)). A chunk or digest linked
-to no memory is named `imported`. The import sends the class back, and the importing server
-reads an item that names none, from a Loom that wrote no class, as copied. It leaves out a
-copied item that it would read as its own: one linked to no memory, or to a memory whose
-current versions there are all of Loom's own class. It counts the item as skipped, and the
-import names its file (`skipped evidence/sess-a/00000.md: copied from outside Loom, and
-this namespace would read it as its own`) and counts it on the evidence line
-(`2 left out as copied text`). So a chunk or digest linked to no memory does not travel,
-and a bundle from a Loom that wrote no class also loses the items linked to the target's
-own memories.
+writes the mark in the chunk's file. Every import writes every chunk of its bundle, so a
+bundle that comes back to the namespace it was exported from marks that namespace's own
+chunks too: pass `--no-evidence` to leave them as they were written.
+Each evidence and digest file names the class of its text in its `loom:` block, for a
+reader of the bundle: `source_class: ''` for text written in Loom, and `imported` for text
+copied from outside Loom, as the export read it from the memories the chunk or digest is
+linked to ([provenance](../provenance.md#copied-text-reaching-a-model)). A chunk or digest
+linked to no memory is named `imported`. The import does not send the class, and the
+server ignores one an item names: it stores every chunk `memory.import_evidence` writes,
+from `loom import` or any other caller, with a `source_url` that reads as imported. It
+keeps one that does, such as the mark, and stores any other behind `okf:`
+(`okf:transcript:sess-a`); a chunk sent with none is stored as `okf:import`. A digest is
+stored only where it repeats the current text of the rows it names, so it is as copied as
+those rows.
 A session digest travels with its rows, into a session the target did not write in. The
 importing Loom stores a digest only where it finds the rows the digest repeats: under the
 agent of the call, the user the import names with `--user-id` or else the digest's own,

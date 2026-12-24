@@ -1116,7 +1116,7 @@ def _headers(path: str, *, fenced: PieceKind | None) -> dict[PieceKind, str]:
 def _fences(piece: Piece) -> bool:
     """Whether a piece's lines fence text: a decision's a note quotes, or a copied
     document's path or title (`Noted.line`)."""
-    return any(prompt_fence.DATA_FENCE_MARK.search(line) for line in piece.lines)
+    return any(prompt_fence.has_fence(line) for line in piece.lines)
 
 
 def _assemble(

@@ -3568,16 +3568,6 @@ fn memory_import_evidence() {
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "memory.import_evidence:forgotten_digests"
     );
-    assert_eq!(
-        encoded["copied_chunks"],
-        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
-        "memory.import_evidence:copied_chunks"
-    );
-    assert_eq!(
-        encoded["copied_digests"],
-        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
-        "memory.import_evidence:copied_digests"
-    );
 }
 #[test]
 fn memory_timeline() {

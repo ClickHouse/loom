@@ -19694,8 +19694,6 @@ export interface MemoryImportEvidenceOutput {
   unchecked?: number;
   forgotten_chunks?: string[];
   forgotten_digests?: string[];
-  copied_chunks?: string[];
-  copied_digests?: string[];
 }
 
 export interface MemoryInspectInput {

@@ -519,17 +519,11 @@ async def test_import_holds_a_credential_chunk_and_withholds_an_unproven_digest(
             namespace="n",
             agent="a",
             chunks=[
-                EvidenceChunk(session_id="s", chunk_index=0, content=_PLAIN, source_class=""),
-                EvidenceChunk(
-                    session_id="s", chunk_index=1, content=f"key {OPENAI_KEY}", source_class=""
-                ),
-                EvidenceChunk(session_id="s", chunk_index=2, content="   ", source_class=""),
+                EvidenceChunk(session_id="s", chunk_index=0, content=_PLAIN),
+                EvidenceChunk(session_id="s", chunk_index=1, content=f"key {OPENAI_KEY}"),
+                EvidenceChunk(session_id="s", chunk_index=2, content="   "),
             ],
-            digests=[
-                EvidenceDigest(
-                    session_id="s", summary_text=f"Shared {AWS_KEY_ID}.", source_class=""
-                )
-            ],
+            digests=[EvidenceDigest(session_id="s", summary_text=f"Shared {AWS_KEY_ID}.")],
         )
     )
     chunks = {r["chunk_index"]: r for r in ch.inserts["loom.memory_chunks"]}
@@ -576,13 +570,11 @@ async def test_a_key_split_across_two_chunks_is_exported_as_held_and_imported_wi
         async def query_all(self, *_: Any, **__: Any) -> list[dict[str, Any]]:
             return stored
 
-    async def links(*_: Any, **__: Any) -> dict[tuple[str, int], list[str]]:
-        # Each chunk is evidence for a memory neither namespace holds as its own, so the
-        # export names it copied and the import writes it (`reads_as_own`).
-        return {("s", i): ["fact"] for i in range(len(contents))}
+    async def no_links(*_: Any, **__: Any) -> dict[tuple[str, int], list[str]]:
+        return {}
 
     async def no_marks(*_: Any, **__: Any) -> memory_repo.EvidenceMarks:
-        return memory_repo.EvidenceMarks(set(), set(), set())
+        return memory_repo.EvidenceMarks(set(), set())
 
     audited: list[dict[str, Any]] = []
 
@@ -590,7 +582,7 @@ async def test_a_key_split_across_two_chunks_is_exported_as_held_and_imported_wi
         audited.extend(subjects)
 
     monkeypatch.setattr(evidence_transfer, "get_client", lambda: _Export())
-    monkeypatch.setattr(chunk_links, "chunk_memory_keys", links)
+    monkeypatch.setattr(chunk_links, "chunk_memory_keys", no_links)
     monkeypatch.setattr(memory_repo, "evidence_marks", no_marks)
     monkeypatch.setattr(audit, "emit_many", emit_many)
 

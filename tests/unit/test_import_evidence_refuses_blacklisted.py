@@ -2,8 +2,7 @@
 matching chunk or digest is dropped (counted in `skipped`, its pattern's hit noted) and the
 rest of the batch is written. A chunk or digest that holds a text a previous deletion
 refuses is dropped the same way and named in `forgotten_chunks` or `forgotten_digests`;
-the refusal policy is a stand-in that answers as `loom.memory_refusals` does. Each item
-names Loom's own class (''), which no copied check leaves out (`test_untrusted_fence`)."""
+the refusal policy is a stand-in that answers as `loom.memory_refusals` does."""
 
 from __future__ import annotations
 
@@ -63,14 +62,12 @@ async def test_blacklisted_chunks_and_digests_are_dropped_not_written(wired) -> 
             agent="a",
             chunks=[
                 EvidenceChunk(
-                    source_class="",
                     session_id="s1",
                     chunk_index=0,
                     content="the parade was fun",
                     memory_keys=["user_parade"],
                 ),
                 EvidenceChunk(
-                    source_class="",
                     session_id="s1",
                     chunk_index=1,
                     content=f"my key is {SECRET}",
@@ -79,19 +76,14 @@ async def test_blacklisted_chunks_and_digests_are_dropped_not_written(wired) -> 
             ],
             digests=[
                 EvidenceDigest(
-                    source_class="",
                     session_id="s1",
                     summary_text="a parade happened",
                     key_facts=["a parade happened"],
                     derived_from=["source:s1"],
                 ),
-                EvidenceDigest(
-                    source_class="", session_id="s2", summary_text=f"key {SECRET} shared"
-                ),
+                EvidenceDigest(session_id="s2", summary_text=f"key {SECRET} shared"),
                 # key_facts are stored on the row too, so they are checked as well.
-                EvidenceDigest(
-                    source_class="", session_id="s3", summary_text="ok", key_facts=[SECRET]
-                ),
+                EvidenceDigest(session_id="s3", summary_text="ok", key_facts=[SECRET]),
             ],
         )
     )
@@ -118,12 +110,8 @@ async def test_a_chunk_the_blacklist_could_not_check_is_counted_apart(wired) -> 
             namespace="ns",
             agent="a",
             chunks=[
-                EvidenceChunk(
-                    source_class="", session_id="s1", chunk_index=0, content="too long to check"
-                ),
-                EvidenceChunk(
-                    source_class="", session_id="s1", chunk_index=1, content=f"my key is {SECRET}"
-                ),
+                EvidenceChunk(session_id="s1", chunk_index=0, content="too long to check"),
+                EvidenceChunk(session_id="s1", chunk_index=1, content=f"my key is {SECRET}"),
             ],
         )
     )
@@ -141,11 +129,7 @@ async def test_an_unproven_plain_digest_is_counted_as_skipped(wired):
             namespace="ns",
             agent="a",
             digests=[
-                EvidenceDigest(
-                    source_class="",
-                    session_id="missing",
-                    summary_text="A plain but unproven passage",
-                )
+                EvidenceDigest(session_id="missing", summary_text="A plain but unproven passage")
             ],
         )
     )
@@ -184,7 +168,6 @@ def target(wired, monkeypatch: pytest.MonkeyPatch) -> tuple[_Target, Embedder]:
 
 def _chunk(session_id: str, index: int, content: str, key: str = "", **more: Any) -> EvidenceChunk:
     return EvidenceChunk(
-        source_class="",
         session_id=session_id,
         chunk_index=index,
         content=content,
@@ -196,7 +179,6 @@ def _chunk(session_id: str, index: int, content: str, key: str = "", **more: Any
 def _digest(session_id: str, text: str) -> EvidenceDigest:
     """A digest of one fact, with the source key `seed_summary_sources` gives a session."""
     return EvidenceDigest(
-        source_class="",
         session_id=session_id,
         summary_text=text,
         key_facts=[text],
@@ -251,8 +233,6 @@ async def test_a_chunk_that_holds_a_deleted_text_is_left_out_and_the_rest_are_wr
         "unchecked": 0,
         "forgotten_chunks": ["s1:1"],
         "forgotten_digests": [],
-        "copied_chunks": [],
-        "copied_digests": [],
     }
     assert embedder.seen == ["the parade was fun", "another session entirely"]
     rows = ch.inserts["loom.memory_chunks"]
@@ -272,7 +252,7 @@ async def test_a_chunk_that_holds_a_deleted_text_is_left_out_and_the_rest_are_wr
         "parent_memory_key": "user_parade",
         "line_start": 0,
         "line_end": 0,
-        "source_url": "okf-import",
+        "source_url": "okf:import",
         "created_at": rows[0]["created_at"],
         "tombstoned_at": None,
     }

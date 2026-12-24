@@ -18308,8 +18308,6 @@ type MemoryImportEvidenceOutput struct {
 	Unchecked        *int64             `json:"unchecked,omitempty"`
 	ForgottenChunks  *[]string          `json:"forgotten_chunks,omitempty"`
 	ForgottenDigests *[]string          `json:"forgotten_digests,omitempty"`
-	CopiedChunks     *[]string          `json:"copied_chunks,omitempty"`
-	CopiedDigests    *[]string          `json:"copied_digests,omitempty"`
 }
 
 // MemoryImportInput is the request to memory.import.

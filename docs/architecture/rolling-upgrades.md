@@ -19312,7 +19312,7 @@ in ClickHouse as before.
      gate does not check this rule.
 
 806. **The copied text of rendered blocks, evidence bundles and instruction plans** (no
-     migration, no stored form). On every transport, N's `memory.for_file` fences, in its
+     migration). On every transport, N's `memory.for_file` fences, in its
      `rendered`, `documents_rendered` and `printed` lines, the term a check line suggests,
      the words a copied row's check line quotes, and the decision text a mark's note
      quotes, and names a copied document's `source_class` on each `document_marks[]` row;
@@ -19323,20 +19323,21 @@ in ClickHouse as before.
      leave out a line it already gave, so the first read from N after one from N-1 prints
      such a row again. N's `memory.export_evidence` names a `source_class` on each chunk,
      digest and typed link, and `loom export` on N writes it in each evidence and digest
-     file's `loom:` block, `''` for Loom's own. N's `memory.import_evidence` reads an item
-     that names no class as copied and leaves out a copied item the namespace would read
-     as its own, listing it in `copied_chunks` or `copied_digests`. So an N-1 client, or
-     a bundle N-1 exported, loses on N the chunks and digests linked to the target's own
-     memories or to none, where N-1 writes them. N-1 exports no class and ignores it on
-     import, so an N-1 import writes a copied item; an N export of the namespace names
-     its class again, read from the memories it is linked to. N's
+     file's `loom:` block, `''` for Loom's own; neither build's import reads it. N's
+     `memory.import_evidence` stores every chunk under a `source_url` that reads as
+     imported: a source sent that does not is stored behind `okf:`, and a chunk sent with
+     none takes the default `source_trace`, `okf:import` on N and `okf-import` on N-1.
+     N-1 stores the source as sent, so a chunk an N-1 replica imports while both serve
+     keeps a source that reads as Loom's own, and an own export (`loom export --own`)
+     carries it, as it carries every such chunk written before N. A rollback leaves N's
+     `okf:` sources, which N-1 also reads as an import's mark. N's
      `memory.instructions_plan` adds no memory whose class is `imported`, `external` or
      empty, rewrites no line to such text and lists each in `copied`; N-1 adds and
      rewrites them, so a plan from N-1 can still propose a copied rule while both serve,
      which `memory.instructions_sync` records as for any line. The plugin's
      `loom-instructions plan` prints each `copied` entry from 1.2.728 on; an older plugin
      leaves them unprinted. Each new field is an addition an N-1 client ignores and an N
-     client reads as empty from N-1. Nothing is stored, so a rollback needs no step.
+     client reads as empty from N-1. Nothing else is stored, so a rollback needs no step.
      `tests/unit/test_untrusted_fence.py` checks N's side; the mixed-version gate does not
      check this rule.
 
