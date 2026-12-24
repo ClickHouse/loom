@@ -19,6 +19,12 @@
 // Fire-and-forget with the plugin's hard bounds (postFireAndForget +
 // scheduleExit): a hung server costs nothing; a missing token does nothing.
 // LOOM_WORKING_MEMORY=off disables. Zero LLM tokens on this path.
+//
+// Each write cites the session's run (`derived_from_run`, runCitation in
+// lib/run-hook.mjs), so a note written after the session read a restricted
+// namespace is stored with that namespace's label. A namespace that refuses a
+// write for want of a run (`derivation_required`) is noted for the next prompt
+// to tell, and gets no more of this session's notes.
 
 import crypto from "node:crypto";
 
@@ -34,7 +40,7 @@ import {
   runHookMain,
   scheduleExit,
 } from "../lib/loom-client.mjs";
-import { lastAssistantText, sessionRunId } from "../lib/run-hook.mjs";
+import { derivationRefusedIn, lastAssistantText, refusedForRun, runCitation, sessionRunId } from "../lib/run-hook.mjs";
 import { lastCheck } from "../lib/session-brief.mjs";
 import { noteLineSpans, offView, personTurns, unrecordedLines } from "../lib/session-switches.mjs";
 import { readJsonFile, sessionStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
@@ -95,6 +101,10 @@ async function main() {
 
   const cwd = String(payload.cwd || process.cwd());
   const scope = resolveScope(cwd);
+  if (derivationRefusedIn(sessionId, scope.namespace)) {
+    scheduleExit(0);
+    return;
+  }
   // The transcript when the client names one this script can read; the
   // hook payload and the turn journal otherwise.
   const objs = transcript ? parseLines(readHeadTail(transcript, HEAD_BYTES, TAIL_BYTES)) : [];
@@ -137,6 +147,9 @@ async function main() {
   const state = readJsonFile(sp);
   const prev = state.fp || "";
   const post = { token, serverUrl: resolveServerUrl(), timeoutMs: 1500 };
+  const { run, cause } = runCitation(sessionId);
+  // A refusal that comes before the exit is noted; the namespace then gets no more notes.
+  const noteRefusal = (body) => (res) => refusedForRun(res, sessionId, body, cause);
 
   // Run scratchpad: the turn's conclusion, once per distinct last text.
   let lastFp = state.lastFp || "";
@@ -144,7 +157,8 @@ async function main() {
     const line = turnConclusion(lastText);
     const lfp = line ? crypto.createHash("sha1").update(line).digest("hex") : "";
     if (line && lfp !== lastFp) {
-      postFireAndForget("working_memory.append", scratchpadAppendBody(scope, sessionRunId(sessionId), line), post);
+      const body = scratchpadAppendBody(scope, sessionRunId(sessionId), line, undefined, run);
+      postFireAndForget("working_memory.append", body, post)?.then(noteRefusal(body));
       lastFp = lfp;
     }
   }
@@ -155,7 +169,8 @@ async function main() {
     return;
   }
 
-  postFireAndForget("working_memory.set", setBody(scope, scope.project, content), post);
+  const body = setBody(scope, scope.project, content, run);
+  postFireAndForget("working_memory.set", body, post)?.then(noteRefusal(body));
   writeJsonFile(sp, { fp, lastFp, at: Date.now() });
   scheduleExit(0);
 }

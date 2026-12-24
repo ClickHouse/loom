@@ -19,9 +19,13 @@
 //
 // The flusher puts the cursor back when the server refused the post or was
 // never reached, so those turns join the next window, except for a work
-// switch leaving its brief (`briefHandOff`'s `rollback`). A post whose outcome is
-// unknown (a timeout, a reset, a 5xx that may have kept it) keeps the moved
-// cursor and is not resent: resending could extract the window twice.
+// switch leaving its brief (`briefHandOff`'s `rollback`) and a brief refused
+// for want of a run, which a resend repeats: a brief cites the session's run
+// (runCitation, lib/run-hook.mjs), and once its namespace refused the
+// session's writes for want of one, later windows are passed over. A post
+// whose outcome is unknown (a timeout, a reset, a 5xx that may have kept it)
+// keeps the moved cursor and is not resent: resending could extract the
+// window twice.
 //
 // Every memory window dispatched before the session ends is recorded in the
 // session's notices file (lib/save-report.mjs), where its flusher adds the
@@ -35,7 +39,7 @@ import { captureFields, entryKey, readEntry } from "./capture-review.mjs";
 import { LEASE_SLACK_MS, releaseLease, waitLease } from "./cursor-lease.mjs";
 import { dispatchFlush, reportFor } from "./flush-job.mjs";
 import { readRecording } from "./recording.mjs";
-import { readRecalledStash, runLedgerEnabled, sessionRunId } from "./run-hook.mjs";
+import { derivationRefusedIn, readRecalledStash, runCitation, runLedgerEnabled, sessionRunId } from "./run-hook.mjs";
 import { REPORT_REQUEST_MS, appendNotice, noticesPath, reportExitMs } from "./save-report.mjs";
 import {
   briefBody,
@@ -404,14 +408,16 @@ const PASS_OVER = { passOver: true };
 const BELOW_BAR = { belowBar: true };
 
 /** What goes for the brief `window` after the cursor `from`: `{body}`, the
- *  session.brief_save body, saved to `key` or else to `resolveBriefKey`'s;
- *  `{passOver: true}` for a window that touches an off-the-record span or
- *  comes while recording is off, which the cursor moves past and is never
- *  sent; `{belowBar: true}` for one with no events or below the save bar,
- *  which the cursor stays before so the window grows until it is worth a
- *  brief; `{}` when there is no window, or one holding an `off-record` line
- *  that could not be kept, which the cursor stays before too. */
-function briefWindowBody({ trigger, payload, sid, window, from, view, key }) {
+ *  session.brief_save body, saved to `key` or else to `resolveBriefKey`'s and
+ *  citing the session's run `run` (runCitation); `{passOver: true}` for a
+ *  window that touches an off-the-record span, comes while recording is off or
+ *  after the namespace refused the session's writes for want of a run, which
+ *  the cursor moves past and is never sent; `{belowBar: true}` for one with no
+ *  events or below the save bar, which the cursor stays before so the window
+ *  grows until it is worth a brief; `{}` when there is no window, or one
+ *  holding an `off-record` line that could not be kept, which the cursor stays
+ *  before too. */
+function briefWindowBody({ trigger, payload, sid, window, from, view, key, run }) {
   const { objs, rows, next } = window;
   if (next <= from) return {};
   // An `off-record` line the prompt hook did not see becomes a span of the
@@ -433,6 +439,8 @@ function briefWindowBody({ trigger, payload, sid, window, from, view, key }) {
   // sent, so turning recording back on never sends what happened while it was
   // off. The server refuses the save too; this only spares the round trip.
   if (readRecording(resolveServerUrl(), scope.org, scope.namespace) === false) return PASS_OVER;
+  // A namespace that refused this session's writes for want of a run refuses this one too.
+  if (derivationRefusedIn(sid, scope.namespace)) return PASS_OVER;
   const head = git(["rev-parse", "--verify", "HEAD"], cwd);
   const branch = briefBranch(cwd);
   const body = briefBody(scope, {
@@ -440,6 +448,7 @@ function briefWindowBody({ trigger, payload, sid, window, from, view, key }) {
     sessionId: sid,
     // The run the session works under, unless the run ledger is off.
     runId: planeEnabled("ledger") && runLedgerEnabled() ? sessionRunId(sid) : "",
+    derivedFromRun: run,
     branch,
     head,
     checkout: briefCheckout(cwd, head),
@@ -479,6 +488,7 @@ export async function briefHandOff(trigger, payload, opts) {
     const lastAt = writtenAt(cursorFile);
     const window = briefWindowSince(String(payload.transcript_path || ""), sid, from);
     const rollback = opts.rollback ?? true;
+    const { run, cause } = runCitation(sid);
     const { body, passOver, belowBar } = briefWindowBody({
       trigger,
       payload,
@@ -487,6 +497,7 @@ export async function briefHandOff(trigger, payload, opts) {
       from,
       view: opts.view,
       key: opts.key,
+      run,
     });
     if (passOver || (belowBar && !rollback)) writeCursor(cursorFile, window.next);
     if (!body) return handOffResult("nothing", lastAt);
@@ -499,6 +510,8 @@ export async function briefHandOff(trigger, payload, opts) {
       held: lease.held,
       dispatch,
       timeoutMs,
+      // The flusher notes a refusal for want of a run, and passes the window.
+      extra: cause ? { derivation: { session_id: sid, cause } } : {},
       rollback,
     });
     return handOffResult(dispatched ? "sent" : "failed", lastAt);

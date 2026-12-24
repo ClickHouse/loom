@@ -21,7 +21,7 @@ import { removeSandbox } from "./hook-sandbox.mjs";
 import { PROMPT_HOOK_ANSWER_MS, RECORDERS, WAITED, mergedAnswer, waitedScripts } from "../hooks/loom-record.mjs";
 import { codeStashPath } from "../lib/after-tool.mjs";
 import { placeCache, seedCache } from "./seeded-cache.mjs";
-import { readRunState, recalledStashPath, writeRunBegun } from "../lib/run-hook.mjs";
+import { noteDerivationRefused, readRunState, recalledStashPath, writeRunBegun } from "../lib/run-hook.mjs";
 import { appendChecks } from "../lib/run-checks.mjs";
 import { likelyUsed, noteServed } from "../lib/likely-used.mjs";
 import { readLog } from "../lib/session-log.mjs";
@@ -609,6 +609,41 @@ test("one Stop hand-off carries every recording script's write", async () => {
     const r = await runHook("Stop", box, loom.url, { LOOM_NAMESPACE_HEALTH: "off" });
     assert.deepEqual(r, { code: 0, stdout: "", stderr: "" });
     await arrived(loom, ["observe.crystallize", "cost.record_turns", "working_memory.set", "conversation.append"]);
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
+test("a Stop's writes cite the session's run once it began, and none with the run ledger off", async () => {
+  const box = sandbox();
+  const loom = await heldLoom();
+  loom.release();
+  try {
+    writeRunBegun(SESSION, `cc-${SESSION}`, { tmp: box.tmp });
+    await runHook("Stop", box, loom.url, { LOOM_NAMESPACE_HEALTH: "off" });
+    const ops = ["observe.crystallize", "working_memory.set", "conversation.append"];
+    await arrived(loom, ops);
+    await quiet(box);
+    for (const op of ops) {
+      const sent = loom.bodies.filter((b) => b.op === op).map((b) => JSON.parse(b.raw));
+      assert.ok(sent.length > 0, op);
+      for (const body of sent) assert.equal(body.derived_from_run, `cc-${SESSION}`, op);
+    }
+    // With the run ledger off the same writes cite none.
+    const off = sandbox();
+    const before = loom.bodies.length;
+    try {
+      writeRunBegun(SESSION, `cc-${SESSION}`, { tmp: off.tmp });
+      await runHook("Stop", off, loom.url, { LOOM_NAMESPACE_HEALTH: "off", LOOM_RUN_LEDGER: "off" });
+      await until(() => ops.every((op) => loom.bodies.slice(before).some((b) => b.op === op)));
+      await quiet(off);
+      const later = loom.bodies.slice(before).filter((b) => ops.includes(b.op));
+      assert.ok(later.length >= ops.length);
+      for (const b of later) assert.equal("derived_from_run" in JSON.parse(b.raw), false, b.op);
+    } finally {
+      await removeSandbox(off);
+    }
   } finally {
     await loom.close();
     await removeSandbox(box);
@@ -3193,6 +3228,54 @@ test("due notices ride on the next prompt that reaches the model", async () => {
     // Told once.
     assert.equal((await prompt(box, loom.url, "and the next")).stdout.includes("Loom kept"), false);
     await quiet(box);
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
+test("a write refused for want of a run is told at the next prompt, after the due save line, once", async () => {
+  const box = sandbox();
+  const loom = await heldLoom();
+  loom.release();
+  try {
+    savedEarlier(box);
+    noteDerivationRefused(SESSION, { namespace: "team" }, "run_not_begun", { tmp: box.tmp });
+    const answer = JSON.parse((await prompt(box, loom.url, "fix the bug")).stdout);
+    const told = "Loom did not store this session's notes in team: it needs the session's run, which did not begin.";
+    assert.ok(answer.systemMessage.startsWith(`${KEPT} ${told}`), answer.systemMessage);
+    assert.ok(answer.hookSpecificOutput.additionalContext.includes(told));
+    assert.equal((await prompt(box, loom.url, "and the next")).stdout.includes("did not store"), false);
+    await quiet(box);
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
+test("Codex: the prompt the agent answers carries the refusal for it to relay, once; a switch-only prompt leaves it due", async () => {
+  const box = sandbox();
+  const loom = await heldLoom();
+  loom.release();
+  try {
+    noteDerivationRefused(SESSION, { namespace: "team" }, "no_run_client", { tmp: box.tmp });
+    const codexPrompt = (text) =>
+      runLauncher(
+        ["UserPromptSubmit", "codex"],
+        env(box, loom.url),
+        payload("UserPromptSubmit", box, { prompt: text }),
+        {
+          script: path.join(root, "hooks", "loom-session-switch.mjs"),
+        },
+      );
+    const context = (r) => (r.stdout ? JSON.parse(r.stdout).hookSpecificOutput.additionalContext : "");
+    assert.equal(context(await codexPrompt("loom: help")).includes("did not store"), false);
+    const line = context(await codexPrompt("fix the bug"))
+      .split("\n")
+      .at(-1);
+    assert.ok(line.startsWith("Tell the user once: Loom did not store this session's notes in team: "), line);
+    assert.ok(line.includes("label_person_writes") && line.includes("Namespace settings → Governance"), line);
+    assert.equal(context(await codexPrompt("and the next")).includes("did not store"), false);
   } finally {
     await loom.close();
     await removeSandbox(box);

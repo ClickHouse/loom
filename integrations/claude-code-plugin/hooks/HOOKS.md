@@ -188,6 +188,26 @@ is JSON on stdin.
   one at a time, starts none after four request bounds, and stops at the
   first that fails; turns sent side by side could store a reply before its
   own prompt.
+- **A hook write cites the session's run.** Under Claude Code the
+  working-memory note and scratchpad lines, the session brief, the
+  observations, a crystallize and the conversation turns send
+  `derived_from_run: cc-<session_id>` once the session's run began
+  (`runCitation` in `lib/run-hook.mjs`), so a namespace that labels writes
+  from their reads labels them from the session's reads. A server that does
+  not label an op ignores the field. `LOOM_RUN_LEDGER=off`, or a run that did
+  not begin, sends none. Codex's hooks send none: they follow their token's
+  rule by declaration. A target whose `label_person_writes` setting is on
+  refuses a write that cites no run, 422 `derivation_required`. The hook
+  drops that write, never sends it again, and notes the namespace for the
+  session (`derivation` state), so the session's later hook writes skip it
+  and a flusher moves its cursor past the window. The next prompt the model
+  answers says so once per namespace and cause on the machine: under Claude
+  Code a system message that names the cause (the run ledger off, or a run
+  that did not begin), under Codex a `Tell the user once:` line in the
+  prompt's context, naming the setting and Namespace settings → Governance,
+  where an admin turns it off. A repository row (the test report, command
+  conventions, command cost) declares `labels: []`: it holds what the hooks
+  measured in the checkout.
 
 The payload is normalized once (`normalizePayload` in `lib/loom-client.mjs`):
 Claude Code's field names are canonical, the other spellings a generic
@@ -2596,7 +2616,10 @@ they had already run; none had the flag on its first <program> run.` The
   list, then the brief of a workstream the session just continued.
   While a session is off, every other prompt tells the agent not to call
   the Loom tools: Codex runs the tool hold only once it is trusted, and
-  the generic wiring has none.
+  the generic wiring has none. A prompt the agent answers, other than one
+  that is only a switch, also carries the due refusal of a hook write
+  (**A hook write cites the session's run**, above) as a
+  `Tell the user once:` line.
 - **loom-tool-hold.** Claude Code, Codex and Cline: denies a Loom MCP tool
   call while the session is off the record, or no session record can be
   read, with "Off the record: not sent to Loom. …". Under Codex the status

@@ -12,9 +12,12 @@
 // lib/run-hook.mjs). Every prompt
 // reaches the model, so each also carries what the session's earlier saves
 // kept (lib/save-report.mjs), once each, and the brief of a workstream the
-// session just continued. The hooks beside it read the session toward off
-// (`offView`), so none of them sends what an `off-record` prompt typed, and
-// none treats an `on-record` as done before this hook wrote it.
+// session just continued. A prompt the agent answers also carries, once on
+// this machine, the notice of a write the session's namespace refused for want
+// of a run (derivationNotice in lib/run-hook.mjs), for the agent to relay. The
+// hooks beside it read the session toward off (`offView`), so none of them
+// sends what an `off-record` prompt typed, and none treats an `on-record` as
+// done before this hook wrote it.
 // While a session is off, every other prompt tells the agent not to call the
 // Loom tools: Codex runs the tool hold only once it is trusted, and the
 // generic wiring has none.
@@ -24,7 +27,7 @@
 
 import { hookClient } from "../lib/hook-client.mjs";
 import { planeEnabled, readStdinJson, runHookMain, scheduleExit } from "../lib/loom-client.mjs";
-import { relayContext, switchContext } from "../lib/run-hook.mjs";
+import { derivationNotice, relayContext, switchContext } from "../lib/run-hook.mjs";
 import { withDueNotices } from "../lib/save-report.mjs";
 import { applyPromptSwitch } from "../lib/session-switches.mjs";
 
@@ -44,7 +47,10 @@ async function main() {
   // Every prompt reaches the model, so what earlier saves kept is due here. The
   // person's line is relayed whole, so the agent's lines stay their own.
   const lines = withDueNotices(payload.session_id, done, { agentKeys: !switched.view.off });
-  const context = relayContext({ ...switched, ...lines }, client);
+  // Not on a prompt the agent must answer with the switch's line alone: the notice waits for the next.
+  const answered = !switched.block && !(switched.sw.kind && !switched.sw.rest);
+  const refused = answered ? derivationNotice(payload.session_id, { systemMessage: false })?.line : "";
+  const context = [relayContext({ ...switched, ...lines }, client), refused].filter(Boolean).join("\n");
   return context
     ? { hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: context } }
     : undefined;

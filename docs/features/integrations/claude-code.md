@@ -1789,6 +1789,36 @@ against a server that answers at once; `CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS`
 the client's budget for a slower one
 ([headless sessions](../../guides/headless-bots.md#the-plugin-loaded-by-path)).
 
+### Hook writes and labels
+
+A namespace can label each write with the namespaces of what it was derived from, so only
+readers of all of them read it ([labelling a write from its run](../runs.md#labelling-a-write-from-its-run)).
+Each hook write cites the session's run: once the run began, the working-memory note and
+scratchpad lines, the session brief, the observations, a crystallize and the conversation
+turns send `derived_from_run: cc-<session id>`, and are labelled from the session's reads.
+A server that does not label an op ignores the field and names it in `ignored_args`.
+
+- `LOOM_RUN_LEDGER=off`, or a run that did not begin, sends no run.
+- Codex's hooks send none: they follow their token's rule by declaration.
+- A target whose `label_person_writes` setting is on refuses a personal agent's write that
+  cites no run, 422 `derivation_required`. The hook drops the write and never sends it
+  again, a flusher moves its cursor past the window, and no other hook write goes to that
+  namespace for the rest of the session. The next prompt the model answers says so once
+  per namespace on the machine: under Claude Code a system message that names the cause,
+  the run ledger off or a run that did not begin; under Codex a `Tell the user once:` line
+  for the agent to pass on, which names the setting and Namespace settings → Governance,
+  where a namespace admin turns it off.
+- Before every replica runs the release that labels writes, a write whose label names
+  another namespace is answered 503 `rollout_incomplete`: the working-memory note is
+  written again at the next Stop that changes it, and the brief and conversation flushers
+  keep their cursors and send the window again.
+- The rows the [test report](#the-test-report), [command conventions](#command-conventions)
+  and [command cost](#command-cost) store declare `labels: []`, content from outside Loom:
+  they hold what the hooks measured in the checkout.
+- On a self-signup token, whose writes follow the rules for bots, a session that read
+  nothing has its labelled writes listed under **External content** in the dashboard's
+  Review queue, and its writes after a read are labelled with what it read.
+
 ### Needs attention at session start
 
 Where the memory plane runs, the SessionStart primer ends with at most one

@@ -1,5 +1,6 @@
-// Pure helpers for the loom-run hooks, plus the per-session stash of
-// recalled keys.
+// Pure helpers for the loom-run hooks, the run a hook write cites and the
+// refusals of a write that cites none, plus the per-session stash of recalled
+// keys.
 //
 // One session is one Loom run. The first prompt opens it (goal = that
 // prompt) and SessionEnd closes it. The hooks can say what the run set out
@@ -12,6 +13,7 @@
 import os from "node:os";
 import path from "node:path";
 
+import { onceNotice } from "./attention.mjs";
 import { hookClient } from "./hook-client.mjs";
 import {
   contentText,
@@ -27,7 +29,14 @@ import { recallLabels } from "./recall-labels.mjs";
 import { readNamespaceState, readRecording } from "./recording.mjs";
 import { presenceFor } from "./run-presence.mjs";
 import { applyPromptSwitch, stripSwitch } from "./session-switches.mjs";
-import { readPrivateFile, readSessionState, sessionStatePath, touchPrivateFile, writeJsonFile } from "./tmp-state.mjs";
+import {
+  readPrivateFile,
+  readSessionState,
+  sessionStatePath,
+  touchPrivateFile,
+  writeJsonFile,
+  writeSessionState,
+} from "./tmp-state.mjs";
 
 const GOAL_MAX = 2000;
 const REQUEST_MAX = 8000;
@@ -75,6 +84,99 @@ export function sessionRunId(sessionId, { tmp = os.tmpdir(), client = hookClient
   if (!String(sessionId || "").trim()) return "";
   const stored = readRunState(sessionId, tmp).run_id;
   return typeof stored === "string" && RUN_ID_RE.test(stored) ? stored : runIdFor(sessionId, client);
+}
+
+// A hook write (the working-memory note, the scratchpad, a brief, an observation, a
+// chat turn) cites the session's run as `derived_from_run`, so the server labels it
+// from the reads the session's MCP calls made under that run. A write that cites none
+// into a namespace that labels people's writes is refused for good, and the person is
+// told once on this machine, in the words of why it cited none.
+const NO_RUN_TEXT = {
+  no_run_client: (ns) =>
+    `Loom did not store this session's notes in ${ns}: its label_person_writes setting needs the run of each write, which this client does not send. A namespace admin turns it off in Namespace settings → Governance.`,
+  ledger_off: (ns) =>
+    `Loom did not store this session's notes in ${ns}: it needs the session's run, and the run ledger is off. Turn it back on (unset LOOM_RUN_LEDGER=off) and start a new session.`,
+  run_not_begun: (ns) =>
+    `Loom did not store this session's notes in ${ns}: it needs the session's run, which did not begin. Start a new session so its run begins.`,
+};
+
+/**
+ * The run a hook write of this session cites, `{run}`, or why it cites none,
+ * `{run: "", cause}`. The run is the one Claude Code's MCP entry names
+ * (`X-Loom-Run-Id`, bin/loom-mcp-headers.mjs), under which the server records the
+ * session's reads. None for another client, whose MCP calls carry no run
+ * (`no_run_client`), with LOOM_RUN_LEDGER=off (`ledger_off`), or for a run that was not
+ * begun or that run.begin answered with another id (`run_not_begun`): the reads were
+ * recorded under the header's id, which is then not this session's run.
+ */
+export function runCitation(sessionId, { tmp = os.tmpdir(), client = hookClient(), env = process.env } = {}) {
+  if (client !== "claude-code") return { run: "", cause: "no_run_client" };
+  if (!runLedgerEnabled(env)) return { run: "", cause: "ledger_off" };
+  const id = runIdFor(sessionId, client);
+  const state = RUN_ID_RE.test(id) ? readRunState(sessionId, tmp) : {};
+  const ours = state.begun === true && (typeof state.run_id !== "string" || state.run_id === id);
+  return ours ? { run: id, cause: "" } : { run: "", cause: "run_not_begun" };
+}
+
+/** Whether `res` refuses a write for want of a run or a declaration: 422 with reason
+ *  `derivation_required`, matched by its reason, never the code alone. Final: nothing
+ *  in the session changes the answer, so the write is dropped, never resent. */
+export function derivationRefused(res) {
+  const detail = res?.body?.detail;
+  return res?.status === 422 && detail?.code === "VALIDATION_FAILED" && detail.reason === "derivation_required";
+}
+
+/** The session's refusals ({namespace, cause}), in the order they were noted. */
+function derivationRefusals(sessionId, tmp) {
+  const rows = readSessionState("derivation", sessionId, { tmp }).refused;
+  return Array.isArray(rows) ? rows.filter((r) => typeof r?.namespace === "string" && NO_RUN_TEXT[r.cause]) : [];
+}
+
+/** Note that the server refused this session's write `body` into its namespace for
+ *  want of a run, with runCitation's `cause`, once per namespace and cause. Prints
+ *  nothing: the writers run where no host reads their output, so the next prompt says
+ *  it (derivationNotice). True when it was noted now. */
+export function noteDerivationRefused(sessionId, body, cause, { tmp = os.tmpdir() } = {}) {
+  const namespace = String(body?.namespace || "");
+  if (!String(sessionId || "").trim() || !namespace || !NO_RUN_TEXT[cause]) return false;
+  const refused = derivationRefusals(sessionId, tmp);
+  if (refused.some((r) => r.namespace === namespace && r.cause === cause)) return false;
+  return writeSessionState("derivation", sessionId, { refused: [...refused, { namespace, cause }] }, { tmp });
+}
+
+/** Whether `res` refuses this session's write `body` for want of a run
+ *  (derivationRefused), noted with `cause` when it does (noteDerivationRefused). */
+export function refusedForRun(res, sessionId, body, cause, opts) {
+  if (!derivationRefused(res)) return false;
+  noteDerivationRefused(sessionId, body, cause, opts);
+  return true;
+}
+
+/** Whether this session's writes into `namespace` were refused for want of a run: the
+ *  hook writers send it nothing more for the rest of the session. */
+export function derivationRefusedIn(sessionId, namespace, { tmp = os.tmpdir() } = {}) {
+  return derivationRefusals(sessionId, tmp).some((r) => r.namespace === namespace);
+}
+
+/** The notice of this session's first refusal not yet told on this machine, once per
+ *  namespace and cause (onceNotice): {systemMessage} where the hook's answer shows the
+ *  person a systemMessage (`systemMessage`, by default under Claude Code), else
+ *  {line: "Tell the user once: …"} for the agent to relay. Null when none is due. */
+export function derivationNotice(
+  sessionId,
+  { client = hookClient(), systemMessage = client === "claude-code", tmp = os.tmpdir(), durable } = {},
+) {
+  for (const { namespace, cause } of derivationRefusals(sessionId, tmp)) {
+    const notice = {
+      key: `derivation-refused:${namespace}:${cause}`,
+      text: NO_RUN_TEXT[cause](namespace),
+      once: true,
+      machine: true,
+    };
+    const shown = onceNotice(notice, { systemMessage, tmp, durable });
+    if (shown) return shown;
+  }
+  return null;
 }
 
 /** The subagent that made a call, as a run's report names it: its id whole,

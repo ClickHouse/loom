@@ -6,7 +6,8 @@
 // Job shapes (the flusher's contract):
 //   { appends: [<conversation.append body>], cursorPath, advanceTo }
 //       sent one at a time, in transcript order (appendInOrder); the flusher
-//       moves the cursor to advanceTo only when every append landed
+//       moves the cursor to advanceTo only when every append landed, or the
+//       server refused them for want of a run (below)
 //   { posts: [{ op, body, headers? }] }
 //       any wire op, no cursor; `headers` are added to that request alone
 //   { posts, cursorPath, advanceTo, rollbackTo, lease?, notice?, report? }
@@ -21,6 +22,13 @@
 //       posted deferred, behind it (savePending), and once the cursor is
 //       settled, the flusher learns what the save kept and writes that there
 //       too (runReport).
+//   any of these with derivation ({session_id, cause})
+//       the session whose writes these are and why they cite no run
+//       (runCitation, lib/run-hook.mjs). A post or append the server refuses
+//       for want of a run (`derivation_required`) is final in every job: its
+//       cursor is moved past it (no rollback; appends advance) and it is never
+//       resent. With `derivation` the refusal is also noted for the session's
+//       next prompt to tell.
 //
 // hooks/loom-record.mjs hands a whole hook payload to a detached copy of
 // itself the same way (spawnDetached). That file is not a flusher job: the
@@ -38,6 +46,7 @@ import { fileURLToPath } from "node:url";
 
 import { releaseLease } from "./cursor-lease.mjs";
 import { redactSecrets } from "./loom-client.mjs";
+import { refusedForRun } from "./run-hook.mjs";
 import {
   LIST_POLL_MS,
   ORDER_WINDOW_MS,
@@ -254,8 +263,10 @@ export async function runFlushJob(
   // A sender that moved its cursor ahead optimistically names rollbackTo: a
   // post the server refused or never got puts it back, unless a later job has
   // moved it on since. An unknown outcome keeps it, since the post may have
-  // been kept.
-  const rollback = outcomes.some((o) => o === "refused" || o === "unreached");
+  // been kept, and so does a refusal for want of a run, which a resend repeats.
+  const { session_id: sid, cause } = job.derivation ?? {};
+  const dropped = results.map((res, i) => refusedForRun(res, sid, posts[i].body, cause)).includes(true);
+  const rollback = !dropped && outcomes.some((o) => o === "refused" || o === "unreached");
   if (!appends.length && job.cursorPath && Number.isInteger(job.rollbackTo) && rollback) {
     if (cursor.read(job.cursorPath).trim() === String(job.advanceTo)) cursor.write(job.cursorPath, job.rollbackTo);
   }
@@ -264,12 +275,24 @@ export async function runFlushJob(
 
   let appendsOk = false;
   if (appends.length) {
-    const replies = await appendInOrder(appends, async (op, body) => bodyOf(await post(op, body)), appendsStartBy);
+    let refused = false;
+    const replies = await appendInOrder(
+      appends,
+      async (op, body) => {
+        const res = await post(op, body);
+        refused ||= refusedForRun(res, sid, body, cause);
+        return bodyOf(res);
+      },
+      appendsStartBy,
+    );
     appendsOk = replies.length === appends.length;
     noteRecording(appends, replies);
-    // The cursor moves only when every turn landed; otherwise the next Stop
-    // re-reads and retries (msg_id makes a resend idempotent).
-    if (appendsOk && job.cursorPath && Number.isInteger(job.advanceTo)) cursor.write(job.cursorPath, job.advanceTo);
+    // The cursor moves only when every turn landed, or past turns refused for
+    // want of a run, which a resend repeats; otherwise the next Stop re-reads
+    // and retries (msg_id makes a resend idempotent).
+    if ((appendsOk || refused) && job.cursorPath && Number.isInteger(job.advanceTo)) {
+      cursor.write(job.cursorPath, job.advanceTo);
+    }
   }
   return { postsOk, appendsOk, outcomes, results };
 }

@@ -18,6 +18,8 @@ import {
   runReport,
   spawnDetached,
 } from "../lib/flush-job.mjs";
+import { derivationRefusedIn } from "../lib/run-hook.mjs";
+import { removeFile, sessionStatePath } from "../lib/tmp-state.mjs";
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "loom-flushjob-"));
 /** A post's answer as requestJson gives it. */
@@ -290,6 +292,73 @@ test("a brief job keeps the moved cursor on unknown and rolls back on refused", 
   const overloaded = { detail: { code: "OVERLOADED", message: "m" } };
   await runFlushJob(job, { post: async () => answer(503, overloaded), cursor: refused });
   assert.equal(refused.files["/b"], "20");
+});
+
+/** A refusal for want of a run, as the server answers a write that cites none. */
+const noRun = answer(422, {
+  detail: { code: "VALIDATION_FAILED", message: "m", reason: "derivation_required", setting: "label_person_writes" },
+});
+let refusedSessions = 0;
+/** A session of its own, and its state removed once `fn` has run. */
+async function inSession(fn) {
+  const sid = `flush-refused-${process.pid}-${++refusedSessions}`;
+  try {
+    await fn(sid);
+  } finally {
+    removeFile(sessionStatePath("derivation", sid));
+  }
+}
+
+test("a brief refused for want of a run keeps the moved cursor and is noted for the session", async () => {
+  await inSession(async (sid) => {
+    const job = { ...windowJob("session.brief_save"), derivation: { session_id: sid, cause: "no_run_client" } };
+    job.posts[0].body = { org: "o", namespace: "team" };
+    const cursor = memCursor({ "/b": "50" });
+    const r = await runFlushJob(job, { post: async () => noRun, cursor });
+    assert.deepEqual([r.outcomes, cursor.files["/b"]], [["refused"], "50"]);
+    assert.equal(derivationRefusedIn(sid, "team"), true);
+  });
+  // A job that names no session passes the window too, and notes nothing.
+  const cursor = memCursor({ "/b": "50" });
+  await runFlushJob(windowJob("session.brief_save"), { post: async () => noRun, cursor });
+  assert.equal(cursor.files["/b"], "50");
+});
+
+test("a brief held for the fleet, or refused for another reason, rolls back for the next Stop", async () => {
+  for (const body of [
+    { detail: { code: "OVERLOADED", message: "m", reason: "rollout_incomplete", retry_after_s: 30 } },
+    { detail: { code: "VALIDATION_FAILED", message: "m", reason: "derivation_unknown" } },
+  ]) {
+    await inSession(async (sid) => {
+      const job = { ...windowJob("session.brief_save"), derivation: { session_id: sid, cause: "no_run_client" } };
+      job.posts[0].body = { org: "o", namespace: "team" };
+      const cursor = memCursor({ "/b": "50" });
+      await runFlushJob(job, { post: async () => answer(body.detail.code === "OVERLOADED" ? 503 : 422, body), cursor });
+      assert.equal(cursor.files["/b"], "20", body.detail.reason);
+      assert.equal(derivationRefusedIn(sid, "team"), false);
+    });
+  }
+});
+
+test("turns refused for want of a run move the cursor past them, unsent again, and are noted", async () => {
+  await inSession(async (sid) => {
+    const sent = [];
+    const appends = ["a", "b", "c"].map((msg_id) => ({ org: "o", namespace: "team", thread_id: sid, msg_id }));
+    const job = { appends, cursorPath: "/c", advanceTo: 9, derivation: { session_id: sid, cause: "ledger_off" } };
+    const post = async (_op, body) => (sent.push(body.msg_id), body.msg_id === "a" ? stored : noRun);
+    const cursor = memCursor({ "/c": "0" });
+    const r = await runFlushJob(job, { post, cursor });
+    assert.deepEqual([r.appendsOk, sent, cursor.files["/c"]], [false, ["a", "b"], "9"]);
+    assert.equal(derivationRefusedIn(sid, "team"), true);
+  });
+  // Turns held for the fleet keep the cursor: the next Stop sends them again.
+  const held = answer(503, { detail: { code: "OVERLOADED", message: "m", reason: "rollout_incomplete" } });
+  const cursor = memCursor({ "/c": "0" });
+  await runFlushJob(
+    { appends: [{ namespace: "team", msg_id: "a" }], cursorPath: "/c", advanceTo: 9 },
+    { post: async () => held, cursor },
+  );
+  assert.equal(cursor.files["/c"], "0");
 });
 
 test("the lease is released after the post and the rollback, and a post carries its headers", async () => {

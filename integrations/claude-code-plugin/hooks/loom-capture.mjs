@@ -19,6 +19,10 @@
 // Captures land via Loom's `observe.record` wire op (episodic plane,
 // zero-token heuristic typing). Crystallization triggers `observe.crystallize`,
 // which runs Loom's deferred extraction/embedding/conflict path server-side.
+// Both cite the session's run (`derived_from_run`, runCitation in
+// lib/run-hook.mjs), so the server labels them from the session's reads; a
+// namespace that refuses one for want of a run is noted for the next prompt to
+// tell, and gets no more of the session's captures.
 //
 // Two planes: the observations, the crystallize and the recalled-key stash
 // are memory; the outcome of a code lookup (`code.outcome`: the file the
@@ -63,7 +67,16 @@ import {
 import { readCache } from "../lib/repo-due.mjs";
 import { commandText, normalizeToolName } from "../lib/shell-command.mjs";
 import { likelyUsedLib } from "../lib/recall-gate.mjs";
-import { appendRecalledStash, retainFor, runLedgerEnabled, sessionRunId, servedMemoryKeys } from "../lib/run-hook.mjs";
+import {
+  appendRecalledStash,
+  derivationRefusedIn,
+  refusedForRun,
+  retainFor,
+  runCitation,
+  runLedgerEnabled,
+  sessionRunId,
+  servedMemoryKeys,
+} from "../lib/run-hook.mjs";
 import { afterToolProgress } from "../lib/run-progress.mjs";
 import { offView } from "../lib/session-switches.mjs";
 import { readJsonFile, removeFile, sessionStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
@@ -214,7 +227,9 @@ function hostCallFields(payload) {
   return Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined));
 }
 
-export function buildObservation(event, payload, scope) {
+/** The observe.record body of a tool call; `derivedFromRun` is the session's run it
+ *  cites (runCitation), "" for none. */
+export function buildObservation(event, payload, scope, derivedFromRun = "") {
   const toolName = payload.tool_name || "unknown";
   const toolInput = payload.tool_input || {};
   const toolResponse = payload.tool_response || "";
@@ -241,6 +256,7 @@ export function buildObservation(event, payload, scope) {
     // observation joins the run ledger without the agent doing anything.
     run_id: sessionRunId(payload.session_id) || "-",
     ...(retainFor() === "expire" ? { demote_after_capture: true } : {}),
+    ...(derivedFromRun ? { derived_from_run: derivedFromRun } : {}),
     // Heuristic, zero-token. Server defers embedding/extraction.
     memory_type: "episodic",
     action_type: actionType,
@@ -491,26 +507,32 @@ async function main() {
     }
   }
 
+  // A namespace that refused this session's writes for want of a run gets no more captures.
+  if (derivationRefusedIn(payload.session_id, scope.namespace)) {
+    scheduleExit(0);
+    return;
+  }
+  const { run, cause } = runCitation(payload.session_id);
+  // A refusal that comes before the exit is noted.
+  const noteRefusal = (body) => (res) => refusedForRun(res, payload.session_id, body, cause);
   if (resolvedEvent === "PreCompact" || resolvedEvent === "Stop" || resolvedEvent === "SessionEnd") {
     // Crystallize: ask the server to run its deferred extraction over the
     // session's episodic rows. Fire-and-forget — we do not wait for the
     // (potentially LLM-heavy) work to finish.
-    postFireAndForget(
-      CRYSTALLIZE_OP,
-      {
-        org: scope.org,
-        namespace: scope.namespace,
-        agent: scope.agent,
-        session_id: payload.session_id || "-",
-        reason: resolvedEvent === "PreCompact" ? "pre_compact" : "session_end",
-        tags: scope.tags,
-      },
-      opts,
-    );
+    const body = {
+      org: scope.org,
+      namespace: scope.namespace,
+      agent: scope.agent,
+      session_id: payload.session_id || "-",
+      ...(run ? { derived_from_run: run } : {}),
+      reason: resolvedEvent === "PreCompact" ? "pre_compact" : "session_end",
+      tags: scope.tags,
+    };
+    postFireAndForget(CRYSTALLIZE_OP, body, opts)?.then(noteRefusal(body));
   } else if (observesCall(payload)) {
     // PostToolUse / PostToolUseFailure → record one episodic observation.
     // (A loom tool call, a meta tool or a run of the listing script is not one.)
-    const observation = buildObservation(resolvedEvent, payload, scope);
+    const observation = buildObservation(resolvedEvent, payload, scope, run);
     const key = dedupeKey(observation);
     let post = true;
     if (key) {
@@ -519,7 +541,7 @@ async function main() {
       post = !d.suppress;
       writeJsonFile(dp, d.state);
     }
-    if (post) postFireAndForget(OBSERVE_OP, observation, opts);
+    if (post) postFireAndForget(OBSERVE_OP, observation, opts)?.then(noteRefusal(observation));
   }
 
   // Hard, unref'd exit. The post is detached; this guarantees we never hold
