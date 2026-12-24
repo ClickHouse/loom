@@ -135,6 +135,7 @@ READS: dict[str, frozenset[str]] = {
             "publication_may_land",
             "purge_residue",
             "purged_heads",
+            "revision_deliveries_left",
             "serving",
             "settled_age",
             "unpublished",
@@ -231,6 +232,7 @@ NOT_READS: dict[str, frozenset[str]] = {
             "complete_own",
             "decode_row",
             "delete_pg_knowledge_by_uris",
+            "delete_revision_deliveries",
             "drop_purged",
             "drop_version",
             "encode_row",
@@ -547,12 +549,16 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.source_sync_mirror.refresh_lists": "retirement and sync",
     "knowledge.app.source_sync_mirror.write_listing": "retirement and sync",
     "knowledge.app.source_sync_mirror.write_lists": "retirement and sync",
+    "knowledge.app.source_sync_recording._vouch": "retirement and sync",
+    # an archive import reads the address's head for its owner and import job before it writes
+    "knowledge.app.source_sync_slack._ArchiveSide.write": "writer",
     "knowledge.app.source_sync_slack._mirrored_turn": "retirement and sync",
     # the sync's own unpublished copies of a stopped Slack channel, handed to removal
     "knowledge.app.source_sync_slack._owed_stopped": "retirement and sync",
     "knowledge.app.source_sync_worker._vouch": "retirement and sync",
     # A speaker preview lists the person's words in every copy the erasure that follows it
     # rewrites, a withheld one too.
+    "knowledge.app.speaker_documents.derived_heads": "erasure",
     "knowledge.app.speaker_documents.head_titles": "erasure",
     "knowledge.app.speaker_documents.heads_of": "erasure",
     "knowledge.app.speaker_documents.load_current": "erasure",
@@ -633,6 +639,7 @@ TABLE_MODULES: dict[str, str] = {
     # reaches the document tables; the text names them for that check.
     "server/identity/app/namespace.py": "text",
     "server/erasure/store/census.py": "erasure",
+    "server/erasure/store/derived_rows.py": "erasure",
     "server/erasure/store/exports.py": "erasure",
     "server/erasure/store/health.py": "erasure",
     "server/erasure/store/mutations.py": "erasure",

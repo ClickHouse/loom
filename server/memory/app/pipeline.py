@@ -948,7 +948,9 @@ async def _step_drop_activity_narration(
     """Drop extracted facts that narrate a session's tool activity ("User read
     lines 1-1000 of X", "Claude ran a command on …") with no durable outcome,
     and, in a trajectory replay, name the agent where the model wrote "User".
-    `state.skipped_activity` counts the drops."""
+    Outside a coding session only a sentence about the assistant, or one that
+    names code, files or Loom's tools, is dropped. `state.skipped_activity`
+    counts the drops."""
     del config
     from server.memory.app.trajectory_notes import TRAJECTORY_EXTRACTION_INSTRUCTIONS
     from server.memory.domain import activity_facts
@@ -956,7 +958,7 @@ async def _step_drop_activity_narration(
     facts = list(state.extracted_facts or [])
     if not facts:
         return state
-    kept, dropped = activity_facts.partition(facts)
+    kept, dropped = activity_facts.partition(facts, coding=_is_coding_capture(state))
     if TRAJECTORY_EXTRACTION_INSTRUCTIONS in (state.extraction_instructions or ""):
         kept = [
             {**f, "value": activity_facts.subject_to_agent(f.get("value"), state.agent)}

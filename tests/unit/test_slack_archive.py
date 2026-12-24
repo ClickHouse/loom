@@ -17,7 +17,7 @@ import pytest
 
 from server.clients import slack
 from server.knowledge.domain.archive_jobs import JobRow
-from server.knowledge.domain.slack import ts_of
+from server.knowledge.domain.slack import day_address, thread_address, ts_of
 from server.knowledge.domain.slack_archive import (
     CONVERSATION_LISTS,
     ArchiveChannel,
@@ -38,6 +38,7 @@ from server.knowledge.domain.slack_archive import (
     index_after,
     index_from_json,
     index_to_json,
+    job_prefix,
     layout,
     orphans_of,
     parse_channels,
@@ -830,3 +831,12 @@ def test_preview_digest_covers_the_request_and_the_counts_the_person_saw() -> No
     # A job's state, times and progress are no part of it.
     moved = _job_row(state="previewed", changed_at=FLOOR + timedelta(hours=1), counts='{"x":1}')
     assert preview_digest(moved, counts, FLOOR) == base
+
+
+def test_a_job_s_prefix_holds_its_workspace_s_addresses_and_no_other_s() -> None:
+    prefix = job_prefix("T0123")
+    assert day_address("T0123", DESIGN, DAY1).startswith(prefix)
+    assert thread_address("T0123", DESIGN, "1772355600.000100").startswith(prefix)
+    assert not day_address("T01234", DESIGN, DAY1).startswith(prefix)
+    # A job that failed before it read its workspace matches no address.
+    assert not day_address("T0123", DESIGN, DAY1).startswith(job_prefix(""))

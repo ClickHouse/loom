@@ -1136,7 +1136,7 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
     (`catalog_fetch`); any other is a document's. A call that names `items` answers each
     as such a read (`fetch_items`). With `fresh`, each document served is read from its
     source too (`fresh_reads`)."""
-    from server.knowledge.app import catalog_fetch, source_access
+    from server.knowledge.app import catalog_fetch
 
     _check_call(input)
     keep = fetch_projection(input)
@@ -1157,6 +1157,15 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
         return await _past_answer(input, keep)
     if (alone := await _graph_alone(input, keep)) is not None:
         return alone
+    return await _current_answer(input, keep)
+
+
+async def _current_answer(
+    input: KnowledgeGetInput, keep: frozenset[str] | None
+) -> KnowledgeGetOutput:
+    """Read the current document and the marks, rules and drafts that apply to it."""
+    from server.knowledge.app import source_access
+
     key = (input.namespace, input.source_uri)
     # Beside the row's read: the namespace's own document is the usual answer.
     marks_task = asyncio.create_task(_marks(input.org, key))

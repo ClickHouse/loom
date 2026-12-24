@@ -368,6 +368,7 @@ async def _admitted(
         bound_s=source_access.membership_bound_s(src),
         bot=reach.bot,
         reads_as=src.reads_as,
+        evidence=src.group_evidence,
     )
     if admits is None:
         raise LegFailure("unavailable", "reach_unverified", breaker=False)
