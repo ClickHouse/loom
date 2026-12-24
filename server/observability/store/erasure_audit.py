@@ -21,6 +21,8 @@ SAGA_EVENTS = (
 )
 _SCOPE_TYPE = "JSONExtractString(subject, 'scope_type')"
 _SCOPE_VALUE = "JSONExtractString(subject, 'scope_value')"
+# `erasure.started` keeps a saga's namespaces in its `scope_value`, and a person export's
+# record those of the request it exported.
 _STARTED_NAMES = f"JSONExtract({_SCOPE_VALUE}, 'namespaces', 'Array(String)')"
 # A speaker request's own row keeps its scope's summary under `scope`; a speaker preview's
 # row names its namespaces at the top.
@@ -45,8 +47,8 @@ def erasure_rows_shown(
 
     - a saga's row where the `erasure.started` row of its erasure id names no namespace in
       `hidden`, nor, for a speaker saga, a collection the reader cannot read;
-    - a speaker request's or a speaker preview's row by the namespaces its own subject
-      names, the same way;
+    - a speaker request's or a speaker preview's row, or a person export's record, by the
+      namespaces its own subject names, the same way;
     - a namespace-list export's record by the names it keeps, those the export read (a
       build N-1 replica's record: the list as sent, an array or an object, and a value
       that is no list as one name), by `hidden` alone, as the saga of such a list is shown;
@@ -101,6 +103,10 @@ def erasure_rows_shown(
             f"NOT {unshown(_REQUEST_NAMES, speaker=True)}",
         ),
         ("event_type = 'erasure.speaker_preview'", f"NOT {unshown(_PREVIEW_NAMES, speaker=True)}"),
+        (
+            f"event_type = 'erasure.exported' AND {_SCOPE_TYPE} = 'speaker'",
+            f"NOT {unshown(_STARTED_NAMES, speaker=True)}",
+        ),
         (
             f"event_type = 'erasure.exported' AND {_SCOPE_TYPE} = 'namespace_list'",
             f"NOT {unshown(_EXPORTED_NAMES, speaker=False)}",

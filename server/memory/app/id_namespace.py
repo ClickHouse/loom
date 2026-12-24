@@ -71,18 +71,28 @@ async def namespaces_for_ids(
     return out
 
 
+async def current_heads(
+    org: str, namespace: str, memory_ids: Sequence[str]
+) -> dict[str, MemoryRow]:
+    """Each live id's head in `namespace`, keyed by the id as given and read current from
+    the memory authority, whatever the request's label scope admits: a person export
+    serves a derived row's text from it, which ClickHouse may trail. An id no head carries
+    now is absent."""
+    from server.memory.store.reads import written_heads_by_ids
+
+    return await written_heads_by_ids(org, namespace, memory_ids, strong=True)
+
+
 async def heads_with_admission(
     org: str, namespace: str, memory_ids: Sequence[str]
 ) -> dict[str, tuple[MemoryRow, bool]]:
-    """Each live id's head in `namespace`, keyed by the id as given and read current from
-    the memory authority, with whether the request's label scope admits it
+    """`current_heads`, each with whether the request's label scope admits it
     (`label_scope.admits`, as a read by id asks it): a person erasure's listing tells a
     head the caller may not be served, which it leaves out, from one deleted since, which
-    it lists as gone. An id no head carries now is absent."""
+    it lists as gone."""
     from server.core import label_scope
-    from server.memory.store.reads import written_heads_by_ids
 
-    heads = await written_heads_by_ids(org, namespace, memory_ids, strong=True)
+    heads = await current_heads(org, namespace, memory_ids)
     scope = await label_scope.scope(org, [namespace])
     return {given: (h, label_scope.admits(h, scope)) for given, h in heads.items()}
 

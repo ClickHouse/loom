@@ -25,12 +25,15 @@ import os
 import sys
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import IO, Any, Final
+from typing import IO, TYPE_CHECKING, Any, Final
 
 from loom import cli_output
 from loom.cli_curator import _line, _session_options
 from loom.cli_docs import _escaped
 from loom.errors import LoomError, NotAppliedError
+
+if TYPE_CHECKING:
+    from loom.erasure import ExportPages
 
 SECTION_LIMIT: Final = 10_000
 # Said when a later page outlived its continuation: the partial file was deleted.
@@ -122,10 +125,12 @@ def _write_rows(f: IO[str], rows: list[Any], n: int) -> int:
     return n
 
 
-async def write_pages(pages: Any, first: Mapping[str, Any], f: IO[str], walk: _Walk) -> None:
+async def write_pages(
+    pages: ExportPages, first: Mapping[str, Any], f: IO[str], walk: _Walk
+) -> None:
     """Write the export the answer `first` opens into `f`: the first page's fields, then
-    each section's rows, its later pages read from `pages` (`ExportPages`) as they are
-    written (one page held at a time), then the rows written per section as `counts`."""
+    each section's rows, its later pages read from `pages` as they are written (one page
+    held at a time), then the rows written per section as `counts`."""
     sections = _sections(first)
     head = {k: v for k, v in first.items() if k not in sections and k != "counts"}
     f.write("{" + json.dumps(head, default=str)[1:-1])

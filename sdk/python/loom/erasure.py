@@ -317,14 +317,10 @@ class ExportPages:
         self._last = ""  # the cursor of the walk's call before
 
     async def section(self, name: str) -> AsyncIterator[dict[str, Any]]:
-        """The pages of section `name` after the first page. Raises `NotAppliedError`,
-        before reading anything, for a first page that cut the section and names no next
-        page, and for a page answered without its `cursor`: a server a release behind
-        answers both, and following it would leave rows out or read a page twice."""
-        held = self._first.get(name) or {}
-        call = held.get("next")
-        if call is None and held.get("truncated"):
-            raise not_applied_error("erasure.export", ["cursor"], stored=False)
+        """The pages of section `name` after the first page. Raises `NotAppliedError` for a
+        page answered without its `cursor`: a server a release behind answers the first
+        page again, which would read its rows twice."""
+        call = (self._first.get(name) or {}).get("next")
         while call is not None:
             body = {"org": self._agent.org, **call["arguments"]}
             if self._last:

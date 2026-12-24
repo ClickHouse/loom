@@ -1050,13 +1050,23 @@ The record decides what each section holds:
 - `derived_rows` and `decisions`: the derived documents, memories and shadow rows that
   quote or name the person, and the decisions that quote them, in a namespace the
   requester administers, each once however many namespaces' items it was found from
-  ([derived rows](#derived-rows)).
+  ([derived rows](#derived-rows)). A memory's text is its current head: under the
+  Postgres memory authority the head the authority holds of the id ClickHouse found,
+  since ClickHouse may trail it, so a row deleted or redacted there is left out.
 - `added_rows`: the rows the requester added from the
   [identifier search](#rows-added-from-the-identifier-search) and kept. A row the
   preview's selection covers is in `items` already.
 - `read_receipts`: the receipts the requester may see that name the person in the
   exported namespaces, by each email, each member id and email as an unmapped id, and
   every spelling the directory ties to a Loom user id of theirs.
+
+A high-sensitivity memory in `derived_rows`, `decisions` or `added_rows` is served with
+its value beside `sensitivity: high` and its key, id and version, and the page that serves
+it writes a `memory.sensitive_read` row for it, as a read by key does. Each page's
+`erasure.exported` row is filed under `-` with the request's preview id, namespaces and
+identifier hashes; an org-wide audit read shows it only to a reader from whom none of
+those namespaces is hidden and who reads every collection it names, as a person
+erasure's request row.
 
 The first page also answers `matched_ids`, each upstream id the preview matched in the
 exported namespaces as its `kind`, `id_sha256` and the `step` that found it, never in

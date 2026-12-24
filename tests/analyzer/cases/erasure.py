@@ -11,7 +11,7 @@ import contextlib
 import functools
 import importlib
 import inspect
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from tests.analyzer.cases._common import ORG, rows_by_substring
@@ -56,6 +56,18 @@ _ROWS = rows_by_substring(
         # re-point, deletes and check render.
         "{cands:Array(Tuple(String, String))}": [],
         "AS ns, toString(held) AS name FROM (": [{"ns": "n", "name": "x"}],
+        # The conversation export's size pass finds one turn, so its text read renders.
+        # Before "count()", which its count of the rows it read also holds.
+        "AS rows_read": [
+            {
+                "namespace": "n",
+                "thread_id": "t",
+                "ts": datetime(2026, 1, 1),
+                "msg_id": "m",
+                "row_bytes": 1,
+                "rows_read": 1,
+            }
+        ],
         "count()": [{"n": 1}],
         # A user-scope step's scope reads find one row each, so its bound mutation renders.
         " AS keys": [{"keys": ["k"]}],
@@ -101,17 +113,6 @@ _ROWS = rows_by_substring(
         # One embedding key the user saved from unowned, so its delete renders.
         "SELECT DISTINCT namespace, thread_id, msg_id FROM loom.conversation_embeddings": [
             {"namespace": "n", "thread_id": "t", "msg_id": "m"}
-        ],
-        # The conversation export's size pass finds one turn, so its text read renders.
-        "AS bytes_before_previous": [
-            {
-                "namespace": "n",
-                "thread_id": "t",
-                "ts": datetime(2026, 1, 1),
-                "msg_id": "m",
-                "row_bytes": 1,
-                "bytes_before": 0,
-            }
         ],
     }
 )
@@ -633,8 +634,10 @@ async def _outside_rows(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _speaker_items(ch: RecordingCH, c: dict[str, Any]) -> None:
     """A speaker saga's write-ahead lists, a page at a time from the first and after an
-    item, in one namespace and in every one, the values of a page's addresses, and the
-    preview record a confirmation reads (its marker, then its documents by address)."""
+    item, in one namespace and in every one, the values of a page's addresses, the
+    preview record a confirmation reads (its marker, then its documents by address), and
+    what a person export reads of it (the markers of its namespaces, the namespaces that
+    hold a derived row)."""
     from server.erasure.store import speaker_items as store
 
     at = datetime(2026, 12, 3, 10, 12)
@@ -644,6 +647,8 @@ async def _speaker_items(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.values(ORG, _ID, "held", "n", ["doc://a", "doc://b"], ch=ch)
     await store.read_preview(ORG, _ID, "n", ch=ch)
     await store.preview_page(ORG, _ID, store.PREVIEW_DOC, "n", "doc://a", 1000, ch=ch)
+    await store.preview_markers(ORG, _ID, ["n", "n2"], younger_than=timedelta(days=1), ch=ch)
+    await store.preview_holders(ORG, _ID, store.PREVIEW_DERIVED, ["k"], ch=ch)
 
 
 def _wait_rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:

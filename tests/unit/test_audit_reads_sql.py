@@ -183,10 +183,10 @@ async def test_a_window_ending_on_a_month_start_reads_the_month_before_first() -
     assert [(p["lo"], p["hi"]) for _, p in ch.calls] == [(_at(2026, 11, 20), _at(2026, 12, 1))]
 
 
-def test_the_export_keyset_is_nested_ors_over_the_key_with_every_value_bound() -> None:
+def test_the_export_keyset_compares_the_key_column_by_column_with_every_value_bound() -> None:
     assert receipts.export_keyset("private") == (
         " AND (namespace > {a0:String} OR (namespace = {a0:String} AND (ts > {a1:DateTime}"
-        " OR (ts = {a1:DateTime} AND (item_key > {a2:String})))))"
+        " OR (ts = {a1:DateTime} AND item_key > {a2:String}))))"
     )
     ordinary = receipts.export_sql("ordinary", SCOPE, "", resume=True)
     # A page ends at a key, its ties included: an order past the sort key would read on

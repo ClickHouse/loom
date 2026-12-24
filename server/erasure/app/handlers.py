@@ -528,6 +528,16 @@ _CONVERSATION_TEXT = ("content", "reasoning", "metadata")
 _CONVERSATION_SUBJECT = ("agent", "thread_id", "msg_id")
 _THREAD_TEXT = ("title", "metadata")
 _THREAD_SUBJECT = ("agent", "thread_id")
+# The sections whose rows can be high: memories (a person's derived memories, quoting
+# decisions and added rows too) and conversation text.
+_HIGH_SECTIONS = (
+    "memory",
+    "derived_rows",
+    "decisions",
+    "added_rows",
+    "conversations",
+    "conversation_threads",
+)
 
 
 async def _audit_high_rows(
@@ -824,7 +834,7 @@ async def _section_page(export: _Export, section: str, after: Mapping[str, Any] 
     else:
         page = await _user_page(export, section, after)
     subject = {"conversations": _CONVERSATION_SUBJECT, "conversation_threads": _THREAD_SUBJECT}
-    if section in ("memory", "added_rows", *subject):
+    if section in _HIGH_SECTIONS:
         await _audit_high_rows(export.org, page[0], subject.get(section, _MEMORY_SUBJECT))
     return page
 

@@ -61,6 +61,7 @@ class MemoryHead:
     value: str
     label_set_id: int
     gone: bool  # a tombstone or a redacted head: nothing left to judge in its text
+    sensitivity: str = ""
 
     @property
     def key(self) -> MemoryKey:
@@ -166,7 +167,8 @@ _MEMORY_HEADS = """
            toString(argMax(memory_id, version)) AS memory_id, max(version) AS top,
            argMax(value, version) AS value, argMax(label_set_id, version) AS label_set_id,
            argMax(tombstoned_at IS NOT NULL OR status = 'tombstoned'
-                  OR redacted_at IS NOT NULL, version) AS gone
+                  OR redacted_at IS NOT NULL, version) AS gone,
+           argMax(sensitivity, version) AS sensitivity
     FROM loom.memory
     WHERE org = {org:String} AND (namespace, memory_key) IN {pairs:Array(Tuple(String, String))}
     GROUP BY namespace, agent, user_id, session_id, memory_key
@@ -215,6 +217,7 @@ def _head(r: Mapping[str, Any]) -> MemoryHead:
         value=str(r["value"] or ""),
         label_set_id=int(r["label_set_id"] or 0),
         gone=bool(r["gone"]),
+        sensitivity=str(r["sensitivity"] or ""),
     )
 
 
