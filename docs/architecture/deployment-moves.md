@@ -768,7 +768,8 @@ merge`.
 
 - `tests/unit/test_deployment_move.py`: the ladder, the steps, the URL, the tables each
   copy leaves out, the row hash, the Postgres copy order, and the record rows.
-  `tests/integration/test_move_pg.py`: the Postgres copy between two databases, the
+  `tests/integration/test_move_pg.py`: the Postgres copy between two databases, as the
+  superuser and as a role that owns the target's tables and is no superuser, the
   append-only governance journal replaced and refusing a change again after it.
 - `scripts/gates/deployment_scenario.py`: seeds a deployment over the API (memory with
   revisions, a delete, a pin, a blacklist entry, a document and its original file, a

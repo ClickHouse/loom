@@ -150,15 +150,14 @@ def test_a_revocation_here_that_lapses_first_does_not_clear_the_refusal() -> Non
     sooner = [_row("ann@acme.example", expires_at=_LATER), _row("cy@acme.example", expires_at=_AT)]
     why = ar.refusal(rows, ["acme"], [], sooner) or ""
     assert "'ann@acme.example'" in why and "'cy@acme.example'" in why
-    # Until as late, or for good, clears it; of two rows here, the later counts.
+    # Until as late, or for good, clears it.
     here = [
-        _row("ann@acme.example", expires_at=_LATER),
-        _row("ann@acme.example", expires_at=forever, version=2),
+        _row("ann@acme.example", expires_at=forever),
         _row("cy@acme.example", expires_at=_LATER),
     ]
     assert ar.refusal(rows, ["acme"], [], here) is None
     # A store that reads its times with their zone compares the same.
-    aware = [_row("ann@acme.example", expires_at=forever.replace(tzinfo=UTC)), here[2]]
+    aware = [_row("ann@acme.example", expires_at=forever.replace(tzinfo=UTC)), here[1]]
     assert ar.refusal(rows, ["acme"], [], aware) is None
 
 

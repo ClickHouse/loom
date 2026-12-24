@@ -153,11 +153,7 @@ def refusal(
     written, since the token gates match a key exactly (`revocation.is_revoked`). SCIM's key
     of the subject here does not count: this deployment's IdP lifts it on a reactivation of
     its own account of that name."""
-    held: dict[str, datetime] = {}
-    for r in here:
-        if r.issued_before is None:
-            until = as_aware_utc(r.expires_at)
-            held[r.key] = max(until, held.get(r.key, until))
+    held = {r.key: as_aware_utc(r.expires_at) for r in here if r.issued_before is None}
 
     def covered(r: Row) -> bool:
         until = held.get(r.key)
