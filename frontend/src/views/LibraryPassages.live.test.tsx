@@ -333,7 +333,8 @@ describe("LibraryPassages live sources", () => {
     expect(within(liveGroup()).getAllByRole("checkbox")).toHaveLength(9);
   });
 
-  // Fails when the facet panel and the picker each read the place's source list.
+  // Fails when the facet panel and the picker each read the place's source list. The
+  // filter row's Source choice reads it once more.
   it("reads the place's source list once for the picker and the facet panel", async () => {
     vi.mocked(listKnowledgeSources).mockResolvedValue({
       sources: [source("wiki")],
@@ -344,7 +345,7 @@ describe("LibraryPassages live sources", () => {
     open();
     await box("wiki in docs");
     await screen.findByRole("region", { name: "Facets" });
-    expect(listKnowledgeSources).toHaveBeenCalledTimes(1);
+    expect(listKnowledgeSources).toHaveBeenCalledTimes(2);
   });
 
   // Fails when a later read of the lists draws its loader at once: each read waits, so a

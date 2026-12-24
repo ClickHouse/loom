@@ -1,6 +1,6 @@
 /**
- * The source list of a panel's own place (`knowledge.source.list`), read once for every
- * control that needs it: the Library's facet panel takes the fields its sources declare,
+ * The source list of a panel's own place (`knowledge.source.list`), read once for the
+ * controls that share it: the Library's facet panel takes the fields its sources declare,
  * the live source picker its connected sources.
  */
 import { useCallback, useEffect, useState } from "react";

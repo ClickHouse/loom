@@ -31,7 +31,8 @@ MIRROR = "m-0001"
 
 @dataclass
 class _Plan:
-    """The parts of a `ReadPlan` the counts read: its marks, its sources and `admits`."""
+    """The parts of a `ReadPlan` the counts read: its marks, its sources, the coarse keys
+    of its reader (`discovery_keys`, the plan's own) and `admits`."""
 
     admitted: set[str] = field(default_factory=set)
     marked: bool = True
@@ -43,6 +44,10 @@ class _Plan:
     discovery_sources: dict[tuple[str, str], str] = field(
         default_factory=lambda: {(MIRROR, "s1"): "eng", (MIRROR, "s2"): "eng", ("m-9", "s3"): "x"}
     )
+    mappings: dict[str, Any] = field(default_factory=dict)
+
+    def discovery_keys(self) -> list[str]:
+        return ReadPlan.discovery_keys(self)  # type: ignore[arg-type]
 
     async def admits(self, sets: list[tuple[str, str, str]]) -> frozenset[tuple[str, str, str]]:
         self.asked.append(list(sets))

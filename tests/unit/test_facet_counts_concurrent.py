@@ -304,14 +304,14 @@ def test_the_coverage_names_the_counts_leg_and_scope() -> None:
     served = KnowledgeSearchOutput(results=[], embedding_model="m", facet_counts=COUNTS)
     served._facet_leg = LegCoverage(leg="facet_counts", state="partial", reason="access_lists")
     served._facet_mirrors_unread = True
-    cov = _covered(asked, _sourced(served, []), {})
+    cov = _covered(asked, _sourced(served, []), None)
     legs = {leg.leg: leg for leg in cov.legs}
     assert (legs["knowledge"].state, legs["knowledge"].reason) == ("partial", "sources_unread")
     assert (legs["facet_counts"].state, legs["facet_counts"].reason) == ("partial", "access_lists")
     assert cov.facet_counts_scope == "filters" and not cov.complete
     assert "facet counts (too many access lists to check)" in cov.summary
     plain = _covered(
-        asked, _sourced(KnowledgeSearchOutput(results=[], embedding_model="m"), []), {}
+        asked, _sourced(KnowledgeSearchOutput(results=[], embedding_model="m"), []), None
     )
     assert plain.facet_counts_scope is None
     assert [leg.leg for leg in plain.legs] == ["knowledge"]

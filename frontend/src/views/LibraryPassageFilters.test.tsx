@@ -52,6 +52,7 @@ describe("usePassageFilters", () => {
       whole: true,
       folder: "docs/",
       sources: ["wiki", "drive"],
+      facets: "component:billing",
     };
     act(() => hook().set(set));
     expect(query()).toEqual({
@@ -66,6 +67,7 @@ describe("usePassageFilters", () => {
       passage_whole: "whole",
       passage_folder: "docs/",
       passage_source: "wiki,drive",
+      passage_facets: "component:billing",
     });
     expect(Object.values(PASSAGE_FILTER_KEYS).sort()).toEqual(Object.keys(query()).sort());
     // A reload reads the same row back.

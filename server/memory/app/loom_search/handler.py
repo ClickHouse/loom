@@ -149,11 +149,7 @@ async def handle_search(input: SearchInput) -> SearchOutput:
         )
         if expanded is not None:
             coverage_add_leg(cov, expanded)
-        coverage = _answer_coverage(plan, cov, pasts)
-        # The knowledge search's counts answer the request, not its section.
-        counted = (payload.get("knowledge") or {}).pop("facet_counts", None)
-        if counted is not None:
-            coverage.facet_counts_scope = "filters"
+        coverage, counted = _answer_coverage(plan, cov, pasts, payload)
         metrics.record_coverage("search.query", coverage)
         applied = [
             a
@@ -274,10 +270,14 @@ def _refuse_unsearchable(input: SearchInput) -> None:
         refuse_past_facets(input.facets, input.facet_counts)
 
 
-def _answer_coverage(plan: SearchPlan, cov: Coverage, pasts: Sequence[Coverage]) -> Coverage:
+def _answer_coverage(
+    plan: SearchPlan, cov: Coverage, pasts: Sequence[Coverage], payload: dict[str, Any]
+) -> tuple[Coverage, dict[str, Any] | None]:
     """The answer's coverage block: its legs' coverage, finished, merged with `pasts`, the
     past-time blocks of the sections that read at another time when the plan asked for one
-    (`_at_a_time`), and incomplete for a named set the caller reads none of."""
+    (`_at_a_time`), and incomplete for a named set the caller reads none of; with the
+    knowledge section's facet counts, taken out of `payload`'s section since they answer
+    the request, which the block then says (`facet_counts_scope`)."""
     empty = not any(leg.hits for leg in cov.legs)
     narrowed = reach.narrowed()
     if plan.instants is not None:
@@ -288,7 +288,10 @@ def _answer_coverage(plan: SearchPlan, cov: Coverage, pasts: Sequence[Coverage])
     if plan.named == ():
         # A named set the caller reads none of: nothing it asked for was searched.
         coverage = coverage.model_copy(update={"complete": False})
-    return coverage
+    counted = (payload.get("knowledge") or {}).pop("facet_counts", None)
+    if counted is not None:
+        coverage.facet_counts_scope = "filters"
+    return coverage, counted
 
 
 def _at_a_time(

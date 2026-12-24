@@ -354,6 +354,13 @@ describe("LibraryFacets", () => {
 
   // Fails when a place with no declared field shows controls, or a failed read of the
   // fields hides how to read them again.
+  // The Retry of the panel's failed read: the filter row's Source choice, which reads the
+  // same list, offers its own beside it.
+  const facetsRetry = async () => {
+    const failed = (await screen.findByText("Couldn't load facets")).closest<HTMLElement>('[role="alert"]');
+    return within(failed ?? document.body).getByRole("button", { name: "Retry" });
+  };
+
   it("says when no facet is declared and when the fields could not be read", async () => {
     declares({ facet_fields: [] });
     render(<LibraryPassages identity={identity} navEnabled onHitsShown={vi.fn()} onOpen={vi.fn()} />);
@@ -366,8 +373,7 @@ describe("LibraryFacets", () => {
     );
     render(<LibraryPassages identity={identity} navEnabled onHitsShown={vi.fn()} onOpen={vi.fn()} />);
     const user = userEvent.setup();
-    const retry = await screen.findByRole("button", { name: "Retry" });
-    expect(screen.getByText("Couldn't load facets")).toBeInTheDocument();
+    const retry = await facetsRetry();
     declares();
     await user.click(retry);
     await screen.findByRole("region", { name: "Facets" });
@@ -376,8 +382,7 @@ describe("LibraryFacets", () => {
     cleanup();
     declares({ facet_fields: null });
     render(<LibraryPassages identity={identity} navEnabled onHitsShown={vi.fn()} onOpen={vi.fn()} />);
-    const again = await screen.findByRole("button", { name: "Retry" });
-    expect(screen.getByText("Couldn't load facets")).toBeInTheDocument();
+    const again = await facetsRetry();
     expect(screen.queryByText("No facets declared here")).toBeNull();
     declares();
     await user.click(again);
