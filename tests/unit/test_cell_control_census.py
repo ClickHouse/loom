@@ -439,14 +439,25 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/knowledge/store/document_removals.py": {
         ("delete_finished", "DELETE FROM", "{TABLE}"): 1
     },
+    # A retired extractor version's or a removed source's audit samples and labels
+    # (`AUDIT_TABLE`, loom.link_audit_labels), each live row written again as removed.
+    "server/knowledge/store/link_audits.py": {("_retire", "INSERT INTO", "{AUDIT_TABLE}"): 1},
+    # The link target checks whose link an erasure removed while their page was written
+    # (`TABLE`, loom.link_target_checks), by key.
+    "server/knowledge/store/link_checks.py": {("", "DELETE FROM", "{TABLE}"): 1},
+    # A namespace's or an org's erasure of the link target check worker's cursor and fence
+    # rows (`_CURSORS`, loom.code_index_state).
+    "server/erasure/store/steps_item_links.py": {("", "DELETE FROM", "{_CURSORS}"): 1},
     # A source removal's retraction: its derivation records marked `pending`, then
     # `retracted` (`DERIVATION_TABLE`, loom.item_derivations), and the tombstones of its
-    # items' links under its asserter prefixes and of the aliases they own (`LINK_TABLE`,
-    # loom.item_links; `ALIAS_TABLE`, loom.address_aliases).
+    # items' links under its asserter prefixes, of the aliases they own and of the facets
+    # they hold (`LINK_TABLE`, loom.item_links; `ALIAS_TABLE`, loom.address_aliases;
+    # `FACET_TABLE`, loom.document_facets).
     "server/knowledge/store/item_links.py": {
         ("", "INSERT INTO", "{DERIVATION_TABLE}"): 2,
         ("", "INSERT INTO", "{LINK_TABLE}"): 1,
         ("", "INSERT INTO", "{ALIAS_TABLE}"): 1,
+        ("", "INSERT INTO", "{FACET_TABLE}"): 1,
     },
     # The audit chain's markers of the read receipts a delete removes (`MARKERS`,
     # loom.audit_removal_markers), written before each receipt delete.
@@ -501,6 +512,11 @@ GENERIC_SQL_EXCLUSIONS = {
         ("delete_by_review_ids", "DELETE FROM", "{TABLE}"): 1,
         ("delete_by_memory_ids", "DELETE FROM", "{TABLE}"): 1,
     },
+    # A user erasure's entity pair scrub: each newest row written again with the user
+    # replaced as its principal.
+    "server/erasure/store/steps_ledgers.py": {("", "INSERT INTO", "{_PAIRS}"): 1},
+    # Aged entity pair suggestions, each row's versions up to its own cut.
+    "server/memory/store/entity_pairs.py": {("", "DELETE FROM", "{TABLE}"): 1},
     # A user erasure's alias map rows: a mention whose canonical name the erasure removes
     # is mapped as itself first (`_KEEP_MEMBERS`, a module constant).
     "server/erasure/store/steps_memory.py": {
@@ -620,11 +636,13 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/knowledge/store/chunks.py": {
         ("_record_supersessions", "INSERT INTO", "{SUPERSESSIONS_TABLE}"): 1
     },
-    # An `ivf` build's deletes: the coded copy rows its rewrite moved (`COPY_TABLE`,
-    # loom.chunk_ivf), and the centroid generations below the serving one (`TABLE`,
-    # loom.vector_centroids).
-    "server/knowledge/store/vector_copy.py": {("", "DELETE FROM", "{COPY_TABLE}"): 1},
-    "server/knowledge/store/vector_centroids.py": {("", "DELETE FROM", "{TABLE}"): 1},
+    # An `ivf` scope's deletes. Of the coded copy (`COPY_TABLE`, loom.chunk_ivf): the rows
+    # its rewrite moved, the rows of the former cluster a split copied, and the copies of a
+    # split that stopped. Of whole centroid generations (`TABLE`, loom.vector_centroids):
+    # those below the serving one, and for a re-centre every other one or the one it
+    # replaced.
+    "server/knowledge/store/vector_copy.py": {("", "DELETE FROM", "{COPY_TABLE}"): 3},
+    "server/knowledge/store/vector_centroids.py": {("", "DELETE FROM", "{TABLE}"): 3},
     # Account erasure deletes only the connected registry, not cell control rows.
     "server/knowledge/store/connected_accounts.py": {("erase", "DELETE FROM", "{TABLE}"): 1},
     "server/knowledge/store/conversations.py": {

@@ -3253,6 +3253,9 @@ FACET_RULES_CEILING: Final = 2_048
 # The most facet fields one search may ever count: the wire bound of `facet_counts` and
 # knowledge_facet_count_max_fields's ceiling.
 FACET_COUNT_FIELDS_CEILING: Final = 32
+# The most sample addresses one group of a source's unresolved-reference report may ever
+# list: the wire bound of `samples` and knowledge_unresolved_samples_max's ceiling.
+UNRESOLVED_SAMPLES_CEILING: Final = 200
 
 
 class KnowledgeSettings(BaseModel):
@@ -3341,6 +3344,10 @@ class KnowledgeSettings(BaseModel):
     # The most documents, 1 to 50, one knowledge.get with `fresh` reads from their sources;
     # a call naming more is refused with 422 `limit_exceeded`, which names this setting.
     knowledge_fetch_fresh_max_items: Annotated[int, LIVE] = Field(default=10, ge=1, le=50)
+    # The most parts, 1 to 64, one composite read may declare; a declaration with more is
+    # refused with 422 `too_many_parts`, which names this setting. Raising it lets one
+    # live.query call of a composite run more reads.
+    knowledge_composite_max_parts: Annotated[int, LIVE] = Field(default=16, ge=1, le=64)
     # How many top per-item hits, 0 to 50, a search may ask to recheck live with
     # `recheck_permissions`; a larger request is served at this many and `applied` names
     # this setting. A hit that takes a revoked hit's place is rechecked in a second round,
@@ -4137,6 +4144,11 @@ class KnowledgeSettings(BaseModel):
     # 1,000; not the number that promotes it: at the default floor, 73 correct labels do.
     # A lead-serving version stays on the admins' worklist until it passes.
     knowledge_extractor_audit_min_labels: Annotated[int, LIVE] = Field(default=50, ge=20, le=1_000)
+    # The distinct sample addresses each group of a source's unresolved-reference report
+    # lists (knowledge.source.list with `unresolved`), 0 to 200; 0 lists none.
+    knowledge_unresolved_samples_max: Annotated[int, LIVE] = Field(
+        default=20, ge=0, le=UNRESOLVED_SAMPLES_CEILING
+    )
 
     def document_extractor_routes(self) -> dict[str, str]:
         """The operator's per-format extractor URLs, format or media type → URL;
@@ -9008,7 +9020,8 @@ class TrackerSettings(BaseModel):
     # Kill switch: off = every tracker read answers `tracker_unavailable`.
     tracker_live_serve: bool = True
     # Budget of the tracker scans that ask for it, the bisect candidate, link and duplicate
-    # reads among them, ms: triage steps, not interactive ones.
+    # reads among them, and of the bisect's read of an issue's `caused_by` links, ms:
+    # triage steps, not interactive ones.
     tracker_live_bisect_budget_ms: int = 6000
     # Budget of the tracker reads that ask for it, the text-index and graph reads among
     # them, ms; above the 300 ms default.
@@ -9840,6 +9853,16 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # 12 ms, and judging its lists about 380 ms of Python; at 5,000 lists 25 ms, 12 ms and
     # 91 ms. The whole request is not measured.
     "knowledge.catalog": 500,
+    # A set: each part's request checked against its op's input in process, then under the
+    # name's lease one read of the name's versions, one count of the namespace's names
+    # and one insert. A dry run stops after the checks.
+    "knowledge.composite.set": 500,
+    # One read of the namespace's versions, and for a namespace admin one lint a version.
+    "knowledge.composite.list": 300,
+    # Under the name's lease one read of its versions, the lint and one insert; the
+    # catalogue index refreshes beside the call.
+    "knowledge.composite.approve": 500,
+    "knowledge.composite.remove": 500,
     # The usual call: one namespace, and at most one document's bound of text (512 KiB)
     # compared. Under the ClickHouse authority that is an identifier read and a text read,
     # each with sequential consistency (about 10 ms of Keeper round trip each on a
@@ -10911,6 +10934,18 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # memory.restore's 80 ms each plus the edge, head and writer-record reads. Not
     # measured.
     "knowledge.restore": {"decisions": 3000},
+    # "unresolved": a list with each source's unresolved-reference report: one admin
+    # check, the namespace's holder namespaces (cached a minute) and a reach check per
+    # holder beside a keyed read of the check worker's cursor, then one aggregate over the
+    # namespace's check rows with FINAL (cached a minute per readable set and cursor
+    # state). Priced for a node on which ClickHouse runs a statement on 8 threads or more:
+    # 8 cores and 8 GiB of free server memory, since it gives a query one thread per GiB
+    # of it (`max_threads_min_free_memory_per_thread`). At 10 million check rows in one
+    # namespace, a list that misses both caches (the holder read, then the aggregate)
+    # measured p99 230 ms from one merged part, 410 ms with five recheck parts beside it
+    # and 640 ms across six unmerged parts on 16 threads; 300, 540 and 830 ms on 8. On 4
+    # threads six unmerged parts take 1,550 ms, past the budget.
+    "knowledge.source.list": {"unresolved": 1500},
     # "assigned": a source assigned to a worker subject, whose copies the request retires
     # before it answers: up to 20 s of pages of knowledge.bulk_delete, then the page in
     # hand and one count. "for_good": a removal with its documents, which removes the

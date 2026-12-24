@@ -132,8 +132,10 @@ async def test_delete_versions_deletes_term_rows_reads_them_back_then_deletes_ch
     of the writer), deletes chunk rows alone after the count (the term rows of a chunk
     written since would stay), does not wait for the chunk rows' and copies' deletes or
     the term rows' delete it reads back, waits for the second delete, names a scope wider
-    than the org and namespace, or computes the versions' ids inside a delete, which the
-    oldest release Loom runs on refuses."""
+    than the org and namespace, computes the versions' ids inside a delete, which the
+    oldest release Loom runs on refuses, or deletes the copies without reading, before and
+    after, the clusters that hold one (`vector_recentre.delete_recorded`): a re-centre
+    takes the clusters whose centroid still counts a deleted vector from those reads."""
     ch = _Recorder()
     await chunks_repo.delete_versions("o", "n", [("guide/setup", 41)], ch=ch)  # type: ignore[arg-type]
     chunk_delete, copy_delete, term_rows, rows_left = (sql for sql, _, _ in ch.executed)
@@ -150,10 +152,17 @@ async def test_delete_versions_deletes_term_rows_reads_them_back_then_deletes_ch
     # The deletes and the count between them name the ids the read answered.
     bound = {"org": "o", "ns": "n", "ids": [7]}
     read_back = f"SELECT count() AS term_rows FROM {scope} term != '' AND {ids}"
-    assert ch.read == [(ids_read, versions), (read_back, bound)]
+    of_versions = {"org": "o", **versions}
+    # The clusters that hold a copy of the versions: the recorder answers none, so the
+    # two reads around the copies' delete record nothing.
+    clusters = (
+        "SELECT groupUniqArray(cid) AS cids FROM loom.chunk_ivf WHERE org = {org:String} "
+        "AND namespace = {ns:String} AND cid != 0 "
+        "AND ((source_uri, doc_version) IN {rows:Array(Tuple(String, UInt64))})"
+    )
+    assert ch.read == [(clusters, of_versions)] * 2 + [(ids_read, versions), (read_back, bound)]
     assert term_rows == f"DELETE FROM {scope} term != '' AND {ids} {_WAITED}"
     assert rows_left == f"DELETE FROM {scope} {ids} {_NOT_WAITED}"
-    of_versions = {"org": "o", **versions}
     assert [params for _, params, _ in ch.executed] == [of_versions, of_versions, bound, bound]
 
     # A term row left: the chunk rows are not deleted.
@@ -211,10 +220,13 @@ _INSERT_CHUNKS = (
 def _kept(
     tmp_path: Any, *chunks: str, client: type[clickhouse_local.KeptCH] = clickhouse_local.KeptCH
 ) -> Any:
-    """The chunk table, the postings table and its view, holding `chunks`."""
+    """The chunk table, its coded copy, the postings table and its view, holding `chunks`
+    and no copy: `delete_versions` deletes the versions' copies and reads their clusters."""
     return client(
         tmp_path,
         _chunks_table(),
+        # as the chunk table: no row here carries a vector
+        clickhouse_local.ddl_less_vector_codec("chunk_ivf"),
         *postings_schema(),
         _INSERT_CHUNKS + ", ".join(chunks),
     )

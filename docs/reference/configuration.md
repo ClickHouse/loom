@@ -1136,6 +1136,7 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_KNOWLEDGE_HIT_AUTHORS_MAX` | `int` | `20` | live | How many passage authors, 1 to 200, a search hit's `locator.authors` lists; `locator.authors_total` counts them all. |
 | `LOOM_KNOWLEDGE_FETCH_MAX_ITEMS` | `int` | `20` | live | The most documents, 1 to 200, one knowledge.get reads of those it names in `items`. Without `links` a call naming more is refused with 422 `limit_exceeded`, which names this setting; with `links` a call may name up to knowledge_links_traverse_max_seeds, and those past this many are deferred under a `cap` cut whose `next` reads them. |
 | `LOOM_KNOWLEDGE_FETCH_FRESH_MAX_ITEMS` | `int` | `10` | live | The most documents, 1 to 50, one knowledge.get with `fresh` reads from their sources; a call naming more is refused with 422 `limit_exceeded`, which names this setting. |
+| `LOOM_KNOWLEDGE_COMPOSITE_MAX_PARTS` | `int` | `16` | live | The most parts, 1 to 64, one composite read may declare; a declaration with more is refused with 422 `too_many_parts`, which names this setting. Raising it lets one live.query call of a composite run more reads. |
 | `LOOM_KNOWLEDGE_SEARCH_RECHECK_MAX_ITEMS` | `int` | `10` | live | How many top per-item hits, 0 to 50, a search may ask to recheck live with `recheck_permissions`; a larger request is served at this many and `applied` names this setting. A hit that takes a revoked hit's place is rechecked in a second round, so a page asks its sources about at most twice this many items. 0 turns rechecks off. |
 | `LOOM_SEARCH_ARCHIVED_DOWN_RANK_FACTOR` | `float` | `0.5` | live | The factor, 0 to 1, a search with `lifecycle: down_rank` multiplies an archived source's or namespace's hit score by; a namespace's archived_down_rank_factor overrides it for its hits. |
 | `LOOM_KNOWLEDGE_TEXT_INDEX_MERGES` | `bool` | `False` |  | Merges keep loom.chunks' two text indexes (true) or leave both out, so literal filters scan merged parts (false). Applied by `loom migrate`; set it the same on every process. |
@@ -1407,6 +1408,7 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_KNOWLEDGE_FACET_COUNT_ACCESS_LISTS_MAX` | `int` | `1000` | live | The distinct access lists of mirrored items one facet count checks, 64 to 20,000; the items of the rest are left out, and coverage names leg `facet_counts` partial. |
 | `LOOM_KNOWLEDGE_EXTRACTOR_PRECISION_FLOOR` | `float` | `0.95` | live | The Wilson lower bound an extractor version's audited precision must reach to serve strong links, 0.5 to 1.0: a deployment extractor serves leads until it does, a default one once its labels show it below. |
 | `LOOM_KNOWLEDGE_EXTRACTOR_AUDIT_MIN_LABELS` | `int` | `50` | live | The labels an extractor version's audit needs before it gives any verdict, 20 to 1,000; not the number that promotes it: at the default floor, 73 correct labels do. A lead-serving version stays on the admins' worklist until it passes. |
+| `LOOM_KNOWLEDGE_UNRESOLVED_SAMPLES_MAX` | `int` | `20` | live | The distinct sample addresses each group of a source's unresolved-reference report lists (knowledge.source.list with `unresolved`), 0 to 200; 0 lists none. |
 
 ## Live
 
@@ -2592,7 +2594,7 @@ The tracker plane: records, duplicate checks, bisect.
 | `LOOM_TRACKER_LIVE_BUDGET_MS` | `int` | `300` |  | Caller-side budget of a tracker read that names none of its own, ms: past it the read is `tracker_unavailable`; a cut does not count against the breaker. |
 | `LOOM_TRACKER_LIVE_CACHE_TTL_S` | `float` | `300.0` |  | Process cache TTL for live rows, seconds (upstream refreshes every 5–10 min); an empty result is kept at most 60 s. |
 | `LOOM_TRACKER_LIVE_SERVE` | `bool` | `True` |  | Kill switch: off = every tracker read answers `tracker_unavailable`. |
-| `LOOM_TRACKER_LIVE_BISECT_BUDGET_MS` | `int` | `6000` |  | Budget of the tracker scans that ask for it, the bisect candidate, link and duplicate reads among them, ms: triage steps, not interactive ones. |
+| `LOOM_TRACKER_LIVE_BISECT_BUDGET_MS` | `int` | `6000` |  | Budget of the tracker scans that ask for it, the bisect candidate, link and duplicate reads among them, and of the bisect's read of an issue's `caused_by` links, ms: triage steps, not interactive ones. |
 | `LOOM_TRACKER_LIVE_TEXT_BUDGET_MS` | `int` | `900` |  | Budget of the tracker reads that ask for it, the text-index and graph reads among them, ms; above the 300 ms default. |
 | `LOOM_TRACKER_CIRCUIT_FAILURE_THRESHOLD` | `int` | `3` |  | Consecutive failures of a tracker source's credential that open its breaker. |
 | `LOOM_TRACKER_CIRCUIT_COOLDOWN_S` | `float` | `120.0` |  | Seconds an open breaker stays open before one probe read (at least 1 s). |

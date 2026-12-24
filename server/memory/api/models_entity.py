@@ -471,7 +471,8 @@ class EntityHistoryOutput(AudienceEcho):
     upgrade_separated_counts: dict[str, int] | None = None
     # With an entity address: its decisions, newest first.
     address_decisions: list[AddressDecisionView] | None = None
-    # With an entity address: the suggestions naming it, for a namespace admin only.
+    # With an entity address, on the first page: the suggestions naming it, for a namespace
+    # admin only; null when the admin check cannot be read, which `degraded` names.
     address_suggestions: list[SuggestedPair] | None = None
     # Continues each list that has more, sent with the same filters; null when none has,
     # and with `entity` when identity could not be read, where a continuation answers 503

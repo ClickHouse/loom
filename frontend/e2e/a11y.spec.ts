@@ -4,8 +4,10 @@ import {
   boxOf,
   catalogPages,
   codeReposFixture,
+  COMPOSITE_FILE,
   HEALTH_WARNING,
   installApi,
+  installComposites,
   knowledgeSourcesFixture,
   liveSourceRow,
   MIN_TARGET_PX,
@@ -1149,6 +1151,31 @@ for (const width of [1400, 375]) {
       await advice.getByRole("button", { name: "Apply" }).click();
       await expect(advice.getByRole("group", { name: /^Change documents from/ })).toBeFocused();
       expect(await violations(page)).toEqual([]);
+    });
+
+    test("the Composite reads' Add from file and Approve dialogs", async ({ page }) => {
+      await installApi(page, { knowledgeRows: 4, knowledgeSources: sources });
+      await installComposites(page, catalogPages().admin);
+      await page.goto("/library?sources=open&sources_tab=catalogue");
+      const section = page.getByRole("region", { name: "Composite reads" });
+      await section.getByRole("button", { name: "Add from file" }).click();
+      const add = page.getByRole("dialog", { name: "Add a composite read from a file" });
+      await add.getByLabel("Choose a file").setInputFiles({
+        name: "blocker_fixes.json",
+        mimeType: "application/json",
+        buffer: Buffer.from(JSON.stringify(COMPOSITE_FILE)),
+      });
+      await add.getByRole("button", { name: "Check" }).click();
+      await expect(add.getByRole("list", { name: "Checked parts" })).toBeVisible();
+      expect(await violations(page), "Add from file").toEqual([]);
+      await add.getByRole("button", { name: "Save" }).click();
+      await section
+        .getByRole("region", { name: /Pending approval/ })
+        .getByRole("button", { name: "Approve" })
+        .click();
+      const approve = page.getByRole("dialog", { name: "Approve blocker_fixes" });
+      await expect(approve.getByRole("checkbox")).toBeVisible();
+      expect(await violations(page), "Approve").toEqual([]);
     });
 
     test("a source's details", async ({ page }) => {

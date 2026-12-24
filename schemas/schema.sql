@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 318 tables + 8 views + 29 materialized views.
+-- Counts: 319 tables + 8 views + 29 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (318)
+-- Tables (319)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -3959,6 +3959,27 @@ CREATE TABLE IF NOT EXISTS loom.knowledge_catalog_index
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, card_type, card_key)
+SETTINGS index_granularity = 256, non_replicated_deduplication_window = 1000;
+
+-- loom.knowledge_composites
+CREATE TABLE IF NOT EXISTS loom.knowledge_composites
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `name` String,
+    `digest` String,
+    `description` String,
+    `declaration` String,
+    `state` LowCardinality(String),
+    `set_at` DateTime64(3),
+    `approved_at` Nullable(DateTime64(3)) DEFAULT NULL,
+    `agent` LowCardinality(String) DEFAULT '-',
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9)))
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY (org, namespace, name, digest)
 SETTINGS index_granularity = 256, non_replicated_deduplication_window = 1000;
 
 -- loom.knowledge_gaps

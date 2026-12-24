@@ -577,6 +577,11 @@ _INSTEAD: dict[str, str] = {
         "`loom live source remove --namespace <namespace> --name <name> --confirm <name>`",
     ),
     "live.source.approve": person_decision(APPROVE_PLACE, APPROVE_COMMAND),
+    "knowledge.composite.approve": person_decision(
+        "on the dashboard's Library → Sources → Catalogue → Approve, which shows the "
+        "composite's parts, its lint findings and the digest first",
+        "the CLI's `loom call` with this operation, the composite's name and its digest",
+    ),
     "tracker.source.add": _TRACKER_CREDENTIAL,
     "tracker.source.inspect": _TRACKER_CREDENTIAL,
     "tracker.source.rotate": _TRACKER_CREDENTIAL,

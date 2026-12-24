@@ -515,6 +515,11 @@ _PERSON_REFUSALS = [
         {"reason": "person_only", "refused_action": "link_audit"},
         "link_audit_person_only",
     ),
+    (
+        "composite",
+        {"reason": "person_only", "refused_action": "composite"},
+        "composite_person_only",
+    ),
 ]
 
 

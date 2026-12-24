@@ -276,7 +276,7 @@ export function PatternsInspector(p: PatternsInspectorProps) {
                         className="text-left break-words"
                         onClick={() => p.onPickIssue(n)}
                       >
-                        {titled(n)} <span className="text-danger text-xs">named by graph</span>
+                        {titled(n)} <span className="text-text-muted text-xs">caused_by edge</span>
                       </Link>
                     ))}
                   </span>

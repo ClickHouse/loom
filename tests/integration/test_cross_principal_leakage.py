@@ -48,6 +48,7 @@ import pytest
 
 from server.llm.client import LLMResult
 from server.llm.fake import FakeLLMClient
+from tests.fixtures.composite_decl import composite_decl
 from tests.integration import _in_process, _knowledge_reports, _linked_items, _live_targets
 from tests.integration._eventually import (
     ACL_OPS,
@@ -1114,6 +1115,7 @@ def seed(control_plane_url: str, mint_test_token, ch_client) -> _Seed:
     _seed_answer_draft(s)
     _seed_planned_correction(control_plane_url, tok_a, s)
     _seed_report_canaries(control_plane_url, tok_a, s)
+    _seed_composite(control_plane_url, tok_a, s, mint_test_token)
     _SEED_CACHE[control_plane_url] = s
     return s
 
@@ -1221,6 +1223,34 @@ def _seed_stale_citing_fact(base: str, tok_a: str, s: _Seed, mint_test_token: An
         interval=0.5,
         description="tenant A to read the deleted document's address through curator.status",
     )
+
+
+def _seed_composite(base: str, tok_a: str, s: _Seed, mint_test_token: Any) -> None:
+    """A composite read of namespace A, approved by a person, whose description holds a
+    nonce: `knowledge.composite.list` and the catalogue show it to A's readers, so the
+    walk's reads of A as another principal must hold no nonce."""
+    n = _canary()
+    s.nonces.append(n)
+    declaration = {
+        **composite_decl(),
+        "org": s.org,
+        "namespace": s.ns_a,
+        "description": f"Blocker issues of the {n} rollout and the changes that fix them.",
+    }
+    stored = _past_own_pace(base, tok_a, "knowledge.composite.set", declaration)
+    assert stored.status_code == 200 and stored.json()["state"] == "pending", stored.text
+    # A person approves: an approval by a service account is refused.
+    person = mint_test_token(
+        org=s.org, namespaces=[s.ns_a], roles=["admin"], subject="amy", is_service_account=False
+    )
+    approve = {
+        "org": s.org,
+        "namespace": s.ns_a,
+        "name": declaration["name"],
+        "digest": stored.json()["digest"],
+    }
+    approved = _past_own_pace(base, person, "knowledge.composite.approve", approve)
+    assert approved.status_code == 200, approved.text
 
 
 def _seed_answer_draft(s: _Seed) -> None:
@@ -2230,6 +2260,93 @@ async def test_a_link_toward_a_mirrored_copy_reaches_no_reader_its_list_leaves_o
     assert not [s for s in internal if s in r.text]
 
 
+def _check_row(
+    org: str, ns: str, owner: str, to: str, state: str, holders: list[str]
+) -> dict[str, Any]:
+    """A check row of the link `owner` of the source `tracker` in `ns` states to `to`, as
+    the link target check worker writes it."""
+    from server.knowledge.domain.addresses import key
+    from server.knowledge.domain.item_links import field_asserter
+    from server.knowledge.domain.link_checks import LinkEnd, check_row
+    from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
+
+    end = LinkEnd(
+        org=org,
+        namespace=ns,
+        owner_uri=owner,
+        asserter=field_asserter("refs"),
+        relation="references",
+        to_key=key(org, to),
+        from_key=key(org, owner),
+        to_address=to,
+        link_version=1,
+        removed=False,
+        agent="-",
+        user_id="sync@example.com",
+        session_id="-",
+        actor=SYNC_WORKER_ACTOR,
+        source_class="imported",
+    )
+    at = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
+    row = check_row(end, source_name="tracker", state=state, holders=holders, mirrored=False, at=at)
+    return row | {"version": time.time_ns()}
+
+
+def test_knowledge_source_list_unresolved(control_plane_url, mint_test_token, ch_client) -> None:
+    """`knowledge.source.list` with `unresolved`. An admin of another org naming this org's
+    namespace, or naming none, gets the answer a namespace nobody configured gets, so none
+    confirms the namespace or its report. An admin of `eng` is shown eng's source's links
+    whose target it cannot read: a target only `ops` holds counts unresolved under the
+    link's own address, and no address a link of `ops` names (one under the same source
+    name), no holder namespace and no title is in the answer. An admin who reads both
+    namespaces is shown that target resolved, so the report is no empty read."""
+    from tests.integration._sources import seed_source
+
+    base, tag, nonce = control_plane_url, uuid.uuid4().hex[:6], _canary()
+    org = unique_org("leak-unresolved")
+    eng, ops = f"eng-{tag}", f"ops-{tag}"
+    seed_source(ch_client, org, eng, "tracker")
+    held, missing = f"https://wiki.example.com/{tag}/runbook", f"issue://example/{tag}/404"
+    rows = [
+        _check_row(org, eng, f"kb://{tag}/a.md", held, "resolved", [ops]),
+        _check_row(org, eng, f"kb://{tag}/a.md", missing, "unresolved", []),
+        _check_row(org, ops, f"kb://{tag}/b.md", f"issue://example/{nonce}", "unresolved", []),
+    ]
+    ch_client.insert(
+        "loom.link_target_checks", [list(r.values()) for r in rows], column_names=list(rows[0])
+    )
+    at = {"org": org, "namespace": eng, "unresolved": True}
+
+    def report(token: str) -> tuple[dict[str, Any], str]:
+        r = _post(base, token, "knowledge.source.list", at)
+        assert r.status_code == 200, r.text[:300]
+        (entry,) = r.json()["sources"]
+        return entry["unresolved"], r.text
+
+    admin = mint_test_token(org=org, namespaces=[eng], roles=["admin"], subject="ada")
+    shown, text = report(admin)
+    assert (shown["links"], shown["unresolved"]) == (2, 2), shown
+    assert sorted(a for g in shown["groups"] for a in g["samples"]) == sorted([held, missing])
+    assert nonce not in text and ops not in text, text[:300]
+    both = mint_test_token(org=org, namespaces=[eng, ops], roles=["admin"], subject="ivy")
+    inside, _ = report(both)
+    assert inside["unresolved"] == 1, inside
+    assert [a for g in inside["groups"] for a in g["samples"]] == [missing]
+
+    other = mint_test_token(
+        org=f"{org}-other", namespaces=["*"], roles=["admin", "writer"], subject="mallory"
+    )
+    nobody = f"nobody-{tag}"
+
+    def answered(body: dict[str, Any], namespace: str) -> tuple[int, Any]:
+        r = _post(base, other, "knowledge.source.list", {**body, "namespace": namespace})
+        assert nonce not in r.text and held not in r.text and missing not in r.text
+        return r.status_code, json.loads(r.text.replace(namespace, "NS"))
+
+    for named in ({"org": org, "unresolved": True}, {"unresolved": True}):
+        assert answered(named, eng) == answered(named, nobody)
+
+
 @pytest.mark.parametrize("mode", ["lexical", "hybrid"])
 def test_a_lexical_search_pinned_to_one_user_finds_no_other_users_row(
     control_plane_url, mint_test_token, mode: str
@@ -2463,6 +2580,27 @@ def test_a_tracker_read_of_another_orgs_namespace_answers_as_a_missing_one(
     for op, body in reads.items():
         for named in ({"org": seed.org}, {}):
             assert shown(op, {**named, **body}, seed.ns_a) == shown(op, {**named, **body}, nobody)
+
+
+@pytest.mark.usefixtures("ch_target_required")
+@pytest.mark.lite_differs("creates ClickHouse users; chDB runs every statement as its one user")
+async def test_a_cause_link_owned_where_the_caller_cannot_read_leaves_its_bisect_as_with_none(
+    bisect_world: Any,
+) -> None:
+    """A strong `caused_by` link from a tracker issue to a pull request, owned by a
+    document in namespace `restricted`, leaves the bisect of a caller who reads `pub`, the
+    code namespace and the tracker namespace, but not `restricted`, equal to its answer
+    without the link, field for field: no culprit named, no lead marked, nothing counted.
+    The same link names the culprit for a reader of `restricted`, so the equal answer is
+    not vacuous. In this process (`tests/integration/_bisect_links.py`)."""
+    from tests.integration._bisect_links import PR, answer, blame
+
+    db = bisect_world
+    plain = await answer(db)
+    await blame(db, "restricted")
+    assert await answer(db) == plain and plain["verdict"] != "graph_named"
+    named = await answer(db, "restricted")
+    assert named["verdict"] == "graph_named" and named["named_by_graph"] == [PR]
 
 
 def test_a_dash_org_is_the_tokens_own_org(control_plane_url, seed, tokens) -> None:

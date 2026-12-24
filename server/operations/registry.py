@@ -57,6 +57,7 @@ from server.knowledge.api import ops_access_explain as knowledge_access_explain
 from server.knowledge.api import ops_archive_import as knowledge_archive_import
 from server.knowledge.api import ops_catalog as knowledge_catalog
 from server.knowledge.api import ops_citations as knowledge_citations
+from server.knowledge.api import ops_composite as knowledge_composite
 from server.knowledge.api import ops_connections as connections
 from server.knowledge.api import ops_conversations as conversations
 from server.knowledge.api import ops_corrections as knowledge_corrections
@@ -124,6 +125,7 @@ _OPERATION_MODULES = (
     knowledge_sources,
     knowledge_source_health,
     knowledge_catalog,
+    knowledge_composite,
     knowledge_access_explain,
     knowledge_archive_import,
     knowledge_legal_holds,

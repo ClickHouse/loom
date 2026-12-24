@@ -82,6 +82,7 @@ from server.core.errors import (
     caller_text,
 )
 from server.core.hashing import sha256_text
+from server.core.read_envelope import Applied
 from server.core.secrets_at_rest import seal, unseal
 from server.identity.app import namespace_classification
 from server.identity.app.request_scope import request_narrowed
@@ -149,6 +150,7 @@ from server.knowledge.app import (
     facet_reads,
     item_links_write,
     legal_holds,
+    link_checks,
     mode_advice,
     screening,
     source_access,
@@ -1751,19 +1753,7 @@ async def handle_knowledge_source_list(
             )
         )
     rates = await _list_rates(input.org, rated, viewer)
-    # Judged as the org-wide list judges them, from the states read above, for the sources
-    # whose sync block the namespace's readers are shown: one whose rate the caller is shown
-    # also reads paused while that budget's pause runs.
-    pauses = {i: parse_iso_aware(r.paused_until) for i, r in rates.items() if r.paused_until}
-    served = [s for s in found if domain.served(s)]
-    health = sync_health.health_of_details(
-        served, {s.source_id: sync_details[s.name] for s in served}, pauses, now
-    )
-    for s, entry in zip(found, entries, strict=True):
-        entry.rate = rates.get(s.source_id)
-        if (h := health.get(s.source_id)) is not None:
-            entry.sync.health, entry.sync.lag_bound_s = h.state, h.lag_bound_s
-            entry.sync.last_success_age_s = success_age_s(s, sync_details[s.name], h, now)
+    _fill_rates(found, entries, rates, sync_details, now)
     await _count_withheld(input.org, input.namespace, found, entries)
     await _fill_revocations(
         input.org,
@@ -1781,6 +1771,7 @@ async def handle_knowledge_source_list(
     await legal_holds.fill_sources(input.org, input.namespace, entries)
     _fill_governance(found, entries, views)
     await _fill_cascades(input.org, input.namespace, found, entries)
+    applied = await _fill_unresolved(input, found, entries)
     await _fill_profiles(
         input.org,
         input.namespace,
@@ -1796,6 +1787,7 @@ async def handle_knowledge_source_list(
     return KnowledgeSourceListOutput(
         accepts_sources=accepts,
         sources=entries,
+        applied=applied,
         revoked_sources=revoked,
         copy_counts=_copy_counts(found, entries, now),
         enabled=bool(settings.knowledge_source_sync_enabled),
@@ -1808,6 +1800,42 @@ async def handle_knowledge_source_list(
         facet_fields=await _facet_fields(input.org, input.namespace),
         facet_count_fields_max=settings.knowledge_facet_count_max_fields,
     )
+
+
+def _fill_rates(
+    found: Sequence[KnowledgeSource],
+    entries: Sequence[KnowledgeSourceEntry],
+    rates: Mapping[str, KnowledgeSourceRate],
+    sync_details: Mapping[str, dict[str, Any]],
+    now: datetime,
+) -> None:
+    """Each entry's budget (`rates`, by source id) and sync health. Health is judged as the
+    org-wide list judges it, from the sync details read for the list, for the sources whose
+    sync block the namespace's readers are shown: one whose rate the caller is shown also
+    reads paused while that budget's pause runs."""
+    pauses = {i: parse_iso_aware(r.paused_until) for i, r in rates.items() if r.paused_until}
+    served = [s for s in found if domain.served(s)]
+    health = sync_health.health_of_details(
+        served, {s.source_id: sync_details[s.name] for s in served}, pauses, now
+    )
+    for s, entry in zip(found, entries, strict=True):
+        entry.rate = rates.get(s.source_id)
+        if (h := health.get(s.source_id)) is not None:
+            entry.sync.health, entry.sync.lag_bound_s = h.state, h.lag_bound_s
+            entry.sync.last_success_age_s = success_age_s(s, sync_details[s.name], h, now)
+
+
+async def _fill_unresolved(
+    input: KnowledgeSourceListInput,
+    found: Sequence[KnowledgeSource],
+    entries: Sequence[KnowledgeSourceEntry],
+) -> list[Applied]:
+    """With `unresolved`, each source's unresolved-reference report
+    (`link_checks.fill_unresolved`); the answer's `applied` entries."""
+    if not input.unresolved:
+        return []
+    note = await link_checks.fill_unresolved(input.org, input.namespace, found, entries)
+    return [] if note is None else [note]
 
 
 async def _private_channels_offered(input: KnowledgeSourceListInput, adds: bool) -> bool:

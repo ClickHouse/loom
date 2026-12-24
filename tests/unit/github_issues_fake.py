@@ -14,8 +14,10 @@ links that carry an offset into that order as a cursor, or a page number (`numbe
 GitHub's do. `comments[(full_name, number)]` are an issue's comments, oldest first, read
 newest first a page at a time by the GraphQL query. The existence query answers each issue
 of `issues` that is no pull request and `NOT_FOUND` for any other number, and an issue's own
-lookup answers its body or 404. `queue(path, response)` answers the next request to `path`
-with `response` instead.
+lookup answers its body or 404. A pull request's detail query answers its facts
+(`pulls[(full_name, number)]`), its reviews (`reviews`) and its latest comments, and its
+comment pages are read as an issue's are; any other number answers `NOT_FOUND`.
+`queue(path, response)` answers the next request to `path` with `response` instead.
 """
 
 from __future__ import annotations
@@ -86,6 +88,8 @@ class FakeGitHub:
     repos: dict[str, Repo] = field(default_factory=dict)
     issues: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     comments: dict[tuple[str, int], list[dict[str, Any]]] = field(default_factory=dict)
+    pulls: dict[tuple[str, int], dict[str, Any]] = field(default_factory=dict)
+    reviews: dict[tuple[str, int], list[dict[str, Any]]] = field(default_factory=dict)
     page_size: int = 100
     repo_page_size: int = 100
     # An issue listing's next links carry a page number, as GitHub's do, not a cursor.
@@ -121,8 +125,15 @@ class FakeGitHub:
         body: str = "",
         pull_request: bool = False,
         bot: bool = False,
+        node_id: str = "",
+        draft: bool = False,
+        merged: int | None = None,
+        base: str = "main",
+        head: str = "",
     ) -> dict[str, Any]:
-        """An issue (or pull request), replacing one of the same number."""
+        """An issue (or pull request), replacing one of the same number; `node_id` is its
+        REST entry's, and a pull request's own node id, draft flag, merge time (minutes,
+        None while unmerged) and branches are what its detail query answers."""
         found = [i for i in self.issues.setdefault(full_name, []) if i["number"] != number]
         entry: dict[str, Any] = {
             "number": number,
@@ -137,10 +148,45 @@ class FakeGitHub:
             "updated_at": at(updated),
             "comments": len(self.comments.get((full_name, number), [])),
         }
+        if node_id:
+            entry["node_id"] = node_id
         if pull_request:
             entry["pull_request"] = {"url": "https://api.github.com/pulls/1"}
+            entry["html_url"] = f"https://github.com/{full_name}/pull/{number}"
+            self.pulls[(full_name, number)] = {
+                "id": f"PR_{full_name.replace('/', '_')}_{number}",
+                "isDraft": draft,
+                "mergedAt": at(merged) if merged is not None else None,
+                "baseRefName": base,
+                "headRefName": head or f"change-{number}",
+                "mergeCommit": {"oid": f"{number:040x}"} if merged is not None else None,
+            }
         self.issues[full_name] = [*found, entry]
         return entry
+
+    def review(
+        self,
+        full_name: str,
+        number: int,
+        *,
+        state: str,
+        body: str = "",
+        login: str = "cy",
+        user_id: int = 503,
+        minute: int = 0,
+    ) -> None:
+        """A review of a pull request, after its others."""
+        said = self.reviews.setdefault((full_name, number), [])
+        said.append(
+            {
+                "databaseId": 7000 + len(said),
+                "body": body,
+                "url": f"https://github.com/{full_name}/pull/{number}#pullrequestreview-{len(said)}",
+                "state": state,
+                "submittedAt": None if state == "PENDING" else at(minute),
+                "author": {"__typename": "User", "login": login, "databaseId": user_id},
+            }
+        )
 
     def comment(
         self,
@@ -188,6 +234,15 @@ class FakeGitHub:
             json.loads(r.content)["variables"] for r in self.requests if r.url.path == "/graphql"
         ]
         return [v["number"] for v in asked if "number" in v]
+
+    def pull_numbers(self) -> list[int]:
+        """The number of each pull request's detail query, in order."""
+        asked = [json.loads(r.content) for r in self.requests if r.url.path == "/graphql"]
+        return [
+            b["variables"]["number"]
+            for b in asked
+            if "pullRequest(number" in b["query"] and "before" not in b["variables"]
+        ]
 
     def exist_batches(self) -> list[list[int]]:
         """The issue numbers of each existence query, in order."""
@@ -339,17 +394,60 @@ class FakeGitHub:
             answer["errors"] = errors
         return httpx.Response(200, json=answer)
 
+    def _pull(self, v: dict[str, Any]) -> httpx.Response:
+        """A pull request's detail query: its facts, labels, reviews and latest comments."""
+        name, number = f"{v['owner']}/{v['name']}", v["number"]
+        facts = self.pulls.get((name, number))
+        entry = next((i for i in self.issues.get(name, []) if i["number"] == number), None)
+        if facts is None or entry is None:
+            error = {"type": "NOT_FOUND", "message": "Could not resolve to a PullRequest."}
+            return httpx.Response(
+                200, json={"data": {"repository": {"pullRequest": None}}, "errors": [error]}
+            )
+        said = self.comments.get((name, number), [])
+        reviews = self.reviews.get((name, number), [])
+        last = int(v["last"])
+        start = max(0, len(said) - last)
+        user = entry["user"]
+        state = "MERGED" if facts["mergedAt"] else entry["state"].upper()
+        node = {
+            **facts,
+            "number": number,
+            "title": entry["title"],
+            "body": entry["body"],
+            "url": entry["html_url"],
+            "state": state,
+            "createdAt": entry["created_at"],
+            "updatedAt": entry["updated_at"],
+            "author": {
+                "__typename": user["type"],
+                "login": user["login"],
+                "databaseId": user["id"],
+            },
+            "labels": {"nodes": entry["labels"]},
+            "reviews": {"totalCount": len(reviews), "nodes": reviews[-last:]},
+            "comments": {
+                "totalCount": len(said),
+                "pageInfo": {"hasPreviousPage": start > 0, "startCursor": str(start)},
+                "nodes": said[start:],
+            },
+        }
+        return httpx.Response(200, json={"data": {"repository": {"pullRequest": node}}})
+
     def _graphql(self, body: dict[str, Any]) -> httpx.Response:
         v = body["variables"]
         if "number" not in v:
             return self._exist(v)
+        parent = "pullRequest" if "pullRequest(number" in body["query"] else "issue"
+        if parent == "pullRequest" and "before" not in v:
+            return self._pull(v)
         name = f"{v['owner']}/{v['name']}"
         said = self.comments.get((name, v["number"]))
         listed = any(i["number"] == v["number"] for i in self.issues.get(name, []))
         if said is None and not listed:
             error = {"type": "NOT_FOUND", "message": "Could not resolve to an Issue."}
             return httpx.Response(
-                200, json={"data": {"repository": {"issue": None}}, "errors": [error]}
+                200, json={"data": {"repository": {parent: None}}, "errors": [error]}
             )
         said = said or []
         end = int(v["before"]) if v.get("before") else len(said)
@@ -359,4 +457,4 @@ class FakeGitHub:
             "pageInfo": {"hasPreviousPage": start > 0, "startCursor": str(start)},
             "nodes": said[start:end],
         }
-        return httpx.Response(200, json={"data": {"repository": {"issue": {"comments": comments}}}})
+        return httpx.Response(200, json={"data": {"repository": {parent: {"comments": comments}}}})
