@@ -35,7 +35,6 @@ from server.knowledge.store.chunks import (
     moves_parts,
 )
 from server.knowledge.store.lexical import text_index_settings
-from server.settings import settings
 
 
 class _SearchReader(Protocol):
@@ -542,14 +541,15 @@ def _distances(rows: list[dict[str, Any]]) -> dict[tuple[str, int, int], float]:
     return {_key(r): float(r["distance"]) for r in rows}
 
 
-def _search_settings(candidate_list: int, seconds: int) -> dict[str, Any]:
-    """What a read through the index's graph is sent with. ClickHouse reads no graph for
-    a `LIMIT` above `max_limit_for_vector_search_queries` and scans instead, without
-    saying so: the setting is the deployment's candidate ceiling, which no read passes."""
+def _search_settings(count: int, candidate_list: int, seconds: int) -> dict[str, Any]:
+    """What a read through the index's graph of `count` candidates, its `LIMIT`, is sent
+    with. ClickHouse reads no graph for a `LIMIT` above
+    `max_limit_for_vector_search_queries` and scans instead, without saying so: each
+    read allows its own."""
     return {
         "vector_search_with_rescoring": 1,
         "hnsw_candidate_list_size_for_search": candidate_list,
-        "max_limit_for_vector_search_queries": settings.vector_index_candidate_ceiling,
+        "max_limit_for_vector_search_queries": count,
         "max_execution_time": seconds,
     }
 
@@ -594,7 +594,7 @@ async def candidates(
                 "q": list(vector),
                 "c": count,
             },
-            settings=_search_settings(candidate_list, seconds),
+            settings=_search_settings(count, candidate_list, seconds),
         )
 
 
@@ -637,7 +637,7 @@ async def candidates_of_stored(
         return await (ch or _default_client()).query_all(
             CANDIDATES_OF_STORED,
             params=_stored_params(org, namespace, model, of, count),
-            settings=_search_settings(candidate_list, seconds),
+            settings=_search_settings(count, candidate_list, seconds),
         )
 
 
@@ -658,7 +658,7 @@ async def load_probe(
         rows = await (ch or _default_client()).query_all(
             LOAD_PROBE,
             params=_stored_params(org, namespace, model, of, count),
-            settings=_search_settings(candidate_list, seconds),
+            settings=_search_settings(count, candidate_list, seconds),
         )
     return str(rows[0]["replica"]) if rows else ""
 
@@ -682,7 +682,7 @@ async def nearest_keys(
         rows = await (ch or _default_client()).query_all(
             NEAREST_KEYS,
             params={**_stored_params(org, namespace, model, of, count), "k": keys},
-            settings=_search_settings(candidate_list, seconds),
+            settings=_search_settings(count, candidate_list, seconds),
         )
     return _distances(rows)
 

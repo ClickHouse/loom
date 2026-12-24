@@ -884,24 +884,23 @@ flush never fails a request; a crash loses the queue.
   and coded tables work. An existing table moves with the same tool. With
   `LOOM_VECTOR_CODEC_REQUIRED` on, a migration run refuses before any statement while new
   vector tables would be created plain.
-- **Codes-first reads.** When a column is coded and its table has no patch parts, reads send
-  `vector_search_use_quantized_codes = 1` (`LOOM_VECTOR_SEARCH_QUANTIZED_CODES`): a pass
-  over the codes keeps `LIMIT ×` the multiplier of the column's vector class
+- **Codes-first reads.** When a column is coded and its table has no patch parts, reads
+  send `vector_search_use_quantized_codes = 1` (`LOOM_VECTOR_SEARCH_QUANTIZED_CODES`): a
+  pass over the codes keeps `LIMIT ×` the multiplier of the column's vector class
   (`LOOM_VECTOR_CODES_FIRST_MULTIPLIER_<CLASS>`, `server/core/vectors/index/classes.py`)
   candidates, at least `LOOM_VECTOR_SEARCH_QUANTIZED_MIN_SHORTLIST` (90), and rescores them
   at full precision: a read with a short `LIMIT` sends a larger multiplier, since a few
-  rescored rows lose exact top hits. A leg that sends its own shortlist (the code cards,
-  the tracker's nearest read) keeps it. Coding and patch parts are re-probed every
+  rescored rows lose exact top hits. A leg that sends its own shortlist (the code cards, the
+  tracker's nearest read) keeps it. Coding and patch parts are re-probed every
   `LOOM_VECTOR_CODES_STATE_PROBE_SECONDS`; a failed probe reads as "not patch-free". Every
   release Loom runs on knows the setting, so it is sent without a probe of the replicas. The
   memory fact leg follows its own patch-parts probe (every
   `LOOM_MEMORY_EMBEDDINGS_PATCH_PARTS_PROBE_SECONDS`) and reads exact when
   `LOOM_VECTOR_METHOD_DEFAULT_MEMORY` is `exact` or `LOOM_VECTOR_SEARCH_QUANTIZED_CODES` is
-  false. `scripts/ops/vector_codes_recall.py`
-  measures each codes-first read on a live install: it reads the cell's largest namespaces
-  exact and codes-first and passes a read when each of at least 20 probes keeps at least
-  0.95 of the exact top hits and their mean is at least 0.99
-  ([running it](../operations/deployment.md#measure-codes-first-recall)).
+  false. `scripts/ops/vector_codes_recall.py` measures each codes-first read on a live
+  install: it reads the cell's largest namespaces exact and codes-first and passes a read
+  when each of at least 20 probes keeps at least 0.95 of the exact top hits and their mean
+  is at least 0.99 ([running it](../operations/deployment.md#measure-codes-first-recall)).
 - **Fixed-length placeholders.** Rows awaiting an embedding store zero vectors with
   `embedding_dim = 0` (`server/core/vectors/placeholders.py`). Every vector leg filters
   `embedding_dim > 0`. A minmax index on `embedding_dim` lets the `embedding_worker`'s
@@ -1585,19 +1584,24 @@ nothing.
 ### A search through the index
 
 The vector leg of a document search (`hybrid_search` in
-`server/knowledge/app/search.py`) ranks each namespace by its method
-(`methods.method_for`): the scan's statement on `chunks` for `exact` and `codes_first`,
-one statement for each, and the graph for `hnsw`. A namespace with no `method` row
-takes `LOOM_VECTOR_METHOD_DEFAULT_DOCUMENTS`; one whose method is `hnsw` and whose graph
-is not built is ranked by the scan its column takes (`codes_first` on a coded column,
-else `exact`). A build begins only for a namespace whose `method` row says `hnsw`, so a
-namespace whose `hnsw` comes from the default alone is ranked by that scan and named in
-no reason: no graph is planned for it. The read plan (`vector_index_read.plan`) reads a graph under rules that
-keep the answer what the scan would give, or say that it is not. The index proposes
-keys with exact distances, `chunks` decides what is returned, and a search the index
-cannot answer in full is answered by the scan, with the reason in the answer. The
-lexical and exact-key legs, the access-mirror passes and the Postgres authority's filter
-after the statement read `chunks` and never the index.
+`server/knowledge/app/search.py`) ranks each namespace by its method: the scan's
+statement on `chunks` for `exact` and `codes_first`, one statement for each, and the
+graph for `hnsw`. The methods come from one read of the org's slots
+(`methods.method_from`), so a state that cannot be read costs one statement and one
+warning whatever the number of namespaces, and ranks each by its scan. A scan is named
+as it reads: `codes_first` reads full precision, and is named `exact`, while
+`LOOM_VECTOR_SEARCH_QUANTIZED_CODES` is false or `chunks` holds patch parts. A namespace
+with no `method` row takes `LOOM_VECTOR_METHOD_DEFAULT_DOCUMENTS`; one whose method is
+`hnsw` and whose graph is not built is ranked by the scan its column takes
+(`codes_first` on a coded column, else `exact`). A build begins only for a namespace
+whose `method` row says `hnsw`, so a namespace whose `hnsw` comes from the default alone
+is ranked by that scan and named in no reason: no graph is planned for it. The read plan
+(`vector_index_read.plan`) reads a graph under rules that keep the answer what the scan
+would give, or say that it is not. The index proposes keys with exact distances,
+`chunks` decides what is returned, and a search the index cannot answer in full is
+answered by the scan, with the reason in the answer. The lexical and exact-key legs, the
+access-mirror passes and the Postgres authority's filter after the statement read
+`chunks` and never the index.
 
 **Which index is read.** The state a search decides on is the org's state rows, each
 namespace's ages computed by ClickHouse's clock, and the age of the newest beat of a
@@ -1617,41 +1621,42 @@ minutes and after that beat. The ages grow with the time since the read, so a st
 goes stale inside the cache period stops being trusted then. A state or a fleet that the
 search cannot read is no index.
 
-**Which request reads one.** A request that sends `brute_force` ranks every namespace
-by the exact scan, whatever its method. One that reads a past record time, or hidden
+**Which request reads one.** A request that sends `brute_force` ranks every namespace by
+the exact scan, whatever its method. One that reads a past record time, or hidden
 chunks, which no graph holds, ranks a graph namespace by its scan. So does one whose
 candidate count, `max(60, ⌈LOOM_VECTOR_HNSW_RESCORE_MULTIPLIER × LIMIT⌉)` for the vector
-statement's `LIMIT` (8 by default), passes `LOOM_VECTOR_INDEX_CANDIDATE_CEILING` (1,000):
-every graph read sends the ceiling as `max_limit_for_vector_search_queries`, above which
-ClickHouse scans the partition and does not say so.
+statement's `LIMIT` (8 by default), passes `LOOM_VECTOR_INDEX_CANDIDATE_CEILING`
+(1,000). Every graph read sends its own `LIMIT` as
+`max_limit_for_vector_search_queries`, above which ClickHouse scans the partition and
+does not say so; the build's own reads of 160 candidates send theirs too, whatever the
+ceiling.
 
 A filter is never put on the graph's statement: ClickHouse applies it to the rows the
 graph returned, which gives a short page of the wrong rows, and a source prefix is a
-sort-key range, for which it scans the surviving ranges and does not open the graph.
-The filters of a request are `search._filters`: `tags`, `since_seconds`, the document's
+sort-key range, for which it scans the surviving ranges and does not open the graph. The
+filters of a request are `search._filters`: `tags`, `since_seconds`, the document's
 date, `uri_prefix`, `session_ids`, `source_classes`, `formats`, `block_types`,
 `match: "all"`, `contains` and the read of shared documents only. The plan counts the
 rows they keep of each graph namespace (`vector_index.filter_matches`, a count of every
 chunk version under them that stops at a quarter second and is kept a minute for the
-same filters, values and `since_seconds`) against the rows the build counted, a share
-of at most 1. Below `LOOM_VECTOR_FILTER_POSTFILTER_MIN_SHARE` (0.3), or when
-the count fails, the namespace is ranked by its scan, named `filtered`. A count that
-stops early undercounts, which only sends more reads to the scan. At or above it the
-graph read asks for `LOOM_VECTOR_FILTER_FETCH_MULTIPLIER` (10) times its candidates, at
-most the ceiling. A read cut at the ceiling changes no option of the request: its page
-is a whole graph page or its namespaces fall back to the scan, so `applied` names no
-cut. The keyed read
-below applies the leg's whole `WHERE`, its filters included, so a filter added later
-only costs recall until the count is taught it. The label removals a request does not
-hold filter the same way, by the share of a namespace's rows the summary estimates they
-leave (`label_scope.removal_share`): under the cut the namespace is ranked by its scan,
-named `permission`. When the summary could not be read, or the org holds more removals
-than `LOOM_LABEL_REMOVALS_MAX`, there is no estimate: the graph read takes every row as
-kept, the label predicate hides each row that carries an entry the request does not
-hold, and a page it leaves short falls back. The status of an index plans without the
-reader's removals, so it says what the namespace serves whoever asks. The copies of an assigned source that are withheld are left out by
-a term the plan cannot count, so a namespace that holds a withheld source is scanned
-while it does.
+same filters, values and `since_seconds`) against the rows the build counted, a share of
+at most 1. Below `LOOM_VECTOR_FILTER_POSTFILTER_MIN_SHARE` (0.3), or when the count
+fails, the namespace is ranked by its scan, named `filtered`. A count that stops early
+undercounts, which only sends more reads to the scan. At or above it the graph read asks
+for `LOOM_VECTOR_FILTER_FETCH_MULTIPLIER` (10) times its candidates, at most the
+ceiling. A read cut at the ceiling changes no option of the request: its page is a whole
+graph page or its namespaces fall back to the scan, so `applied` names no cut. The keyed
+read below applies the leg's whole `WHERE`, its filters included, so a filter added
+later only costs recall until the count is taught it. The label removals a request does
+not hold filter the same way, by the share of a namespace's rows the summary estimates
+they leave (`label_scope.removal_share`): under the cut the namespace is ranked by its
+scan, named `permission`. When the summary could not be read, or the org holds more
+removals than `LOOM_LABEL_REMOVALS_MAX`, there is no estimate: the graph read takes
+every row as kept, the label predicate hides each row that carries an entry the request
+does not hold, and a page it leaves short falls back. The status of an index plans
+without the reader's removals, so it says what the namespace serves whoever asks. The
+copies of an assigned source that are withheld are left out by a term the plan cannot
+count, so a namespace that holds a withheld source is scanned while it does.
 
 The plan also refuses a set of graph reads whose rescoring estimates reach the
 rescoring bound. The build records each estimate for a read of 160 candidates, and
@@ -1664,9 +1669,9 @@ count and high for a part with no graph, so it errs towards the scan.
 of its other namespaces:
 
 1. The candidate statement, with `LIMIT` the candidate count,
-   `hnsw_candidate_list_size_for_search = max(LOOM_VECTOR_HNSW_EF_SEARCH, count)` (256 by
-   default), `max_limit_for_vector_search_queries` the ceiling and a one-second limit in
-   ClickHouse and in the server.
+   `hnsw_candidate_list_size_for_search = max(LOOM_VECTOR_HNSW_EF_SEARCH, count)` (256
+   by default), `max_limit_for_vector_search_queries` the same count and a one-second
+   limit in ClickHouse and in the server.
 2. In the server: the rows flagged retired and a key's second row are dropped, and the
    nearest `LIMIT + 10` keys are kept, divided by the share of rows the plan expects a
    filtered read's filters to keep. ClickHouse returns the candidates nearest first, so
@@ -1682,19 +1687,19 @@ of its other namespaces:
 
 The page is whole when it holds `LIMIT` rows, or when the candidate statement returned
 fewer rows than it was asked for and every unflagged key was read. When `LIMIT` live
-rows are among the nearest candidates, every live chunk nearer than the last of them
-is among those candidates too, so an index row whose chunk was retired or deleted
-costs a spare key or a fallback and never a silent miss. A candidate statement that
-returns fewer rows than it was asked for, and fewer than the builds counted when they
-last vouched for the indexes (`rows` in each `build` row's `detail`), is no page:
+rows are among the nearest candidates, every live chunk nearer than the last of them is
+among those candidates too, so an index row whose chunk was retired or deleted costs a
+spare key or a fallback and never a silent miss. A candidate statement that returns
+fewer rows than it was asked for, and fewer than the builds counted when they last
+vouched for the indexes (`rows` in each `build` row's `detail`), is no page:
 `chunk_vectors` loses rows only by a partition drop, so such an index is empty or being
 filled again. A filtered read whose page is short asks the graph once more at the
 ceiling; still short, its namespaces are ranked by their scan, named `filtered` (or
-`permission`), and their indexes are read again by the next search. Otherwise, and when
-either statement fails or passes its limit, the scan runs for those namespaces and the
-process leaves their indexes alone for 30 s. The two lists merge by distance: both tables
-store a chunk's vector as `Array(BFloat16)`, so both statements compute the same
-cosine distance for a key.
+`permission` when only label removals filter it), and their indexes are read again by
+the next search. Otherwise, and when either statement fails or passes its limit, the
+scan runs for those namespaces and the process leaves their indexes alone for 30 s. The
+two lists merge by distance: both tables store a chunk's vector as `Array(BFloat16)`, so
+both statements compute the same cosine distance for a key.
 
 Tenant isolation does not rest on the index. The candidate statement is scoped by the
 token's org and the namespaces the gate admitted, both partition-key columns, and the

@@ -1,10 +1,12 @@
 """A document vector search's read plan, and its read through a namespace's vector index.
 
-**The plan.** Each namespace of a request is ranked by its method
-(`methods.method_for`): `exact` and `codes_first` by their scan of `loom.chunks`, `hnsw`
-through its graph. A graph is read only where it can return the request's page whole;
-every other namespace whose method is `hnsw` is ranked by its scan, the class's scan
-method, and named with the reason:
+**The plan.** Each namespace of a request is ranked by its method, from one read of the
+org's slots (`methods.method_from`): `exact` and `codes_first` by their scan of
+`loom.chunks`, `hnsw` through its graph. A scan is named as it reads: `codes_first`
+reads full precision, and is named `exact`, while the codes do not apply to the table.
+A graph is read only where it can return the request's page whole; every other
+namespace whose method is `hnsw` is ranked by its scan, the class's scan method, and
+named with the reason:
 
 - the request asks for brute force (`requested`: every namespace takes the exact scan),
   reads a past record time (`version_resolved`) or hidden chunks (`filtered`);
@@ -77,6 +79,7 @@ from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index.classes import Method
 from server.core.vectors.index.methods import MethodState
+from server.core.vectors.search_settings import codes_read
 from server.knowledge.app import copy_freshness, search
 from server.knowledge.domain.vector_index import (
     CANDIDATE_SPARE_KEYS,
@@ -196,8 +199,12 @@ class Plan:
 
 
 def _scan_method() -> Method:
-    """The scan a document namespace whose graph does not serve a read takes."""
-    return methods.class_scan("documents")
+    """The scan a document namespace whose graph does not serve a read takes, as it
+    reads now: the class's scan, named `exact` while the codes do not apply to
+    `loom.chunks` (`codes_read`), which `search._scan` then reads at full precision."""
+    if methods.class_scan("documents") == "codes_first" and codes_read("loom.chunks"):
+        return "codes_first"
+    return "exact"
 
 
 def _scanned(leg: LegPlan, reason: str) -> LegPlan:
@@ -267,24 +274,29 @@ async def plan(q: search.HybridSearchQuery, ch: search._CHClient, *, removals: b
     names = tuple(dict.fromkeys(q.namespaces))
     reason = _request_reason(q)
     off = budget.switched_off()
+    scan = _scan_method()
+    # One read of the org's slots for every namespace: an unreadable state costs one
+    # read and one warning, and serves each namespace its scan.
+    values = await index_state.slot_values(DOCUMENT_INDEX, q.org)
     legs: dict[str, LegPlan] = {}
     graph: list[str] = []
     for ns in names:
-        state = await methods.method_for(q.org, ns, "documents", spec=DOCUMENT_INDEX)
+        state = methods.method_from(values, ns, "documents")
         if q.brute_force:
             legs[ns] = LegPlan(ns, "exact", vi.SKIP_REQUESTED)
         elif off or "hnsw" not in (state.configured, state.serving):
-            # A deployment that turned its graphs off serves every namespace its scan.
-            legs[ns] = LegPlan(ns, _scan_method() if state.serving == "hnsw" else state.serving)
+            # A deployment that turned its graphs off serves every namespace its scan;
+            # any scan but `exact` is the class's, named as it reads now.
+            legs[ns] = LegPlan(ns, "exact" if state.serving == "exact" else scan)
         elif state.serving != "hnsw":
-            legs[ns] = LegPlan(ns, state.serving, _not_served(state))
+            legs[ns] = LegPlan(ns, scan, _not_served(state))
         elif reason:
-            legs[ns] = LegPlan(ns, _scan_method(), reason)
+            legs[ns] = LegPlan(ns, scan, reason)
         else:
             graph.append(ns)
     filters, bound = search._filters(q)
     if graph:
-        served = await _graph_legs(q, graph, filters, bound, ch, removals=removals)
+        served = await _graph_legs(q, graph, filters, bound, ch, scan=scan, removals=removals)
         legs.update((leg.namespace, leg) for leg in served)
     # A scan leg counts no share: any filter marks it, so the figure errs high.
     would = reason or (vi.SKIP_FILTERED if filters else None)
@@ -306,12 +318,12 @@ async def _graph_legs(
     bound: dict[str, Any],
     ch: search._CHClient,
     *,
+    scan: Method,
     removals: bool,
 ) -> list[LegPlan]:
     """The legs of the namespaces whose graph serves: those the plan reads through it,
     under the request's `filters` (bound in `bound`) and its label `removals` or not,
-    and those it sends to their scan."""
-    scan = _scan_method()
+    and those it sends to `scan`."""
     verified = await index_state.verified_states(DOCUMENT_INDEX, q.org)
     if verified is None:
         return [LegPlan(ns, scan, vi.SKIP_UNVERIFIED) for ns in graph]

@@ -3639,8 +3639,9 @@ settings:
   # knowledge_vector_index_min_chunks: 200000
 
   # The default vector search method of documents: `exact`, `codes_first` or `hnsw`. A
-  # search ranks a namespace with no `method` row by it; `hnsw` serves once the
-  # namespace's index is built, and its scan until then. [live]
+  # search ranks a namespace with no `method` row by it, and `hnsw` by the scan: a graph
+  # is built only for a namespace that knowledge.vector_search_set sets to `hnsw`.
+  # [live]
   # vector_method_default_documents: "hnsw"
 
   # The default vector search method of memories: `exact` or `codes_first` (exact on a

@@ -1383,7 +1383,12 @@ async def test_a_rebuild_of_an_index_that_has_been_ready_takes_no_slot(
     assert ch.state().build == vi.BUILDING and ch.state().detail["reset"] == 9
 
 
-async def test_a_recall_check_below_the_floor_fails_with_the_value(ch: _CH) -> None:
+async def test_a_recall_check_below_the_floor_fails_with_the_value(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each read of the check allows its own `LIMIT` past the search ceiling: a graph
+    read capped under it would be the exact scan, and pass any graph."""
+    monkeypatch.setattr(settings, "vector_index_candidate_ceiling", 100)
     ch.add(1, 2, 3)
     ch.method(vi.HNSW)
     ch.blind_index = True
@@ -1397,7 +1402,7 @@ async def test_a_recall_check_below_the_floor_fails_with_the_value(ch: _CH) -> N
     assert searched[0][3] == {
         "vector_search_with_rescoring": 1,
         "hnsw_candidate_list_size_for_search": settings.vector_hnsw_ef_search,
-        "max_limit_for_vector_search_queries": settings.vector_index_candidate_ceiling,
+        "max_limit_for_vector_search_queries": vi.CANDIDATE_COUNT,
         "max_execution_time": vi.VERIFY_READ_SECONDS,
     }
     # Each asks for the candidates of a search's default page and keeps its page and

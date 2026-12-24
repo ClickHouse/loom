@@ -27,11 +27,11 @@ method this build does not know. A writer of a slot this module names, or of a m
 other than `hnsw` and `brute_force`, waits for `machines.fleet_at(ch,
 METHOD_SLOTS_MIGRATION)`, so no replica that predates these readers serves beside it.
 
-Memory's write-time conflict check reads `method_for` to pick its candidate read, and
-the document read plan (`vector_index_read.plan`) to rank each namespace of a search. A
-build begins only for a namespace whose `method` row says `hnsw`
-(`state.indexed_namespaces`), so the plan ranks a namespace whose `hnsw` is the class
-default by its scan.
+Memory's write-time conflict check reads `method_for` to pick its candidate read. The
+document read plan (`vector_index_read.plan`) reads the org's slots once and ranks each
+namespace of a search by `method_from` over them. A build begins only for a namespace
+whose `method` row says `hnsw` (`state.indexed_namespaces`), so the plan ranks a
+namespace whose `hnsw` is the class default by its scan.
 """
 
 from __future__ import annotations
@@ -198,8 +198,16 @@ async def method_for(
     """The method of (class, namespace, scope) from the state rows of `spec`, the plane's
     spec whose state table holds the class's slots. An unreadable state serves the
     class's scan, which is always correct."""
+    return method_from(await state.slot_values(spec, org), ns, cls, scope)
+
+
+def method_from(
+    values: Mapping[tuple[str, str], str] | None, ns: str, cls: VectorClass, scope: str = ""
+) -> MethodState:
+    """`method_for` over an org's slot values as `state.slot_values` read them, for a
+    caller that resolves many namespaces from one read; None, an unread state, serves
+    the class's scan."""
     scan = class_scan(cls)
-    values = await state.slot_values(spec, org)
     if values is None:
         return MethodState(
             cls,

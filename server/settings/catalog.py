@@ -3133,8 +3133,8 @@ class KnowledgeSettings(BaseModel):
     # `hnsw`: below it brute force is as fast.
     knowledge_vector_index_min_chunks: Annotated[int, LIVE] = Field(default=200_000, ge=0)
     # The default vector search method of documents: `exact`, `codes_first` or `hnsw`.
-    # A search ranks a namespace with no `method` row by it; `hnsw` serves once the
-    # namespace's index is built, and its scan until then.
+    # A search ranks a namespace with no `method` row by it, and `hnsw` by the scan: a
+    # graph is built only for a namespace that knowledge.vector_search_set sets to `hnsw`.
     vector_method_default_documents: Annotated[Literal["exact", "codes_first", "hnsw"], LIVE] = (
         "hnsw"
     )

@@ -3825,7 +3825,9 @@ The answer says what ranked the leg:
 `hnsw` in `vector_methods` says the vector ranking is approximate: a graph search can
 miss a near chunk that the scan finds. Send `brute_force: true` for the exact ranking:
 every namespace is then ranked by the exact scan, whatever its method. A request can
-only ask for the more exact method.
+only ask for the more exact method. `coverage.legs[].vector` names a scan as it read:
+`codes_first` reads full precision, and is named `exact`, while the codes are switched
+off (`LOOM_VECTOR_SEARCH_QUANTIZED_CODES`) or the chunks table holds patch parts.
 
 | `reason`           | The namespace was ranked by its scan because                                                                                                                                                               | In `degraded` |
 | ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------- |
@@ -3840,19 +3842,20 @@ only ask for the more exact method.
 | `failed`           | a read of the index failed, passed its one-second limit or could not fill the page; the index is left for 30 s                                                                                             | yes           |
 
 A filtered search reads the index when its filters keep at least
-`LOOM_VECTOR_FILTER_POSTFILTER_MIN_SHARE` (0.3) of the namespace's rows, by a count
-that stops at a quarter second and is kept a minute; label removals the caller does
-not hold are weighed the same way, by the label summary's estimates. The index read
-then asks for `LOOM_VECTOR_FILTER_FETCH_MULTIPLIER` (10) times its candidates, at most
+`LOOM_VECTOR_FILTER_POSTFILTER_MIN_SHARE` (0.3) of the namespace's rows, by a count that
+stops at a quarter second and is kept a minute; label removals the caller does not hold
+are weighed the same way, by the label summary's estimates. The index read then asks for
+`LOOM_VECTOR_FILTER_FETCH_MULTIPLIER` (10) times its candidates, at most
 `LOOM_VECTOR_INDEX_CANDIDATE_CEILING` (1,000), and the filters apply to the chunks read
 for them. A page they leave short is read once more at the ceiling, then ranked by the
-scan, named `filtered`. Under the share the scan ranks the namespace: it filters before
-it ranks and is exact. The filters are `tags`, `exclude_tags`, `since_seconds`,
-`since`, `until`, `uri_prefix`, `session_ids`, `source_classes`, `formats`,
-`block_types`, `match: "all"` and `contains`. The vector leg reads more rows than
-`top_k`: three times as many with `collapse_sections`, three times that again in hybrid
-mode, and at least a reranker's head. A hybrid search with the default
-`collapse_sections` therefore passes 125 rows from a `top_k` of 14.
+scan, named `filtered`, or `permission` when only label removals filtered it. Under the
+share the scan ranks the namespace: it filters before it ranks and is exact. The filters
+are `tags`, `exclude_tags`, `since_seconds`, `since`, `until`, `uri_prefix`,
+`session_ids`, `source_classes`, `formats`, `block_types`, `match: "all"` and
+`contains`. The vector leg reads more rows than `top_k`: three times as many with
+`collapse_sections`, three times that again in hybrid mode, and at least a reranker's
+head. A hybrid search with the default `collapse_sections` therefore passes 125 rows
+from a `top_k` of 14.
 
 `unverified` and `failed` also add `knowledge: vector_index_fallback (<reason>)` to
 the answer's `degraded` list: the answer is whole and exact, and slower than the index

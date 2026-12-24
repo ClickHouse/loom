@@ -1,21 +1,24 @@
 """The read plan of a document vector search over each namespace's method
-(`server/knowledge/app/vector_index_read.py:plan`), against a stubbed `method_for`, and
-against the method state's own rows where the plan reads a default.
+(`server/knowledge/app/vector_index_read.py:plan`), against a stubbed `method_from`, and
+against the method state's own rows where the plan reads a default or fails to read it.
 
 A defect these fail on: a namespace ranked by another path than its method; one whose
 `hnsw` is the class default alone named `building`, though no build begins for it; a
-brute-force request that keeps a namespace off the exact scan; a past-time or hidden
-read, or one whose filters or label removals keep too few of a graph's rows, sent to
-the graph; a share at the cut sent to the scan, or an unread one sent to the graph; an
-unread removal summary that sends every graph to its scan; a status that depends on its
-reader's removals; a filter count kept under a value that changes at every search; a
-graph read past the candidate ceiling; a page too large for any graph read through one;
-and a `would_skip` that is wrong, or shown in coverage.
+state read once per namespace, so that an unreadable one costs a read and a warning
+each; a scan named `codes_first` while it sends no codes; a brute-force request that
+keeps a namespace off the exact scan; a past-time or hidden read, or one whose filters
+or label removals keep too few of a graph's rows, sent to the graph; a share at the cut
+sent to the scan, or an unread one sent to the graph; an unread removal summary that
+sends every graph to its scan; a status that depends on its reader's removals; a filter
+count kept under a value that changes at every search; a graph read past the candidate
+ceiling; a page too large for any graph read through one; and a `would_skip` that is
+wrong, or shown in coverage.
 """
 
 from __future__ import annotations
 
 import json
+import logging
 import time
 from collections.abc import Iterator, Mapping
 from datetime import UTC, datetime
@@ -26,6 +29,7 @@ import pytest
 from server.core import label_scope
 from server.core.past_time import record_bound_ns
 from server.core.read_envelope import VectorLeg
+from server.core.vectors import patch_parts
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import methods
 from server.core.vectors.index import state as index_state
@@ -38,8 +42,9 @@ from server.settings import settings
 ORG, MODEL, WIDTH = "acme", "m", 8
 ROWS = 1000
 SCAN = methods.class_scan("documents")
-# The method state's own reader, which the `world` fixture stubs.
-_METHOD_FOR = methods.method_for
+# The method state's own readers, which the `world` fixture stubs.
+_METHOD_FROM = methods.method_from
+_SLOT_VALUES = index_state.slot_values
 
 
 def _method(configured: str, serving: str | None = None, phase: str = "ready") -> MethodState:
@@ -83,6 +88,7 @@ class _World:
         self.unheld: dict[str, tuple[str, ...]] = {}
         self.est_hidden: dict[str, int] = {}
         self.counted: list[str] = []
+        self.state_reads = 0
 
     def on(self, namespace: str, method: MethodState) -> None:
         self.methods[namespace] = method
@@ -92,7 +98,11 @@ class _World:
 def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[_World]:
     w = _World()
 
-    async def method_for(org: str, ns: str, cls: str, scope: str = "", *, spec: Any) -> Any:
+    async def slot_values(spec: Any, org: str) -> dict[tuple[str, str], str]:
+        w.state_reads += 1
+        return {}
+
+    def method_from(values: Any, ns: str, cls: str, scope: str = "") -> Any:
         return w.methods[ns]
 
     async def verified_states(spec: Any, org: str) -> index_state.Verified:
@@ -114,7 +124,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[_World]:
             raise found
         return found
 
-    monkeypatch.setattr(methods, "method_for", method_for)
+    monkeypatch.setattr(index_state, "slot_values", slot_values)
+    monkeypatch.setattr(methods, "method_from", method_from)
     monkeypatch.setattr(index_state, "verified_states", verified_states)
     monkeypatch.setattr(copy_freshness, "withheld", withheld)
     monkeypatch.setattr(label_scope, "scope", scope)
@@ -154,6 +165,59 @@ async def test_each_namespace_takes_the_path_of_its_method(world: _World) -> Non
     assert plan.by_method() == {"exact": ("e",), "codes_first": ("c",)}
     (graph,) = plan.graph()
     assert (graph.count, graph.postfilter, graph.rows) == (80, False, ROWS)
+    assert world.state_reads == 1
+
+
+async def test_an_unreadable_state_is_read_once_for_every_namespace(
+    world: _World, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Against the method state's own reader: a search over many namespaces reads the
+    org's slots once, so a state that cannot be read costs one statement and one
+    warning, and every namespace takes its scan with no reason."""
+    reads: list[str] = []
+
+    async def read_state(spec: Any, org: str) -> list[dict[str, Any]]:
+        reads.append(org)
+        raise TimeoutError("state")
+
+    monkeypatch.setattr(methods, "method_from", _METHOD_FROM)
+    monkeypatch.setattr(index_state, "slot_values", _SLOT_VALUES)
+    monkeypatch.setattr(index_state, "read_state", read_state)
+    monkeypatch.setattr("server.core.ch.get_client", object)
+    index_state.reset_cache()
+    names = [f"n{i}" for i in range(50)]
+
+    with caplog.at_level(logging.WARNING, logger=index_state.__name__):
+        plan = await _plan(_q(*names))
+
+    assert reads == [ORG]
+    warned = [r for r in caplog.records if r.getMessage().startswith("vector index state")]
+    assert len(warned) == 1
+    assert set(_paths(plan).values()) == {(SCAN, None)}
+
+
+@pytest.mark.parametrize("off", ["switch", "patch_parts"])
+async def test_a_scan_that_sends_no_codes_is_named_exact(
+    world: _World, monkeypatch: pytest.MonkeyPatch, off: str
+) -> None:
+    """With the codes switched off for the deployment, or patch parts on `loom.chunks`,
+    a `codes_first` namespace and a graph sent to its scan read full precision: each is
+    named `exact`, the path `search._scan` then takes. A graph read is unchanged."""
+    if off == "switch":
+        monkeypatch.setattr(settings, "vector_search_quantized_codes", False)
+    else:
+        patch_parts.set_reading(2, "loom.chunks")
+    world.on("c", _method("codes_first"))
+    world.on("b", _method("hnsw", SCAN, "building"))
+    world.on("h", _method("hnsw"))
+
+    try:
+        plan = await _plan(_q("c", "b", "h"))
+    finally:
+        patch_parts.reset()
+
+    assert _paths(plan) == {"c": ("exact", None), "b": ("exact", "building"), "h": ("hnsw", None)}
+    assert plan.by_method() == {"exact": ("c", "b")}
 
 
 async def test_brute_force_takes_the_exact_scan_everywhere(world: _World) -> None:
@@ -204,7 +268,7 @@ async def test_a_namespace_whose_hnsw_is_the_default_alone_is_scanned_with_no_re
     async def slot_values(spec: Any, org: str) -> dict[tuple[str, str], str]:
         return {("set", "method"): "hnsw"}
 
-    monkeypatch.setattr(methods, "method_for", _METHOD_FOR)
+    monkeypatch.setattr(methods, "method_from", _METHOD_FROM)
     monkeypatch.setattr(index_state, "slot_values", slot_values)
 
     plan = await _plan(_q("plain", "set"))

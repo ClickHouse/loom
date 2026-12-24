@@ -44,11 +44,7 @@ def vector_search_settings(
 
     deployment = bool(settings.vector_search_quantized_codes)
     if quantized is None:
-        quantized = deployment
-        if quantized and table is not None:
-            from server.core.vectors.codes_state import codes_apply
-
-            quantized = codes_apply(table, column)
+        quantized = deployment if table is None else codes_read(table, column)
     elif quantized:
         quantized = deployment
     if not quantized:
@@ -68,6 +64,19 @@ def vector_search_settings(
         f"SETTINGS vector_search_index_fetch_multiplier = {multiplier}, "
         "vector_search_use_quantized_codes = 1"
     )
+
+
+def codes_read(table: str, column: str = "embedding") -> bool:
+    """Whether a scan of the column that leaves `quantized` to the deployment reads its
+    codes first now: the deployment switch is on, and the codes pay on this read
+    (`codes_state.codes_apply`). Otherwise it reads full precision alone."""
+    from server.settings import settings
+
+    if not settings.vector_search_quantized_codes:
+        return False
+    from server.core.vectors.codes_state import codes_apply
+
+    return codes_apply(table, column)
 
 
 def shortlist_multiplier(limit: int, fetch_multiplier: float) -> float:

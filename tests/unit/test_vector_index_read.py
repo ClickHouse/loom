@@ -7,14 +7,15 @@ A defect these fail on: a search that reads an index no fresh `ready` row vouche
 one of another reset, model or width, or one stamped before a process below the
 migration beat; an oversized, past-time or brute-force request sent to an index, or a
 filtered one whose filters keep too few of its rows; a graph read that asks for more
-candidates than the ceiling, or without the ceiling's limit; a filtered read that is
-refilled more than once or served short; a retired version sent to the keyed read; a
-short page served as whole; a failed or slow index read that fails the search or is
-tried again at once; two lists merged out of distance order; an answer that does not
-name the method or the reason; a fallback counted against a provider; a distance that
-differs between the two tables; an index that lost rows since its build counted them
-served as a whole page; a rescoring bound checked for fewer candidates than the read
-asks for; and a fleet read for every org.
+candidates than the ceiling, or that the engine's cap would turn into a scan; a filtered
+read that is refilled more than once or served short, or that names `filtered` when
+only label removals filtered it; a retired version sent to the keyed read; a short page
+served as whole; a failed or slow index read that fails the search or is tried again at
+once; two lists merged out of distance order; an answer that does not name the method
+or the reason; a fallback counted against a provider; a distance that differs between
+the two tables; an index that lost rows since its build counted them served as a whole
+page; a rescoring bound checked for fewer candidates than the read asks for; and a
+fleet read for every org.
 """
 
 from __future__ import annotations
@@ -29,6 +30,7 @@ from typing import Any
 
 import pytest
 
+from server.core import label_scope
 from server.core.ch import sequential_reads_var
 from server.core.past_time import record_bound_ns
 from server.core.vectors.index import domain as vi
@@ -228,7 +230,7 @@ async def test_a_ready_stamped_namespace_is_read_through_the_index(clock: Manual
     assert settings == {
         "vector_search_with_rescoring": 1,
         "hnsw_candidate_list_size_for_search": 256,
-        "max_limit_for_vector_search_queries": 1000,
+        "max_limit_for_vector_search_queries": 80,
         "max_execution_time": 1,
     }
     sql, params, _ = ch.of("keyed")
@@ -256,6 +258,21 @@ async def test_an_unread_state_takes_the_scan_and_says_brute_force() -> None:
 
     assert ch.kinds() == ["scan"] and [h.source_uri for h in hits] == ["doc://a"]
     assert report.vector_methods() == ["brute_force"] and report.vector_index_skipped() == []
+
+
+@pytest.mark.parametrize("codes", [True, False])
+async def test_the_scan_is_named_as_it_reads(monkeypatch: pytest.MonkeyPatch, codes: bool) -> None:
+    """The scan reads codes first only where they apply: with the codes switched off it
+    sends none, and the answer names it `exact`, not the class's `codes_first`."""
+    monkeypatch.setattr(live, "vector_search_quantized_codes", codes)
+    ch = _CH(scan=[_scanned("doc://a", 0.4)])
+
+    _hits, report = await _search(_q(), ch)
+
+    sql, _params, _settings = ch.of("scan")
+    method = SCAN if codes else "exact"
+    assert ("vector_search_use_quantized_codes" in sql) == (method == "codes_first")
+    assert report.ranked == {"docs": method}
 
 
 async def test_a_namespace_with_no_method_row_takes_the_class_default(clock: ManualClock) -> None:
@@ -564,6 +581,45 @@ async def test_a_short_filtered_page_is_refilled_once_then_scanned(clock: Manual
     assert ch.kinds()[-1] == "scan" and [h.source_uri for h in hits] == ["doc://s"]
     assert report.ranked == {"docs": SCAN} and report.vector_index_skipped() == [
         ("docs", "filtered")
+    ]
+    assert degradations.current() == [] and len(vector_index_read._skips) == 0
+
+
+@pytest.mark.parametrize(
+    "scope",
+    [
+        label_scope.LabelScope(
+            targets=("docs",), unheld={"docs": ("acme/private",)}, est_hidden={"docs": 500}
+        ),
+        label_scope.LabelScope(targets=("docs",), summary_unread=True),
+    ],
+    ids=["half_hidden", "summary_unread"],
+)
+async def test_a_page_label_removals_leave_short_is_scanned_as_permission(
+    clock: ManualClock, monkeypatch: pytest.MonkeyPatch, scope: label_scope.LabelScope
+) -> None:
+    """A request with no filter whose label removals leave half the rows by the summary's
+    estimate, or were not read (a share of 1), reads the graph post-filtered under the
+    label predicate. A page that stays short at the ceiling falls to the scan, named
+    `permission`, with no count, no note and no skip of its index."""
+
+    async def scoped(org: str, targets: Any) -> label_scope.LabelScope:
+        return scope
+
+    monkeypatch.setattr(label_scope, "scope", scoped)
+    _hold(_state(detail={"rows": 1000}))
+    ch = _filtered_index(live=3)
+
+    hits, report = await _search(_q(), ch)
+
+    assert "count" not in ch.kinds()
+    assert [params["c"] for kind, _sql, params, _s in ch.calls if kind == "candidates"] == [
+        800,
+        1000,
+    ]
+    assert ch.kinds()[-1] == "scan" and [h.source_uri for h in hits] == ["doc://s"]
+    assert report.ranked == {"docs": SCAN} and report.vector_index_skipped() == [
+        ("docs", "permission")
     ]
     assert degradations.current() == [] and len(vector_index_read._skips) == 0
 

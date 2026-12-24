@@ -208,12 +208,13 @@ them all under `class_defaults`, each as `vector_class`, `method` and `exact_tab
 A document search reads the documents default: a namespace keeps the method its row
 stores, a stored `brute_force` read as the class's scan (`codes_first` on a coded
 column, else `exact`), and one with no row takes the default, `exact` and `codes_first`
-each ranked by its own scan. An index is built only for a namespace whose row stores `hnsw`, so one
-whose `hnsw` comes from the default alone is ranked by the class's scan. The memory
-default sets the method of a write's conflict check candidate read in a namespace with
-no row, and `exact` keeps the main fact leg off the codes. No search reads the other
-defaults. A default is changed by a platform administrator (`/v1/admin/settings.set`),
-and a method this release does not serve for the class is refused.
+each ranked by its own scan. An index is built only for a namespace whose row stores
+`hnsw`, so one whose `hnsw` comes from the default alone is ranked by the class's scan.
+The memory default sets the method of a write's conflict check candidate read in a
+namespace with no row, and `exact` keeps the main fact leg off the codes. No search
+reads the other defaults. A default is changed by a platform administrator
+(`/v1/admin/settings.set`), and a method this release does not serve for the class is
+refused.
 
 A later release can store a method this one does not serve, such as `ivf`, or a method
 for another class or for a part of a namespace. This release ranks a namespace whose
