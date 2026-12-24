@@ -31,6 +31,7 @@ from .conformance.fake_upstream import Faults, Recorded
 from .conformance.harness import Subject
 from .conformance.spec import Conformance
 from .readers.http_mapped import HttpSite
+from .readers.mapped import MappedSite
 from .readers.mcp_mapped import McpSite
 from .readers.sitemap import SitemapSite
 from .readers.table import TableSource
@@ -180,10 +181,11 @@ class ReaderClass(Protocol):
     ) -> ProfileReader: ...
 
 
-# The mapped readers, whose every upstream call ends by its own deadline.
-_MAPPED: dict[str, type[McpSite | HttpSite]] = {"mcp_mapped": McpSite, "http_mapped": HttpSite}
+# The mapped readers, whose profile holds a read mapping and whose every upstream call
+# ends by its own deadline.
+MAPPED_READERS: dict[str, type[MappedSite]] = {"mcp_mapped": McpSite, "http_mapped": HttpSite}
 # The readers a service runs, by the name a profile and an assignment give them.
-READERS: dict[str, ReaderClass] = {"sitemap": SitemapSite, "table": TableSource, **_MAPPED}
+READERS: dict[str, ReaderClass] = {"sitemap": SitemapSite, "table": TableSource, **MAPPED_READERS}
 
 
 def reader_classes(*, call_timeout_s: float) -> dict[str, ReaderClass]:
@@ -191,7 +193,7 @@ def reader_classes(*, call_timeout_s: float) -> dict[str, ReaderClass]:
     after it starts."""
     timed = {
         name: functools.partial(mapped, call_timeout_s=call_timeout_s)
-        for name, mapped in _MAPPED.items()
+        for name, mapped in MAPPED_READERS.items()
     }
     return {**READERS, **timed}
 

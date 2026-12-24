@@ -22,8 +22,8 @@ from loom_source_worker.mapping_read import (
     transport,
 )
 from loom_source_worker.sync_types import ReaderError
+from mapped_fakes import HTTP_MAPPING
 from test_mapping_v2 import _LIVE_OP, v2
-from test_spec_check import _MAPPING as HTTP_MAPPING
 
 _EXAMPLE = Path(__file__).parent / "fixtures" / "mapped" / "example" / "mapping.json"
 

@@ -780,7 +780,8 @@ other key.
   `server_features`, with the mapping's `action` for the upstream's admin; any other
   server records `upstream_unavailable`. Otherwise a `401` ends the turn
   `reconnect_required`, a `429` or an outage ends it as a wait or `upstream_unavailable`,
-  and a `403`, `404` or `410` costs that one document.
+  and a `403`, `404` or `410` costs that one document, or ends the turn `protocol` when
+  it answers a page of the listing.
 - A version 2 mapping retires no copy its complete listing leaves unnamed, and an item
   its listing marks removed is neither fetched nor taken as proof of a removal.
 

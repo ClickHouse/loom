@@ -107,8 +107,9 @@ def _definition(entry: Any) -> ToolDefinition:
 
 class McpSession:
     """`ToolCaller` for the server at `path` of `origin`, for one turn. `token` answers
-    the bearer token each request carries; `limit` is the bound of one tool result; a
-    tool listing ends `call_timeout_s` after it starts."""
+    the bearer token each request carries; `limit` is the bound of one tool result. A
+    tool call ends by the deadline it is given, and a tool listing, which
+    `ToolCaller.list_tools` gives none, `call_timeout_s` after it starts."""
 
     def __init__(
         self,

@@ -1,5 +1,6 @@
-"""The worker's one HTTP call to an upstream origin: the class an answer keeps, what a
-request carries, and the deadline that bounds the whole call."""
+"""The pinned HTTP call to an upstream origin: the class an answer keeps, what a
+request carries, the headers it sets over a caller's, and the deadline that bounds the
+whole call."""
 
 from __future__ import annotations
 
@@ -11,7 +12,7 @@ import httpx
 import pytest
 from loom_source_worker.budget import observation
 from loom_source_worker.sync_types import ReaderError
-from loom_source_worker.upstream_http import Answer, PinnedOrigin, classify
+from loom_source_worker.upstream_http import AGENT, Answer, PinnedOrigin, classify
 from mapped_fakes import ORIGIN, PIN, TOKEN, Origin, json_answer
 
 
@@ -85,6 +86,49 @@ async def test_a_request_carries_its_body_and_token_to_the_pinned_address() -> N
     assert request.headers["content-type"] == "application/json"
     assert request.headers["accept-encoding"] == "identity"
     assert json.loads(request.content) == {"query": "runbook"}
+
+
+async def test_a_header_the_call_sets_replaces_a_callers_in_any_spelling() -> None:
+    """Fails when a caller's header of a name the call sets itself, written in another
+    case, is sent beside the call's own: a second `Host` could route the token to
+    another name behind the pinned address, and an encoding could compress the body
+    past its bound."""
+    site = Origin(lambda request: json_answer({}))
+    await _origin(site).request(
+        "POST",
+        "/v1/query",
+        limit=1000,
+        deadline=_soon(),
+        headers={
+            "Host": "other.example.net",
+            "User-Agent": "acme-agent",
+            "Accept-Encoding": "gzip",
+            "Authorization": "Basic YWNtZQ==",
+            "Content-Type": "text/plain",
+            "X-Acme-Tenant": "docs",
+        },
+        json_body={"query": "runbook"},
+        token=_token,
+    )
+    (request,) = site.requests
+    sent = [(name.lower(), value) for name, value in request.headers.multi_items()]
+    assert ("host", "pages.example.com") in sent and ("user-agent", AGENT) in sent
+    assert ("accept-encoding", "identity") in sent and ("x-acme-tenant", "docs") in sent
+    assert ("authorization", f"Bearer {TOKEN}") in sent
+    assert ("content-type", "application/json") in sent
+    assert len(sent) == len({name for name, _ in sent})
+
+
+async def test_each_wait_of_a_call_ends_by_its_bound_or_the_deadline() -> None:
+    """Fails when a caller that allows each wait longer than the default is still cut at
+    the default, or when a wait outlives the call's deadline."""
+    site = Origin(lambda request: json_answer({}))
+    slow = PinnedOrigin(ORIGIN, site, site.resolve, site.sleep, wait_s=90)
+    await slow.request("GET", "/v1/pages", limit=100, deadline=_soon(120))
+    await _origin(site).request("GET", "/v1/pages", limit=100, deadline=_soon(120))
+    await slow.request("GET", "/v1/pages", limit=100, deadline=_soon(10))
+    waits = [request.extensions["timeout"]["read"] for request in site.requests]
+    assert waits[:2] == [90, 30] and 9 < waits[2] <= 10
 
 
 async def test_a_token_that_cannot_be_read_sends_nothing() -> None:

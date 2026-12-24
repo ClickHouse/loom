@@ -22,6 +22,7 @@ from .mapping_budget import MappingRefused
 from .mapping_read import transport
 from .sync import SyncLimits, TurnReport, run_turn
 from .sync_types import ToolResult
+from .upstream_http import REQUEST_TIMEOUT_S
 
 log = logging.getLogger(__name__)
 
@@ -40,11 +41,13 @@ MAX_MAPPINGS = 64
 class HostLimits:
     """`turns`: the turns one run starts at most. `documents_per_turn`: the uploads one
     turn sends at most. `request_bytes`: the longest request the host's channel
-    carries; None for a channel with no cap."""
+    carries; None for a channel with no cap. `call_timeout_s`: how long one tool call
+    of a turn lasts at most, the first with the tool listing it starts with."""
 
     turns: int = 8
     documents_per_turn: int = 40
     request_bytes: int | None = None
+    call_timeout_s: float = REQUEST_TIMEOUT_S
 
 
 @dataclass(frozen=True)
@@ -110,6 +113,7 @@ async def run_once(
         mappings=mappings,
         allowed_refs=frozenset(allowed_refs) - {LOOM_REF},
         home_namespace=home_namespace,
+        call_timeout_s=limits.call_timeout_s,
     )
     most = limits.request_bytes
     sync_limits = SyncLimits(

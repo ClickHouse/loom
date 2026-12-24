@@ -1,8 +1,9 @@
-"""The worker's one HTTP call to an upstream origin, which every reader that asks an
-origin itself builds on: the sitemap reader, the mapped reader's HTTP transport and the
-minimal protocol session over it (`upstream_mcp`).
+"""The pinned HTTP call to an upstream origin that the sitemap reader, the mapped
+reader's HTTP transport and the minimal protocol session over it (`upstream_mcp`) build
+on.
 
-The rules hold for every request and nothing relaxes one:
+The rules hold for every request and nothing relaxes one, a header a caller names
+included:
 
 - The origin's name is resolved once, before the first request, and every request goes
   to that one address under the origin's name, so the certificate is verified for the
@@ -11,6 +12,7 @@ The rules hold for every request and nothing relaxes one:
 - No redirect is followed, no proxy setting is read, no request is retried, and an
   answer is read uncompressed, so its bound counts the bytes that are parsed.
 - A call ends by its deadline: the connection, the headers and every piece of the body.
+  Each wait for a connection or for the next bytes ends by `wait_s` as well.
 - A credential is a bearer token sent to the origin alone.
 """
 
@@ -33,8 +35,8 @@ from .sync_types import ReaderError
 
 # The worker's name in `User-Agent`.
 AGENT: Final = "loom-source-worker"
-# How long a call waits for a connection, and for the next bytes of an answer, at most:
-# the default of a call's own deadline.
+# How long a call waits for a connection, and for the next bytes of an answer, at most
+# by default; and the default of a mapped reader's call deadline.
 REQUEST_TIMEOUT_S: Final = 30.0
 Method = Literal["GET", "HEAD", "POST"]
 _Address = ipaddress.IPv4Address | ipaddress.IPv6Address
@@ -110,7 +112,8 @@ def classify(answer: Answer) -> ReaderError | None:
 class PinnedOrigin:
     """The requests of one turn to one origin, one at a time, `delay_s` apart. The
     origin's name is resolved before the first, and each request goes to that address
-    under the origin's name. A failure raises `ReaderError`."""
+    under the origin's name. Each wait for a connection or for the next bytes of an
+    answer ends after `wait_s`. A failure raises `ReaderError`."""
 
     def __init__(
         self,
@@ -119,11 +122,13 @@ class PinnedOrigin:
         resolve: Resolver,
         sleep: Callable[[float], Awaitable[None]],
         delay_s: float = 0.0,
+        *,
+        wait_s: float = REQUEST_TIMEOUT_S,
     ) -> None:
         self.origin = origin
         self._url = httpx.URL(origin)
         self._transport, self._resolve, self._sleep = transport, resolve, sleep
-        self._delay_s = delay_s
+        self._delay_s, self._wait_s = delay_s, wait_s
         self._pinned: httpx.URL | None = None
         self._asked = False
         self._one = asyncio.Lock()
@@ -180,7 +185,9 @@ class PinnedOrigin:
         200's, or with `every_status` every answer's; into the answer, or into `feed`
         until it answers False. With `media_types`, a body of another type is not read.
         `token` answers the bearer token sent with the request. `deadline` is on the
-        running loop's clock and bounds the whole call."""
+        running loop's clock and bounds the whole call. A header the call sets itself,
+        the credential and the body's type among them, replaces one of `headers` in any
+        spelling."""
         if not is_path(path):
             raise ReaderError("protocol")
         try:
@@ -188,7 +195,7 @@ class PinnedOrigin:
                 if self._asked:
                     await self._sleep(self._delay_s)
                 self._asked = True
-                sent = dict(headers or {})
+                sent = httpx.Headers(headers)
                 if token is not None:
                     sent["authorization"] = f"Bearer {await token(deadline)}"
                 body = b"" if json_body is None else json.dumps(json_body).encode()
@@ -222,7 +229,7 @@ class PinnedOrigin:
         self,
         method: Method,
         path: str,
-        headers: dict[str, str],
+        headers: httpx.Headers,
         body: bytes,
         limit: int,
         deadline: float,
@@ -232,19 +239,18 @@ class PinnedOrigin:
     ) -> Answer:
         # Each wait of the transport ends by the call's deadline too.
         left = max(deadline - asyncio.get_running_loop().time(), 0.001)
+        # Assigned, each replaces a caller's header of that name in any spelling.
+        headers["host"] = self._url.netloc.decode("ascii")
+        headers["user-agent"] = AGENT
+        headers["accept-encoding"] = "identity"
         request = httpx.Request(
             method,
             (await self._pin()).copy_with(raw_path=path.encode("ascii")),
-            headers={
-                **headers,
-                "host": self._url.netloc.decode("ascii"),
-                "user-agent": AGENT,
-                "accept-encoding": "identity",
-            },
+            headers=headers,
             content=body or None,
             extensions={
                 "timeout": dict.fromkeys(
-                    ("connect", "read", "write", "pool"), min(REQUEST_TIMEOUT_S, left)
+                    ("connect", "read", "write", "pool"), min(self._wait_s, left)
                 ),
                 "sni_hostname": self._url.host,
             },

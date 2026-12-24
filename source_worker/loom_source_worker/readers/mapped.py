@@ -1,7 +1,8 @@
 """A reader that lists, fetches and checks removals through a read mapping, and runs the
 mapping's live operations, over a `Binder`: the transport that sends each call of the
 mapping to the upstream, a protocol server's tools (`readers/mcp_mapped.py`) or HTTP
-requests to an origin (`readers/http_mapped.py`).
+requests to an origin (`readers/http_mapped.py`). `MappedSite` is what the service's
+reader classes of the two share.
 
 The mapping names the calls, pins them and says how a result is read. The reader holds
 no credential and no organization: its binder is its whole reach. A call that changed,
@@ -44,6 +45,9 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, ClassVar, Final, Literal, Protocol
 from urllib.parse import quote
 
+import httpx
+
+from .._mcp_transport import resolve_public_address
 from .._syntax import MAX_METADATA_BYTES, canonical, https_origin, link_origin
 from ..field_profile import FieldCounts, NonFinite, TooLarge, Unappliable, render
 from ..mapping import (
@@ -83,7 +87,7 @@ from ..mapping_read import (
 )
 from ..sync_binding import SyncBinding
 from ..sync_types import Listed, Page, ReaderError, SyncAccess, SyncDocument
-from ..upstream_http import REQUEST_TIMEOUT_S
+from ..upstream_http import REQUEST_TIMEOUT_S, PinnedOrigin, Resolver, Token
 from .html_text import to_markdown
 
 if TYPE_CHECKING:
@@ -115,9 +119,10 @@ class Reply:
 class Binder(Protocol):
     """One transport of the mapped reader. A failure raises `ReaderError`."""
 
-    async def verify(self, deadline: float) -> None:
+    async def verify(self) -> None:
         """Refuse `mapping_changed` unless the upstream serves every call the mapping
-        pins as it pins it. The reader awaits it inside its first call."""
+        pins as it pins it. The reader awaits it inside its first call, whose deadline
+        bounds it."""
         ...
 
     async def call(
@@ -381,13 +386,15 @@ class _Frame:
         return self.ids[self.index]
 
 
+def _spots(stack: list[_Frame]) -> list[tuple[str | None, int]]:
+    """Where each frame of a walk stands: its page and the index of its item."""
+    return [(frame.position, frame.index) for frame in stack]
+
+
 def _walk_position(stack: list[_Frame], leaf: str | None) -> str:
     """The position of a listing with levels: each frame's page and the index of its
     item listed now, then the documents' next page."""
-    return json.dumps(
-        {"at": [[frame.position, frame.index] for frame in stack], "next": leaf},
-        separators=(",", ":"),
-    )
+    return json.dumps({"at": _spots(stack), "next": leaf}, separators=(",", ":"))
 
 
 def _read_walk(cursor: str | None, depth: int) -> tuple[list[tuple[str | None, int]], str | None]:
@@ -450,11 +457,6 @@ class MappedReader:
         self._listers = (
             [_Lister.of(listing), *map(_Lister.of, listing.levels)] if listing is not None else []
         )
-        if any(
-            isinstance(lister.call, ToolCall) and lister.style in ("link_header", "next_url")
-            for lister in self._listers
-        ):
-            raise ValueError("a listing of tools pages by cursor, offset or page number")
         # A version 2 mapping reads its dates in their declared format, and when its
         # listing maps a link a moved link is a new revision of the document.
         self._v2 = mapping.version == 2
@@ -524,7 +526,7 @@ class MappedReader:
         try:
             async with asyncio.timeout_at(ends):
                 if not self._verified:
-                    await self._binder.verify(ends)
+                    await self._binder.verify()
                     self._verified = True
                 return await self._binder.call(call, values, ends, marker=marker, at=at)
         except TimeoutError:
@@ -659,19 +661,23 @@ class MappedReader:
         frames, leaf = _read_walk(start, len(self._listers) - 1)
         stack: list[_Frame] = []
         # The pages the position stands in are read again, to learn each parent: they
-        # were counted when they were first read.
+        # were counted when they were first read. A page that no longer lists the item
+        # the position names ends the frames there, and the walk goes on past it.
         for position, index in frames:
             frame = await self._ids(len(stack), stack, values, position, deadline, counted=False)
             frame.index = index
             stack.append(frame)
-        reached = start
+            if index >= len(frame.ids):
+                leaf = None
+                break
+        reached, held = start, _spots(stack)
         try:
             while True:
-                held = [(frame.position, frame.index) for frame in stack]
+                held = _spots(stack)
                 if not await self._settle(stack, values, deadline):
                     yield [], None
                     return
-                if [(frame.position, frame.index) for frame in stack] != held:
+                if _spots(stack) != held:
                     leaf = None  # another parent: its documents' listing starts at its first page
                 parent = {"parent": stack[-1].parent}
                 listed, leaf = await self._page(documents, {**values, **parent}, leaf, deadline)
@@ -681,7 +687,9 @@ class MappedReader:
                 yield listed, reached
         except _PagesSpent:
             # The calls spent reading the levels above moved the walk on: the next call
-            # goes on from there.
+            # goes on from there, at the first page of a parent it moved to.
+            if _spots(stack) != held:
+                leaf = None
             now = _walk_position(stack, leaf)
             if now != reached:
                 yield [], now
@@ -1001,6 +1009,67 @@ def bound_reader(
     )
 
 
+class MappedSite:
+    """The reader class of a mapped profile, `{"reader", "origin", "credential_file"?,
+    "mapping"}`, whose every call goes by its subclass's `kind`. `own_keys` are the
+    reader keys the subclass's profile takes beside `mapping`, and `binder` the binder of
+    one turn, whose calls go to the profile's origin with its credential. A profile it
+    does not admit raises `ValueError`. `transport`, `resolve` and `sleep` are what each
+    request is sent with, the origin's name resolved with and a wait of the mapping's
+    pacing waited with; `call_timeout_s` bounds each call."""
+
+    kind: ClassVar[Literal["tool", "http"]]
+    own_keys: ClassVar[frozenset[str]] = frozenset()
+
+    def __init__(
+        self,
+        profile: Profile,
+        *,
+        transport: httpx.AsyncBaseTransport | None = None,
+        resolve: Resolver = resolve_public_address,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        call_timeout_s: float = REQUEST_TIMEOUT_S,
+    ) -> None:
+        self.mapping = profiled_mapping(profile, self.kind, own_keys=self.own_keys)
+        assert profile.upstream is not None  # checked by `profiled_mapping`
+        self._upstream = profile.upstream
+        self._transport, self._resolve, self._sleep = transport, resolve, sleep
+        self._owns_transport = transport is None
+        self.call_timeout_s = call_timeout_s
+
+    def binder(self, origin: PinnedOrigin, token: Token | None) -> Binder:
+        """The binder of one turn: each call to `origin`, with `token` as the bearer
+        token."""
+        raise NotImplementedError
+
+    async def aclose(self) -> None:
+        """Close the transport this class built. One it was given stays open."""
+        if self._owns_transport and self._transport is not None:
+            transport, self._transport = self._transport, None
+            await transport.aclose()
+
+    def reader(self, binding: SyncBinding) -> MappedReader:
+        if self._transport is None:
+            # Built on the first turn: `--check` opens nothing.
+            self._transport = httpx.AsyncHTTPTransport(retries=0, trust_env=False)
+        upstream = self._upstream
+        origin = PinnedOrigin(
+            upstream.origin,
+            self._transport,
+            self._resolve,
+            self._sleep,
+            wait_s=self.call_timeout_s,
+        )
+        token = upstream.token if upstream.sends_credential else None
+        return bound_reader(
+            self.mapping,
+            self.binder(origin, token),
+            binding,
+            sleep=self._sleep,
+            call_timeout_s=self.call_timeout_s,
+        )
+
+
 class MappedOperation:
     """A live operation of a mapping, as the conformance harness runs it
     (`conformance.harness.LiveOperation`). `binder_of` answers the binder of a recorded
@@ -1045,7 +1114,7 @@ class MappedOperation:
         op = self._op
         binder = self._binder_of(upstream)
         async with asyncio.timeout_at(deadline):
-            await binder.verify(deadline)
+            await binder.verify()
             reply = await binder.call(op.call, params, deadline, marker=PARAM)
         refuse(self._mapping, reply)
         value = _value(reply, op.result)

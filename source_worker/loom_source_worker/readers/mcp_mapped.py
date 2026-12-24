@@ -14,30 +14,17 @@ A tool the mapping does not name is never called. An advertised hint grants noth
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from collections import abc
-from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 
-import httpx
-
-from .._mcp_transport import resolve_public_address
 from .._syntax import canonical
 from ..mapping import PLACEHOLDER, Call, Mapping, ToolCall, definition_digest, fill
 from ..mapping_read import size, transport
-from ..sync_binding import SyncBinding
-from ..sync_types import (
-    ONE_DOCUMENT,
-    ReaderError,
-    SourceReader,
-    ToolCaller,
-    ToolDefinition,
-    ToolResult,
-)
-from ..upstream_http import REQUEST_TIMEOUT_S, PinnedOrigin, Resolver, is_path
+from ..sync_types import ONE_DOCUMENT, ReaderError, ToolCaller, ToolDefinition, ToolResult
+from ..upstream_http import PinnedOrigin, Token, is_path
 from ..upstream_mcp import McpSession
-from .mapped import MappedReader, Reply, bound_reader, profiled_mapping
+from .mapped import MappedReader, MappedSite, Reply
 
 if TYPE_CHECKING:
     from ..service_backend import Profile
@@ -84,7 +71,7 @@ class McpBinder:
             assert isinstance(call, ToolCall)  # checked above
             self._pins.setdefault(call.tool, set()).add(call.definition_sha256)
 
-    async def verify(self, deadline: float) -> None:
+    async def verify(self) -> None:
         """Refuse `mapping_changed` unless every tool the mapping names is advertised
         read-only, under the definition each of its calls pins. A listing that fails
         for a code of one document is `upstream_unavailable`: it reads no document, and
@@ -130,55 +117,27 @@ def mcp_reader(
     return MappedReader(mapping, McpBinder(mapping, caller), items=items, scope=scope, **options)
 
 
-class McpSite:
+class McpSite(MappedSite):
     """The reader class of a mapped profile over a protocol server: `origin`, an
-    optional `credential_file`, the server's `path` at the origin and the `mapping`. A
-    profile it does not admit raises `ValueError`. `transport`, `resolve` and `sleep`
-    are what each request is sent with, the origin's name resolved with and a wait of
-    the mapping's pacing waited with; `call_timeout_s` bounds each call."""
+    optional `credential_file`, the server's `path` at the origin and the `mapping`,
+    each of whose calls is a tool call (`MappedSite`)."""
 
-    def __init__(
-        self,
-        profile: Profile,
-        *,
-        transport: httpx.AsyncBaseTransport | None = None,
-        resolve: Resolver = resolve_public_address,
-        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
-        call_timeout_s: float = REQUEST_TIMEOUT_S,
-    ) -> None:
-        self._mapping = profiled_mapping(profile, "tool", own_keys=frozenset({"path"}))
+    kind = "tool"
+    own_keys = frozenset({"path"})
+
+    def __init__(self, profile: Profile, **options: Any) -> None:
+        super().__init__(profile, **options)
         path = profile.config.get("path")
         if not isinstance(path, str) or not is_path(path) or "?" in path:
             raise ValueError("an mcp_mapped profile names the server's path at its origin")
-        assert profile.upstream is not None  # checked by `profiled_mapping`
-        self._upstream, self._path = profile.upstream, path
-        self._transport, self._resolve, self._sleep = transport, resolve, sleep
-        self._owns_transport = transport is None
-        self._call_timeout_s = call_timeout_s
+        self._path = path
 
-    async def aclose(self) -> None:
-        """Close the transport this class built. One it was given stays open."""
-        if self._owns_transport and self._transport is not None:
-            transport, self._transport = self._transport, None
-            await transport.aclose()
-
-    def reader(self, binding: SyncBinding) -> SourceReader:
-        if self._transport is None:
-            # Built on the first turn: `--check` opens nothing.
-            self._transport = httpx.AsyncHTTPTransport(retries=0, trust_env=False)
-        upstream = self._upstream
-        origin = PinnedOrigin(upstream.origin, self._transport, self._resolve, self._sleep)
+    def binder(self, origin: PinnedOrigin, token: Token | None) -> McpBinder:
         session = McpSession(
             origin,
             self._path,
-            token=upstream.token if upstream.sends_credential else None,
-            limit=self._mapping.limits.max_result_bytes,
-            call_timeout_s=self._call_timeout_s,
+            token=token,
+            limit=self.mapping.limits.max_result_bytes,
+            call_timeout_s=self.call_timeout_s,
         )
-        return bound_reader(
-            self._mapping,
-            McpBinder(self._mapping, session),
-            binding,
-            sleep=self._sleep,
-            call_timeout_s=self._call_timeout_s,
-        )
+        return McpBinder(self.mapping, session)

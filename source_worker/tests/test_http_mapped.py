@@ -1,6 +1,6 @@
 """The mapped reader over HTTP: the requests a mapping pins and nothing else, the class
-each answer keeps, its pages, and the deadline of every call. No test sends a request
-over the network."""
+each answer keeps, its pages, its access lists, the share every follow-up waits for,
+and the deadline of every call. No test sends a request over the network."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from loom_source_worker.mapping import HttpCall, ToolCall, load
 from loom_source_worker.readers.http_mapped import HttpBinder, HttpSite
 from loom_source_worker.readers.mcp_mapped import McpSite
 from loom_source_worker.service_backend import parse_profile
-from loom_source_worker.sync_types import Page, ReaderError, SourceReader
+from loom_source_worker.sync_types import CallsPerStep, Page, ReaderError, SourceReader, SyncAccess
 from loom_source_worker.upstream_http import PinnedOrigin
 from mapped_fakes import (
     HTTP_MAPPING,
@@ -78,6 +78,15 @@ async def test_a_turn_sends_the_requests_the_mapping_pins(tmp_path: Path) -> Non
         assert request.url.host == str(PIN) and request.headers["host"] == "pages.example.com"
         assert request.headers["authorization"] == f"Bearer {TOKEN}"
         assert request.headers["accept"] == "application/json"
+
+
+async def test_a_mapping_header_replaces_the_default_accept_in_any_spelling() -> None:
+    raw = _mapping()
+    raw["fetch"]["http"]["headers"] = {"Accept": "application/vnd.acme+json"}
+    site = Origin(PagesApi(["one"]))
+    await _reader(site, raw).fetch("one", deadline=_soon())
+    (request,) = site.requests
+    assert request.headers.get_list("accept") == ["application/vnd.acme+json"]
 
 
 async def test_a_profile_without_a_credential_file_sends_no_token() -> None:
@@ -156,7 +165,10 @@ async def test_a_listing_follows_the_next_page_the_upstream_names(style: str) ->
     assert site.targets() == ["/v1/pages"]
 
 
-async def test_a_follow_up_request_is_read_into_the_document() -> None:
+async def test_a_follow_up_request_waits_for_the_share_and_fills_the_document() -> None:
+    """Fails when a follow-up's answer is not read into the document, or when the
+    follow-up is sent without waiting for the share: the turn's own step allowed only
+    the fetch."""
     raw = _mapping()
     raw["fetch"]["follow_ups"] = [
         {"name": "labels", "call": {"path": ["v1", "pages", {"$value": "document_id"}, "labels"]}}
@@ -170,9 +182,37 @@ async def test_a_follow_up_request_is_read_into_the_document() -> None:
         return api(request)
 
     site = Origin(answer)
-    document = await _reader(site, raw).fetch("one", deadline=_soon())
+    reader = _reader(site, raw)
+    waited: list[list[str]] = []
+
+    async def before_call() -> None:
+        waited.append(site.targets())
+
+    assert isinstance(reader, CallsPerStep)
+    reader.before_call = before_call
+    document = await reader.fetch("one", deadline=_soon())
     assert document.tags == ("ops", "deploy")
     assert site.targets() == ["/v1/pages/one", "/v1/pages/one/labels"]
+    assert waited == [["/v1/pages/one"]]
+
+
+async def test_the_access_paths_give_a_fetched_document_its_access_list() -> None:
+    """Fails when the access paths of an HTTP fetch do not give the document its list
+    read at the fetch, or when a document whose list does not read is read without it."""
+    raw = _mapping()
+    raw["fetch"]["access_emails_path"] = "$.sharing.people"
+    raw["fetch"]["access_anyone_path"] = "$.sharing.public"
+    api = PagesApi(["one", "two"])
+    api.pages["one"]["sharing"] = {"people": ["ana@example.com"], "public": False}
+    api.pages["two"]["sharing"] = {"public": True}
+    reader = _reader(Origin(api), raw)
+    document = await reader.fetch("one", deadline=_soon())
+    assert document.access is not None and document.access.checked_at
+    assert document.access == SyncAccess(
+        emails=("ana@example.com",), checked_at=document.access.checked_at
+    )
+    with pytest.raises(ReaderError, match="^protocol$"):
+        await reader.fetch("two", deadline=_soon())
 
 
 async def test_an_html_page_is_read_as_markdown() -> None:

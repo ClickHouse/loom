@@ -12,26 +12,19 @@ the answer's status of 400 or more as its error flag and its body as its one tex
 
 from __future__ import annotations
 
-import asyncio
 import json
 import re
 from collections import abc
-from collections.abc import Awaitable, Callable
-from typing import TYPE_CHECKING, Any, Final
+from typing import Any, Final
 from urllib.parse import quote, urlencode, urljoin
 
 import httpx
 
-from .._mcp_transport import resolve_public_address
 from ..mapping import PLACEHOLDER, Call, HttpCall, Mapping, fill
 from ..mapping_read import transport
-from ..sync_binding import SyncBinding
-from ..sync_types import ReaderError, SourceReader
-from ..upstream_http import REQUEST_TIMEOUT_S, PinnedOrigin, Resolver, Token, classify
-from .mapped import MappedReader, Reply, bound_reader, profiled_mapping
-
-if TYPE_CHECKING:
-    from ..service_backend import Profile
+from ..sync_types import ReaderError
+from ..upstream_http import PinnedOrigin, Token, classify
+from .mapped import MappedSite, Reply
 
 _ACCEPT: Final = {"json": "application/json", "text": "text/*"}
 # One `<target>; parameters` entry of a `Link` header, and its relation types.
@@ -87,7 +80,7 @@ class HttpBinder:
             raise ValueError("the http_mapped reader makes HTTP requests only")
         self._mapping, self._origin, self._token = mapping, origin, token
 
-    async def verify(self, deadline: float) -> None:
+    async def verify(self) -> None:
         """Nothing to ask: a request's method and path are pinned in the digest."""
 
     async def call(
@@ -109,12 +102,15 @@ class HttpBinder:
             target = self._origin.path_of(urljoin(self._origin.origin + target, at)) or ""
             if not target:
                 raise ReaderError("protocol")
+        # The mapping's own headers replace the default `accept` in any spelling.
+        headers = httpx.Headers({"accept": _ACCEPT[call.result]})
+        headers.update(call.headers)
         answer = await self._origin.request(
             call.method,
             target,
             limit=self._mapping.limits.max_result_bytes,
             deadline=deadline,
-            headers={"accept": _ACCEPT[call.result], **call.headers},
+            headers=headers,
             json_body=None if call.body is None else fill(call.body, values, marker),
             token=self._token,
             every_status=True,
@@ -134,60 +130,12 @@ class HttpBinder:
         )
 
 
-def http_reader(
-    mapping: Mapping,
-    origin: PinnedOrigin,
-    *,
-    token: Token | None,
-    items: list[str],
-    scope: str,
-    **options: Any,
-) -> MappedReader:
-    """The mapped reader of `mapping` over requests to `origin`."""
-    binder = HttpBinder(mapping, origin, token=token)
-    return MappedReader(mapping, binder, items=items, scope=scope, **options)
-
-
-class HttpSite:
+class HttpSite(MappedSite):
     """The reader class of a mapped profile over HTTP: `origin`, an optional
-    `credential_file` and the `mapping`. A profile it does not admit raises
-    `ValueError`. `transport`, `resolve` and `sleep` are what each request is sent with,
-    the origin's name resolved with and a wait of the mapping's pacing waited with;
-    `call_timeout_s` bounds each call."""
+    `credential_file` and the `mapping`, each of whose calls is a request to the origin
+    (`MappedSite`)."""
 
-    def __init__(
-        self,
-        profile: Profile,
-        *,
-        transport: httpx.AsyncBaseTransport | None = None,
-        resolve: Resolver = resolve_public_address,
-        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
-        call_timeout_s: float = REQUEST_TIMEOUT_S,
-    ) -> None:
-        self._mapping = profiled_mapping(profile, "http")
-        assert profile.upstream is not None  # checked by `profiled_mapping`
-        self._upstream = profile.upstream
-        self._transport, self._resolve, self._sleep = transport, resolve, sleep
-        self._owns_transport = transport is None
-        self._call_timeout_s = call_timeout_s
+    kind = "http"
 
-    async def aclose(self) -> None:
-        """Close the transport this class built. One it was given stays open."""
-        if self._owns_transport and self._transport is not None:
-            transport, self._transport = self._transport, None
-            await transport.aclose()
-
-    def reader(self, binding: SyncBinding) -> SourceReader:
-        if self._transport is None:
-            # Built on the first turn: `--check` opens nothing.
-            self._transport = httpx.AsyncHTTPTransport(retries=0, trust_env=False)
-        upstream = self._upstream
-        origin = PinnedOrigin(upstream.origin, self._transport, self._resolve, self._sleep)
-        token = upstream.token if upstream.sends_credential else None
-        return bound_reader(
-            self._mapping,
-            HttpBinder(self._mapping, origin, token=token),
-            binding,
-            sleep=self._sleep,
-            call_timeout_s=self._call_timeout_s,
-        )
+    def binder(self, origin: PinnedOrigin, token: Token | None) -> HttpBinder:
+        return HttpBinder(self.mapping, origin, token=token)

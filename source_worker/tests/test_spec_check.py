@@ -380,6 +380,46 @@ def test_a_profile_is_checked_by_its_format_and_its_reader() -> None:
     ]
 
 
+def test_a_mapped_profiles_mapping_is_checked_as_a_mapping_file() -> None:
+    """Fails when a finding in the mapping a mapped profile holds is not named at its key
+    under `$.mapping`, when the finding of one call hides another's, when a budget
+    refusal loses its key path, or when the profile reads the mapping's free text or its
+    field profile as a credential and misses one written in a request."""
+    profile = {"reader": "http_mapped", "origin": "https://pages.example.com"}
+    assert _profile_findings({**profile, "mapping": _mapping()}) == []
+    held = _mapping()
+    held["fetch"]["http"]["retry"] = 2
+    del held["list"]["complete"]
+    assert [f.line() for f in _profile_findings({**profile, "mapping": held})] == [
+        "$.mapping.fetch.http.retry: Extra inputs are not permitted (invalid)",
+        "$.mapping.list.complete: Field required (missing)",
+    ]
+    held = _mapping()
+    held["fetch"]["text_path"] = "$..body"
+    assert _profile_findings({**profile, "mapping": held}) == [
+        Finding("$.mapping.fetch.text_path", BUDGET["expressions"], "budget:expressions")
+    ]
+    held = _mapping(
+        error_states=[
+            {
+                "matcher": {"is_error": True, "text_prefix": "Bearer token expired"},
+                "state": "needs_reconnect",
+            }
+        ],
+        fields={
+            "keep": ["id", "title", "body", "url", "updated_at", "user"],
+            "redact": {"user.api_key": "drop"},
+        },
+    )
+    assert _profile_findings({**profile, "mapping": held}) == []
+    held["fetch"]["http"]["headers"] = {"X-Api-Key": _CANARY}
+    (finding,) = _profile_findings({**profile, "mapping": held})
+    assert (finding.path, finding.code) == (
+        "$.mapping.fetch.http.headers.X-Api-Key",
+        "credential_inline",
+    )
+
+
 def test_a_field_profile_is_checked_as_the_worker_loads_it(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

@@ -1,10 +1,11 @@
 # Source read mapping
 
 A read mapping is a JSON document that tells the source worker's mapped reader which
-tools of a protocol server list a source's documents, fetch one and show that one was
-removed. This page states the format, the three rules that set it apart from the live
-read's tool mapping, what the reader answers in each case, the turn in which the sync
-engine runs a reader, and how a server's results are recorded as test fixtures.
+tools of a protocol server, or which HTTP requests to an upstream's API, list a source's
+documents, fetch one and show that one was removed. This page states the format, the
+three rules that set it apart from the live read's tool mapping, what the reader answers
+in each case, the turn in which the sync engine runs a reader, and how a server's results
+are recorded as test fixtures.
 
 The reader and the engine are libraries of the worker package. No route of the
 [source worker](mcp-source-worker.md) calls them: a live read uses the tool mapping of
@@ -195,7 +196,7 @@ twice ([the complexity budget](#the-complexity-budget)). Version 2 adds these ke
 | `fetch.media_type`                                                                                        | `text/plain` (the default), `text/markdown` or `text/html`                                                                                                                                                   |
 | `fetch.follow_ups`                                                                                        | Up to 16 calls made for each fetched document, each one hop from the fetch or the listing                                                                                                                    |
 | `fetch.tombstone`, `list.tombstone`                                                                       | An item marked removed: the value at `path` equals one of `equals`                                                                                                                                           |
-| `list.pagination`                                                                                         | `style` (`cursor`, `offset`, `page_number`, `link_header` or `next_url`), `page_size` (1 to 1,000, 100 by default) and, for `next_url`, `next_url_path`                                                      |
+| `list.pagination`                                                                                         | `style` (`cursor`, `offset`, `page_number`, and for an HTTP listing `link_header` or `next_url`), `page_size` (1 to 1,000, 100 by default) and, for `next_url`, `next_url_path`                              |
 | `list.levels`                                                                                             | Up to two listing levels below the listing, each naming the `parent` it lists                                                                                                                                |
 | `list.expired_cursor`                                                                                     | The answer that says a cursor expired                                                                                                                                                                        |
 | `list.lag_s`                                                                                              | How many seconds before the newest time the next listing by time starts: 0 to 3,600, 60 by default ([listing](#listing))                                                                                     |
@@ -524,15 +525,19 @@ is refused:
   call is `read_post`. A next page the upstream names, in a `Link` header or at
   `next_url_path`, is asked only on the same origin; another is `protocol`. The request
   carries the profile's credential as a bearer token, follows no redirect, reads no
-  proxy setting and goes to the one public address the origin's name resolved to.
+  proxy setting and goes to the one public address the origin's name resolved to. The
+  worker sets `host`, `user-agent`, `accept-encoding`, the bearer token and a body's
+  `content-type` itself, over a header of the mapping with the same name in any case.
 
 A mapped profile is `{"reader": "http_mapped" | "mcp_mapped", "origin": ..., "mapping":
 {...}}`, with `credential_file` when the upstream needs one and, for `mcp_mapped`, the
 server's `path`. The origin is `https`, the mapping is held in the profile, so its digest
 covers the mapping, and the profile takes no other key.
 
-**Deadlines.** Every call ends by its own deadline: `call_timeout_seconds` (30 by
-default) after it starts, never past the step's. Over HTTP the deadline covers the
+**Deadlines.** Every call ends by its own deadline, never past the step's: in a service
+worker `call_timeout_seconds` (30 by default) after it starts, and beside a host
+`HostLimits.call_timeout_s` (30 seconds by default). The tool listing runs inside the
+turn's first call, under that call's deadline. Over HTTP the deadline covers the
 connection, the answer's headers and every piece of its body. A call cut by it raises
 `timeout`.
 
@@ -553,7 +558,9 @@ an error tool result is `protocol`, and an HTTP answer reads as the table says.
 | 500 and above                  | `upstream_unavailable` | the turn                 |
 | any other, a redirect included | `protocol`             | the document             |
 
-A rate limit carries the answer's status and rate-limit headers alone to the server.
+On a page of the listing, which reads no single document, a code that costs the
+document ends the turn `protocol`. A rate limit carries the answer's status and
+rate-limit headers alone to the server.
 
 **Budget and pacing.** A step of the turn (a listing page, a fetch, a removal check) may
 make more than one call: the pages of the levels above the documents', a restart after
@@ -570,7 +577,8 @@ one turn may make goes on at the next turn, which reads the levels above again w
 counting them. A level pages as its `pagination` says: by cursor, by `offset` from 0 or
 `page` from 1 (an empty page ends the level, and so does a short one when the call names
 `page_size`), or by the next page a `Link` header or `next_url_path` names, which only
-an HTTP listing has.
+an HTTP listing has: `load` refuses a listing or a level that calls a tool and pages by
+either.
 
 ## Failure codes
 
@@ -940,7 +948,7 @@ What is counted and what ends the turn:
 | `put` answers `access_missing`                                                                                              | `access_missing` counts it and the turn goes on                                                                                                                                         |
 | A fetched document carries an access list and the claim answer does not list `access_lists`                                 | `withheld_n1` counts it and no `put` is sent                                                                                                                                            |
 | `bind`, the listing or a fetch fails with any other code that a commit's `error` can name                                   | The turn ends with that `error` and `listing: partial`                                                                                                                                  |
-| `bind` or the listing fails with `too_large` or `denied`                                                                    | The turn ends with `protocol`                                                                                                                                                           |
+| `bind` or the listing fails with `too_large`, `denied` or `not_found`                                                       | The turn ends with `protocol`                                                                                                                                                           |
 | The reader fails with `upstream_disabled`                                                                                   | The turn ends with that `error` and the mapping's `disabled_action` when the claim answer lists `upstream_disabled`, and with `upstream_unavailable` and no `disabled_action` otherwise |
 | An op answers what the engine does not know, or is refused with another code                                                | The turn ends with `internal`                                                                                                                                                           |
 | An op is answered `RATE_LIMITED`, or a `put` is answered `MODEL_CALL_DEFERRED`                                              | The client waits `retry_after_s` once; a second answer, or a wait over 60 seconds, ends the turn                                                                                        |

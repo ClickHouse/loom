@@ -20,6 +20,7 @@ from .readers.mapped import Binder, MappedOperation, bound_reader
 from .readers.mcp_mapped import McpBinder, mcp_reader
 from .sync_binding import SyncBinding
 from .sync_types import ReaderError, SourceReader, ToolDefinition, ToolResult
+from .upstream_http import REQUEST_TIMEOUT_S
 
 log = logging.getLogger(__name__)
 
@@ -68,7 +69,9 @@ class HostBackend:
     """`SyncBackend` beside an account host. `mappings` are the read mappings the host
     holds, by digest, each one whose every call is a tool call (`host.load_mappings`
     leaves out the rest); `allowed_refs` the connections it allowed for indexing;
-    `home_namespace` the one namespace whose sources this worker syncs."""
+    `home_namespace` the one namespace whose sources this worker syncs;
+    `call_timeout_s` how long one tool call of a turn lasts at most, the first with the
+    tool listing it starts with."""
 
     def __init__(
         self,
@@ -78,11 +81,13 @@ class HostBackend:
         mappings: dict[str, Mapping],
         allowed_refs: frozenset[str],
         home_namespace: str,
+        call_timeout_s: float = REQUEST_TIMEOUT_S,
     ) -> None:
         self._call_tool, self._list_tools = call_tool, list_tools
         self._mappings = dict(mappings)
         self._allowed_refs = allowed_refs
         self._home_namespace = home_namespace
+        self._call_timeout_s = call_timeout_s
 
     def _allowed(self, ref: str) -> bool:
         return ref in self._allowed_refs and _REF.fullmatch(ref) is not None
@@ -99,7 +104,12 @@ class HostBackend:
         mapping = self._mappings.get(binding.profile_digest)
         if mapping is None:
             raise ReaderError("mapping_changed")
-        return bound_reader(mapping, McpBinder(mapping, connection), binding)
+        return bound_reader(
+            mapping,
+            McpBinder(mapping, connection),
+            binding,
+            call_timeout_s=self._call_timeout_s,
+        )
 
     async def still_bound(self, binding: SyncBinding) -> bool:
         return self._allowed(binding.ref)

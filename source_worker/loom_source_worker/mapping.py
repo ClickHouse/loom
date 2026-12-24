@@ -225,9 +225,14 @@ def _paged(
     items_path: tuple[str, ...] | str,
     next_cursor_path: PathSpec | None,
     pagination: Pagination | None,
+    *,
+    tool: bool,
 ) -> None:
-    """Refuse a listing call whose paging does not hold together."""
+    """Refuse a listing call whose paging does not hold together. A `tool` call's answer
+    has no header and names no page a request could ask, so it pages by itself."""
     style = pagination.style if pagination is not None else None
+    if tool and style in ("link_header", "next_url"):
+        raise ValueError("a listing that calls a tool pages by cursor, offset or page number")
     if ("cursor" in named) != (next_cursor_path is not None):
         raise ValueError("a paged listing has a cursor placeholder and a cursor path")
     if next_cursor_path is not None and items_path in ((), "$"):
@@ -262,7 +267,13 @@ class Level(_Model):
         names = named(self.call)
         if "parent" not in names or names - {"parent", "scope", *_PAGING}:
             raise ValueError("a level names its parent, and no document or time")
-        _paged(names, self.items_path, self.next_cursor_path, self.pagination)
+        _paged(
+            names,
+            self.items_path,
+            self.next_cursor_path,
+            self.pagination,
+            tool=isinstance(self.call, ToolCall),
+        )
         return self
 
 
@@ -470,7 +481,13 @@ class Listing(_Bound):
         named = self._call_placeholders()
         if named & {"document_id", "parent"}:
             raise ValueError("a listing names no document")
-        _paged(named, self.items_path, self.next_cursor_path, self.pagination)
+        _paged(
+            named,
+            self.items_path,
+            self.next_cursor_path,
+            self.pagination,
+            tool=self.tool is not None,
+        )
         if ("since" in named) != self.changed_since:
             raise ValueError("a listing by time has a since placeholder and declares it")
         if self.changed_since and self.modified_path is None:

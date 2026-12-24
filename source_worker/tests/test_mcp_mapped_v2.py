@@ -1,20 +1,29 @@
 """The mapped reader over a protocol server's tools: the session the service opens at an
 origin, the pinned tools, the walk of a version 2 listing (levels, pages, an expired
-cursor, tombstones), follow-ups, and the share every call of a step waits for."""
+cursor, tombstones), follow-ups, and the share every call of a step waits for, in a turn
+and in its live checks."""
 
 from __future__ import annotations
 
 import asyncio
 import json
+import random
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
+from loom_source_worker import sync
+from loom_source_worker.conformance.fake_upstream import Faults, Recorded
+from loom_source_worker.conformance.harness import Subject
+from loom_source_worker.conformance.spec import Conformance
+from loom_source_worker.host import load_mappings
+from loom_source_worker.loom_client import ToolCallerLoom
 from loom_source_worker.mapping import load
 from loom_source_worker.readers.mapped import MappedReader
 from loom_source_worker.readers.mcp_mapped import McpSite, mcp_reader
+from loom_source_worker.sync import SyncLimits, run_turn
 from loom_source_worker.sync_types import (
     CallsPerStep,
     Page,
@@ -37,10 +46,11 @@ from mapped_fakes import (
     tool,
     tool_call,
 )
-from test_sync_engine import _Backend, _Server, _turn
+from test_sync_budget import _Shares
+from test_sync_engine import _Backend, _Clock, _Server, _turn
 
 _LIMITS = {"max_result_bytes": 200_000, "max_text_bytes": 100_000, "max_pages_per_turn": 8}
-_TOOLS = [tool(name) for name in ("list", "spaces", "get", "comments", "labels")]
+_TOOLS = [tool(name) for name in ("list", "spaces", "folders", "get", "comments", "labels")]
 
 
 def _soon() -> float:
@@ -334,6 +344,180 @@ async def test_a_listing_with_levels_resumes_where_its_calls_ran_out() -> None:
         ("spaces", "space"),
         ("list", "s2"),
     ]
+
+
+async def test_a_turn_waits_for_its_share_before_every_upstream_call() -> None:
+    """Fails when the turn does not have a mapped reader wait for a step of its share
+    before each call of a step after the first: the page of a listing level after the
+    listing's own, or a follow-up of a fetch, would reach the upstream sooner than the
+    share allows."""
+    clock = _Clock()
+    # The reader ends each call on the turn's clock, which starts at the running loop's
+    # time: a call's own timeout runs on the loop.
+    clock.t = asyncio.get_running_loop().time()
+    tools = _spaces({"s1": ["a", "b", "c"], "s2": [], "s3": ["d"]})
+    sent: list[tuple[str, float]] = []
+
+    def answer(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        sent.append((name, clock.t))
+        return tools(name, arguments)
+
+    raw = _levels()
+    raw["fetch"] = _followed()["fetch"]
+    mapping = load(json.dumps(raw).encode())
+    reader = mcp_reader(mapping, _Tools(answer), items=[], scope="space", clock=clock)
+
+    async def sleep(seconds: float) -> None:
+        clock.t += seconds
+
+    report = await run_turn(
+        ToolCallerLoom(_Shares(clock, rps=2.0).call_tool, org="acme", sleep=sleep),
+        _Backend(reader),
+        readers=["mcp_mapped"],
+        digests=["d" * 64],
+        limits=SyncLimits(),
+        now=clock,
+        sleep=sleep,
+        rand=random.Random(3),
+    )
+
+    assert (report.outcome, report.error, report.counts["uploaded"]) == ("done", "", 4)
+    names = [name for name, _ in sent]
+    assert names[:2] == ["spaces", "list"]
+    assert [names.count(name) for name in ("get", "comments", "labels")] == [4, 4, 4]
+    # Each call is one step of a share of two a second.
+    times = [at for _, at in sent]
+    gaps = [later - earlier for earlier, later in zip(times, times[1:], strict=False)]
+    assert min(gaps) >= 0.5 - 1e-9
+
+
+async def test_a_live_check_waits_for_its_share_before_every_upstream_call() -> None:
+    """Fails when a turn's live checks do not have a mapped reader wait for a step of the
+    share before each call of a step after the first: a follow-up of a live fetch would
+    reach the upstream with no step of its own."""
+    events: list[str] = []
+    pages = _Pages(["one"])
+
+    def answer(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        events.append(name)
+        return pages(name, arguments)
+
+    async def step() -> None:
+        events.append("step")
+
+    async def make_reader(upstream: Recorded | None, faults: Faults) -> SourceReader:
+        return _reader(_Tools(answer), _followed())
+
+    subject = Subject(
+        spec_digest="a" * 64,
+        conformance=Conformance(words=("listing",)),
+        make_reader=make_reader,
+        credential_mode="connected",
+    )
+    live = await sync._Live(step).subject(subject).make_reader(None, Faults())
+    await live.fetch("one", deadline=_soon())
+    assert events == ["step", "get", "step", "comments", "step", "labels"]
+
+
+def _two_levels(max_pages: int) -> dict[str, Any]:
+    """The mapping, listing the scope's spaces, each space's folders, then each folder's
+    pages."""
+    raw = _levels(max_pages)
+    folders = {
+        "call": tool_call("folders", space={"$value": "parent"}),
+        "items_path": "$.data",
+        "id_path": "$.id",
+    }
+    raw["list"]["levels"].insert(0, folders)
+    return raw
+
+
+def _tree(spaces: dict[str, dict[str, list[str]]]) -> _Pages:
+    """The pages server over `spaces`, read as it stands at each call: the scope's
+    spaces, each space's folders, and each folder's pages two a page."""
+    pages = _Pages([])
+
+    def listed(arguments: dict[str, Any]) -> dict[str, Any]:
+        folders = {name: ids for held in spaces.values() for name, ids in held.items()}
+        items = [{"id": one, "rev": "r1"} for one in folders[arguments["space"]]]
+        return structured(page_of(items, 2, arguments.get("cursor")))
+
+    pages.answers["spaces"] = lambda arguments: structured({"data": [{"id": s} for s in spaces]})
+    pages.answers["folders"] = lambda arguments: structured(
+        {"data": [{"id": folder} for folder in spaces[arguments["space"]]]}
+    )
+    pages.answers["list"] = listed
+    return pages
+
+
+async def test_a_walk_resumes_past_a_parent_its_upstream_no_longer_lists() -> None:
+    """Fails when a listing with two levels, cut on the last space of the top page,
+    resumes after that space was removed upstream by reading past the page: it would
+    raise outside the reader's codes and stop the worker on every turn."""
+    spaces = {"s1": {"f1": ["a"]}, "s2": {"f2": ["b", "c", "d"]}}
+    caller = _Tools(_tree(spaces))
+    first = await _pages(_reader(caller, _two_levels(max_pages=5)))
+    assert _ids(first) == ["a", "b", "c"] and first[-1].more
+
+    del spaces["s2"]
+    caller.calls.clear()
+    rest = await _pages(_reader(caller, _two_levels(max_pages=5)), first[-1].checkpoint)
+    assert _ids(rest) == [] and not rest[-1].more and not rest[-1].complete
+    assert caller.tools_called() == ["spaces"]
+
+
+async def test_a_walk_moved_past_a_lost_parent_keeps_a_position_it_reads() -> None:
+    """Fails when a walk that resumes on a folder its upstream removed, and spends its
+    calls on empty spaces after it, stores the removed folder's next page with a
+    position of fewer levels: the next turn would refuse it, and the source would end
+    every turn `protocol`."""
+    spaces: dict[str, dict[str, list[str]]] = {
+        "s1": {"f1": [], "f2": ["a", "b", "c"]},
+        "s2": {},
+        "s3": {},
+        "s4": {"f4": ["d"]},
+    }
+    caller = _Tools(_tree(spaces))
+    first = await _pages(_reader(caller, _two_levels(max_pages=4)))
+    assert _ids(first) == ["a", "b"] and first[-1].more
+
+    del spaces["s1"]["f2"]
+    cut = await _pages(_reader(caller, _two_levels(max_pages=2)), first[-1].checkpoint)
+    assert _ids(cut) == [] and cut[-1].more
+
+    caller.calls.clear()
+    rest = await _pages(_reader(caller, _two_levels(max_pages=8)), cut[-1].checkpoint)
+    assert _ids(rest) == ["d"] and not rest[-1].more
+    assert caller.tools_called() == ["spaces", "folders", "list"]
+
+
+@pytest.mark.parametrize("style", ["link_header", "next_url"])
+async def test_a_tool_listing_paged_by_a_link_is_refused_before_any_claim(
+    tmp_path: Path, style: str
+) -> None:
+    """Fails when a listing or a level that calls a tool and pages by a link the
+    upstream names loads: a tool's answer has no header and names no request, so the
+    reader would refuse it only on a claim, and stop the worker on every turn."""
+    pagination = {"style": style}
+    if style == "next_url":
+        pagination["next_url_path"] = "$.next"
+    listing = _mapping()
+    del listing["list"]["next_cursor_path"]
+    listing["list"]["arguments"] = {"space": {"$value": "scope"}}
+    listing["list"]["pagination"] = pagination
+    level = _levels()
+    level["list"]["levels"][0]["call"] = tool_call("list", space={"$value": "parent"})
+    del level["list"]["levels"][0]["next_cursor_path"]
+    level["list"]["levels"][0]["pagination"] = pagination
+    rule = "a listing that calls a tool pages by cursor, offset or page number"
+    for raw in (listing, level):
+        with pytest.raises(ValueError, match=rule):
+            McpSite(profile("mcp_mapped", raw, path=PATH))
+        directory = tmp_path / style
+        directory.mkdir(exist_ok=True)
+        (directory / "docs.json").write_text(json.dumps(raw))
+        with pytest.raises(ValueError, match=f"(?s)mapping docs.json is refused: .*{rule}"):
+            load_mappings(directory)
 
 
 @pytest.mark.parametrize(

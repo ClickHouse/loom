@@ -210,6 +210,7 @@ async def test_host_backend_never_sees_a_token(
         "mappings",
         "allowed_refs",
         "home_namespace",
+        "call_timeout_s",
     ]
     assert list(inspect.signature(run_once).parameters) == [
         "call_tool",
@@ -455,6 +456,26 @@ async def test_a_result_the_channel_refuses_for_size_is_too_large(tmp_path: Path
     assert (turn.outcome, turn.error, turn.listing) == ("done", "", "complete")
     assert turn.counts == {**_NO_COUNTS, "listed": 5, "uploaded": 4, "too_large": 1}
     assert sorted(server.copies) == [page for page in _PAGES if page != "page-2"]
+
+
+class _Stalled(_Host):
+    """A host whose channel never answers a call of the upstream server."""
+
+    async def call_tool(self, *args: Any, **kwargs: Any) -> ToolResult:
+        if args[0] != LOOM_REF:
+            await asyncio.Event().wait()
+        return await super().call_tool(*args, **kwargs)
+
+
+async def test_a_tool_call_ends_by_the_hosts_call_timeout(tmp_path: Path) -> None:
+    """Fails when a tool call the host's channel never answers holds the turn past the
+    host's own bound of one call."""
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    limits = HostLimits(turns=1, call_timeout_s=0.2)
+    (turn,) = (await _run(_Stalled(_Assigned()), tmp_path, limits=limits)).turns
+    assert (turn.outcome, turn.error, turn.listing) == ("done", "timeout", "partial")
+    assert loop.time() - started < 2
 
 
 async def test_a_put_over_the_channels_request_cap_is_counted_and_not_sent(
