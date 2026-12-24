@@ -309,9 +309,10 @@ does. Map the profile's `date` to the view's `updated_at`, as the
 [example profile](../../guides/document-worker-as-a-service.md#the-table-profile) does,
 so the copies and the record's rows share one cut-off.
 
-A repository that follows a source with a retention needs a record server of
-ClickHouse 25.3 or later: the reads that decide its deletes send the
-`use_query_condition_cache` setting, which an earlier server refuses as unknown. Grant
+Following a source needs a record server of ClickHouse 25.3 or later: the reads that
+decide a bound repository's scans and deletes send the `use_query_condition_cache`
+setting, which an earlier server refuses as unknown, so `--follow` refuses such a
+server. Grant
 the writer `ALTER DELETE` on the record, then bind the repository, or clear its
 binding:
 
@@ -334,13 +335,15 @@ loom tracker-feed retention --org acme --source widgets --writer-user feed_write
 - Before any request, each `sync` of the repository reads the source's retention, its
   first-run window and the legal holds of its namespace. A source removed or replaced,
   one that no longer reads the repository, or a retention or a hold that cannot be read
-  refuses the run with nothing written. Each page of retirement reads the binding and
-  the holds again, so a `--clear` or a hold that lands during a run counts from the
-  next page.
-- A stream with no cursor, such as a new repository's, starts at the later of the
-  retention's cut-off and the window's start, and the run stores nothing older. A
-  stream with a cursor goes on from it and stores everything but what is past the
-  cut-off, so an issue changed since the cursor reads its latest version.
+  refuses the run with nothing written. Each page of retirement reads the binding, the
+  retention and the holds again, so a `--clear`, a longer retention or a hold that
+  lands during a run counts from the next page.
+- In a repository that holds no rows yet, a stream with no cursor starts at the later
+  of the retention's cut-off and the window's start, and the run stores nothing older.
+  In one that holds rows, such a stream, as after a private repository is seen public,
+  starts at the cut-off, and a stream with a cursor goes on from it; both store
+  everything but what is past the cut-off, so an issue changed since its last scan
+  reads its latest version.
 - The run then retires the issues and pull requests whose latest update, their own or
   a comment's, is before the cut-off, with their comments, and the comments whose issue
   the record does not hold once they are as old. It first writes a

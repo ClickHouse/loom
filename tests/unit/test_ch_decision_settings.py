@@ -165,7 +165,8 @@ from server.knowledge.domain.access_list import AccessList, to_json
 from server.knowledge.domain.addresses import decision_address
 from server.knowledge.domain.discussion import Turn, section_map
 from server.knowledge.domain.item_links import ItemRef, Writer
-from server.knowledge.domain.legal_holds import HeldSet
+from server.knowledge.domain.legal_holds import EMPTY, HeldSet
+from server.knowledge.domain.source_controls import Controls
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.domain.speaker_text import PLACEHOLDER
 from server.knowledge.domain.vector_copy import CopyRows
@@ -1534,7 +1535,7 @@ async def _feed_retirement(client: _SettingsRecorder) -> None:
     """A tracker feed record's retirement: the check for rows before the cut-off, then one
     page, which reads the binding again, lists the items past retention, reads which of
     their copies a hold keeps, tombstones the rest, reads that each is a tombstone and
-    deletes their rows."""
+    deletes their rows. The controls and holds a page reads again are the deployment's."""
     every, one = client.query_all, client.query_one
     binding = {"source_namespace": "docs", "source_name": "notes", "source_id": "s1"}
 
@@ -1561,13 +1562,17 @@ async def _feed_retirement(client: _SettingsRecorder) -> None:
 
     source = KnowledgeSource(org="acme", namespace="docs", name="notes", kind="mcp", source_id="s1")
     held = HeldSet({}, {"source-doc:s2:acme/widgets#1": (1,)})
-    retention = tracker_feed.FeedRetention(source, datetime(2025, 1, 1, tzinfo=UTC), None)
+    retention = tracker_feed.FeedRetention(source, datetime(2001, 1, 1, tzinfo=UTC), None)
+    controls = Controls("s1", retention_days=365)
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(client, "query_all", query_all)
         patch.setattr(client, "query_one", query_one)
         patch.setattr(tracker_feed, "fenced", lease)
         patch.setattr(tracker_feed, "require_owner", AsyncMock(return_value=8))
         patch.setattr(tracker_feed.audit, "emit_strict", AsyncMock())
+        patch.setattr(
+            tracker_feed.source_controls, "controls_for_turn", AsyncMock(return_value=controls)
+        )
         patch.setattr(tracker_feed.legal_holds, "held_set", AsyncMock(return_value=held))
         retired = await tracker_feed._retire(
             client,  # type: ignore[arg-type]
@@ -3168,20 +3173,85 @@ async def test_every_statement_of_a_decision_funnel_sends_the_cache_off(
 
 
 async def test_the_feed_retention_binding_a_run_reads_first_keeps_the_condition_cache() -> None:
-    """A short answer only keeps the repository's history for the run, and each retirement
-    page reads the binding again as a decision read: a repository that follows no source
-    sends no setting a record server older than the condition cache refuses."""
+    """No statement with a JOIN reads `feed_retention`, so the binding a run reads first is
+    a plain read, and a repository that follows no source sends no setting a record server
+    older than the condition cache refuses. A repository that follows a source with a
+    retention then reads the record as a decision before any request, so such a server
+    refuses its run before anything is read upstream or written."""
+    client = _SettingsRecorder()
+    binding: dict[str, Any] = {}
+
+    async def query_one(sql: str, params: Any = None, **_: Any) -> dict[str, Any] | None:
+        await client.query_all(sql, params)  # recorded
+        return (binding or None) if "FROM feed_retention" in sql else {"found": 0}
+
+    async def retention() -> tracker_feed.FeedRetention | None:
+        return await tracker_feed._retention(client, "acme", "acme/widgets", 8, deletes=True)  # type: ignore[arg-type]
+
+    source = KnowledgeSource(org="acme", namespace="docs", name="notes", kind="mcp", source_id="s1")
+    controls = Controls("s1", retention_days=365)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(client, "query_one", query_one)
+        assert await retention() is None
+        [(sql, sent)] = client.sent
+        assert "FROM feed_retention" in sql and "use_query_condition_cache" not in sent
+        binding.update(source_namespace="docs", source_name="notes", source_id="s1")
+        patch.setattr(tracker_feed.read_item, "source", AsyncMock(return_value=source))
+        patch.setattr(tracker_feed.domain, "follows_retention", lambda src, repo: True)
+        patch.setattr(
+            tracker_feed.source_controls, "controls_for_turn", AsyncMock(return_value=controls)
+        )
+        patch.setattr(tracker_feed.legal_holds, "held_set", AsyncMock(return_value=EMPTY))
+        bound = await retention()
+    assert bound is not None and bound.cutoff is not None
+    (_, first), (sql, sent) = client.sent[1:]
+    assert "use_query_condition_cache" not in first
+    assert "AS found" in sql and sent.get("use_query_condition_cache") == 0
+
+
+async def test_follow_reads_the_binding_as_a_decision_before_it_binds() -> None:
+    """A record server older than the condition cache refuses `follow` with nothing
+    written, rather than every later run of the repository."""
     client = _SettingsRecorder()
 
-    async def unbound(sql: str, params: Any = None, **_: Any) -> None:
-        await client.query_all(sql, params)  # recorded; no binding
+    async def query_one(sql: str, params: Any = None, **_: Any) -> dict[str, Any] | None:
+        await client.query_all(sql, params)  # recorded
+        return {"repository": "acme/widgets"} if "FROM feed_repositories" in sql else None
 
+    @asynccontextmanager
+    async def lease(name: str, **_: Any) -> AsyncIterator[Callable[[bool], None]]:
+        yield lambda uncertain: None
+
+    source = KnowledgeSource(
+        org="acme",
+        namespace="docs",
+        name="notes",
+        kind="mcp",
+        source_id="22222222-2222-4333-8444-555555555555",
+    )
+    put = AsyncMock()
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(client, "query_one", unbound)
-        bound = await tracker_feed._retention(client, "acme", "acme/widgets", 8, deletes=True)  # type: ignore[arg-type]
-    assert bound is None
-    [(sql, sent)] = client.sent
-    assert "FROM feed_retention" in sql and "use_query_condition_cache" not in sent
+        patch.setattr(client, "query_one", query_one)
+        patch.setattr(tracker_feed, "fenced", lease)
+        patch.setattr(tracker_feed, "require_owner", AsyncMock(return_value=8))
+        patch.setattr(tracker_feed.store, "database_uuid", AsyncMock(return_value="target"))
+        patch.setattr(tracker_feed.store, "put_retention", put)
+        patch.setattr(tracker_feed.read_item, "source", AsyncMock(return_value=source))
+        patch.setattr(tracker_feed.domain, "follows_retention", lambda src, repo: True)
+        await tracker_feed.follow(
+            client,  # type: ignore[arg-type]
+            org="acme",
+            owner_uuid="owner",
+            repo="acme/widgets",
+            allowed_repos={"acme/widgets"},
+            namespace="docs",
+            name="notes",
+            deletes=True,
+        )
+    put.assert_awaited_once()
+    (_, configured), (sql, sent) = client.sent
+    assert "use_query_condition_cache" not in configured
+    assert "FROM feed_retention" in sql and sent.get("use_query_condition_cache") == 0
 
 
 async def test_the_mirror_candidate_stream_keeps_the_condition_cache(

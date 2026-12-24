@@ -1030,8 +1030,9 @@ Loom's database is involved. Upgrade in this order:
    `feed_retention` and writes the version-8 owner row; an earlier build cannot read
    the record again.
 3. To follow a source, check that the record's ClickHouse runs 25.3 or later: the reads
-   that decide a bound repository's deletes send the `use_query_condition_cache`
-   setting, which an earlier server refuses as unknown. Grant the writer `ALTER DELETE`
+   that decide a bound repository's scans and deletes send the
+   `use_query_condition_cache` setting, which an earlier server refuses as unknown, so
+   `retention --follow` refuses such a server. Grant the writer `ALTER DELETE`
    on the record's database and run, for each repository,
    `loom tracker-feed retention --org <org> --source <tracker source> --writer-user <writer> --repo <repository> --follow <namespace>/<name>`.
    The next `sync` of the repository retires its items past the source's retention, at

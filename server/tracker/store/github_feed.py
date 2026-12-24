@@ -645,24 +645,29 @@ async def put_retention(ch: _CHClient, row: dict[str, Any]) -> None:
     )
 
 
-async def has_rows_before(ch: _CHClient, org: str, repo: str, cutoff: datetime) -> bool:
-    """Whether any version of a row of the repository's items or comments was last updated
-    before `cutoff`. With none, no item is past it, since every row of such an item is:
-    the check that spares a repository with nothing to retire the merging read of
-    `expired_items`. It merges nothing and stops at the first row it finds."""
+async def has_rows(ch: _CHClient, org: str, repo: str, before: datetime | None = None) -> bool:
+    """Whether the repository holds a version of an item, change request or comment row,
+    or, with `before`, one last updated before it. It merges nothing and stops at the
+    first row it finds in each table. Every row of an item past a cut-off is older than
+    it, so with no row before the cut-off no item is past it and the merging read of
+    `expired_items` can be skipped. One older row of any item makes the answer true, such
+    as a kept issue's early comment, a held item's row or a version no merge has dropped
+    yet, so only a repository none of whose rows, comments included, is that old is
+    spared the listing."""
+    older = "" if before is None else "AND updated_at < {before:DateTime64(3, 'UTC')}"
     row = await ch.query_one(
-        """SELECT count() AS found FROM (
-    SELECT 1 FROM feed_issues WHERE org = {org:String} AND repository = {repo:String}
-        AND updated_at < {cutoff:DateTime64(3, 'UTC')} LIMIT 1
+        f"""SELECT count() AS found FROM (
+    SELECT 1 FROM feed_issues WHERE org = {{org:String}} AND repository = {{repo:String}}
+        {older} LIMIT 1
     UNION ALL
-    SELECT 1 FROM feed_prs WHERE org = {org:String} AND repository = {repo:String}
-        AND updated_at < {cutoff:DateTime64(3, 'UTC')} LIMIT 1
+    SELECT 1 FROM feed_prs WHERE org = {{org:String}} AND repository = {{repo:String}}
+        {older} LIMIT 1
     UNION ALL
-    SELECT 1 FROM feed_comments WHERE org = {org:String} AND repository = {repo:String}
-        AND updated_at < {cutoff:DateTime64(3, 'UTC')} LIMIT 1
+    SELECT 1 FROM feed_comments WHERE org = {{org:String}} AND repository = {{repo:String}}
+        {older} LIMIT 1
 )
 SETTINGS select_sequential_consistency = 1""",
-        {"org": org, "repo": repo, "cutoff": cutoff},
+        {"org": org, "repo": repo} | ({} if before is None else {"before": before}),
     )
     return bool(row and int(row["found"]))
 

@@ -1,10 +1,10 @@
 """A repository of a tracker record bound to the knowledge table source that reads its
-documents follows that source's retention and first-run window: each sync scans a stream
-with no cursor from the source's floor and writes no row from before it, a stream with a
-cursor writes no row past retention, and the run retires the stored items past retention,
-documents as tombstones before their rows, each page under its audit row. The record is
-a clickhouse-local database; the sources, their controls, their holds and the audit log
-are fakes."""
+documents follows that source's retention and first-run window: a sync of a repository
+that holds no row scans each stream from the source's floor and writes no row from before
+it, a stream of a repository that holds rows writes no row past retention, and the run
+retires the stored items past retention, documents as tombstones before their rows, each
+page under its audit row. The record is a clickhouse-local database; the sources, their
+controls, their holds and the audit log are fakes."""
 
 import hashlib
 import json
@@ -276,12 +276,31 @@ DOCUMENTS = (
 
 @needs_clickhouse
 @pytest.mark.asyncio
-async def test_a_bound_sync_reads_from_the_floor_and_retires_what_is_past_retention(world):
+async def test_a_first_run_reads_from_the_floor_and_stores_nothing_older(world):
+    """A repository that holds no row starts each stream at the later of the cut-off and
+    the window's start, and stores no row the provider returns from before it."""
+    await _follow(world)
+    world.pages = {
+        "items": [_raw(5, OLD), _raw(6, NEW), _raw(7, MID)],
+        "comments": [_raw_comment(50, 5, OLD), _raw_comment(60, 6, NEW), _raw_comment(70, 7, MID)],
+        "review_comments": [],
+    }
+    counts = await _sync(world)
+    assert counts == dict(items=3, comments=3, review_comments=0, retired=0)
+    assert world.since == dict.fromkeys(STREAMS, FLOOR)
+    assert await _numbers(world.record, "feed_issues") == [6]
+    assert await _numbers(world.record, "feed_comments", "comment_id") == [60]
+    assert world.events == [] and world.audits == []
+
+
+@needs_clickhouse
+@pytest.mark.asyncio
+async def test_a_bound_sync_reads_from_the_cut_off_and_retires_what_is_past_retention(world):
     await _seed(world.record)
     before = {row["item_id"]: row for row in await world.record.query_all(DOCUMENTS)}
     followed = await _follow(world, repo=REPO.upper(), name=" Records ")
     assert followed == {"repository": REPO, "follows": "docs/records"}
-    # The provider's pages hold items from before the window, which the scan does not write.
+    # The provider's pages hold items past retention, which the scan does not write.
     world.pages = {
         "items": [_raw(5, OLD), _raw(6, NEW), _raw(7, MID)],
         "comments": [_raw_comment(50, 5, OLD), _raw_comment(60, 6, NEW), _raw_comment(20, 2, MID)],
@@ -289,15 +308,16 @@ async def test_a_bound_sync_reads_from_the_floor_and_retires_what_is_past_retent
     }
     counts = await _sync(world)
     assert counts == dict(items=3, comments=3, review_comments=0, retired=2)
-    # Every stream had no cursor: each started at the floor.
-    assert world.since == dict.fromkeys(STREAMS, FLOOR)
+    # Every stream had no cursor, and the record holds rows: each started at the cut-off,
+    # not the window's start, since an item it holds may have changed before the window.
+    assert world.since == dict.fromkeys(STREAMS, CUTOFF)
 
     # Issue 1 and change request 3 are retired with their comments; the held issue 4 stays.
-    assert await _numbers(world.record, "feed_issues") == [2, 4, 6]
+    assert await _numbers(world.record, "feed_issues") == [2, 4, 6, 7]
     assert await _numbers(world.record, "feed_prs") == []
-    assert await _numbers(world.record, "feed_comments", "comment_id") == [11, 40, 60]
+    assert await _numbers(world.record, "feed_comments", "comment_id") == [11, 20, 40, 60]
     documents = {row["item_id"]: row for row in await world.record.query_all(DOCUMENTS)}
-    assert sorted(documents) == [f"{REPO}#1", f"{REPO}#2", f"{REPO}#4", f"{REPO}#6"]
+    assert sorted(documents) == [f"{REPO}#{n}" for n in (1, 2, 4, 6, 7)]
     tombstone = documents[f"{REPO}#1"]
     assert tombstone["changed_at"] > before[f"{REPO}#1"]["changed_at"]
     assert {key: tombstone[key] for key in ("title", "body", "link", "tags", "deleted")} == {
@@ -315,7 +335,7 @@ async def test_a_bound_sync_reads_from_the_floor_and_retires_what_is_past_retent
     )
     assert versions == [{"title": "", "deleted": 1}]
     assert documents[f"{REPO}#4"] == before[f"{REPO}#4"]
-    assert [documents[f"{REPO}#{n}"]["deleted"] for n in (2, 6)] == [0, 0]
+    assert [documents[f"{REPO}#{n}"]["deleted"] for n in (2, 6, 7)] == [0, 0, 0]
 
     # One page: its audit row, then its tombstones, then its deletes.
     assert world.events == ["audit", "tombstone_documents", "delete_items"]
@@ -339,46 +359,84 @@ async def test_a_bound_sync_reads_from_the_floor_and_retires_what_is_past_retent
     assert world.said == ["retired 2 items past retention"]
 
 
-@needs_clickhouse
-@pytest.mark.asyncio
-async def test_a_stream_with_a_cursor_writes_what_it_reads_from_before_the_floor(world):
-    """A stream that resumes from a cursor before the floor stores an update made between
-    the two to an issue stored past retention: the issue reads its latest version and is
-    not retired for the earlier one."""
-    await world.record.insert("feed_issues", [_issue(7, updated_at=OLD.isoformat()) | IDENTITY])
+async def _stored_past_retention(record, **repository):
+    """Issue 7, stored as last updated past retention with its document, and the
+    repository row as `repository` changes it."""
+    private = repository.get("is_private", 0)
+    issue = _issue(7, updated_at=OLD.isoformat()) | IDENTITY | {"is_private": private}
+    await record.insert("feed_issues", [issue])
     await app._compose(
-        world.record,
+        record,
         app._PROVIDERS["github"],
         IDENTITY,
         [7],
-        private=False,
+        private=bool(private),
         observed=NOW,
         ignored=domain.Filters(),
     )
-    cursor = NOW - timedelta(days=250)
-    repository = await store.repository(world.record, "team", REPO)
-    resumed = {"cursors": json.dumps(dict.fromkeys(STREAMS, cursor.isoformat()))}
+    row = await store.repository(record, "team", REPO)
     later = NOW + timedelta(seconds=2)
-    await world.record.insert("feed_repositories", [repository | resumed | {"version": later}])
-    await _follow(world)
-    # Issue 7 was closed and answered after the cursor and before the floor.
-    world.pages = {
-        "items": [_raw(7, MID) | {"state": "closed", "closed_at": MID.isoformat()}],
-        "comments": [_raw_comment(70, 7, MID)],
-        "review_comments": [],
-    }
-    counts = await _sync(world)
-    assert counts == dict(items=1, comments=1, review_comments=0, retired=0)
-    assert world.since == dict.fromkeys(STREAMS, cursor)
+    await record.insert("feed_repositories", [row | repository | {"version": later}])
+
+
+async def _closed_at_mid(world):
+    """Issue 7 reads its latest version, closed at MID, and nothing was retired."""
     stored = await world.record.query_all(
         "SELECT closed_at, updated_at FROM feed_issues FINAL WHERE number = 7"
     )
     times = [(domain.utc(row["closed_at"]), domain.utc(row["updated_at"])) for row in stored]
     assert times == [(MID, MID)]
-    assert await _numbers(world.record, "feed_comments", "comment_id") == [70]
     (document,) = await world.record.query_all(DOCUMENTS)
     assert document["deleted"] == 0 and "state:closed" in document["tags"]
     assert world.events == [] and world.audits == []
+
+
+@needs_clickhouse
+@pytest.mark.asyncio
+async def test_a_stream_with_a_cursor_writes_what_it_reads_but_rows_past_the_cut_off(world):
+    """A stream that resumes from a cursor older than the cut-off, as after a paused job,
+    stores an update made since to an issue stored past retention, so the issue reads its
+    latest version and is not retired for the earlier one, and stores no row it reads
+    from before the cut-off."""
+    cursor = NOW - timedelta(days=500)
+    await _stored_past_retention(
+        world.record, cursors=json.dumps(dict.fromkeys(STREAMS, cursor.isoformat()))
+    )
+    await _follow(world)
+    # Issue 7 was closed and answered after the cut-off and before the window's start;
+    # issue 8 and its comment are past retention.
+    world.pages = {
+        "items": [_raw(7, MID) | {"state": "closed", "closed_at": MID.isoformat()}, _raw(8, OLD)],
+        "comments": [_raw_comment(70, 7, MID), _raw_comment(80, 8, OLD)],
+        "review_comments": [],
+    }
+    counts = await _sync(world)
+    assert counts == dict(items=2, comments=2, review_comments=0, retired=0)
+    assert world.since == dict.fromkeys(STREAMS, cursor)
+    assert await _numbers(world.record, "feed_issues") == [7]
+    assert await _numbers(world.record, "feed_comments", "comment_id") == [70]
+    await _closed_at_mid(world)
+
+
+@needs_clickhouse
+@pytest.mark.asyncio
+async def test_a_replay_of_a_repository_that_holds_rows_reads_from_the_cut_off(world):
+    """A private repository seen public scans every stream again with no cursor. It holds
+    rows, so each stream starts at the cut-off, not the window's start: an update made
+    between its last scan and the window to an issue stored past retention is read, and
+    the issue is not retired for its earlier version."""
+    cursors = json.dumps(dict.fromkeys(STREAMS, OLD.isoformat()))
+    await _stored_past_retention(world.record, is_private=1, cursors=cursors)
+    await _follow(world)
+    world.pages = {
+        "items": [_raw(7, MID) | {"state": "closed", "closed_at": MID.isoformat()}],
+        "comments": [],
+        "review_comments": [],
+    }
+    counts = await _sync(world)
+    assert counts == dict(items=1, comments=0, review_comments=0, retired=0)
+    assert world.since == dict.fromkeys(STREAMS, CUTOFF)
+    await _closed_at_mid(world)
 
 
 @needs_clickhouse
@@ -544,6 +602,49 @@ async def test_each_page_reads_the_binding_and_the_holds_again(world, monkeypatc
     assert await retire() == 0
     assert await _numbers(world.record, "feed_issues") == [2, 4]
     assert [fields["subject"]["items"] for _, fields in world.audits] == [1, 1]
+
+
+@needs_clickhouse
+@pytest.mark.asyncio
+@pytest.mark.parametrize("retention_days", [400, 0])
+async def test_a_retention_lengthened_or_cleared_during_a_run_ends_it(
+    world, monkeypatch, retention_days
+):
+    """A change that deletes nothing is in force at once: a page after it reads the
+    controls again and ends the run, rather than delete what the source now keeps."""
+    monkeypatch.setattr(app, "DOCUMENT_BATCH", 1)
+    issues = [_issue(n, updated_at=(OLD + timedelta(hours=n)).isoformat()) for n in (1, 2)]
+    await world.record.insert("feed_issues", [row | IDENTITY for row in issues])
+    await _follow(world)
+    world.held = EMPTY
+    deleted = store.delete_items
+
+    async def delete_items(*args):
+        await deleted(*args)
+        world.controls = replace(CONTROLS, retention_days=retention_days)
+
+    monkeypatch.setattr(store, "delete_items", delete_items)
+    retention = app.FeedRetention(SOURCE, CUTOFF, FLOOR)
+
+    async def retire():
+        return await app._retire(
+            world.record,
+            app._PROVIDERS["github"],
+            "team",
+            REPO,
+            OWNER,
+            TARGET,
+            retention,
+            resume_until=math.inf,
+        )
+
+    assert await retire() == 1
+    assert await _numbers(world.record, "feed_issues") == [2]
+    # Controls that cannot be read then refuse the next run's first page.
+    world.controls = ControlsUnreadable("a column is missing")
+    with pytest.raises(domain.FeedInputError, match="retention could not be read"):
+        await retire()
+    assert await _numbers(world.record, "feed_issues") == [2]
 
 
 @needs_clickhouse
@@ -809,21 +910,24 @@ async def test_the_retirement_statements_bind_typed_parameters_and_name_no_body(
     ch.on("AS now_ms", [{"now_ms": 2_000, "prior_ms": 1_000}])
     ch.on("FROM feed_documents FINAL", [{"number": "4", "item_id": f"{REPO}#4", "deleted": 0}])
     after = (OLD, 3)
-    assert await store.has_rows_before(ch, "team", REPO, CUTOFF)
+    assert await store.has_rows(ch, "team", REPO)
+    assert await store.has_rows(ch, "team", REPO, before=CUTOFF)
     await store.expired_items(ch, "team", REPO, CUTOFF, after, 500)
     assert await store.document_items(ch, "team", REPO, [4, 5]) == {4: (f"{REPO}#4", False)}
     await store.tombstone_documents(ch, "team", REPO, [4])
     await store.delete_items(ch, "team", REPO, [4], [6])
-    found, listed, documents, _clock, tombstone, *deletes = ch.calls
-    assert found.params == dict(org="team", repo=REPO, cutoff=CUTOFF)
+    held, found, listed, documents, _clock, tombstone, *deletes = ch.calls
+    assert held.params == dict(org="team", repo=REPO) and "updated_at" not in held.sql
+    assert found.params == dict(org="team", repo=REPO, before=CUTOFF)
+    assert "{before:DateTime64(3, 'UTC')}" in found.sql
     assert listed.params == dict(org="team", repo=REPO, cutoff=CUTOFF, at=OLD, number=3, limit=500)
-    # The reads name no body; the caller runs them as decision reads (`_retire`).
-    for read in (found, listed, documents):
+    # The reads name no body; the callers run them as decision reads.
+    for read in (held, found, listed, documents):
         assert "body" not in read.sql and "condition_cache" not in read.sql
-    # The check merges nothing and stops at a row of each table.
-    assert "FINAL" not in found.sql and found.sql.count("LIMIT 1") == 3
-    for read in (found, listed):
-        assert "{cutoff:DateTime64(3, 'UTC')}" in read.sql
+    # The checks merge nothing and stop at a row of each table.
+    for read in (held, found):
+        assert "FINAL" not in read.sql and read.sql.count("LIMIT 1") == 3
+    assert "{cutoff:DateTime64(3, 'UTC')}" in listed.sql
     assert "{number:UInt64}" in listed.sql
     # An item's time takes in its comments.
     assert "FROM feed_comments FINAL" in listed.sql and "GROUP BY number" in listed.sql

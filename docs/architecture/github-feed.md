@@ -467,8 +467,11 @@ then read upstream or written. From the controls the run takes two times:
 
 - The cut-off, `retention_days` before now: an item whose time is before it is past
   retention. A source with no retention has none and retires nothing.
-- The floor: the later of the cut-off and the start of the source's first-run window,
-  `backfill_days` before the source's creation.
+- The floor: for a repository that holds no row yet, the later of the cut-off and the
+  start of the source's first-run window, `backfill_days` before the source's creation.
+  For one that holds rows, the cut-off: the window bounds a first run, and an item the
+  record holds may have changed between its last scan and the window's start, so a scan
+  from the window would leave its earlier version for retirement to judge.
 
 Both are cut to the millisecond, the precision of the record's `DateTime64(3)` rows and
 of a provider's `since`, so a row updated in the floor's own millisecond is inside it.
@@ -491,14 +494,17 @@ comment row of the repository, since `updated_at` is outside their sort keys, so
 run first asks, with no merge and no grouping, whether any version of any of those rows
 is older than the cut-off; it reads their `updated_at` alone and stops at the first one
 it finds. Every row of an item past the cut-off is older than it, so with none the run
-lists nothing. A page takes `DOCUMENT_BATCH` (500) items and a run `RETIRE_PER_TURN`
+lists nothing. One such row of any item, such as a kept issue's early comment, makes the
+run list, so the check spares only a repository none of whose rows is that old. A page takes `DOCUMENT_BATCH` (500) items and a run `RETIRE_PER_TURN`
 (5,000), and a run starts no page once the turn's time is up; the next run takes the
 rest. Each page, under the writer lease:
 
-1. Reads the binding and the legal holds again. A binding that `--clear` ended, or that
-   now follows another source, ends the run, and a hold placed since the last page
-   keeps what it covers. `follow` and `unfollow` write under the same lease, so a page
-   reads their last write.
+1. Reads the binding, the source's controls in force and the legal holds again. A
+   binding that `--clear` ended, or that now follows another source, ends the run. So
+   does a retention lengthened or cleared since the run read it: such a change deletes
+   nothing, so it is in force at once, and the run's cut-off would delete what the
+   source now keeps. A hold placed since the last page keeps what it covers. `follow`
+   and `unfollow` write under the same lease, so a page reads their last write.
 2. Writes one `tracker.feed.retired` audit row in the source's namespace, with the
    source, the repository, the number of items and the cut-off. A failed write ends
    the run with nothing deleted.
@@ -521,14 +527,16 @@ its copy of an issue retired for the source the repository follows.
 
 An issue whose document's copy a legal hold covers stays with its comments, and the
 pages go on past it. A hold on the whole source stops retirement. A pull request has
-no document, so no copy of its own to hold. The check and the reads of each page take
+no document, so no copy of its own to hold. The checks and the reads of each page take
 no body and run as decision reads, with the query condition cache off. That setting
-exists from ClickHouse 25.3, and an earlier server refuses it as unknown, so a
-repository that follows a source with a retention needs a record server of 25.3 or
-later. The binding a run reads before its first request is a plain read: a short
-answer only keeps the repository's history for the run, and each page reads the
-binding again. A record none of whose repositories follows a source sends no such
-setting.
+exists from ClickHouse 25.3, and an earlier server refuses it as unknown, so following
+a source needs a record server of 25.3 or later. `follow` reads the binding as a
+decision read before it writes, and a run of a repository bound to a source with a
+retention or a window checks for the repository's rows as one before its first
+request, so such a server refuses either with nothing read upstream or written. The
+binding a run reads first is a plain read: no statement with a JOIN reads
+`feed_retention`, so the condition cache holds no wrong entry for its condition, and a
+record none of whose repositories follows a source sends no such setting.
 
 Retirement runs in a `sync` of the repository. A bound repository that is no longer
 synced, because it left the source allowlist or its job stopped, keeps its rows past
@@ -598,8 +606,9 @@ keeps the issue, and a repository that follows a table source's retention: its s
 retires the record past the cut-off but for a held issue, the source's next turn
 removes the tombstoned copies with the mechanism `retention`, and a new repository's
 first scan starts at the window. clickhouse-local runs the retirement page by page past
-a held issue, the item time its comments set, and two repositories that each follow
-the source of their own container. A read-only token, when available,
+a held issue, the item time its comments set, a retention lengthened during a run, the
+scan start of a repository that holds rows, and two repositories that each follow the
+source of their own container. A read-only token, when available,
 checks a bounded public-repository slice; a write-capable CLI token is never substituted.
 The feed adds no Loom wire operation or automatic worker. Existing deployments and
 registered trackers are unchanged until an operator initializes and schedules a feed.
@@ -616,8 +625,8 @@ registered trackers are unchanged until an operator initializes and schedules a 
   `_scan` observes and scans one stream and mints the run's one further token;
   `_compose` writes the documents of changed issues, `documents` reports and
   rebuilds them, and `ignore` changes and reports the ignore lists; `follow` and
-  `unfollow` bind and clear the retention source, `_retention` reads it for a run and
-  `_retire` retires the items past it.
+  `unfollow` bind and clear the retention source, `_retention` reads it for a run, and
+  `_retire` and `_retire_page` retire the items past it.
 - [Record store](../../server/tracker/store/github_feed.py): `statements` defines the
   contract views and `document_view` the `documents` view; `repository`,
   `put_repository` and `put_items` read publication state consistently;
@@ -625,7 +634,7 @@ registered trackers are unchanged until an operator initializes and schedules a 
   `private_documents` read and write the issue documents; `filters`, `put_filters`,
   `hidden_counts` and `hidden_comment_counts` read and write the ignore lists;
   `retention_binding` and `put_retention` read and write the binding, and
-  `has_rows_before`, `expired_items`, `document_items`, `tombstone_documents` and
+  `has_rows`, `expired_items`, `document_items`, `tombstone_documents` and
   `delete_items` retire items.
 - [API client](../../server/clients/github_feed.py): `pages` bounds upstream scans and
   `installation_token` mints a repository's token and refuses one that can write;

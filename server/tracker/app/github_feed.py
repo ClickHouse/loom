@@ -22,6 +22,7 @@ from server.knowledge.app import legal_holds, read_item, source_controls
 from server.knowledge.domain.assigned_source import copy_uri
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable
 from server.knowledge.domain.source_controls import (
+    Controls,
     ControlsUnreadable,
     utc_instant,
     window_anchor,
@@ -617,9 +618,10 @@ async def sync(
     deletes: bool = False,
 ) -> dict[str, int]:
     """Scan every stream of the repository and publish it. A repository that follows a
-    source's retention (`follow`) scans a stream with no cursor from the source's floor,
-    writes no row past the retention (`_scan`), then retires the stored items past it,
-    which takes the writer's `ALTER DELETE` (`deletes`); its counts add `retired`."""
+    source's retention (`follow`) scans a stream with no cursor from its floor
+    (`FeedRetention`), writes no row past the retention (`_scan`), then retires the stored
+    items past it, which takes the writer's `ALTER DELETE` (`deletes`); its counts add
+    `retired`."""
     if repo.lower() not in {name.lower() for name in allowed_repos}:
         raise domain.FeedInputError("repository is outside the registered source allowlist")
     await require_owner(ch, org, owner_uuid)
@@ -879,9 +881,19 @@ class FeedRetention:
 
     source: KnowledgeSource
     cutoff: datetime | None  # item times strictly before it are past retention
-    # The later of the cut-off and the first-run window's start: a stream with no cursor
-    # starts there and keeps no row from before it.
+    # Where a stream with no cursor starts, keeping no row from before it. For a repository
+    # that holds no row, the later of the cut-off and the first-run window's start; for one
+    # that does, the cut-off, since an item it holds may have changed before the window.
     floor: datetime | None
+
+
+async def _controls(src: KnowledgeSource) -> Controls:
+    """The retention source's controls in force, so a change that waits its hour is not
+    read; controls that cannot be read refuse the run."""
+    try:
+        return await source_controls.controls_for_turn(src)
+    except ControlsUnreadable as e:
+        raise domain.FeedInputError("the retention source's retention could not be read") from e
 
 
 async def _holds(org: str, namespace: str) -> HeldSet:
@@ -902,9 +914,9 @@ async def _retention(
     delete refuse the run."""
     if version < _RETENTION_VERSION:
         return None
-    # A plain read: a short answer only keeps the repository's history for this run, and
-    # each retirement page reads the binding again as a decision read (`_retire`), so a
-    # repository that follows no source runs on a server without the decision settings.
+    # A plain read, so a repository that follows no source sends no decision setting: no
+    # statement with a JOIN reads `feed_retention`, so the query condition cache holds no
+    # wrong entry for its condition.
     binding = await store.retention_binding(ch, org, repo)
     if binding is None:
         return None
@@ -920,19 +932,25 @@ async def _retention(
             "the repository's retention source is gone or no longer a table source of it; "
             "run tracker-feed retention again"
         )
-    try:
-        # The controls in force: a change that waits its hour is not read.
-        controls = await source_controls.controls_for_turn(src)
-    except ControlsUnreadable as e:
-        raise domain.FeedInputError("the retention source's retention could not be read") from e
+    controls = await _controls(src)
     # Read here so that holds that cannot be read refuse the run before any request; each
-    # retirement page reads them again (`_retire`).
+    # retirement page reads them again (`_retire_page`).
     await _holds(org, src.namespace)
     # To the millisecond, as the record's DateTime64(3) rows and a provider's `since` hold
     # a time: a finer floor would refuse a row updated in its own millisecond.
     now = utc_instant(utc_now())
     anchor = utc_instant(window_anchor(src.created_at, now))
-    return FeedRetention(src, controls.cutoff(now), controls.upload_floor(anchor, now))
+    cutoff, floor = controls.cutoff(now), controls.upload_floor(anchor, now)
+    if floor is not None:
+        # The window bounds a first run. A repository that holds rows starts a stream with
+        # no cursor, as after a private repository is seen public, at the cut-off: an item
+        # it holds may have changed between its last scan and the window's start. A decision
+        # read, as the retirement's are, so a record server without the decision settings
+        # refuses a bound run here, before any request.
+        with decision_reads():
+            if await store.has_rows(ch, org, repo):
+                floor = cutoff
+    return FeedRetention(src, cutoff, floor)
 
 
 async def _configured(ch: _CHClient, org: str, owner_uuid: str, repo: str) -> tuple[int, str]:
@@ -975,6 +993,10 @@ async def follow(
         )
     async with fenced(_key(await store.database_uuid(ch))) as uncertain:
         await require_owner(ch, org, owner_uuid)
+        # A decision read, as a bound run's are: a record server without the decision
+        # settings refuses the binding here, with nothing written.
+        with decision_reads():
+            await store.retention_binding(ch, org, repo)
         row = identity(org) | dict(
             repository=repo,
             source_namespace=src.namespace,
@@ -1016,82 +1038,108 @@ async def _retire(
     resume_until: float,
 ) -> int:
     """Retire the repository's items last updated before the retention's cut-off, oldest
-    first, one page under each lease and at most RETIRE_PER_TURN a run, starting no page
-    at or after `resume_until`; how many it retired. An item's time is the latest of its
-    row's and its comments' (`store.expired_items`). Each page reads the binding and the
-    holds again under its lease: a binding cleared or moved to another source since the
-    run read it ends the run, an issue whose document's copy a legal hold keeps stays,
-    and a source held whole retires nothing more. A page writes its audit row, then its
-    documents as tombstones, so the table source retires their copies; once each of them
-    reads as a tombstone, it deletes their earlier versions, its item rows and their
-    comments. A repository with no row from before the cut-off lists no page."""
-    src, cutoff = retention.source, retention.cutoff
-    if cutoff is None:
+    first, one page under each lease (`_retire_page`) and at most RETIRE_PER_TURN a run,
+    starting no page at or after `resume_until`; how many it retired. An item's time is
+    the latest of its row's and its comments' (`store.expired_items`). A repository none
+    of whose rows is older than the cut-off lists no page."""
+    if retention.cutoff is None:
         return 0
     with decision_reads():  # a retirement read, as each page's are
-        if not await store.has_rows_before(ch, org, repo, cutoff):
+        if not await store.has_rows(ch, org, repo, before=retention.cutoff):
             return 0
     retired = 0
     after = (domain.EPOCH, 0)
     while retired < RETIRE_PER_TURN and time.monotonic() < resume_until:
         limit = min(DOCUMENT_BATCH, RETIRE_PER_TURN - retired)
-        async with fenced(_key(target)) as uncertain:
-            await require_owner(ch, org, owner_uuid)
-            with decision_reads():  # each statement decides or makes a delete
-                # `follow` and `unfollow` write under this lease, so the page reads their
-                # last write, as it reads a hold placed since the last page.
-                binding = await store.retention_binding(ch, org, repo)
-                if binding is None or binding["source_id"] != src.source_id:
-                    return retired
-                held = await _holds(org, src.namespace)
-                if src.name in held.sources:
-                    return retired
-                page = await store.expired_items(ch, org, repo, cutoff, after, limit)
-                if not page:
-                    return retired
-                last = page[-1]
-                after = (domain.utc(last["updated_at"]), int(last["number"]))
-                retired_prs = [int(item["number"]) for item in page if item["is_pr"]]
-                retired_issues = [int(item["number"]) for item in page if not item["is_pr"]]
-                if not held.empty():
-                    # A pull request has no document, so no copy of its own to hold.
-                    documents = await store.document_items(ch, org, repo, retired_issues)
-                    kept = {
-                        number
-                        for number, (item_id, _) in documents.items()
-                        if held.covers(src.name, copy_uri(src, item_id))
-                    }
-                    retired_issues = [number for number in retired_issues if number not in kept]
-                count = len(retired_issues) + len(retired_prs)
-                if count:
-                    # The page's record first: a failed one ends the run with nothing deleted.
-                    await audit.emit_strict(
-                        "tracker.feed.retired",
-                        org=org,
-                        namespace=src.namespace,
-                        actor=writer_actor(spec.actor),
-                        subject={
-                            "source": src.name,
-                            "repository": repo,
-                            "items": count,
-                            "cutoff": iso_utc_ms(cutoff),
-                            "mechanism": "retention",
-                        },
-                    )
-                    uncertain(True)
-                    await store.tombstone_documents(ch, org, repo, retired_issues)
-                    uncertain(False)
-                    # The tombstones copy what their read found: a document that does not
-                    # read as one would lose its rows and keep its text, so nothing goes.
-                    documents = await store.document_items(ch, org, repo, retired_issues)
-                    if not all(deleted for _, deleted in documents.values()):
-                        raise domain.FeedInputError(
-                            "a retired issue's document was not tombstoned; retry the turn"
-                        )
-                    uncertain(True)
-                    await store.delete_items(ch, org, repo, retired_issues, retired_prs)
-                    uncertain(False)
-                    retired += count
+        step = await _retire_page(ch, spec, org, repo, owner_uuid, target, retention, after, limit)
+        if step is None:
+            return retired
+        page, count = step
+        retired += count
         if len(page) < limit:
             return retired
+        after = (domain.utc(page[-1]["updated_at"]), int(page[-1]["number"]))
     return retired
+
+
+async def _retire_page(
+    ch: _CHClient,
+    spec: _Provider,
+    org: str,
+    repo: str,
+    owner_uuid: str,
+    target: str,
+    retention: FeedRetention,
+    after: tuple[datetime, int],
+    limit: int,
+) -> tuple[list[dict[str, Any]], int] | None:
+    """Under the writer lease, list up to `limit` items past the run's cut-off after
+    `after`, the `(updated_at, number)` of the last one listed, and retire those no legal
+    hold keeps: the page listed and how many it retired, or None to end the run. The page
+    reads the binding, the controls and the holds again: a binding cleared or moved to
+    another source, a retention lengthened or cleared, and a hold on the whole source end
+    the run, and an issue whose document's copy a hold covers stays. It writes its audit
+    row, then its documents as tombstones, so the table source retires their copies; once
+    each reads back as a tombstone, it deletes their earlier versions, its item rows and
+    their comments."""
+    src, cutoff = retention.source, retention.cutoff
+    assert cutoff is not None  # `_retire` lists no page without one
+    async with fenced(_key(target)) as uncertain:
+        await require_owner(ch, org, owner_uuid)
+        with decision_reads():  # each statement decides or makes a delete
+            # `follow` and `unfollow` write under this lease, so the page reads their
+            # last write, as it reads a hold placed since the last page.
+            binding = await store.retention_binding(ch, org, repo)
+            if binding is None or binding["source_id"] != src.source_id:
+                return None
+            # A change that deletes nothing, such as a longer retention, is in force at
+            # once: the run's cut-off would delete what the source now keeps.
+            current = (await _controls(src)).cutoff(utc_instant(utc_now()))
+            if current is None or current < cutoff:
+                return None
+            held = await _holds(org, src.namespace)
+            if src.name in held.sources:
+                return None
+            page = await store.expired_items(ch, org, repo, cutoff, after, limit)
+            prs = [int(item["number"]) for item in page if item["is_pr"]]
+            issues = [int(item["number"]) for item in page if not item["is_pr"]]
+            if not held.empty():
+                # A pull request has no document, so no copy of its own to hold.
+                copies = await store.document_items(ch, org, repo, issues)
+                kept = {
+                    number
+                    for number, (item_id, _) in copies.items()
+                    if held.covers(src.name, copy_uri(src, item_id))
+                }
+                issues = [number for number in issues if number not in kept]
+            count = len(issues) + len(prs)
+            if not count:
+                return page, 0
+            # The page's record first: a failed one ends the run with nothing deleted.
+            await audit.emit_strict(
+                "tracker.feed.retired",
+                org=org,
+                namespace=src.namespace,
+                actor=writer_actor(spec.actor),
+                subject={
+                    "source": src.name,
+                    "repository": repo,
+                    "items": count,
+                    "cutoff": iso_utc_ms(cutoff),
+                    "mechanism": "retention",
+                },
+            )
+            uncertain(True)
+            await store.tombstone_documents(ch, org, repo, issues)
+            uncertain(False)
+            # The tombstones copy what their read found: a document that does not read as
+            # one would lose its rows and keep its text, so nothing goes.
+            written = await store.document_items(ch, org, repo, issues)
+            if not all(deleted for _, deleted in written.values()):
+                raise domain.FeedInputError(
+                    "a retired issue's document was not tombstoned; retry the turn"
+                )
+            uncertain(True)
+            await store.delete_items(ch, org, repo, issues, prs)
+            uncertain(False)
+            return page, count
