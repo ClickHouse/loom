@@ -3552,8 +3552,11 @@ The To decide tabs, in order:
   since it was allowed**. An admin also sees the shared definitions: whether each is
   governed, why a lapsed one lapsed and what brings it back, and the names another
   definition serves.
-- **Reports**: the problem reports filed about the namespace's knowledge.
-- **Corrections**: the recorded investigations of doubtful shared knowledge.
+- **Reports** lists problems with missing, incorrect or outdated knowledge. Choose
+  **Report a problem** on a memory or document to file one. When no open reports
+  are visible, **Show all reports** includes resolved and dismissed ones.
+- **Corrections** tracks investigations and proposed changes. A report can wait for
+  an investigation. **Open Reports** on the empty list takes you back to those reports.
 - **Upstream changes**: the memories that rest on a memory that changed, grouped by
   upstream, with the actions that settle them ([upstream changes](#upstream-changes)), then
   the memories that name something a replaced decision was about
@@ -3595,12 +3598,14 @@ The Browse tabs, each shown to a role that reads it; an address that names one t
 cannot read opens it with what the role needs. After them come the To decide tabs above
 that hold more than what waits, while nothing waits in them.
 
-- **Auto-resolved**: memories Loom retired on its own, each with an Undo. One the automatic
-  clean-up expired can be brought back for 14 days.
-- **Exceptions**: the pairs of memories, and of definitions, that an admin allowed to
-  coexist, each with whether it applies only to the text it was allowed for or to any
-  text.
-- **Stewardship**: who answers for each shared memory and document. For every role, it
+- **Auto-resolved** shows the last 30 days of automatic retirements. Open the
+  retired memory and its replacement by key before choosing **Undo**. A memory
+  that automatic cleanup expired can be brought back for 14 days.
+- **Exceptions** lists pairs an admin allowed to coexist, for the recorded text or
+  for any text. The empty list links to **Conflicts** and **Definitions**, where an
+  admin can choose **Allow both**.
+- **Stewardship** tracks who reviews each shared memory or document and how often.
+  Naming a fallback steward alone adds no items. For every role, it
   shows each item's steward, the state of its review, its last and next review and what
   keeps the steward from acting, with the namespace's counts and filters for the
   caller's own items, for items with a problem and by state.
@@ -3625,7 +3630,9 @@ that hold more than what waits, while nothing waits in them.
   and `/admin/review_queue?tab=schema_checks&check_state=<states joined by commas>`
   opens it filtered. A row opens its document or its memory with the Schema check
   section open, and an admin detaches a check whose item is gone from its row.
-- **Curator**: what the namespace needs from a person, for an admin.
+- **Curator** checks the namespace when an admin opens the tab, even with the
+  schedule off. **Current findings** links to pending proposals and lists of memories
+  to check, pin or unpin. A plus sign means the list reached its display limit.
 
 The later paragraphs of this section describe the Skills, Reports, Corrections, Proposals,
 Learnings and Curator tabs.

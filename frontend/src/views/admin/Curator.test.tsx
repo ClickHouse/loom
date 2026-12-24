@@ -614,6 +614,7 @@ describe("CuratorPanel", () => {
     await waitFor(() =>
       expect(opened()).toEqual({ key: "refund-window", agent: "support", owner: { user_id: "-", session_id: "-" } }),
     );
+    expect(useStore.getState().inspectedScope).toEqual({ namespace: "team", exact: true });
     // The holder is read by the finding's id, without a high-sensitivity value.
     const [org, id, opts] = vi.mocked(getMemoryById).mock.calls[0];
     expect([org, id, opts?.omit_high_value]).toEqual(["acme", "id-refund-window", true]);
@@ -1170,6 +1171,23 @@ const lastPass = (over: Partial<CuratorLastPass> = {}): CuratorLastPass => ({
 const passCard = () => within(card("Scheduled pass"));
 
 describe("CuratorPanel's scheduled pass", () => {
+  it("jumps to live findings when scheduled reviews are off and preserves the count limit", async () => {
+    await show({
+      ...FULL,
+      state: "off",
+      stale: {
+        items: Array.from({ length: 50 }, (_, i) => finding(`memory-${i}`, "stale_link", "Linked code changed")),
+      },
+      pin: { items: [], unavailable: "unavailable" },
+    });
+    const summary = within(screen.getByRole("navigation", { name: "Current findings" }));
+    expect(summary.getByRole("button", { name: "Proposals (3)" })).toBeVisible();
+    expect(summary.queryByText(/Worth pinning/)).toBeNull();
+    await userEvent.click(summary.getByRole("button", { name: "Out of date (50+)" }));
+    expect(card("Out of date")).toHaveFocus();
+    expect(curatorStatus).toHaveBeenCalledTimes(1);
+  });
+
   // Fails when the state is not said above the cards, the last pass is missing, or the link
   // opens anything but the curator's runs.
   it("shows the state line and links to the pass history", async () => {
@@ -1193,8 +1211,8 @@ describe("CuratorPanel's scheduled pass", () => {
   it.each([
     {
       state: "off",
-      badge: "Off",
-      says: /^No scheduled pass reads this namespace\. .* computed each time the tab opens, in either mode\.$/,
+      badge: "Schedule off",
+      says: /^Only scheduled reviews are off\. The findings on this page refresh whenever you open it\./,
       due: null,
       pass: null,
     },

@@ -113,6 +113,18 @@ afterEach(() => {
 });
 
 describe("the Reports tab", () => {
+  it("distinguishes no open reports from no reports across all states", async () => {
+    seed("admin");
+    vi.mocked(listReports).mockResolvedValue({ reports: [] });
+    render(<ReportsPanel />);
+    await userEvent.click(await screen.findByRole("button", { name: "Show all reports" }));
+    expect(await screen.findByText("No reports")).toBeVisible();
+    expect(lastAsk()?.states).toEqual(expect.arrayContaining(["resolved", "dismissed", ...OPEN]));
+    expect(screen.queryByText(/match the filters/)).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Open Memories" }));
+    expect(useStore.getState().view).toBe("memories");
+  });
+
   // Fails when the first read does not send the three open states and the limit of 200, or
   // a column of the server's rows is dropped or reordered.
   it("lists the open reports of the namespace", async () => {
@@ -172,7 +184,7 @@ describe("the Reports tab", () => {
       () => vi.mocked(listReports).mockResolvedValue({ reports: [] }),
       async () => {
         expect(await screen.findByText("No open reports")).toBeVisible();
-        expect(screen.getByText(/A person files a report when a review on the Stewardship tab/)).toBeVisible();
+        expect(screen.getByText(/choose Report a problem/)).toBeVisible();
         expect(screen.getByRole("group", { name: "Report filters" })).toBeVisible();
         expect(screen.queryByRole("button", { name: "Clear filters" })).toBeNull();
       },

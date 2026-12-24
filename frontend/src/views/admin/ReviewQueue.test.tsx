@@ -4012,6 +4012,40 @@ describe("ReviewQueue", () => {
     expect(screen.queryByRole("table", { name: "Auto-resolved memories" })).toBeNull();
   });
 
+  it("opens the retired memory and its replacement by id without undoing anything", async () => {
+    window.history.replaceState(null, "", `${QUEUE}?tab=auto`);
+    vi.mocked(listAutoResolved).mockResolvedValue(page([retired("hint:old", { superseded_by_key: "hint:new" })]));
+    vi.mocked(getMemoryById).mockImplementation(async (_org, id) => ({
+      found: true,
+      memory_id: id,
+      memory_key: id === "id-hint:old" ? "hint:old" : "hint:new",
+      namespace: "ns-a",
+      agent: "owner",
+      user_id: "user",
+      session_id: "session",
+      value: null,
+      version: 1,
+      pinned: false,
+      created_at: null,
+    }));
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    for (const [key, id] of [
+      ["hint:old", "id-hint:old"],
+      ["hint:new", "id-hint:old-new"],
+    ]) {
+      await userEvent.click(await screen.findByRole("button", { name: `Open memory ${key}` }));
+      expect(getMemoryById).toHaveBeenLastCalledWith(ORG, id, expect.objectContaining({ omit_high_value: true }));
+      expect(useStore.getState()).toMatchObject({
+        inspectedMemoryKey: key,
+        inspectedOwner: { user_id: "user", session_id: "session" },
+        inspectedScope: { namespace: "ns-a", exact: true },
+      });
+      useStore.getState().inspect(null);
+    }
+    expect(restoreMemory).not.toHaveBeenCalled();
+  });
+
   it("lists what Loom retired on its own, why and behind what, with an Undo", async () => {
     vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
     vi.mocked(listAutoResolved).mockResolvedValue(
@@ -4565,6 +4599,17 @@ describe("ReviewQueue", () => {
     expect(address()).toBe(`${QUEUE}?tab=auto`);
   });
 
+  it("takes an empty exception list back to the conflict that can create one", async () => {
+    window.history.replaceState(null, "", `${QUEUE}?tab=exceptions`);
+    seed("ns-a", "admin");
+    vi.mocked(listConflicts).mockResolvedValue({ rows: pairOf("a", "b", 30), next_before_version: null });
+    render(<ReviewQueue />);
+    await userEvent.click(await screen.findByRole("button", { name: "Open Conflicts" }));
+    expect(await screen.findByRole("button", { name: "a and b" })).toBeVisible();
+    selected(/Conflicts/);
+    expect(address()).toContain("tab=conflicts");
+  });
+
   it("opens the Exceptions tab a link asks for, with why it is empty", async () => {
     vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
     window.history.replaceState(null, "", `${QUEUE}?tab=exceptions`);
@@ -4945,7 +4990,7 @@ describe("ReviewQueue", () => {
     expect(await screen.findByText("No allowed exceptions", {}, WAIT)).toBeInTheDocument();
     expect(
       screen.getByText(
-        "Pairs of memories or of definitions that an admin said may coexist. A pair is added by Allow both, on a conflict or on a name whose two definitions differ.",
+        "An admin creates an exception by choosing Allow both on a conflict or on two definitions that disagree. Unresolved conflicts have no exception yet.",
       ),
     ).toBeInTheDocument();
     expect(confirmAction).toHaveBeenCalledWith(

@@ -238,6 +238,24 @@ type QueueTab =
   | "link_audits"
   | "entity_suggestions"
   | "other";
+const TAB_HELP: Partial<Record<QueueTab, string>> = {
+  auto: "Check why Loom retired a memory. Open its key and any replacement to compare them before choosing Undo.",
+  exceptions:
+    "Exceptions let two memories or definitions coexist. Remove an exception when the pair should be checked for disagreement again.",
+  stewardship:
+    "A steward is the person responsible for keeping a shared memory or document accurate. Assign a reviewer and a review interval to track what changed and what is due.",
+  schema_checks:
+    "Check whether a database column mentioned in a shared memory or document still exists and has the expected type. Only items with a check attached appear here.",
+  curator:
+    "Curator checks this namespace each time you open the tab. Use the findings to review pending proposals, revisit outdated memories and choose what to pin.",
+  definitions:
+    "Compare shared meanings of the same term, such as “active customer”. Decide which definition to use or allow both when they apply in different contexts.",
+  reports:
+    "Triage problems people and agents report about missing, incorrect or outdated knowledge. Take a report, ask for evidence or record how you resolved it.",
+  corrections:
+    "Track how an agent investigated a problem and review the proposed changes. A report can exist before anyone starts a correction.",
+};
+
 // One name per tab, for its trigger and the document title.
 const QUEUE_TABS: Record<QueueTab, string> = {
   conflicts: "Conflicts",
@@ -679,7 +697,10 @@ export function ReviewQueue() {
       <PageHeader
         title="Review queue"
         tab={tab ? QUEUE_TABS[tab] : undefined}
-        description="Decide what waits for a person in this namespace, and browse what Loom resolved, who answers for each shared memory and the schema checks."
+        description={
+          (tab && TAB_HELP[tab]) ??
+          "Use To decide for pending decisions. Browse shows past decisions, review assignments and checks on shared knowledge."
+        }
       >
         <ScopeBadge kind="namespace" value={identity.namespace} />
       </PageHeader>
@@ -765,7 +786,7 @@ export function ReviewQueue() {
             </Tabs.Content>
           )}
           <Tabs.Content value="exceptions">
-            <AllowlistPanel />
+            <AllowlistPanel onOpen={pick} />
           </Tabs.Content>
           <Tabs.Content value="proposals" aria-describedby={describedBy}>
             {/* Keyed by namespace: another namespace's proposals are a new panel. */}
@@ -2459,7 +2480,7 @@ function AutoResolvedPanel() {
   useAbortableEffect(
     (signal, live) => {
       setLoadError(null);
-      listAutoResolved({ org: identity.org, namespace: identity.namespace }, { signal })
+      listAutoResolved({ org: identity.org, namespace: identity.namespace }, { signal: queueReadSignal(signal) })
         .then((r) => {
           if (!live()) return;
           setRows(r.rows || []);
@@ -2477,7 +2498,10 @@ function AutoResolvedPanel() {
       if (!oldest) return;
       // Re-reads from the oldest row on show up to now (audit.list has no upper bound);
       // capped at UNSUPERSEDED_MAX_PAGES, and what is known stays on screen meanwhile.
-      listUnsuperseded({ org: identity.org, namespace: identity.namespace }, { since: oldest, signal })
+      listUnsuperseded(
+        { org: identity.org, namespace: identity.namespace },
+        { since: oldest, signal: queueReadSignal(signal) },
+      )
         .then((m) => {
           if (!live()) return;
           setUndone((prev) => mergeUndone(prev, m));
@@ -2637,15 +2661,15 @@ function AutoResolvedPanel() {
         kind="empty"
         icon="secure"
         title="Nothing retired automatically"
-        description="Memories Loom retires on its own in the last 30 days show here, each with an Undo."
+        description="No automatic retirements were recorded in the last 30 days. Pending disagreements appear in Conflicts."
       />
     );
   }
   return (
     <div>
       <p className="text-sm text-text-muted mb-3 max-w-2xl">
-        Memories Loom retired on its own in the last 30 days. They no longer come back in recall, but history keeps
-        them. Undo brings one back. An expired memory can be brought back for 14 days.
+        The last 30 days of automatic retirements. Retired memories stay in history and leave normal searches. Undo
+        brings a memory back. An expired memory can be restored for 14 days.
       </p>
       <p className="sr-only" aria-live="polite">
         {announcement}
@@ -2660,14 +2684,14 @@ function AutoResolvedPanel() {
           headers={[
             { label: "Key" },
             { label: "Why" },
-            { label: "Behind" },
+            { label: "Replaced by" },
             { label: "Retired", width: "120px" },
             { label: <span className="sr-only">Undo</span>, width: "140px" },
           ]}
           rows={(rows ?? []).map((r) => ({
             id: entryKey(r),
             items: [
-              { label: <span className="block min-w-0 truncate font-mono text-xs">{r.memory_key}</span> },
+              { label: <MemoryKey memoryId={r.memory_id} memKey={r.memory_key} /> },
               {
                 label: (
                   <span className="text-sm">
@@ -2679,6 +2703,8 @@ function AutoResolvedPanel() {
               {
                 label: CLEAN_UP_REASONS.includes(r.reason) ? (
                   <span className="text-sm text-text-muted">Nothing replaced it</span>
+                ) : r.superseded_by && r.superseded_by_key ? (
+                  <MemoryKey memoryId={r.superseded_by} memKey={r.superseded_by_key} />
                 ) : (
                   <span className="block min-w-0 truncate font-mono text-xs">
                     {r.superseded_by_key || r.superseded_by || "—"}
@@ -2711,7 +2737,7 @@ function AutoResolvedPanel() {
 
 // ─── Exceptions (allowlist) panel ──────────────────────────────────────
 
-function AllowlistPanel() {
+function AllowlistPanel({ onOpen }: { onOpen: (tab: QueueTab) => void }) {
   const identity = useIdentity();
   const removeReason = useOpReason("conflicts.allowlist_remove", identity.namespace);
   const [rows, setRows] = useState<AllowlistRow[] | null>(null);
@@ -2734,7 +2760,7 @@ function AllowlistPanel() {
     (signal, live) => {
       setRefreshing(true);
       setError(null);
-      listAllowlist({ org: identity.org, namespace: identity.namespace }, { signal })
+      listAllowlist({ org: identity.org, namespace: identity.namespace }, { signal: queueReadSignal(signal) })
         .then((r) => {
           if (live()) setRows(r.rows || []);
         })
@@ -2778,7 +2804,13 @@ function AllowlistPanel() {
         kind="empty"
         icon="line-in-circle"
         title="No allowed exceptions"
-        description="Pairs of memories or of definitions that an admin said may coexist. A pair is added by Allow both, on a conflict or on a name whose two definitions differ."
+        description="An admin creates an exception by choosing Allow both on a conflict or on two definitions that disagree. Unresolved conflicts have no exception yet."
+        action={{ label: "Open Conflicts", onClick: () => onOpen("conflicts") }}
+        actions={
+          <Button type="secondary" htmlType="button" onClick={() => onOpen("definitions")}>
+            Open Definitions
+          </Button>
+        }
       />
     );
   }

@@ -16,6 +16,8 @@ import { NameBadge } from "../../components/AgentBadge";
 import { TableSkeleton } from "../../components/Skeleton";
 import { Chip, SectionHeading } from "../../components/ui";
 import { ListState } from "../../components/ui/ListState";
+import { queueReadSignal } from "./queueReadSignal";
+import { ReviewItemLinks } from "./ReviewItemLinks";
 import { ListTime } from "../../components/ui/ListTime";
 import { ListToolbar } from "../../components/ui/ListToolbar";
 import { callReason, needsLine } from "../../lib/callReason";
@@ -201,7 +203,7 @@ export function ReportsPanel() {
         assignedToMe: assigned,
         filedByMe: filedMine,
         limit: LISTED,
-        signal,
+        signal: queueReadSignal(signal),
       })
         .then((r) => {
           if (!live()) return;
@@ -269,14 +271,10 @@ export function ReportsPanel() {
     <T,>(value: T) =>
     (on: T[]) =>
       on.includes(value) ? on.filter((v) => v !== value) : [...on, value];
+  const allTargets = kinds.length === 0 && !assigned && !filedMine && address.key === null && opened === null;
   const starting =
-    states.length === STARTING_STATES.length &&
-    STARTING_STATES.every((s) => states.includes(s)) &&
-    kinds.length === 0 &&
-    !assigned &&
-    !filedMine &&
-    address.key === null &&
-    opened === null;
+    allTargets && states.length === STARTING_STATES.length && STARTING_STATES.every((s) => states.includes(s));
+  const allStates = allTargets && (states.length === 0 || states.length === STATES.length);
   const clear = () =>
     filter(() => {
       setStates(STARTING_STATES);
@@ -432,7 +430,17 @@ export function ReportsPanel() {
           kind="empty"
           icon="flag"
           title="No open reports"
-          description="A person files a report when a review on the Stewardship tab asks for a correction; an agent or a client files one through the API."
+          description="Resolved and dismissed reports are hidden. To flag an issue, open a memory or document and choose Report a problem. A steward can also request a correction during review."
+          action={{ label: "Show all reports", onClick: () => filter(() => setStates(STATES)) }}
+          actions={<ReviewItemLinks />}
+        />
+      ) : reports.length === 0 && allStates ? (
+        <ListState
+          kind="empty"
+          icon="flag"
+          title={reporterOnly ? "You haven’t filed any reports" : "No reports"}
+          description="No reports are visible across all states. Choose Report a problem on a memory or document to file one."
+          actions={<ReviewItemLinks />}
         />
       ) : reports.length === 0 ? (
         <ListState kind="filtered" things="reports" onClear={clear} />

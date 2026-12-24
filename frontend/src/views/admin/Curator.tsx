@@ -22,6 +22,7 @@ import {
 import { UnmetSetup, unmetSetup } from "../../components/CuratorSetup";
 import { ListTime, Loading, Panel, SectionHeading, Stat } from "../../components/ui";
 import { ListState } from "../../components/ui/ListState";
+import { queueReadSignal } from "./queueReadSignal";
 import {
   cutSentence,
   needNewOpinion,
@@ -117,11 +118,13 @@ function servedLine(f: CuratorFinding): string {
   return `${said} to ${readers} in ${fmtInt(f.sessions)} ${f.sessions === 1 ? "session" : "sessions"}`;
 }
 
+const sectionId = (title: string) => `curator-${title.toLowerCase().replaceAll(" ", "-")}`;
+
 /** One section of the report: a titled card, named by its heading. */
 function Card({ title, actions, children }: { title: string; actions?: ReactNode; children: ReactNode }) {
   const id = useId();
   return (
-    <Panel as="section" aria-labelledby={id}>
+    <Panel as="section" id={sectionId(title)} tabIndex={-1} aria-labelledby={id}>
       <SectionHeading label={title} level={2} id={id} actions={actions} />
       {children}
     </Panel>
@@ -250,16 +253,16 @@ const STATES: Record<
   { badge: string; tone: "neutral" | "success" | "info" | "warning" | "danger"; say: (dueAt: string) => string }
 > = {
   off: {
-    badge: "Off",
+    badge: "Schedule off",
     tone: "neutral",
     say: () =>
-      "No scheduled pass reads this namespace. With the mode Findings only, a pass counts what this tab lists and records that it ran; it calls no model. The findings below are computed each time the tab opens, in either mode.",
+      "Only scheduled reviews are off. The findings on this page refresh whenever you open it. In namespace settings, Findings only records regular counts without using a model.",
   },
   deployment_off: {
     badge: "Not running",
     tone: "neutral",
     say: () =>
-      "An operator has not turned the curator on for this deployment, so no scheduled pass runs. The findings below are computed each time the tab opens.",
+      "An operator has not turned the curator on for this deployment, so no scheduled pass runs. The findings on this page refresh whenever you open it.",
   },
   waiting: { badge: "On", tone: "info", say: (at) => `The first pass is due ${at}.` },
   overdue: {
@@ -983,6 +986,43 @@ function FindingsCard({
   );
 }
 
+function CurrentFindings({ status }: { status: CuratorStatus }) {
+  const links: { title: string; count: string }[] = [];
+  if (status.proposals && !status.proposals.unavailable && status.proposals.pending > 0)
+    links.push({ title: "Proposals", count: fmtInt(status.proposals.pending) });
+  for (const [title, section] of [
+    ["Needs a second look", status.flagged],
+    ["Out of date", status.stale],
+    ["Worth pinning", status.pin],
+    ["Pins to remove", status.unpin],
+  ] as const) {
+    if (!section || section.unavailable || !section.items.length) continue;
+    const n = section.items.length;
+    links.push({ title, count: fmtInt(n) + (n >= CURATOR_FINDINGS_MAX ? "+" : "") });
+  }
+  if (!links.length) return null;
+  return (
+    <nav aria-label="Current findings" className="flex flex-wrap items-center gap-x-4 gap-y-2 text-sm">
+      <span className="font-medium">Current findings</span>
+      {links.map(({ title, count }) => (
+        <Link
+          key={title}
+          component="button"
+          type="button"
+          size="sm"
+          onClick={() => {
+            const target = document.getElementById(sectionId(title));
+            target?.focus({ preventScroll: true });
+            target?.scrollIntoView?.({ block: "start" });
+          }}
+        >
+          {title} ({count})
+        </Link>
+      ))}
+    </nav>
+  );
+}
+
 /** The pins worth removing, with the start of a skill draft from every fact the answer
  *  lists, drawn or not. */
 function PinsToRemoveCard(props: Omit<Parameters<typeof FindingsCard>[0], "title" | "draft">) {
@@ -1040,7 +1080,10 @@ export function CuratorPanel() {
       setAsked(null);
       setUnopened(null);
       if (reason) return;
-      curatorStatus({ org: identity.org, namespace: identity.namespace }, { limit: CURATOR_FINDINGS_MAX, signal })
+      curatorStatus(
+        { org: identity.org, namespace: identity.namespace },
+        { limit: CURATOR_FINDINGS_MAX, signal: queueReadSignal(signal) },
+      )
         .then((r) => live() && setStatus(r))
         .catch((e: unknown) => live() && setError(e));
     },
@@ -1053,7 +1096,12 @@ export function CuratorPanel() {
       if (!reason || !listsRuns) return;
       listRunsPage(
         { org: identity.org, namespace: identity.namespace },
-        { agent: PASS_AGENT, limit: 1, fields: ["run_id", "agent", "status", "started_at", "metadata"], signal },
+        {
+          agent: PASS_AGENT,
+          limit: 1,
+          fields: ["run_id", "agent", "status", "started_at", "metadata"],
+          signal: queueReadSignal(signal),
+        },
       )
         .then((page) => {
           // A caller's run can carry the curator's name: only a pass's id makes a row one.
@@ -1078,17 +1126,30 @@ export function CuratorPanel() {
       const { finding, section } = asked;
       const say = (text: string) => live() && setUnopened({ finding, text });
       // The row is only named here, so a high-sensitivity value is not read.
-      getMemoryById(identity.org, finding.memory_id, { signal, omit_high_value: true })
+      getMemoryById(identity.org, finding.memory_id, { signal: queueReadSignal(signal), omit_high_value: true })
         .then((row) => {
           if (!live()) return;
           // A restored copy keeps the id. The read answers no row for a deleted fact and for
           // a live one whose copy the person also reads, and the copy's row when only the
           // copy holds it: the line names none of them as the cause.
-          if (!row.found || row.namespace !== identity.namespace) say(UNOPENED);
+          if (
+            !row.found ||
+            row.namespace !== identity.namespace ||
+            row.memory_id !== finding.memory_id ||
+            row.memory_key !== finding.memory_key ||
+            !row.agent
+          )
+            say(UNOPENED);
           else {
             // The drawer unfolds the section named here and clears it.
             useStore.setState({ inspectedSection: section });
-            inspect(row.memory_key, { agent: row.agent, userId: row.user_id, sessionId: row.session_id });
+            inspect(row.memory_key, {
+              agent: row.agent,
+              userId: row.user_id,
+              sessionId: row.session_id,
+              namespace: row.namespace,
+              exact: true,
+            });
           }
         })
         .catch((e: unknown) => say(`Couldn't open this fact: ${errorLine(e, { read: true })}`));
@@ -1117,6 +1178,7 @@ export function CuratorPanel() {
   const list = { onOpen: open, unopened };
   return (
     <div ref={nav} className="space-y-4">
+      <CurrentFindings status={status} />
       <ScheduledPass status={status} />
       {status.proposals && <ProposalsCard proposals={status.proposals} />}
       {status.drafts && <DraftedAnswersCard drafts={status.drafts} mirrored={mirroredSource(status)} />}
