@@ -54,6 +54,7 @@ from pydantic.fields import FieldInfo
 from server.auth.directory import DirectoryNotWired, directory
 from server.core.credential_fields import alias_keys, without_credentials
 from server.core.fresh import outcome as fresh_outcome
+from server.core.listed_names import LINE_PLACE_CHARS, key_noted, shown_loc
 from server.core.operation_privacy import PRIVATE_STATUSES
 from server.observability.audit import is_vocabulary, marks_credential, names_a_hash
 from server.operations.arguments import IDENTITY_KEYS, TRANSPORT_KEYS, known_fields
@@ -1070,19 +1071,47 @@ def bounded_error(error: BaseException | str) -> tuple[str, str]:
         return "unknown", ""
 
 
+# What `validation_error_text` ends with when it leaves out an error that does not fit.
+_MORE_ERRORS = "; …"
+
+
+def _row_keeps(place: list[Any]) -> bool:
+    """Whether an error text `bounded_error` bounds holds `place` as it is: written with
+    `.` between its segments, within `LINE_PLACE_CHARS`, and holding nothing the bound
+    changes (white space other than single spaces between words, a quote mark)."""
+    text = ".".join(str(x) for x in place)
+    return (
+        len(text) <= LINE_PLACE_CHARS
+        and " ".join(text.split()) == text
+        and not ("'" in text or '"' in text)
+    )
+
+
 def validation_error_text(errors: list[dict[str, Any]]) -> str:
     """`field: message` per pydantic error, '; '-joined, the failing field
     first so it survives `bounded_error`'s first-line, 200-character bound
-    (a VALIDATION_FAILED row says which field). Takes the
-    JSON-safe list `validation_errors()` builds for the 422 body, so the
+    (a VALIDATION_FAILED row says which field). A field names a key whole or not at
+    all: a key the bound would cut or change (`_row_keeps`) ends the field at its
+    parent, and the message says so (`shown_loc`). An error after the first is
+    written only when it fits the bound whole, and `; …` ends a text that leaves one
+    out. Takes the JSON-safe list `validation_errors()` builds for the 422 body, so the
     response and the two ledgers describe the failure in the same words."""
     parts: list[str] = []
     for err in errors or []:
         if not isinstance(err, dict):
             continue
-        loc = ".".join(str(x) for x in (err.get("loc") or ())) or "body"
-        parts.append(f"{loc}: {err.get('msg') or err.get('type') or 'invalid'}")
-    return "; ".join(parts)
+        at, hidden = shown_loc(err.get("loc") or (), fits=_row_keeps)
+        msg = str(err.get("msg") or err.get("type") or "invalid")
+        loc = ".".join(str(x) for x in at) or "body"
+        parts.append(f"{loc}: {key_noted(msg) if hidden else msg}")
+    text = parts[0] if parts else ""
+    for count, part in enumerate(parts[1:], start=2):
+        # Room for the mark the text ends with when a later error does not fit.
+        mark = _MORE_ERRORS if count < len(parts) else ""
+        if len(text) + len("; ") + len(part) + len(mark) > _MAX_ERROR_CHARS:
+            return text + _MORE_ERRORS
+        text += "; " + part
+    return text
 
 
 def _retrieval_work_columns(work: Any) -> dict[str, str]:

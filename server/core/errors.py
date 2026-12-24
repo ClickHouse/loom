@@ -2971,6 +2971,9 @@ def items_keeping_non_finite(text: str) -> Iterator[Any]:
 ERRORS_LISTED = 20  # not a setting: a wire bound of a validation refusal
 ERROR_TEXT_CHARS = 500  # not a setting: a wire bound of a validation refusal
 LOC_SEGMENTS = 16  # not a setting: a wire bound of a validation refusal
+# The bytes the `loc`s of one refusal take together, as JSON with ASCII escapes: room for
+# eight keys at the bound of a listed name, and a refusal stays within tens of kilobytes.
+LOC_BYTES = 16_384  # not a setting: a wire bound of a validation refusal
 _CUT = "…"
 
 
@@ -2979,13 +2982,17 @@ def cut_text(text: str, chars: int) -> str:
     return text if len(text) <= chars else text[: chars - 1] + _CUT
 
 
-def _listed_error(error: dict[str, Any]) -> dict[str, Any]:
+def _loc_bytes(loc: list[Any]) -> int:
+    return len(json.dumps(loc))
+
+
+def _listed_error(error: dict[str, Any], loc_room: int) -> dict[str, Any]:
     listed: dict[str, Any] = {}
     if "type" in error:
         listed["type"] = error["type"]
     note = ""
     if "loc" in error:
-        loc, hidden = shown_loc(error["loc"])
+        loc, hidden = shown_loc(error["loc"], fits=lambda at: _loc_bytes(at) <= loc_room)
         note = KEY_NOT_SHOWN if hidden else ""
         listed["loc"] = loc if len(loc) <= LOC_SEGMENTS else [*loc[: LOC_SEGMENTS - 1], _CUT]
     if "msg" in error:
@@ -3009,10 +3016,16 @@ def listed_errors(errors: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
     each with its `type`, its `loc` (at most `LOC_SEGMENTS` segments), its `msg` (a
     validator's sentence as raised) and the scalar values of its `ctx` (each text at most
     `ERROR_TEXT_CHARS` characters). A cut is marked `…`. A key the caller chose is never
-    cut: a `loc` ends at the parent of a key no answer can repeat, and its `msg` ends with
+    cut: a `loc` ends at the parent of a key no answer can repeat, or of a segment that
+    would take the `loc`s listed past `LOC_BYTES` together, and its `msg` ends with
     `KEY_NOT_SHOWN` (`shown_loc`). No error has `input`, and a `msg` or `ctx` text that
     quotes a value of the call is cut like any other."""
-    return [_listed_error(error) for error in itertools.islice(errors, ERRORS_LISTED)]
+    listed: list[dict[str, Any]] = []
+    loc_room = LOC_BYTES
+    for error in itertools.islice(errors, ERRORS_LISTED):
+        listed.append(_listed_error(error, loc_room))
+        loc_room -= _loc_bytes(listed[-1].get("loc") or [])
+    return listed
 
 
 def register_exception_handler(app: FastAPI) -> None:

@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from typing import Any
 from urllib.parse import quote
 
@@ -74,20 +74,35 @@ def shown_name(name: Any) -> str | None:
 
 # What an error's message adds when its place stops at a key no answer can repeat.
 KEY_NOT_SHOWN = " (at a key whose name is not shown)"
+# The most characters an error's place takes of a line of 200 that holds it with its
+# message: a ledger row's error text, or a client's line for a refusal.
+LINE_PLACE_CHARS = 100  # not a setting: half the line, so the message follows the place
 
 
-def shown_loc[Segment](loc: Iterable[Segment]) -> tuple[list[Segment], bool]:
+def shown_loc[Segment](
+    loc: Iterable[Segment], *, fits: Callable[[list[Segment]], bool] | None = None
+) -> tuple[list[Segment], bool]:
     """`loc`, an error's place in a call's arguments, up to the first key an answer cannot
     repeat (`shown_name`), and whether it stopped there: such an error is placed at the
-    key's parent, and its message ends with `KEY_NOT_SHOWN`. Each key is judged alone, so
-    the error of a sibling key that can be listed still names it. A field name and a
-    validator's label always show, so only a key the caller chose stops the place."""
+    key's parent, and its message ends with `KEY_NOT_SHOWN` (`key_noted`). Each key is
+    judged alone, so the error of a sibling key that can be listed still names it. A field
+    name and a validator's label always pass `shown_name`, so only a key the caller chose
+    stops the place there. A text that holds places within a bound passes `fits`: any
+    string segment also stops the place when `fits` refuses the place through it, so the
+    text holds each key it names whole. An index never stops it."""
     shown: list[Segment] = []
     for segment in loc:
-        if isinstance(segment, str) and shown_name(segment) is None:
+        if isinstance(segment, str) and (
+            shown_name(segment) is None or (fits is not None and not fits([*shown, segment]))
+        ):
             return shown, True
         shown.append(segment)
     return shown, False
+
+
+def key_noted(msg: str) -> str:
+    """`msg` ending with `KEY_NOT_SHOWN` once: a message an answer listed may hold it."""
+    return msg if msg.endswith(KEY_NOT_SHOWN) else msg + KEY_NOT_SHOWN
 
 
 _QUOTE_MARK = re.compile("(['\"])")
