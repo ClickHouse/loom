@@ -28,7 +28,6 @@ indexes next (`worker_owns`).
 
 from __future__ import annotations
 
-import dataclasses
 import hashlib
 import json
 import logging
@@ -141,10 +140,12 @@ async def tree_producers(repo: object, org: str, ns: str) -> list[str]:
 
 def tree_scope(cfg: RepoConfig) -> str:
     """A digest of the entry settings that decide which paths `commit_producers` reads: its
-    prefixes, its ignore file's name and its denylist before a commit's own files add to it."""
-    from server.code.app.index.denylist import denylist_for, ignore_name
+    prefixes, its ignore file's name and what its denylist refuses a path by, before a
+    commit's own files add to it."""
+    from server.code.app.index.denylist import PATH_FIELDS, denylist_for, ignore_name
 
-    scope = [list(cfg.path_prefixes), ignore_name(cfg), dataclasses.astuple(denylist_for(cfg))]
+    rules = denylist_for(cfg)
+    scope = [list(cfg.path_prefixes), ignore_name(cfg), *(getattr(rules, f) for f in PATH_FIELDS)]
     return hashlib.sha256(json.dumps(scope).encode()).hexdigest()[:16]
 
 

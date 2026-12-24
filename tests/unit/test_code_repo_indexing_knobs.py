@@ -15,6 +15,7 @@ from pydantic import ValidationError
 
 from server.code.api.models_repos import CodeRepoAddInput
 from server.code.app.index import producer_inference as pi
+from server.code.app.index.denylist import PATH_FIELDS, Denylist
 from server.code.app.index.repo_registry import row_to_config
 from server.code.domain.index.compiler_tiers import TIERS, TierSpec
 from server.core.ch import sequential_reads, sequential_reads_active
@@ -251,6 +252,38 @@ def test_the_published_tree_answers_for_each_spelling_of_the_ignore_file() -> No
         assert pi.published_tree(state, _Entry(ignore_file=spelling)) == ["go"]
     for other in ("", "sub/.loomignore"):
         assert pi.published_tree(state, _Entry(ignore_file=other)) is None
+
+
+@pytest.mark.asyncio
+async def test_a_setting_that_picks_no_build_file_keeps_the_published_tree() -> None:
+    """What is embedded and which contents count as generated decide no path the tiers are
+    read from: with either changed, the Go tree published before still answers, and no
+    other tier starts. A setting that can hide a build file is another scope."""
+    repo = _published_repo("go")
+    for same in ({}, {"embed_exclude": ("docs/**",)}, {"exclude_generated": True}):
+        assert await pi.worker_owns(repo, _Entry(**same), "go"), same
+        assert not await pi.worker_owns(repo, _Entry(**same), "jvm"), same
+    for other in (
+        {"exclude": ("tools/",)},
+        {"include_contrib": True},
+        {"include_contrib_paths": ("contrib/x",)},
+        {"path_prefixes": ("src/",)},
+    ):
+        assert await pi.worker_owns(repo, _Entry(**other), "jvm"), other
+
+
+def test_the_tree_scope_covers_every_field_a_path_is_refused_by() -> None:
+    """`Denylist.reason` reads these fields: one it reads too later belongs in the scope."""
+    read: set[str] = set()
+
+    class Watched(Denylist):
+        def __getattribute__(self, name: str) -> Any:
+            if name in Denylist.__dataclass_fields__:
+                read.add(name)
+            return super().__getattribute__(name)
+
+    Watched(builtin=True, contrib_paths=("contrib/x",)).reason("contrib/y/pom.xml")
+    assert read == set(PATH_FIELDS)
 
 
 @pytest.mark.asyncio

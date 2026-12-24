@@ -263,6 +263,11 @@ class Denylist:
         return ""
 
 
+# The fields `Denylist.reason` reads: a path is refused by these, a file's content or its
+# embedding by the others.
+PATH_FIELDS = ("builtin", "include_contrib", "patterns", "contrib_paths")
+
+
 def default_denylist() -> Denylist:
     """The denylist when no repo config is at hand (tests, ad-hoc ingest):
     the scalar settings only."""
