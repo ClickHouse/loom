@@ -16,11 +16,13 @@ process polls. The watermark counts each kind of change apart (grants, groups,
 the collection tree), so a grant change does not reload an org's tree or
 groups. An entry read before its org's watermark moved is not served, and none
 is while the last poll is older than `acl_watermark_max_stale_seconds`; the TTL
-bounds a change whose watermark row was never written. A failed re-read serves
-the old entry while it is younger than `jwt_revocation_max_stale_seconds`, the
-bound a token check already lives with, and refuses (503) past it; an entry a
-watermark move has since superseded is never served so, whoever that write was
-for.
+bounds a change whose watermark row was never written. A request served an
+entry in the second half of its TTL starts the entry's next read without
+waiting for it, so a subject that calls again within that half waits for no
+read; no entry is served past the TTL. A failed re-read serves the old entry
+while it is younger than `jwt_revocation_max_stale_seconds`, the bound a token
+check already lives with, and refuses (503) past it; an entry a watermark move
+has since superseded is never served so, whoever that write was for.
 
 Under the Postgres authority the watermark is `loom.cache_generations`
 (`server/core/pg_generations.py`), which each web process hears on its listen
@@ -153,6 +155,10 @@ _running: set[asyncio.Task[Any]] = set()
 # Bumped by every invalidation of (org, kind), so a read that began before it
 # is not stored.
 _generation: defaultdict[_Key, int] = defaultdict(int)
+# The share of grant_cache_ttl_seconds after which a served entry's next read starts in
+# the background (`_read_ahead`). Not a setting: the TTL setting still bounds how long an
+# entry is served, and this only moves the read the next request would wait for.
+_READ_AHEAD_AT = 0.5
 
 
 async def grant_map(org: str, subject: str) -> GrantMap:
@@ -161,6 +167,7 @@ async def grant_map(org: str, subject: str) -> GrantMap:
     writes = _writes(org, GRANTS)
     hit = _entries.get(key)
     if hit is not None and _served(hit, writes):
+        _read_ahead(_loading, key, writes, hit, lambda: _load(key, hit, writes))
         served: GrantMap = hit[2]
         return served
     # Only an entry the TTL aged may stand in for a failed read, not one a
@@ -179,6 +186,7 @@ async def org_value[T](kind: str, org: str, load: Callable[[str], Awaitable[T]])
     writes = _writes(org, kind)
     hit = _org_values.get(key)
     if hit is not None and _served(hit, writes):
+        _read_ahead(_org_loading, key, writes, hit, lambda: _load_org_value(key, load, writes))
         served: T = hit[2]
         return served
     loaded: T = await shared_load(
@@ -195,6 +203,9 @@ async def member_value[T](org: str, principal: str, load: Callable[[str, str], A
     writes = _writes(org, GROUPS)
     hit = _member_values.get(key)
     if hit is not None and _served(hit, writes):
+        _read_ahead(
+            _member_loading, key, writes, hit, lambda: _load_member_value(key, load, writes)
+        )
         served: T = hit[2]
         return served
     loaded: T = await shared_load(
@@ -206,6 +217,21 @@ async def member_value[T](org: str, principal: str, load: Callable[[str, str], A
 def _served(hit: _Entry, writes: int | None) -> bool:
     """Whether a cached entry answers: read at the current mark, within the TTL."""
     return hit[1] == writes and time.monotonic() - hit[0] < settings.grant_cache_ttl_seconds
+
+
+def _read_ahead[K: Hashable](
+    loading: dict[K, tuple[asyncio.Task[Any], int | None]],
+    key: K,
+    writes: int | None,
+    hit: _Entry,
+    start: Callable[[], Coroutine[Any, Any, Any]],
+) -> None:
+    """Start the next read of the served entry `hit` once it is `_READ_AHEAD_AT` of its TTL
+    old, unless a read of `key` is in flight: the read replaces the entry before it ages
+    out, as any read does, and nobody waits for it."""
+    age = time.monotonic() - hit[0]
+    if age >= _READ_AHEAD_AT * settings.grant_cache_ttl_seconds and key not in loading:
+        _start(loading, key, writes, start)
 
 
 async def shared_load[K: Hashable](
@@ -223,14 +249,25 @@ async def shared_load[K: Hashable](
     if pending is not None and (pending[1] == writes or (_unread(writes) and _unread(pending[1]))):
         task = pending[0]
     else:
-        from server.core.ch import shared_context
-
-        # shared: the read runs outside the starter's best-effort block
-        task = asyncio.get_running_loop().create_task(start(), context=shared_context())
-        loading[key] = (task, writes)
-        _running.add(task)
-        task.add_done_callback(functools.partial(_loaded, loading, key))
+        task = _start(loading, key, writes, start)
     return await asyncio.shield(task)
+
+
+def _start[K: Hashable](
+    loading: dict[K, tuple[asyncio.Task[Any], int | None]],
+    key: K,
+    writes: int | None,
+    start: Callable[[], Coroutine[Any, Any, Any]],
+) -> asyncio.Task[Any]:
+    """The read of `key` at the mark `writes`, started and recorded in flight."""
+    from server.core.ch import shared_context
+
+    # shared: the read runs outside the starter's best-effort block
+    task = asyncio.get_running_loop().create_task(start(), context=shared_context())
+    loading[key] = (task, writes)
+    _running.add(task)
+    task.add_done_callback(functools.partial(_loaded, loading, key))
+    return task
 
 
 def _loaded[K: Hashable](

@@ -402,6 +402,11 @@ either: neither comes from a grant.
   accounts that tie a person's spellings, to the links that verify an account's email
   (`loom.sso_links`), or to a person's email aliases (`alias_rows.write`, and a user
   erasure's deletion of them), drops the org's.
+- A request served an entry in the second half of its TTL starts the entry's next read
+  without waiting for it, so a subject that calls again within that half waits for no
+  read. No entry is served past the TTL, and a read that ran across a change is not kept,
+  as for any read. The cached org values (the collection tree, the groups) are read ahead
+  the same way.
 - Every other process, on this server or another, drops the org's entries within
   `acl_watermark_poll_seconds` (1 s). The write adds one change for its org to
   `loom.acl_versions` (a `SummingMergeTree`, counted per org and kind of change), and each
