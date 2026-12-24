@@ -67,9 +67,13 @@ a single-user server ([below](#a-checkout-on-a-single-user-server)). A URL can n
 host, an IPv6 address, in brackets: `https://[2001:db8::1]:8443/owner/name.git` and
 `ssh://git@[2001:db8::1]:2222/owner/name.git` are stored as written, and the repository
 is named `[2001:db8::1]/owner/name`, with the id a checkout of that remote names. Such
-a host is added by its URL: `git@[2001:db8::1]:owner/name.git` is refused. A URL whose
-port is no number, or whose brackets hold anything but an IPv6 address, is refused with
-`BAD_REPO` in words that hold no part of it. A square bracket stands in a remote only
+a host is added by its URL: `git@[2001:db8::1]:owner/name.git` is refused. The port of a
+URL is a number from 1 to 65535, and a `:` with no port after it is read as no port. A
+URL whose port is anything else, or whose brackets hold anything but an IPv6 address, is
+refused with `BAD_REPO` in words that hold no part of it. So are a `login@host:path`
+whose login starts with `-` or whose path starts with `//`, and a remote that holds a
+character that does not print, a tab among them; white space around a remote is
+dropped. A square bracket stands in a remote only
 around the address in its host position: a remote that holds one anywhere else, written
 or percent-encoded, or an SSH URL whose login holds a percent-encoded `/` or `:`, is
 refused with the same code, and in the same words where no other sentence of the parser
@@ -213,16 +217,19 @@ Rules:
   is read as a remote is: `acme/widgets` and `acme.team/api` are GitHub names and
   answer `github`, an HTTPS or SSH remote answers the provider of its host, and a
   `repo` that reading refuses answers `git`. An operator's entry whose HTTPS or SSH
-  remote the parser refuses in its last check, with its scheme, host, path and port
-  taken, as for a square bracket in its path, for a percent-encoded square bracket,
-  `/` or `:` in the login of an SSH URL, or for brackets that hold `v`, hex digits, a
-  `.` and more text, answers the provider of that host, `git` for a host other than
+  remote the parser refuses in its last check, with its scheme, host and path taken
+  and its port read as a number, as for a square bracket in its path, for a
+  percent-encoded square bracket, `/` or `:` in the login of an SSH URL, for brackets
+  that hold `v`, hex digits, a `.` and more text, for port 0, for a `login@host:path`
+  whose login starts with `-` or whose path starts with `//`, or for a character that
+  does not print, answers the provider of that host, `git` for a host other than
   GitHub, GitLab and Bitbucket, and its `repo` is not read for it. An entry whose
   remote an earlier check refuses, as for brackets around a host name, a dot segment in
-  its path or a port that is no number, is read by its `repo`.
+  its path, a port that is no number or a port above 65535, is read by its `repo`.
 - A branch's row copies the entry's remote, so an entry takes a branch only over a
   remote the registry holds: a path on the server, a `file:///<path>` URL, or a remote
-  that `code.repo.add` takes and that holds no credential. Over any other the call
+  that `code.repo.add` takes, written with no character that does not print, and that
+  holds no credential. Over any other the call
   answers `REMOTE_REFUSED` before any job, in a sentence that names the entry and shows
   nothing of the remote: for an operator's entry it says to ask the operator, and for an
   entry added with `code.repo.add` or `code.repo.add_branch` it names two routes. Where
@@ -249,9 +256,6 @@ Rules:
   `repository job refused: the entry's remote is not a path on the server or a remote code.repo.add takes`.
   The remote is read as the entry holds it, and one that holds a character that does
   not print, a tab among them, starts no job and shows the same reason.
-  `code.repo.add`, `code.repo.remote_branches` and `code.repo.add_branch` answer
-  `EGRESS_REFUSED` (503) with the same reason where the remote their job would start
-  for holds one, and store nothing.
   An entry not indexed yet shows it as the detail of its stage (`error`). An entry
   whose mirror the worker holds shows it as the failure of its `fetch` tier, kind
   `egress`. An indexed entry on a worker without its mirror shows it in the worker log

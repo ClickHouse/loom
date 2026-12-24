@@ -176,7 +176,9 @@ add refuses any other, so the two spell a host alike.
 An entry's `git_remote` is a path on the server, a `file:///<path>` URL or a remote
 `code.repo.add` takes: an `https://` or `ssh://` URL or `login@host:path`, with no
 query, no fragment and no character that does not print (a tab among them;
-percent-encoded where a URL's path holds one). A token goes in `github_token` or
+percent-encoded where a URL's path holds one), with a port, where one is written, from
+1 to 65535, and for `login@host:path` with a login that does not start with `-` and a
+path that does not start with `//`. A token goes in `github_token` or
 `LOOM_CODE_GITHUB_TOKEN`, never in the URL: git receives it as a header, under the user
 name `x-access-token` for `github.com`, `x-token-auth` for `bitbucket.org` and `oauth2`
 for any other host. An entry

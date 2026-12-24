@@ -91,6 +91,26 @@ PASSES_ITS_PARAMETERS = {
             "ssh://git@git.example.com:2222/team/widget.git",
             "git",
         ),
+        # A `:` with no port is no port, a port keeps its number without its leading
+        # zeros, and the white space around a value is dropped.
+        (
+            "https://git.example:/acme/api.git",
+            "git.example/acme/api",
+            "https://git.example/acme/api.git",
+            "git",
+        ),
+        (
+            "ssh://git@git.example:02222/acme/api",
+            "git.example/acme/api",
+            "ssh://git@git.example:2222/acme/api.git",
+            "git",
+        ),
+        (
+            " https://git.example:8443/acme/api.git\n",
+            "git.example/acme/api",
+            "https://git.example:8443/acme/api.git",
+            "git",
+        ),
     ],
 )
 def test_parse_remote(value: str, repo: str, url: str, provider: str) -> None:
@@ -242,14 +262,28 @@ def test_a_www_github_remote_parses_as_before() -> None:
         ("ssh://g%3Ait@gitlab.com/acme/api.git", "gitlab", "gitlab.com"),
         ("https://[2001:db8::1]/acme/[team].git", "git", "[2001:db8::1]"),
         ("https://[v1.made-up]/acme/api.git", "git", "v1.made-up"),
+        # Port 0, written with one zero or more.
+        ("https://git.example:0/acme/api.git", "git", "git.example"),
+        ("ssh://git@[2001:db8::1]:00/acme/api.git", "git", "[2001:db8::1]"),
+        ("https://github.com:0/acme/api.git", "github", "github.com"),
+        # `login@host:path`: a path that starts with `//`, a login that starts with `-`.
+        ("git@git.example://acme/api.git", "git", "git.example"),
+        ("-git@git.example:acme/api.git", "git", "git.example"),
+        # A character that does not print: in a path, after the scheme, in a login.
+        ("git@git.example:acme/api\x7f.git", "git", "git.example"),
+        ("https:\t//git.example/acme/api.git", "git", "git.example"),
+        ("https://git.example/acme/api\u00a0team.git", "git", "git.example"),
+        ("ssh://g\x01it@git.example/acme/api.git", "git", "git.example"),
     ],
 )
 def test_a_refusal_after_the_host_carries_the_host_and_its_provider(
     remote: str, provider: str, host: str
 ) -> None:
-    """Fails when `parse_remote` refuses a remote whose scheme and host it takes, for
-    its brackets, its login or its path, without the provider and the host it read, or
-    with a text that holds a part of the value."""
+    """Fails when `parse_remote` takes a remote with port 0, a `login@host:path` whose
+    login starts with `-` or whose path starts with `//`, or a remote that holds a
+    character that does not print, or refuses a remote whose scheme and host it takes,
+    for one of those, its brackets, its login or its path, without the provider and the
+    host it read, or with a text that holds a part of the value."""
     with pytest.raises(AmbiguousHost) as refused:
         parse_remote(remote)
     assert (refused.value.provider, refused.value.host) == (provider, host)
@@ -270,6 +304,12 @@ def test_a_refusal_after_the_host_carries_the_host_and_its_provider(
         ("https://ci:made-up@git.example:x/acme/api.git", CredentialInUrl),
         ("https://[2001:db8::1%25eth0]/acme/[team].git", ValueError),
         ("https://git.example/acme/[team]/../api.git", ValueError),
+        # Beside port 0 or a character that does not print: the same order.
+        ("https://ci:made-up@git.example:0/acme/api.git", CredentialInUrl),
+        ("https://ci@git.example/acme/a\tpi.git", CredentialInUrl),
+        ("http://git.example:0/acme/api.git", ValueError),
+        # A port above 65535 is refused by the read of the port.
+        ("https://git.example:65536/acme/api.git", ValueError),
     ],
 )
 def test_another_refusal_stands_before_the_one_that_carries_the_host(
@@ -362,6 +402,13 @@ def test_the_refusal_that_carries_the_host_stands_where_the_remote_is_otherwise_
         ("acme/api", "ssh://g%2Fit@git.example/acme/api.git", "git"),
         ("acme/api", "https://gitlab.com/acme/[team]/api.git", "gitlab"),
         ("acme/api", "https://github.com/acme/[team].git", "github"),
+        # And for port 0, a `login@host:path` whose path starts with `//` or whose
+        # login starts with `-`, and a character that does not print.
+        ("acme/api", "https://git.example:0/acme/api.git", "git"),
+        ("acme/api", "git@git.example://acme/api.git", "git"),
+        ("acme/api", "-git@git.example:acme/api.git", "git"),
+        ("acme/api", "git@git.example:acme/api\x7f.git", "git"),
+        ("acme/api", "https://gitlab.com:0/acme/api.git", "gitlab"),
         # The provider `parse_remote` names for a remote it takes on that host.
         ("acme/api", "https://www.github.com/acme/[team].git", "git"),
         # Any other remote the parser refuses leaves the name to say it.
@@ -686,9 +733,10 @@ def test_text_beside_the_brackets_of_a_host_is_refused_whatever_the_url_split_ch
 
 
 # Every SSH form `parse_remote` takes: a URL with a login and without, with a port and
-# without, on a name and on an address, `login@host:path`, one whose path holds a
-# percent-encoded percent sign before the code of a bracket (decoded once it holds no
-# bracket), and the SSH remotes taken beside the refused ones above.
+# without, on a name, on an address and on a host written as a number, `login@host:path`,
+# one whose path holds a percent-encoded percent sign before the code of a bracket
+# (decoded once it holds no bracket), and the SSH remotes taken beside the refused ones
+# above.
 _SSH_FORMS = sorted(
     {
         "ssh://git@git.example:2222/acme/api.git",
@@ -699,6 +747,8 @@ _SSH_FORMS = sorted(
         "ssh://git@[2001:db8::1]/acme/api.git",
         "ssh://[2001:db8::1]:2222/acme/api.git",
         "ssh://[2001:db8::1]/acme/api.git",
+        "ssh://git@2222/acme/api.git",
+        "ssh://2222/acme/api.git",
         "git@git.example:acme/api.git",
         "ssh://git.example/acme/%255Bteam%255D.git",
         *(taken for _, taken in _OUTSIDE_THE_HOST if not taken.startswith("https:")),
@@ -753,6 +803,20 @@ def test_the_host_and_the_port_git_is_handed_are_the_ones_the_parser_names(
         remote_host(spec.url),
         remote_port(spec.url),
     )
+
+
+@pytest.mark.parametrize(
+    "remote", ["ssh://git@git.example:/acme/api.git", "ssh://git@git.example:02222/acme/api.git"]
+)
+def test_the_host_and_the_port_of_a_remote_as_an_entry_holds_it_are_the_ones_git_is_handed(
+    remote: str, tmp_path: Path
+) -> None:
+    """Fails when git, given a remote as an operator's entry can hold it, with a `:` and
+    no port or a port with a leading zero, hands ssh another host or port than
+    `remote_host` and `remote_port` read from that text. Skips without git."""
+    git = shutil.which("git") or pytest.skip("needs git")
+    parse_remote(remote)
+    assert _handed_to_ssh(git, remote, tmp_path) == (remote_host(remote), remote_port(remote))
 
 
 @pytest.mark.parametrize(

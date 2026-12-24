@@ -428,16 +428,17 @@ def upload_pack_args(remote: str) -> list[str]:
 def remote_port(remote: str) -> int | None:
     """The port a network remote is reached on: an explicit `:port` of ASCII digits, at
     most five after its leading zeros, else 443 for https and 22 for ssh. None for a
-    local path. A port written any other way is one `parse_remote` refuses, so no job
-    starts for its remote."""
+    local path. A host written as a number, with no `:` after it, names no port. A port
+    written any other way is one `parse_remote` refuses, so no job starts for its
+    remote."""
     if is_local_remote(remote):
         return None
     if "://" not in remote:
         return 22  # scp-style user@host:path
     scheme, rest = remote.split("://", 1)
     authority = rest.split("/", 1)[0].rsplit("@", 1)[-1]
-    port = authority.rsplit(":", 1)[-1]
-    if port.isascii() and port.isdigit() and not authority.endswith("]"):
+    _host, colon, port = authority.rpartition(":")
+    if colon and port.isascii() and port.isdigit() and not authority.endswith("]"):
         # A longer run is no port, and `int` refuses one of several thousand digits.
         number = port.lstrip("0")
         if len(number) <= 5:
@@ -522,7 +523,9 @@ async def _git(
         args = tuple(named if a == remote else a for a in args)
         remote = named
     extra = upload_pack_args(remote)
-    argv = ["git", *UNQUOTED_PATHS, "--git-dir", git_dir, args[0], *extra, *args[1:]]
+    # The options of a command end before its remote.
+    sent = [part for a in args[1:] for part in (("--", a) if remote and a == remote else (a,))]
+    argv = ["git", *UNQUOTED_PATHS, "--git-dir", git_dir, args[0], *extra, *sent]
     label = " ".join(args[:2])
     returncode: int | None
     if remote:
