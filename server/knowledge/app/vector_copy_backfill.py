@@ -27,7 +27,9 @@ A chunk write takes its copy row once every live replica runs the copy's migrati
   one that holds none any more takes none, and leaves the order. The checks of ready
   copies run before the walks, which go on until the pass's budget is spent: a check
   runs only while its org has a slot free, and a repair it begins takes one before any
-  queued namespace and walks in the same pass.
+  queued namespace and walks in the same pass. A derived shadow is never walked and holds
+  no slot; its copy row, which a build that does not know shadows may write during a
+  rolling upgrade, is emptied (`_clear_shadows`).
 - **Train first.** A namespace whose `method` row says `hnsw`, with at least the scan
   threshold of live rows (`thresholds.scan_rows`) and no serving generation, trains its
   centroids on a sample of its chunks before its first batch, so each vector is written
@@ -108,6 +110,7 @@ from server.knowledge.app import (
     vector_ivf_build,
     vector_ivf_maintenance,
 )
+from server.knowledge.domain import vector_copy
 from server.knowledge.domain.vector_copy import COPY_BACKFILL_MIGRATION, CopyState
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import vector_centroids
@@ -313,16 +316,20 @@ async def held_flights(states: Mapping[IndexSpec, Sequence[IndexState]]) -> list
     `backfilling` of the serving model, of a namespace whose `ivf` build does not hold
     its copy (by the document states among `states`, every index's by its spec). Each
     is a build in flight, which every turn of both index workers' passes counts beside
-    its own (`build.Plane.held_flights`). A row of another model is a walk no pass
-    goes on with: it holds no slot. None while the gate is shut: only the `ivf` builds
-    fill copies then."""
+    its own (`build.Plane.held_flights`). A row of another model, or of a derived shadow
+    (`vector_copy.holds`), is a walk no pass goes on with: it holds no slot. None while
+    the gate is shut: only the `ivf` builds fill copies then."""
     if not await gate_open():
         return []
     off = budget.switched_off()
     builds = {(s.org, s.namespace) for s in states.get(DOCUMENT_INDEX, ()) if _owned(s, off=off)}
     model = get_embedder().model_name
     walks = await index_state.models_holding(DOCUMENT_INDEX, COPY_SLOT, vi.BACKFILLING)
-    return [org for org, ns, held in walks if held == model and (org, ns) not in builds]
+    return [
+        org
+        for org, ns, held in walks
+        if held == model and vector_copy.holds(ns) and (org, ns) not in builds
+    ]
 
 
 class _Pass:
@@ -361,6 +368,7 @@ async def run_once(after: build.AfterPass) -> dict[str, int]:
         )
         return {}
     p = _Pass(await vector_ivf_build.read_pass(after), after.states)
+    await _clear_shadows(p, refused)
     names = _listed(p, ranked, refused)
     slots = {key: p.slot(*key) for key in names}
     budget.record_copy_counts(count_states(names, slots, model=model, gate=True))
@@ -377,13 +385,42 @@ def _listed(
     p: _Pass, ranked: Sequence[Ranked], refused: Collection[str]
 ) -> dict[tuple[str, str], Ranked]:
     """The namespaces of the order, and each walk under way of the serving model that
-    the order no longer lists, which goes on."""
+    the order no longer lists, which goes on; never a derived shadow's."""
     names = {(r.org, r.namespace): r for r in ranked}
     for org, ns, slot in p.env.slots:
-        if slot == COPY_SLOT and (org, ns) not in names and org_registry.takes_work(org, refused):
+        if (
+            slot == COPY_SLOT
+            and (org, ns) not in names
+            and vector_copy.holds(ns)
+            and org_registry.takes_work(org, refused)
+        ):
             if state_of(*p.slot(org, ns), model=p.model, gate=True) == vi.BACKFILLING:
                 names[(org, ns)] = Ranked(org, ns, 0, 0)
     return names
+
+
+async def _clear_shadows(p: _Pass, refused: Collection[str]) -> None:
+    """Empty each derived shadow's copy row that holds anything. The copy holds no
+    shadow's rows (`vector_copy.holds`), but a build that does not know shadows may begin
+    a walk on one during a rolling upgrade; the row it leaves would otherwise read as a
+    walk under way that no pass can go on with. A failure is noted, and the row is
+    emptied on a later pass."""
+    for org, ns, slot in p.env.slots:
+        if (
+            slot != COPY_SLOT
+            or vector_copy.holds(ns)
+            or not any(p.slot(org, ns))
+            or not org_registry.takes_work(org, refused)
+        ):
+            continue
+        try:
+            await index_state.write_slot(
+                DOCUMENT_INDEX, org, ns, COPY_SLOT, "", detail="{}", actor=DOCUMENT_INDEX.actor
+            )
+        except Exception as e:  # noqa: BLE001 — a shadow's row must not cost the others their walk
+            _failed(e, org, ns)
+        else:
+            _log("emptied", org, ns)
 
 
 async def _admitted(

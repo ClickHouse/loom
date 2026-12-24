@@ -4,8 +4,8 @@ first.
 Each chunk row that carries a vector has a row in `loom.chunk_ivf`, the narrow coded
 copy of its vector (`server/knowledge/domain/vector_copy.py`), whatever its namespace's
 search method, except in a derived shadow, which a search only scans
-(`vector_copy.holds`). A namespace whose document vector search method is `hnsw` also has a row
-in `loom.chunk_vectors` for each live chunk of the serving model. A live chunk with no
+(`vector_copy.holds`). A namespace whose document vector search method is `hnsw` also has
+a row in `loom.chunk_vectors` for each live chunk of the serving model. A live chunk with no
 copy or index row is a chunk a read of those tables misses, so the order is fixed here,
 for the three ways a chunk becomes live: a batch insert, a copy (a move's, a re-flag's
 or a tag rewrite's) and a restore. The copy row goes in first, then the index row, and

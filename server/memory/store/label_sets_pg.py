@@ -1,7 +1,8 @@
 """loom.label_sets and loom.label_removals under the Postgres memory authority, as
 `label_sets` keeps them in ClickHouse. One statement each, answering whether it changed a
 row: a set or an entry already held stays as it is, a removed set or a cleared entry is live
-again, and an entry's estimate is never lowered.
+again, and an entry's estimate is never lowered. The one-time copy of the first boot under
+this authority (`label_state_boot`) inserts the rows ClickHouse holds, each as it is.
 
 `label_set_id` is unsigned 64-bit in ClickHouse and `bigint` (signed) here
 (`set_ids.pg_int64`).
@@ -9,10 +10,11 @@ again, and an entry's estimate is never lowered.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from typing import Final
+from collections.abc import Mapping, Sequence
+from typing import Any, Final
 
 from server.core import pg
+from server.core.datetimes import as_aware_utc
 from server.core.set_ids import pg_int64
 from server.memory.store.label_sets import RemovalKey
 
@@ -59,3 +61,62 @@ async def insert_removals(org: str, target: str, keys: Sequence[RemovalKey], *, 
         actor,
     )
     return bool(stored)
+
+
+# The columns the one-time copy reads from ClickHouse and inserts, each table's key first.
+SET_KEY: Final = ("org", "namespace", "label_set_id")
+SET_COLUMNS: Final = (*SET_KEY, "input_namespaces", "first_at", "actor", "removed")
+REMOVAL_KEY: Final = ("org", "namespace", "removed_namespace", "incarnation", "rule")
+REMOVAL_COLUMNS: Final = (*REMOVAL_KEY, "est_rows", "counted_at", "cleared", "actor")
+# A set's entries travel as a jsonb array each: `unnest` flattens an array of arrays.
+_COPY_SETS: Final = (
+    f"INSERT INTO loom.label_sets ({', '.join(SET_COLUMNS)}) "
+    "SELECT org, namespace, label_set_id, ARRAY(SELECT jsonb_array_elements_text(entries)), "
+    "first_at, actor, removed "
+    "FROM unnest($1::text[], $2::text[], $3::bigint[], $4::jsonb[], $5::timestamptz[], "
+    "$6::text[], $7::boolean[]) "
+    "AS r(org, namespace, label_set_id, entries, first_at, actor, removed) "
+    "ON CONFLICT DO NOTHING"
+)
+_COPY_REMOVALS: Final = (
+    f"INSERT INTO loom.label_removals ({', '.join(REMOVAL_COLUMNS)}) "
+    "SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::bigint[], $5::text[], "
+    "$6::bigint[], $7::timestamptz[], $8::boolean[], $9::text[]) "
+    "ON CONFLICT DO NOTHING"
+)
+
+
+async def copy_sets(conn: Any, rows: Sequence[Mapping[str, Any]]) -> int:
+    """Insert label sets read from ClickHouse, each kept as it is if its key is already
+    stored; the rows inserted. Every key, entry and text is storable."""
+    if not rows:
+        return 0
+    status = await conn.execute(
+        _COPY_SETS,
+        [str(r["org"]) for r in rows],
+        [str(r["namespace"]) for r in rows],
+        [pg_int64(int(r["label_set_id"])) for r in rows],
+        [[str(e) for e in r["input_namespaces"]] for r in rows],
+        [as_aware_utc(r["first_at"]) for r in rows],
+        [str(r["actor"]) for r in rows],
+        [bool(r["removed"]) for r in rows],
+    )
+    return int(status.split()[-1])
+
+
+async def copy_removals(conn: Any, rows: Sequence[Mapping[str, Any]]) -> int:
+    """Insert removal entries read from ClickHouse, each kept as it is if its key is
+    already stored; the rows inserted. Every key and text is storable."""
+    if not rows:
+        return 0
+    status = await conn.execute(
+        _COPY_REMOVALS,
+        *([str(r[c]) for r in rows] for c in ("org", "namespace", "removed_namespace")),
+        [int(r["incarnation"]) for r in rows],
+        [str(r["rule"]) for r in rows],
+        [int(r["est_rows"]) for r in rows],
+        [as_aware_utc(r["counted_at"]) for r in rows],
+        [bool(r["cleared"]) for r in rows],
+        [str(r["actor"]) for r in rows],
+    )
+    return int(status.split()[-1])

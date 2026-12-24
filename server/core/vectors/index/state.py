@@ -633,8 +633,10 @@ async def write_slot(
     """The namespace's `slot` row, newer than the one it holds, in the layers of
     `write_build`: an `ivf` build's `generation`, `copy` and `table` rows. A slot of
     the index's own (`vi.SLOTS`) has its own writer, and is refused here, and so is a
-    derived shadow (`_refuse_shadow`)."""
-    _refuse_shadow(namespace)
+    derived shadow's row (`_refuse_shadow`) unless the write empties it, as `clear_slots`
+    does: a build that does not know shadows may have written one."""
+    if value or detail != "{}":
+        _refuse_shadow(namespace)
     if in_postgres(spec):
         await pg_state.write_slot(
             org, namespace, slot, value, detail=detail, keep=keep, stamp=stamp, actor=actor

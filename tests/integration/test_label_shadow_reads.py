@@ -2,8 +2,9 @@
 derived shadow with its label, served under the target's name only to a reader of every
 namespace it came from, read back by a follow-up call that names the target, and named
 `<target>~derived` by no answer of HTTP or MCP. A later write that read or cites it
-carries its label on; a citation spelled with the shadow's name is refused; another org
-with the same names reads none of it (docs/architecture/labels.md).
+carries its label on; a citation spelled with the shadow's name is refused; a parked page
+withholds it once its reader loses one of the namespaces it came from; another org with the
+same names reads none of it (docs/architecture/labels.md).
 
 Skips without LOOM_BASE_URL and LOOM_CH_HOST. The ClickHouse reads of where a row is
 stored skip under the Postgres authority, whose heads live in Postgres.
@@ -226,6 +227,107 @@ def test_a_row_of_two_restricted_namespaces_needs_both(world: World) -> None:
     assert "joined" not in w.listed(w.token(w.c, w.r1, role="viewer"), w.c)
     outline = w.ok(w.token(w.c, w.r1, w.r2, role="viewer"), "memory.outline", {"namespace": w.c})
     assert SHADOW not in json.dumps(outline)
+
+
+QUERY = "harbor ledger"
+_FILLER = "lantern quartz meadow copper violet summit ember canyon willow " * 6
+
+
+def _document(words: int, extra: str = "") -> str:
+    """A document that a search for QUERY ranks above every one with fewer `words`."""
+    return f"Harbor ledger {words:02d}. {'harbor ledger ' * words}{_FILLER}{extra}"
+
+
+def _knowledge_uris(answer: dict[str, Any]) -> list[str]:
+    return [h["source_uri"] for h in (answer.get("knowledge") or {}).get("results") or []]
+
+
+@pytest.mark.slow
+def test_a_parked_page_withholds_a_labelled_ref_its_reader_lost(world: World) -> None:
+    """A reader of `c` and `r1` who reads `r2` through a grant gets the documents labelled
+    `{r1, r2}` from a paged `search.query`: one on its first page, the other among the refs
+    the cut parked. Once the grant is revoked and the grant poll has passed, the next page
+    withholds the parked labelled ref as `changed_since_page`, with none of its text, and
+    serves the other refs in order."""
+    w = world
+    x = w.token(w.r1, w.r2, w.c)
+    w.set(x, w.r1, "one")
+    w.set(x, w.r2, "two")
+    run = w.begin(x, "x")
+    w.get(x, w.r1, "one", run)
+    w.get(x, w.r2, "two", run)
+    first, last = "notes/first.md", "notes/last.md"
+    for uri, content in ((first, _document(12)), (last, _document(1, "tideline " * 30))):
+        out = w.ok(
+            x, "knowledge.upsert", {"namespace": w.c, "source_uri": uri, "content": content}, run
+        )
+        assert set(out.get("input_namespaces") or ()) == {w.r1, w.r2}, out
+    plain = w.token(w.c)
+    for i, words in enumerate(range(10, 6, -1)):
+        doc = {"namespace": w.c, "source_uri": f"notes/plain-{i}.md", "content": _document(words)}
+        assert not w.ok(plain, "knowledge.upsert", doc).get("input_namespaces")
+
+    subject = f"reader-{uuid.uuid4().hex[:6]}"
+    reader = w.token(w.c, w.r1, role="viewer", subject=subject)
+    admin = w.token(w.r2, role="admin", subject=f"owner-{uuid.uuid4().hex[:6]}")
+    grant = {"namespace": w.r2, "subject": subject}
+    w.ok(admin, "grants.create", {**grant, "role": "viewer"})
+
+    def reads_r2(status: int) -> bool:
+        asked = {"namespace": w.r2, "query": QUERY}
+        return w.post(reader, "knowledge.search", asked).status_code == status
+
+    # A grant reaches each process at its next read of the grants.
+    wait_until(lambda: reads_r2(200), max_wait=30.0, description="the grant is read")
+    # Ranked by the query's words alone, every hit served whatever its similarity.
+    body: dict[str, Any] = {
+        "namespace": w.c,
+        "query": QUERY,
+        "top_k": 20,
+        "namespace_scope": "this",
+        "sections": ["knowledge"],
+        "search_mode": "lexical",
+        "min_similarity": 0,
+    }
+    answers: list[list[str]] = []
+
+    def whole() -> dict[str, Any] | None:
+        # The answer once it holds every document and two in a row agree.
+        out = w.ok(reader, "search.query", body)
+        answers.append(_knowledge_uris(out))
+        settled = len(answers) > 1 and answers[-2] == answers[-1]
+        return out if settled and len(answers[-1]) == 6 else None
+
+    full = wait_until(whole, max_wait=60.0, description="every document is searchable")
+    assert full is not None
+    order = _knowledge_uris(full)
+    assert order.index(first) < order.index(last), order
+    shown = order.index(first) + 1
+    head = {
+        **full,
+        "knowledge": {**full["knowledge"], "results": full["knowledge"]["results"][:shown]},
+    }
+    budget = len(json.dumps(head, separators=(",", ":"), ensure_ascii=False)) + 600
+    cut = w.ok(reader, "search.query", {**body, "reply_chars": budget})
+    kept = _knowledge_uris(cut)
+    assert kept == order[: len(kept)] and first in kept and last not in kept, (kept, order)
+
+    w.ok(admin, "grants.revoke", grant)
+    wait_until(lambda: reads_r2(403), max_wait=30.0, description="the revoke is read")
+    arguments = {**cut["cut"]["next"]["arguments"], "reply_chars": 200_000}
+
+    def page() -> dict[str, Any] | None:
+        # A cut parks its list by an unwaited insert: a read ahead of its flush finds none.
+        out = w.ok(reader, "search.query", arguments)
+        return None if out.get("abstain_code") == "page_expired" else out
+
+    rest = wait_until(page, max_wait=30.0, description="the parked page is readable")
+    assert rest is not None
+    assert "cut" not in rest, rest["cut"]
+    assert _knowledge_uris(rest) == [uri for uri in order[len(kept) :] if uri != last]
+    withheld = (rest.get("coverage") or {}).get("withheld") or {}
+    assert withheld.get("changed_since_page") == 1, rest.get("coverage")
+    assert "tideline" not in json.dumps(rest)
 
 
 @pytest.mark.slow

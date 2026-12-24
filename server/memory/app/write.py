@@ -265,6 +265,22 @@ async def _guard_existing_row(
     raise await pin_guard.offered_refusal(input.memory_key, blocker, change)
 
 
+async def _guard_heads(
+    existing: Any,
+    own: Any,
+    head: Any,
+    input: MemorySetInput,
+    retyped_from: str,
+    holder: PinnedHolder | None,
+) -> tuple[bool, MemorySetOutput | None]:
+    """`_guard_existing_row` over the write's own live head (`existing`), then, when the
+    head at the key is another label set's (`own` is None), `_guard_other_head` over it."""
+    restated, refusal = await _guard_existing_row(existing, input, retyped_from, holder)
+    if own is None and refusal is None:
+        refusal = _guard_other_head(head, input, retyped_from)
+    return restated, refusal
+
+
 def _guard_other_head(
     head: Any, input: MemorySetInput, retyped_from: str
 ) -> MemorySetOutput | None:
@@ -1111,9 +1127,7 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
     policy = await pg_memory.policy_generations(input.org) if pg.enabled() else {}
     # Same key, same bytes → a reinforcement. A lock or a pin refuses a changed value before
     # anything is embedded, and a head of another label set any write that replaces it.
-    _restated, _pin_refusal = await _guard_existing_row(existing, input, retyped_from, holder)
-    if own is None and _pin_refusal is None:
-        _pin_refusal = _guard_other_head(head, input, retyped_from)
+    _restated, _pin_refusal = await _guard_heads(existing, own, head, input, retyped_from, holder)
     held = _restated and protection_gate.holds(existing)
     if held and existing is not None:
         resolved_memory_type = existing.memory_type  # `_as_held` keeps it

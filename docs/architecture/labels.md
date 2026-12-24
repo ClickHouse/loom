@@ -92,8 +92,9 @@ same on builds with and without them.
 | `namespace_incarnations`   | `(org, namespace)`                                       | each erased namespace's incarnation, `0` for a namespace never erased                                   |
 | `namespace_label_settings` | `(org, namespace)`                                       | a namespace's `default_label`, the bots a working namespace works for, who may declassify, two switches |
 
-`label_sets` and `label_removals` have Postgres twins with the same keys. The last two
-hold no content. All four are `ReplacingMergeTree(version)`; the
+`label_sets` and `label_removals` have Postgres twins with the same keys; the first boot
+under the Postgres memory authority copies the rows ClickHouse holds into them
+(`label_state_boot`). The last two hold no content. All four are `ReplacingMergeTree(version)`; the
 [storage layout](storage-layout.md#the-clickhouse-tables) places them.
 
 `run_reads` holds each namespace a run's content reads served, with its incarnation, and
@@ -566,9 +567,9 @@ chunk (`vector_copy.holds`) and the copy back-fill walks no shadow, so no index,
 or copy holds its rows. A shadow is searched by scan: a knowledge search that reads a
 target through its index, clusters or copy, whose statements name no shadow, scans the
 target's readable shadow beside it (`search._shadow_scan`), and one that scans the target
-reads its shadow in the same statement, so each shadow chunk is ranked once. A search under a narrowed audience
-leaves out the shadow of each namespace the audience cuts with that namespace. A shadow
-counts as restricted (`authz.may_be_restricted`).
+reads its shadow in the same statement, so each shadow chunk is ranked once. A search
+under a narrowed audience leaves out the shadow of each namespace the audience cuts with
+that namespace. A shadow counts as restricted (`authz.may_be_restricted`).
 
 The reply names the target: `namespace` is the target, and `input_namespaces` lists the
 namespaces the stored label names (empty for a write stored in its target, and for one that
@@ -660,12 +661,16 @@ During an upgrade a build that does not know the columns writes version rows wit
 them. Before any build writes a removal entry or a default label, every live build carries
 the columns and reads the settings (`label_scope.LABEL_READER_MIGRATION`), so an older
 build refuses a namespace with a default label instead of serving it. A write whose label
-names a namespace waits until every live build stores labels and reads shadows through
-the label condition (`label_scope.LABEL_MIGRATION`); until then it is refused 503
-`OVERLOADED` with reason `rollout_incomplete` and `retry_after_s` 30, and nothing is
-stored. A write whose label only removes namespaces waits for the reader migration the
-same way. A build before this one leaves every shadow out of each read, so it never serves
-a labelled row.
+names a namespace waits until every live build runs the run-reads migration
+(`label_scope.LABEL_MIGRATION`); until then it is refused 503 `OVERLOADED` with reason
+`rollout_incomplete` and `retry_after_s` 30, and nothing is stored. A write whose label
+only removes namespaces waits for the reader migration the same way. The build before this
+one runs the run-reads migration too, so this build stores labelled rows while that build
+still serves. That build stores none itself, since it refuses a labelled write, and serves
+none, since it leaves every shadow out of each read. Its copy back-fill, which does not
+know shadows, may begin a walk on one; this build walks no shadow, counts none as a build
+in flight, and empties the copy row of a shadow it meets
+(`vector_copy_backfill._clear_shadows`).
 
 A build that does not compute write labels names the label fields in `ignored_args`
 (`labels`, `derived_from_run`, `derived_from_complete`, and `derived_from` on the memory

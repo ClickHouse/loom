@@ -1157,16 +1157,18 @@ third replica.
 `memory.set`, `memory.pin` and `knowledge.upsert` store a write whose label names a
 namespace in the target's derived shadow
 ([storing a labelled write](../architecture/labels.md#storing-a-labelled-write)), only
-once every live replica runs migration 358. Until then such a write answers 503
+once every live replica runs migration 373. Until then such a write answers 503
 `OVERLOADED`, reason `rollout_incomplete`, `retry_after_s` 30, and stores nothing; a write
-whose label only removes namespaces waits for migration 332 the same way.
+whose label only removes namespaces waits for migration 350 the same way.
 `ops.capabilities` and `GET /v1/whoami` report `write_labels: pending` until then, and
-`enforced` after. A replica of the previous build serves no shadow row to any read, so a
-labelled row stays hidden from it. A bot whose labelled writes must wait builds its client
-with `require_write_labels`, which holds those three ops until it reads `enforced`; every
-other write of content, such as `knowledge.add` or `memory.bulk_set`, is stored unlabelled
-whatever the option ([headless bots](../guides/headless-bots.md#reads-that-label-writes)).
-Do not roll back below migration 332 once a labelled row is stored: a build before it
+`enforced` after. The previous build runs migration 373 too, so labelled rows are stored
+while its replicas still serve; a replica of the previous build stores none and serves no
+shadow row to any read, so a labelled row stays hidden from it. A bot whose labelled
+writes must wait builds its client with `require_write_labels`, which holds those three
+ops until it reads `enforced`; every other write of content, such as `knowledge.add` or
+`memory.bulk_set`, is stored unlabelled whatever the option
+([headless bots](../guides/headless-bots.md#reads-that-label-writes)).
+Do not roll back below migration 350 once a labelled row is stored: a build before it
 reads a shadow as an ordinary namespace.
 
 ## The speaker erasure request
