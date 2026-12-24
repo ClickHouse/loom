@@ -21,7 +21,7 @@ from server.auth.context import current_auth
 from server.code.app.member_writes import assert_own_row
 from server.core import governance_journal, label_scope, pg, request_work, tenant_slots
 from server.core.background import register_deferred_task, retrieve_task
-from server.core.ch import BestEffortClaim, BestEffortSlots, BusyError, best_effort, get_client
+from server.core.ch import BestEffortClaim, BestEffortSlots, best_effort, get_client
 from server.core.datetimes import naive_utc_now
 from server.core.error_summary import error_summary
 from server.core.errors import (
@@ -543,13 +543,17 @@ async def _point_lookup(
         session_id="*",
     )
     any_agent_read = None
+    claim = BestEffortClaim(_fallback_slots(), width=asyncio.Semaphore(1))
     if fallback_at_once and not pg.enabled():
+        # Both lookups read the request's label scope; built here, it is never refused as
+        # best-effort work, and the lookup is the lane's one statement.
+        await label_scope.scope(identity.org, [identity.namespace])
         # A plain task: on a miss it is the get's own read, so it stays in the request's
         # blocks as the own read does. Best effort: it takes a pool slot only when one is
         # free at once, and a refused one is read after a miss. Once the own row answers it
         # runs to its end: a cancelled statement closes its pooled connection and is logged
         # as failed.
-        with best_effort(BestEffortClaim(_fallback_slots(), asyncio.Semaphore(1))):
+        with best_effort(claim):
             any_agent_read = asyncio.create_task(
                 read(namespace_wide, scope, "point_lookup_wide"),
                 name="memory.get any-agent lookup",
@@ -564,22 +568,24 @@ async def _point_lookup(
         raise
     if own is not None:
         return own
-    if any_agent_read is None:
-        any_agent = await read(namespace_wide, scope, "point_lookup_wide")
-    else:
+    any_agent = None
+    if any_agent_read is not None:
         try:
             any_agent = await any_agent_read
-        except BusyError:  # no slot was free at once: read it in turn
-            any_agent = await read(namespace_wide, scope, "point_lookup_wide")
+        except Exception:
+            if not claim.refused:
+                raise
+    if any_agent_read is None or claim.refused:  # no slot was free at once: read it in turn
+        any_agent = await read(namespace_wide, scope, "point_lookup_wide")
     return any_agent if any_agent is not None and same_user(any_agent, identity) else None
 
 
 @functools.cache
 def _fallback_slots() -> BestEffortSlots:
-    """The pool slots the any-agent lookups read at once hold, process-wide: an eighth of
-    the pool, so the requests' own reads keep the rest; 8 when the pool is unbounded."""
-    size = int(settings.ch_pool_maxsize)
-    return BestEffortSlots(limit=max(1, size // 8) if size > 0 else 8)
+    """The lane of memory.get's at-once any-agent lookups, sized as the lead's."""
+    from server.code.app.lead import lead_slots
+
+    return BestEffortSlots(limit=lead_slots())
 
 
 async def _with_usage_totals(row: MemoryRow, due: bool) -> MemoryRow:

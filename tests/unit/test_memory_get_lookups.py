@@ -14,9 +14,14 @@ from typing import Any
 import pytest
 
 import server.memory.app.handlers as hm
-from server.core import ch, pg
+from server.auth import namespace_labels
+from server.auth.context import set_current_auth
+from server.auth.jwt import AuthInfo
+from server.core import ch, label_scope, pg
+from server.core.label_scope import LabelScope
 from server.memory import store as memory_repo
 from server.memory.api.models_crud import MemoryGetInput
+from server.operations.base import Role
 
 _INPUT = MemoryGetInput(org="o", namespace="n", agent="claude-code", memory_key="k")
 _AT = datetime(2026, 1, 1, tzinfo=UTC)
@@ -106,20 +111,72 @@ async def test_only_the_any_agent_lookup_is_best_effort(monkeypatch: pytest.Monk
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "refusal",
+    [ch.BusyError("refused"), RuntimeError("a refusal its callee turned into another error"), None],
+    ids=["raised", "converted", "swallowed"],
+)
 async def test_an_any_agent_lookup_refused_a_slot_is_read_after_a_miss(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, refusal: Exception | None
 ) -> None:
+    """The claim says it was refused (`_hold_best_effort`), whatever its callee made of it."""
     read: list[str] = []
 
     async def get_by_key(identity: Any, key: str, **kw: Any) -> Any:
         read.append(identity.agent)
-        if identity.agent == "*" and ch._best_effort_var.get() is not None:
-            raise ch.BusyError("no ClickHouse slot free for best-effort work")
+        claim = ch._best_effort_var.get()
+        if claim is not None:
+            claim.refused = True
+            if refusal is not None:
+                raise refusal
+            return None
         return _row("mcp") if identity.agent == "*" else None
 
     monkeypatch.setattr(memory_repo, "get_by_key", get_by_key)
     served = await _served_agent()
     assert (served, sorted(read)) == ("mcp", ["*", "*", "claude-code"])
+
+
+@pytest.mark.asyncio
+async def test_the_any_agent_lookup_reads_the_label_scope_the_get_built(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The request's label scope is built before the lane, once: a label read refused as
+    best-effort work would fail the get (503) where `main` served the row."""
+    built_in_lane: list[bool] = []
+
+    async def scope(org: str, targets: Any, removals: Any) -> LabelScope:
+        built_in_lane.append(ch._best_effort_var.get() is not None)
+        if built_in_lane[-1]:
+            raise namespace_labels.LabelStateUnavailable()  # what a refused label read raises
+        await asyncio.sleep(0)  # a read: the other lookup starts meanwhile
+        return LabelScope(targets=targets)
+
+    async def get_by_key(identity: Any, key: str, **kw: Any) -> Any:
+        await label_scope.scope(identity.org, [identity.namespace])  # as the store's read does
+        return _row("mcp") if identity.agent == "*" else None
+
+    async def no_removals(org: str) -> tuple[()]:
+        return ()
+
+    monkeypatch.setattr(label_scope, "_loader", namespace_labels.request_scope)
+    monkeypatch.setattr(namespace_labels, "_removals", no_removals)
+    monkeypatch.setattr(namespace_labels, "_scope", scope)
+    monkeypatch.setattr(memory_repo, "get_by_key", get_by_key)
+    set_current_auth(
+        AuthInfo(
+            subject="alice",
+            org="o",
+            namespaces=("n",),
+            roles=(Role.VIEWER,),
+            is_service_account=False,
+        )
+    )
+    try:
+        served = await _served_agent()
+    finally:
+        set_current_auth(None)
+    assert (served, built_in_lane) == ("mcp", [False])
 
 
 @pytest.mark.asyncio
