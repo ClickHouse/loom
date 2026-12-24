@@ -574,7 +574,9 @@ async def claim_due(limit: int, *, refused: Sequence[str]) -> tuple[list[Deliver
 async def failed(delivery: Delivery, error: str, *, park: bool) -> None:
     """ClickHouse refused a publish of `delivery`: one more attempt counted and its error
     kept; `park`: past the attempts allowed, its lease made endless so no claim takes it
-    again until an operator acts, and the failure's time kept in `fenced_until`."""
+    again until an operator acts, and the failure's time kept in `fenced_until`. The
+    publication also parks with it, unsent, a delivery it withholds
+    (`pg_delivery.PURGED_NOT_PUBLISHED`)."""
     await pg.execute(
         "UPDATE loom.knowledge_deliveries SET attempts = attempts + 1, last_error = $6, "
         # Parked: the send that failed started before now, so the insert bound from now

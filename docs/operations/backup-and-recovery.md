@@ -968,7 +968,13 @@ says; then:
    content key, and takes a live one from the org's document count; the dry run counts them
    ("heads of documents whose privacy removal is purged"). The record is in ClickHouse,
    which that restore left as it was. The reconcile of a ClickHouse restore does not
-   publish such a head. After the count the command lists the heads it matched by commit
+   publish such a head.
+   The delivery worker and that reconcile's publication send no delivery of such a
+   document: it is parked with the `last_error`
+   `not published: a purged privacy removal at its address`
+   ([parked deliveries](postgres.md#what-the-boot-checks)), and the reconcile of the
+   Postgres restore, with `--apply`, deletes it with the head.
+   After the count the command lists the heads it matched by commit
    time alone, the first twenty and a count of the rest, in the dry run too: have the
    source of a document written at such an address after the removal write it again once
    the reconcile ended; the holds of the reconcile of a ClickHouse restore leave such a
@@ -1279,7 +1285,15 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   committed before the purge that is kept, the deliveries of older versions are
   deleted. One written between the removal and the purge whose delivery ClickHouse has
   not taken carries another id, was committed before the record entered `purged` and
-  has no row in ClickHouse, so its head, that delivery and its key are deleted. Each
+  has no row in ClickHouse, so its head, that delivery and its key are deleted.
+  A publication (the delivery worker's pass, and the publication of a ClickHouse
+  restore's reconcile) sends no delivery at such an address whose row carries the
+  document id the record names, or a version older than the moment the record entered
+  `purged`: it parks the delivery with the `last_error`
+  `not published: a purged privacy removal at its address`,
+  and this step deletes it with its head. A delivery ClickHouse has not taken of a
+  document written between the removal and the purge is parked the same way.
+  Each
   delete of a key marks its org owed a retirement of its wrap, which the
   `content_key_retire` worker runs
   ([content keys](../architecture/storage-authority.md#content-keys)).

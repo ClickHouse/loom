@@ -2979,6 +2979,112 @@ async def test_the_postgres_reconcile_deletes_the_head_written_before_a_purge_wh
     }
 
 
+async def _owed_and_due(org: str, ns: str, *uris: str) -> None:
+    """A due delivery of the head of each address: the head's row owed to ClickHouse
+    under a lease that ran out."""
+    from server.core import pg
+
+    await pg.execute(
+        "INSERT INTO loom.knowledge_deliveries AS d (org, namespace, source_uri, version, "
+        "user_id, row, targets, lease_until) "
+        "SELECT org, namespace, source_uri, version, user_id, row, 1, now() "
+        "FROM loom.knowledge_heads WHERE org = $1 AND namespace = $2 AND source_uri = ANY($3) "
+        "ON CONFLICT (org, namespace, source_uri, version) DO UPDATE SET row = EXCLUDED.row, "
+        "settled = false, attempts = 0, lease_until = now(), last_error = ''",
+        org,
+        ns,
+        list(uris),
+    )
+
+
+async def _deliveries(org: str, ns: str, uri: str) -> list[tuple[bool, bool, str]]:
+    """The deliveries of the address: (settled, parked, last_error) of each."""
+    from server.core import pg
+
+    rows = await pg.fetch(
+        "SELECT settled, lease_until = 'infinity' AS parked, last_error "
+        "FROM loom.knowledge_deliveries WHERE org = $1 AND namespace = $2 AND source_uri = $3",
+        org,
+        ns,
+        uri,
+    )
+    return [(bool(r["settled"]), bool(r["parked"]), str(r["last_error"])) for r in rows]
+
+
+_THE_PASS, _THE_RECONCILE = "the delivery pass", "the reconcile of a ClickHouse restore"
+
+
+@pytest.mark.parametrize("publisher", [_THE_PASS, _THE_RECONCILE])
+@pytest.mark.parametrize("text_written_again", [False, True])
+async def test_a_publication_parks_the_delivery_of_a_document_whose_removal_reads_purged(
+    control_plane_url: str,
+    mint_test_token: Any,
+    stores: Any,
+    ch_client: Any,
+    text_written_again: bool,
+    publisher: str,
+) -> None:
+    """A due delivery of the head of a document whose privacy removal record reads
+    `purged`, the head carrying the id the record names or the id of an earlier text
+    with a version older than the moment the record entered the state, beside a due
+    delivery of a live document of the namespace. The delivery pass, and the
+    publication of a ClickHouse restore's reconcile, publish the live document and send
+    nothing of the other: ClickHouse holds no row at its address, and its delivery is
+    parked with the text an operator reads. The reconcile of a Postgres restore, with
+    `--apply`, then deletes that head and delivery, and the live document reads as
+    written. Fails when a publication inserts a `loom.documents` row at the address."""
+    from server.core import pg
+    from server.knowledge.app import pg_delivery
+    from tests.integration.test_erasure_legal_holds import _rows
+
+    api, org, ns, uri, point, _ = await _purged_then_restored(
+        control_plane_url,
+        mint_test_token,
+        ch_client,
+        "restorepurgedowed",
+        text_written_again=text_written_again,
+    )
+    live = "doc://made-up/two"
+    api.add(live)
+    written = api.ok("knowledge.get", source_uri=live)
+    assert written["found"]
+    ch_client.command(
+        "DELETE FROM loom.documents WHERE org = {o:String} AND namespace = {n:String} "
+        "AND source_uri = {u:String}",
+        parameters={"o": org, "n": ns, "u": live},
+    )
+    assert _rows(ch_client, "loom.documents", org, ns, live) == 0
+    await _owed_and_due(org, ns, uri, live)
+
+    if publisher == _THE_RECONCILE:
+        rc = await _reconcile_clickhouse(point, stores, org)
+        assert rc == 0, f"orgs that hold source worker rows: {worker_history_orgs(ch_client)}"
+
+    async def none_due() -> bool:
+        """No delivery of the org is left to claim: each is settled or parked."""
+        if publisher == _THE_PASS:
+            await pg_delivery.publish_due(100)
+        left = await pg.fetchval(
+            "SELECT count(*) FROM loom.knowledge_deliveries WHERE org = $1 AND NOT settled "
+            "AND lease_until <> 'infinity'",
+            org,
+        )
+        return int(left) == 0
+
+    await eventually(none_due, max_wait=30, description="the org's due deliveries taken")
+    assert _rows(ch_client, "loom.documents", org, ns, uri) == 0
+    assert await _deliveries(org, ns, uri) == [(False, True, pg_delivery.PURGED_NOT_PUBLISHED)]
+    assert _rows(ch_client, "loom.documents", org, ns, live) >= 1
+    assert all(settled for settled, _, _ in await _deliveries(org, ns, live))
+
+    assert await reconciled_live("postgres", point, apply=True, ch=stores) == 0
+    held = await _source_rows(org, ns, uri)
+    assert (held["knowledge_heads"], held["knowledge_deliveries"]) == (0, 0)
+    assert _rows(ch_client, "loom.documents", org, ns, uri) == 0
+    got = api.ok("knowledge.get", source_uri=live)
+    assert got["found"] and got["content"] == written["content"]
+
+
 def _bucket(monkeypatch: pytest.MonkeyPatch) -> Any:
     """A document bucket for this process alone, where the reconcile runs: the server
     under test keeps its originals in ClickHouse, whose bytes rows a ClickHouse restore

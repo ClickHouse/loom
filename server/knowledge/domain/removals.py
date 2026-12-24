@@ -212,6 +212,17 @@ def record_doc_id(doc_id: str) -> str:
     return "" if doc_id == NIL_DOC_ID else doc_id
 
 
+def of_purged_document(doc_id: str, version: int, purged: Iterable[tuple[str, datetime]]) -> bool:
+    """Whether a stored row, by its document id ('' for none) and its version (its
+    writer's clock in nanoseconds), is of a document a privacy removal record in state
+    `purged` at its address stands for. `purged`: each such record's document id and
+    when it entered the state. A record names the row's id (the zero UUID for a row
+    with none), or entered the state after the version was written: each text write of
+    a document stored another id."""
+    own = doc_id or NIL_DOC_ID
+    return any(named == own or version < int(at.timestamp() * 1e9) for named, at in purged)
+
+
 @dataclass(frozen=True, slots=True)
 class Removal:
     removal_id: str

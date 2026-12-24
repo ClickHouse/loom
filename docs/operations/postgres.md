@@ -593,6 +593,22 @@ upgrades](../architecture/rolling-upgrades.md)). This statement retries one:
 UPDATE loom.knowledge_deliveries SET attempts = 0, lease_until = now() WHERE …
 ```
 
+A knowledge delivery parked with `last_error`
+`not published: a purged privacy removal at its address` was not sent. It stands at an
+address where a privacy removal record reads `purged`, and its row carries the document id that
+record names or a version older than the moment the record entered `purged`. A retry
+parks it again. `loom reconcile --restored postgres --point <time> --apply` deletes it
+with its head ([restoring one store](backup-and-recovery.md#restoring-one-store)). Where
+the head stays, have the document's source write it again, then delete the row by its
+key:
+
+```sql
+DELETE FROM loom.knowledge_deliveries
+WHERE org = '<org>' AND namespace = '<namespace>' AND source_uri = '<address>'
+  AND lease_until = 'infinity'
+  AND last_error = 'not published: a purged privacy removal at its address';
+```
+
 `parked_audits` counts the rows of `loom.audit_outbox` that ClickHouse refused as many
 times, left there with their `last_error`: an erasure's audit rows, and those a claim
 deferred because the holder it replaced may still insert them. This statement retries

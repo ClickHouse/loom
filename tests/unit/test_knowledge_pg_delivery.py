@@ -1,25 +1,28 @@
 """The knowledge_pg_delivery worker: publishes the knowledge documents a request
-committed to the Postgres authority and did not publish, and parks one that keeps
-failing."""
+committed to the Postgres authority and did not publish, parks one that keeps failing,
+and parks unsent one of a document whose privacy removal record reads `purged`."""
 
 from __future__ import annotations
 
 import asyncio
 import time
-from datetime import datetime
+from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 import pytest
 
-from server.core import ch_errors, pg
+from server.core import ch_errors, org_registry, pg
 from server.core.ch import DEADLINE_MESSAGE, late_send
 from server.core.errors import BackendUnavailableError
 from server.core.naming import is_mirror_name
-from server.knowledge.app import pg_delivery
+from server.knowledge.app import pg_delivery, restore_reconcile
+from server.knowledge.app.removal_audit import address_sha256
+from server.knowledge.domain.removals import NIL_DOC_ID
 from server.knowledge.domain.sealed_documents import seal_document
 from server.knowledge.store import chunks as chunks_repo
+from server.knowledge.store import document_removals, pg_documents
 from server.knowledge.store import documents as documents_repo
-from server.knowledge.store import pg_documents
 from server.settings import settings
 from server.workers.registry import _WORKERS
 from tests.unit.ch_fake import server_error
@@ -28,9 +31,42 @@ from tests.unit.ch_fake import server_error
 KEY = bytes(32)
 
 
-def _delivery(uri: str, *, targets: int, attempts: int = 0) -> pg_documents.Delivery:
-    row = seal_document({"org": "o", "namespace": "n", "source_uri": uri, "version": 7}, KEY)
-    return pg_documents.Delivery("o", "n", uri, 7, row, targets, 2, attempts, KEY)
+# When the `purged` records of the cases below entered the state, a whole second, and
+# that moment as a document version (nanoseconds since the epoch).
+PURGED_AT = datetime(2026, 5, 1, 10, 0, 0, tzinfo=UTC)
+PURGED_NS = int(PURGED_AT.timestamp()) * 1_000_000_000
+ONE, TWO = "doc://made-up/one", "doc://made-up/two"
+DOC_1 = "11111111-1111-4111-8111-111111111111"
+DOC_2 = "22222222-2222-4222-8222-222222222222"
+
+
+def _delivery(
+    uri: str,
+    *,
+    targets: int = pg_documents.DOCUMENT_ROW,
+    attempts: int = 0,
+    org: str = "o",
+    ns: str = "n",
+    version: int = 7,
+    doc_id: str = "",
+) -> pg_documents.Delivery:
+    row = {"org": org, "namespace": ns, "source_uri": uri, "version": version}
+    if doc_id:
+        row["doc_id"] = doc_id
+    return pg_documents.Delivery(
+        org, ns, uri, version, seal_document(row, KEY), targets, 2, attempts, KEY
+    )
+
+
+def _record(
+    doc_id: str, *, org: str = "org-a", ns: str = "a", uri: str = ONE
+) -> tuple[str, str, str, str, datetime]:
+    """A `purged` record as `document_removals.purged_at` answers it."""
+    return org, ns, address_sha256(uri), doc_id, PURGED_AT
+
+
+async def _no_records(addresses: Any, **_: object) -> list[Any]:
+    return []
 
 
 @pytest.fixture
@@ -39,6 +75,15 @@ def store(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
     due: list[pg_documents.Delivery] = []
     seen["due"] = due
     seen["lease_s"] = [60.0]
+    # The `purged` records a case set, the error their read raises, each read's
+    # addresses, and the text each counted or parked delivery was given.
+    seen |= {"records": [], "records_error": [], "records_read": [], "failed_text": []}
+
+    async def _purged_at(addresses: Any, **_: object) -> list[Any]:
+        seen["records_read"].append(list(addresses))
+        if seen["records_error"]:
+            raise seen["records_error"][0]
+        return [r for r in seen["records"] if r[:3] in set(addresses)]
 
     async def _claim(limit: int, **_: object) -> tuple[list[pg_documents.Delivery], float]:
         return list(due), time.monotonic() + seen["lease_s"][0]
@@ -66,6 +111,7 @@ def store(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
 
     async def _failed(d: pg_documents.Delivery, error: str, *, park: bool) -> None:
         seen["failed"].append((d.source_uri, park))
+        seen["failed_text"].append(error)
 
     async def _release(claims: Any) -> None:
         seen["released"] += [d.source_uri for d in claims]
@@ -74,6 +120,7 @@ def store(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
         return False
 
     monkeypatch.setattr(pg_documents, "claim_due", _claim)
+    monkeypatch.setattr(document_removals, "purged_at", _purged_at)
     monkeypatch.setattr(pg_documents, "release", _release)
     monkeypatch.setattr(ch_errors, "clickhouse_answers", _probe)
     monkeypatch.setattr(pg_documents, "complete", _complete)
@@ -124,6 +171,7 @@ def test_two_deletes_of_a_namespace_keep_their_own_retirement_stamps(
         return None
 
     monkeypatch.setattr(pg_documents, "claim_due", claim)
+    monkeypatch.setattr(document_removals, "purged_at", _no_records)
     monkeypatch.setattr(pg_documents, "complete", noop)
     monkeypatch.setattr(pg_documents, "release", noop)
     monkeypatch.setattr(pg_documents, "failed", noop)
@@ -274,6 +322,7 @@ def test_a_head_the_store_refuses_counts_an_attempt_with_its_code_and_parks_at_t
         return None
 
     monkeypatch.setattr(pg_documents, "claim_due", claim)
+    monkeypatch.setattr(document_removals, "purged_at", _no_records)
     monkeypatch.setattr(pg_documents, "complete", noop)
     monkeypatch.setattr(pg_documents, "failed", failed)
     monkeypatch.setattr(pg_documents, "release", release)
@@ -335,3 +384,183 @@ def test_delivered_documents_are_focused_and_a_focus_failure_fails_none(
     store["completed"].clear()
     assert asyncio.run(pg_delivery.publish_due(10)) == (3, 2, 1)
     assert [u for u, _, _ in store["completed"]] == ["a", "c"]
+
+
+def _held_once(store: Any, monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """`restore_reconcile.publish_held` over the fixture: a claim that answers what is due
+    once and nothing after, and no held delivery to release. Returns the claims made."""
+    passes: list[int] = []
+
+    async def claim(limit: int, **_: object) -> tuple[list[pg_documents.Delivery], float]:
+        passes.append(limit)
+        return (list(store["due"]) if len(passes) == 1 else []), time.monotonic() + 60
+
+    async def release_held() -> int:
+        return 0
+
+    monkeypatch.setattr(pg_documents, "claim_due", claim)
+    monkeypatch.setattr(pg_documents, "release_held", release_held)
+    return passes
+
+
+@pytest.mark.parametrize(
+    ("doc_id", "version", "named"),
+    [
+        pytest.param(DOC_1, PURGED_NS + 1, DOC_1, id="a record names its id"),
+        pytest.param(DOC_2, PURGED_NS - 1, DOC_1, id="written before the record's time"),
+        pytest.param("", PURGED_NS + 1, NIL_DOC_ID, id="no id, the zero UUID"),
+    ],
+)
+def test_a_delivery_of_a_document_whose_removal_reads_purged_is_parked_unsent(
+    store: Any, doc_id: str, version: int, named: str
+) -> None:
+    """A claimed delivery at an address where a privacy removal record reads `purged`,
+    whose stored row carries the id the record names (the zero UUID for a row with
+    none) or a version older than the moment the record entered the state: no row is
+    sent and it is not completed; it is parked under its token with the text an
+    operator reads, and counts as refused. Fails when the pass publishes it."""
+    store["due"].append(_delivery(ONE, org="org-a", ns="a", version=version, doc_id=doc_id))
+    store["records"].append(_record(named))
+    assert asyncio.run(pg_delivery.publish_due(10)) == (1, 0, 1)
+    assert store["published"] == [] and store["completed"] == []
+    assert store["failed"] == [(ONE, True)] and store["released"] == []
+    assert store["failed_text"] == [pg_delivery.PURGED_NOT_PUBLISHED]
+
+
+def test_the_reconciles_publication_parks_a_delivery_of_a_purged_document_unsent(
+    store: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The publication `loom reconcile --restored clickhouse` runs sends through the same
+    pass: a delivery it claims at the address of a `purged` record is parked, not
+    published. Fails when it answers one document published."""
+    passes = _held_once(store, monkeypatch)
+    store["due"].append(_delivery(ONE, org="org-a", ns="a", version=PURGED_NS - 1, doc_id=DOC_2))
+    store["records"].append(_record(DOC_1))
+    assert asyncio.run(restore_reconcile.publish_held()) == 0
+    assert store["published"] == [] and store["completed"] == []
+    assert store["failed"] == [(ONE, True)] and len(passes) == 2
+    assert store["failed_text"] == [pg_delivery.PURGED_NOT_PUBLISHED]
+
+
+@pytest.mark.parametrize(
+    "error", [BackendUnavailableError("ClickHouse unreachable"), RuntimeError("no answer")]
+)
+def test_records_that_cannot_be_read_send_nothing_and_release_every_claim(
+    store: Any, monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    """The read of the `purged` records raises, ClickHouse unavailable or any other
+    error: the pass sends, completes and parks nothing, releases every claim with no
+    attempt counted and raises the error; the reconcile's publication raises it after
+    that one pass. Fails when a pass publishes on records it did not read, or answers
+    as a pass that had nothing to send."""
+    due = [_delivery(ONE, org="org-a", ns="a", doc_id=DOC_1), _delivery(TWO, org="org-b", ns="b")]
+    store["due"] += due
+    store["records_error"].append(error)
+    with pytest.raises(type(error)) as raised:
+        asyncio.run(pg_delivery.publish_due(10))
+    assert raised.value is error
+    assert store["published"] == [] and store["completed"] == [] and store["failed"] == []
+    assert store["released"] == [ONE, TWO]
+
+    store["released"].clear()
+    passes = _held_once(store, monkeypatch)
+    with pytest.raises(type(error)) as raised:
+        asyncio.run(restore_reconcile.publish_held())
+    assert raised.value is error and len(passes) == 1
+    assert store["published"] == [] and store["completed"] == [] and store["failed"] == []
+    assert store["released"] == [ONE, TWO]
+
+
+def test_one_read_of_the_records_answers_a_page_of_claims(store: Any) -> None:
+    """A pass reads the `purged` records once, before its first send, at the claimed
+    addresses: each claim's own org, namespace and address hash. Fails when a pass
+    publishes with no read, or reads once for each claim."""
+    store["due"] += [
+        _delivery(ONE, org="org-a", ns="a"),
+        _delivery(TWO, org="org-a", ns="b"),
+        _delivery(ONE, org="org-b", ns="a"),
+    ]
+    assert asyncio.run(pg_delivery.publish_due(10)) == (3, 3, 0)
+    (read,) = store["records_read"]
+    assert sorted(read) == sorted(
+        [
+            ("org-a", "a", address_sha256(ONE)),
+            ("org-a", "b", address_sha256(TWO)),
+            ("org-b", "a", address_sha256(ONE)),
+        ]
+    )
+
+
+def test_a_purged_record_withholds_only_the_deliveries_of_its_document_at_its_own_scope(
+    store: Any,
+) -> None:
+    """One page beside a withheld delivery: a document written at the address since the
+    record entered `purged` (another id, a later version), a delivery of another org and
+    one of another namespace at the same address text, and one at another address are
+    published and completed in claim order. Fails when a record is matched by its
+    address alone, or to a claim of another org or namespace."""
+    store["due"] += [
+        _delivery(ONE, org="org-a", ns="a", version=PURGED_NS + 1, doc_id=DOC_1),
+        _delivery(ONE, org="org-a", ns="a", version=PURGED_NS + 2, doc_id=DOC_2),
+        _delivery(ONE, org="org-b", ns="a", version=PURGED_NS - 1, doc_id=DOC_1),
+        _delivery(ONE, org="org-a", ns="b", version=PURGED_NS - 1, doc_id=DOC_1),
+        _delivery(TWO, org="org-a", ns="a", version=PURGED_NS - 1, doc_id=DOC_1),
+    ]
+    store["records"].append(_record(DOC_1))
+    assert asyncio.run(pg_delivery.publish_due(10)) == (5, 4, 1)
+    assert store["failed"] == [(ONE, True)]
+    assert [uri for uri, _ in store["published"]] == [ONE, ONE, ONE, TWO]
+    assert store["completed"] == [
+        (ONE, PURGED_NS + 2, 2),
+        (ONE, PURGED_NS - 1, 2),
+        (ONE, PURGED_NS - 1, 2),
+        (TWO, PURGED_NS - 1, 2),
+    ]
+
+
+def test_a_pass_with_nothing_to_send_reads_no_record(
+    store: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A pass that claimed nothing, or only for an org that stopped taking work since
+    the claim, reads no `purged` record and leaves such a claim as claimed."""
+    assert asyncio.run(pg_delivery.publish_due(10)) == (0, 0, 0)
+    assert store["records_read"] == []
+
+    monkeypatch.setattr(org_registry, "takes_work", lambda org, refused: False)
+    store["due"].append(_delivery(ONE, org="org-a", ns="a", doc_id=DOC_1))
+    assert asyncio.run(pg_delivery.publish_due(10)) == (1, 0, 0)
+    assert store["records_read"] == [] and store["published"] == []
+    assert store["failed"] == [] and store["released"] == []
+
+
+def test_one_answer_on_whether_an_org_takes_work_decides_the_read_and_the_send(
+    store: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An org that takes no work when a pass asks about its claim, and takes work from
+    then on: its claim's address is not read, so nothing of it is published, completed,
+    parked or released in that pass, while a claim of another org is published. Fails
+    when the pass collects the addresses with one answer and sends with another."""
+    asked: list[str] = []
+
+    def takes_work(org: str, refused: Any) -> bool:
+        asked.append(org)
+        return org != "org-a" or asked.count("org-a") > 1
+
+    monkeypatch.setattr(org_registry, "takes_work", takes_work)
+    store["due"] += [
+        _delivery(ONE, org="org-a", ns="a", version=PURGED_NS + 1, doc_id=DOC_1),
+        _delivery(TWO, org="org-b", ns="b"),
+    ]
+    store["records"].append(_record(DOC_1))
+    assert asyncio.run(pg_delivery.publish_due(10)) == (2, 1, 0)
+    assert store["records_read"] == [[("org-b", "b", address_sha256(TWO))]]
+    assert [uri for uri, _ in store["published"]] == [TWO]
+    assert [uri for uri, _, _ in store["completed"]] == [TWO]
+    assert store["failed"] == [] and store["released"] == []
+
+
+@pytest.mark.parametrize("page", ["docs/operations/postgres.md", "docs/operations/alerts.md"])
+def test_the_pages_name_the_text_a_withheld_delivery_is_parked_with(page: str) -> None:
+    """An operator finds the row by its `last_error`: the pages quote it."""
+    text = (Path(__file__).resolve().parents[2] / page).read_text(encoding="utf-8")
+    assert pg_delivery.PURGED_NOT_PUBLISHED in " ".join(text.split())
