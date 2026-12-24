@@ -221,3 +221,131 @@ async def test_per_request_override_both_ways(env) -> None:
     env.llm.calls.clear()
     out = await _ask(depth="raw", deep_first=True)
     assert len(env.llm.synth_calls()) == 1 and out.deep_first == "single"
+
+
+# ---- what the request takes as given, compared in every call ----------------------
+
+_HOME = "Since I work from home on Fridays, can you plan a lunch for that day?"
+_PREMISE = "Premise: I work from home on Fridays"
+_CHANGED = "On 2024-05-02 you started a job with office days all week [m2]."
+_OUTDATED = f"{_PREMISE} — outdated — {_CHANGED}\n\nPack a lunch to take along."
+_SUPPORTED = f"{_PREMISE} — supported\n\nCook a soup at home [m1]."
+
+
+def _remembers_a_change(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The memories: m1 records the assumption, m2 is dated after it and ends it."""
+    import server.memory.app.search as hsearch
+
+    async def search(search_input: Any) -> MemorySearchOutput:
+        rows = [
+            ("m1", "The user works from home on Fridays", "2024-01-10"),
+            ("m2", "The user started a job with office days all week", "2024-05-02"),
+        ]
+        hits = [
+            _hit(key, text).model_copy(update={"valid_at": day, "session_id": f"s-{key}"})
+            for key, text, day in rows
+        ]
+        return MemorySearchOutput(
+            results=hits,
+            embedding_model="fake-embed",
+            # Sure enough for the cheap model, where there is one.
+            retrieval_confidence=0.9,
+            retrieval_risk="low",
+            route_agreement=1.0,
+        )
+
+    monkeypatch.setattr(hsearch, "handle_memory_search", search)
+
+
+class _TwoAnswers(_RecordingLLM):
+    """`deep` when the prompt holds the source turns, else `excerpt`."""
+
+    def __init__(self, excerpt: str, deep: str) -> None:
+        super().__init__(excerpt)
+        self.deep = deep
+
+    async def complete(self, system: str, user: str, max_tokens: int = 0, **kw: Any) -> Any:
+        reply = await super().complete(system, user, max_tokens, **kw)
+        if "beach outing" in user and _SELECTOR_MARK not in system:
+            return SimpleNamespace(text=self.deep)
+        return reply
+
+
+def _compares(call: tuple[str, str]) -> bool:
+    """Whether a call was sent m2 under the question and asked for the comparison."""
+    system, user = call
+    _, found, rest = user.partition("Memories dated after that one:")
+    return bool(found) and "[m2]" in rest.partition("Stored memories:")[0] and "outdated" in system
+
+
+async def test_the_single_deep_call_compares_the_assumption(env, monkeypatch) -> None:
+    _remembers_a_change(monkeypatch)
+    env.llm._text = _OUTDATED
+    out = await _ask(query=_HOME, depth="raw")
+    (call,) = env.llm.synth_calls()
+    assert _compares(call) and "beach outing" in call[1]
+    assert out.answer == f"{_CHANGED}\n\nPack a lunch to take along."
+    assert (out.premise_verdict, out.premise_conflict) == ("outdated", "m2")
+    assert out.premise_note == f"question presupposes: I work from home on Fridays; {_CHANGED}"
+    assert out.prompt_blocks["later"] > 0
+
+
+@pytest.mark.parametrize(
+    ("excerpt", "deep", "verdict", "key"),
+    [(_SUPPORTED, _OUTDATED, "outdated", "m2"), (_OUTDATED, _SUPPORTED, "supported", "")],
+)
+async def test_the_verdict_is_that_of_the_deep_answer_served(
+    env, monkeypatch, excerpt: str, deep: str, verdict: str, key: str
+) -> None:
+    _remembers_a_change(monkeypatch)
+    env.llm = _TwoAnswers(excerpt, deep)
+    out = await _ask(query=_HOME, depth="raw", deep_first=False)
+    assert [_compares(call) for call in env.llm.synth_calls()] == [True, True]
+    assert out.depth == "raw"
+    assert (out.premise_verdict, out.premise_conflict) == (verdict, key)
+
+
+@pytest.mark.parametrize("deep_first", [True, False])
+async def test_a_deep_answer_that_is_dropped_takes_its_verdict_with_it(
+    env, monkeypatch, deep_first: bool
+) -> None:
+    _remembers_a_change(monkeypatch)
+    env.llm = _TwoAnswers(_OUTDATED, f"{_PREMISE} — supported\n\nThe memories do not say.")
+    out = await _ask(query=_HOME, depth="raw", deep_first=deep_first)
+    assert len(env.llm.synth_calls()) == 2 and out.depth == "excerpt"
+    assert (out.premise_verdict, out.premise_conflict) == ("outdated", "m2")
+
+
+async def test_the_strong_model_compares_what_the_cheap_one_did(env, monkeypatch) -> None:
+    import server.llm.client as llm_client
+    import server.observability.budget as budget
+
+    _remembers_a_change(monkeypatch)
+    strong = _RecordingLLM(_OUTDATED, model="strong-model")
+    cheap = _RecordingLLM(
+        f"{_PREMISE} — supported\n\nThe memories do not say.", model="cheap-model"
+    )
+
+    async def ratio(org: str, ns: str, *, user_id: str = "") -> float:
+        return 0.1
+
+    monkeypatch.setattr(
+        llm_client, "get_llm_client_for_model", {strong.model: strong, cheap.model: cheap}.get
+    )
+    monkeypatch.setattr(budget, "namespace_budget_ratio", ratio)
+    monkeypatch.setattr(env.settings, "memory_ask_synth_model", strong.model)
+    monkeypatch.setattr(env.settings, "memory_ask_synth_model_cheap", cheap.model)
+    out = await _ask(query=_HOME, depth="excerpt")
+    assert [_compares(call) for call in cheap.synth_calls()] == [True]
+    assert [_compares(call) for call in strong.synth_calls()] == [True]
+    assert (out.route_tier, out.premise_verdict) == ("strong", "outdated")
+
+
+async def test_advice_is_compared_and_never_refused(env, monkeypatch) -> None:
+    _remembers_a_change(monkeypatch)
+    query = "Since I work from home on Fridays, can you suggest a lunch for that day?"
+    env.llm._text = f"{_PREMISE} — unsupported — The memories do not record it.\n\nA soup [m1]."
+    out = await _ask(query=query, depth="excerpt")
+    (call,) = env.llm.synth_calls()
+    assert _compares(call) and "the verdict is `unsupported" not in call[0]
+    assert (out.answer, out.premise_verdict, out.premise_conflict) == ("A soup [m1].", "", "")

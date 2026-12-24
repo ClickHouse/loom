@@ -13,6 +13,8 @@ import pytest
 from server.memory.api.models_ask import MemoryAskOutput
 from server.memory.app.ask import rendering
 from server.memory.domain import prompt_blocks as pb
+from server.memory.domain.assumption import Assumption
+from server.memory.domain.search_types import hit_row_key
 from server.observability.event_args import IDENTIFIER_KEYS, project_result
 from tests.unit import test_prompt_blocks as golden
 
@@ -102,6 +104,21 @@ async def test_rows_are_attributed_by_kind_and_context_blocks_by_name() -> None:
     # A bare call: system, one window row, the question — nothing else.
     m = rows["minimal_one_row"]["blocks"]
     assert set(m) <= {"system", "notes", "window", "chase", "question", "other"}, m
+
+
+@pytest.mark.asyncio
+async def test_the_later_memories_are_counted_once_under_their_own_name() -> None:
+    pool = golden._pool()
+    met, *_, hobby, _ = (hit_row_key(row) for row in pool)
+    for later in ({met}, {met, hobby}):
+        given = Assumption("she is a colleague", hobby, "2023-04-02", "", frozenset(later))
+        run = await golden._run("later", "Since she is …, who is she?", pool, assumption=given)
+        blocks, total = run["blocks"], _total_tokens(run["system"], run["user"])
+        block = run["user"].partition("\n\n")[2].partition("\nStored memories:")[0]
+        assert blocks["later"] == (len(block) + 1) // pb.CHARS_PER_TOKEN
+        assert abs(sum(blocks.values()) - total) <= len(blocks), (blocks, total)
+        # A row under the question is no longer one of its kind in the window.
+        assert ("chase" in blocks) == (hobby not in later)
 
 
 # ---- the ask: summed over its synthesis calls, on the result, wire and ledger -----

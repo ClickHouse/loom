@@ -55,14 +55,6 @@ def _synth_telemetry() -> dict[str, Any]:
     return {"synth_calls": int(_SYNTH_CALLS.get() or 0), "prompt_blocks": _pb.current()}
 
 
-def _premise_verdict_of_last_call() -> str:
-    """The Premise line of the synthesis call that produced the answer,
-    "" when the line was off or did not parse."""
-    from server.memory.domain.premise_line import LAST_PREMISE
-
-    return str(LAST_PREMISE.get() or "")
-
-
 def _retain_task_result(t: asyncio.Task[Any]) -> None:
     """Consume a background task's outcome so an unobserved exception is
     never logged as 'Task exception was never retrieved'."""

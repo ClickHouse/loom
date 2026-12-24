@@ -1,7 +1,7 @@
 """The evidence pool of one ask, phase by phase: sizing, the primary retrieval,
-the question-shaped widening, ordering, identifier injection, completion,
-code grounding and the similarity knee, the settled window and how it reads
-time."""
+the question-shaped widening, ordering, identifier injection, completion, the
+memories dated after an assumption, code grounding and the similarity knee, the
+settled window and how it reads time."""
 
 from __future__ import annotations
 
@@ -9,9 +9,13 @@ import logging
 from collections.abc import Iterable
 from dataclasses import dataclass
 from dataclasses import field as dc_field
+from datetime import datetime, timedelta
+from itertools import chain, islice, zip_longest
 from typing import Any
 
+from server.core.datetimes import as_aware_utc, parse_iso_dt
 from server.core.errors import VectorInputTooLargeError
+from server.core.naming import SENTINEL, names_session
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 from server.memory.app.ask.completion import (
     _bridge_complete_memories,
@@ -41,7 +45,7 @@ from server.memory.app.ask.question_shapes import (
     looks_temporal,
     split_compound_question,
 )
-from server.memory.app.ask.rendering import evidence_order
+from server.memory.app.ask.rendering import _is_assistant_row, _recorded_date, evidence_order
 from server.memory.app.ask.retrieval_legs import (
     PooledRows,
     _pending_evidence_stage,
@@ -58,7 +62,18 @@ from server.memory.app.ask.supersession import (
     superseded_rows_for_pool,
 )
 from server.memory.app.ask.synthesis import _publish_window_keys
-from server.memory.domain.search_types import governed_after_computed
+from server.memory.domain.ask_definitions import is_definition
+from server.memory.domain.assumption import (
+    LATER_READ,
+    MAX_LATER,
+    Assumption,
+    is_later,
+    is_own,
+    words_restated,
+    written_before,
+)
+from server.memory.domain.probation import exclude_unverified_external
+from server.memory.domain.search_types import RowKey, governed_after_computed, hit_row_key
 from server.observability import degradations
 
 logger = logging.getLogger(__name__)
@@ -160,6 +175,10 @@ class _AskRun:
     old_late: list[Any] = dc_field(default_factory=list)  # superseded rows found by the final pass
     summary_hits: int = 0
     timeline_rows: int = 0  # dated rows in the computed timeline
+    # What the request takes as given, "" when it says nothing or nothing compares it, and
+    # the memory that recorded it with the rows dated after that one.
+    given: str = ""
+    assumption: Assumption | None = None
 
     def read_from(self, rows: Iterable[Any] = ()) -> set[str | tuple[str, str]]:
         """Where the window's rows and `rows` were read from, for a model call handed them
@@ -268,8 +287,6 @@ async def _retrieve(run: _AskRun) -> None:
     # Probation: declared-external rows nobody attested stay
     # out of the synthesis pool; they still reach the caller as hits.
     if _settings.memory_ask_exclude_unverified_external:
-        from server.memory.domain.probation import exclude_unverified_external
-
         run.ranked, _held = exclude_unverified_external(run.ranked)
         if _held:
             logger.info("memory.ask held %d unverified external row(s) out of synthesis", _held)
@@ -675,6 +692,125 @@ async def _complete_facets(run: _AskRun) -> None:
             run.results = run.ranked[: run.target_k]
             run.synth_pool = run.ranked[: run.window]
     run.facets, run.facet_added = facets, facet_added
+
+
+def _comparable(row: Any, last_day: str) -> bool:
+    """Whether a row can record an assumption or come after the one that did: a fact, chunk
+    or summary with a date up to `last_day` ("" for no bound), not the assistant's own, and
+    no definition, since no date decides between two of those."""
+    date = _recorded_date(row)
+    return (
+        row.source in ("fact", "chunk", "summary")
+        and date != "undated"
+        and not (last_day and date[:10] > last_day)
+        and not _is_assistant_row(row)
+        and not is_definition(row)
+    )
+
+
+async def _dated_after(run: _AskRun, recorded_on: str, observed: datetime | None) -> list[Any]:
+    """The hits of a search with the assumption's own words over the rows dated after
+    `recorded_on`, up to the day of the request (`observed`). It calls no model: the fast
+    budget plans no query and nothing reranks. [] when it failed, which `degraded` names."""
+    from server.memory.app.search import handle_memory_search
+
+    recorded = as_aware_utc(parse_iso_dt(recorded_on))
+    if recorded is None:
+        return []
+    since = recorded + (timedelta(minutes=1) if len(recorded_on) == 16 else timedelta(days=1))
+    until = as_aware_utc(observed + timedelta(days=1, seconds=-1)) if observed else None
+    if until is not None and until < since:
+        return []
+    try:
+        found = await handle_memory_search(
+            _with(
+                run.search_input,
+                query=run.given,
+                top_k=LATER_READ,
+                since=since,
+                until=until,
+                retrieval_budget="fast",
+                rerank="none",
+                # A window refuses both, and a namespace's search defaults may set them.
+                recent_first=0,
+                anchor_first=0,
+            )
+        )
+    except VectorInputTooLargeError:
+        raise
+    except Exception as exc:  # noqa: BLE001 — additive: the pool's own later rows still count
+        degradations.partial("memory.ask", "assumption_search_dropped", exc)
+        return []
+    hits = list(found.results or [])
+    if run.settings.memory_ask_exclude_unverified_external:
+        hits, _ = exclude_unverified_external(hits)
+    return hits
+
+
+async def _compare_assumption(run: _AskRun) -> None:
+    """Find the memory that recorded what the request takes as given and put the memories
+    dated after it, at most `MAX_LATER`, in the window: `run.assumption` names them for the
+    reader. A request that states nothing, whose words no memory restates, or whose memory
+    has none after it, keeps the prompt it had."""
+    if not run.given:
+        return
+    search_input, namespace = run.search_input, str(run.search_input.namespace)
+    observed = parse_iso_dt(search_input.observation_date)
+    last_day = observed.date().isoformat() if observed else ""
+
+    def user_of(row: Any) -> str:
+        # A digest names no user: the leg read it for the request's.
+        return hit_row_key(row, namespace).user_id or str(search_input.user_id or SENTINEL)
+
+    restating = [
+        (words, _recorded_date(row), row)
+        for row in run.ranked
+        if _comparable(row, last_day)
+        and (words := words_restated(run.given, row.content_excerpt or ""))
+    ]
+    own = is_own(run.given)
+    # A request that names no user reads everybody's memories: "I'm on call this week" may
+    # then be a colleague's, and nothing says whose the asker's is.
+    if not restating or (own and len({user_of(row) for *_, row in restating}) > 1):
+        return
+    # The latest of the memories that restate the most of it, the better ranked on a tie.
+    _, recorded_on, recorder = max(restating, key=lambda found: found[:2])
+    recorded_by = hit_row_key(recorder, namespace)
+    # A row's date is the day its fact became true. One told before the assumption was last
+    # confirmed is older news, whatever its date.
+    confirmed = max(str(row.created_at or "").replace("T", " ") for *_, row in restating)
+
+    def comes_after(row: Any) -> bool:
+        key = hit_row_key(row, namespace)
+        return (
+            _comparable(row, last_day)
+            and is_later(_recorded_date(row), recorded_on)
+            and not written_before(str(row.created_at or ""), confirmed)
+            and key.namespace == recorded_by.namespace
+            and not (names_session(key.session_id) and key.session_id == recorded_by.session_id)
+            and (not row.about_other or recorder.about_other)
+            and (not own or user_of(row) == user_of(recorder))
+        )
+
+    pooled = {hit_row_key(row, namespace): row for row in reversed(run.ranked)}
+    hits = await _dated_after(run, recorded_on, observed)
+    found = [pooled.get(hit_row_key(hit, namespace), hit) for hit in hits]
+    # The search and the pool in turn: the search serves fact rows only, so a chunk or a
+    # summary that holds the change is in the pool alone.
+    in_turn = zip_longest(filter(comes_after, found), filter(comes_after, run.ranked))
+    later: dict[RowKey, Any] = {}
+    for row in chain.from_iterable(in_turn):
+        if row is not None:
+            later.setdefault(hit_row_key(row, namespace), row)
+    later = dict(islice(later.items(), MAX_LATER))
+    if not later:
+        return
+    shown = {id(row) for row in run.ranked[: run.window]}
+    added = {id(row): row for row in later.values() if id(row) not in shown}
+    rest = [row for row in run.ranked if id(row) not in added]
+    run.ranked = _insert_at_window(rest, list(added.values()), run.window)
+    run.window += len(added)
+    run.assumption = Assumption(run.given, recorded_by, recorded_on, namespace, frozenset(later))
 
 
 async def _ground_and_cut(run: _AskRun, window_rel_floor: float | None) -> None:

@@ -261,7 +261,8 @@ class MemoryAskInput(_Identity, ReplyChars, PerItemInput, AudienceInput):
     default_answer_chars: int | None = Field(default=None, ge=0, le=8000)
     # Search-side digest descent for this call (None = on, False = off).
     digest_descent: bool | None = None
-    # Presupposition check in the synthesizer (None = on; False turns it off).
+    # Presupposition check in the synthesizer, and the comparison of what the request says
+    # it takes as given with later memories (None = on; False turns both off).
     presupposition_rule: bool | None = None
     # Synthesis window for set questions (None = setting, 0 = off).
     set_window: int | None = Field(default=None, ge=0, le=100)
@@ -439,12 +440,15 @@ class MemoryAskOutput(AudienceEcho):
     # question presupposes something a trusted memory contradicts, the key of
     # that memory and a one-line note ("question presupposes: ...; [key]
     # records: ..."); the synthesizer was told to hold the trusted fact and
-    # correct the premise. Empty when no conflict, no trusted rows, or off.
+    # correct the premise. Under `premise_verdict` "outdated", the later memory the
+    # answer opens with. Empty when no conflict, no trusted rows, or off.
     premise_conflict: Annotated[str, CONTENT] = ""
-    # One line naming the presupposition and what the trusted memory records;
-    # empty when no conflict was found.
+    # One line naming the presupposition and what the trusted or later memory
+    # records; empty when no conflict was found.
     premise_note: Annotated[str, CONTENT] = ""
-    # The synthesizer's premise verdict (supported / unsupported / "").
+    # The premise verdict of the served answer: "supported", "unsupported" (no memory
+    # records it), "outdated" (a memory dated after the one that recorded it conflicts
+    # with it) or "".
     premise_verdict: str = ""
     # "fired" when the computed attribution note rode
     # the synthesis call, "" otherwise.
@@ -501,7 +505,8 @@ class MemoryAskOutput(AudienceEcho):
     # Verbatim chunk rows the synthesizer saw.
     pool_chunks: int = 0
     # Estimated tokens per block of the synthesis prompt —
-    # system, notes, window (fact and summary rows), chunks, code, chase,
+    # system, notes, window (fact and summary rows), later (rows a stated
+    # assumption is compared with), chunks, code, chase,
     # knowledge, raw_turns, timeline, recent, scratchpad, elision, graph,
     # question, other (heads and separators) — summed over the ask's synthesis-family calls. The
     # estimate is the listing budget's chars/4; the provider reports one

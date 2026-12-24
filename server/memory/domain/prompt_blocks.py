@@ -33,6 +33,7 @@ BLOCKS: tuple[str, ...] = (
     "system",
     "notes",
     "window",
+    "later",
     "chunks",
     "code",
     "chase",

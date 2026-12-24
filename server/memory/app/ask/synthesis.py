@@ -48,6 +48,7 @@ from server.memory.app.ask.rendering import (
     _context_block_chars,
     _render_window,
     elision_note,
+    set_apart,
 )
 from server.memory.app.ask.result import _keys_of
 from server.memory.app.ask.state import (
@@ -58,6 +59,7 @@ from server.memory.app.ask.state import (
     _SYNTH_CALLS,
 )
 from server.memory.domain import ask_attribution as _attr
+from server.memory.domain import assumption as _asm
 from server.memory.domain.ask_definitions import holds_definitions_of_one_name, other_claims
 
 logger = logging.getLogger(__name__)
@@ -516,10 +518,16 @@ async def _synthesize(
     chain_note: bool = False,
     knowledge_block: str = "",
     scratchpad: str = "",
+    assumption: _asm.Assumption | None = None,
 ) -> str:
     from server.memory.domain.prompt_fence import FENCE_NOTE
 
     memories, excerpts, order_mode, nonce = _render_window(memories, intent, question)
+    later_block, others = "", memories
+    if assumption:
+        later, excerpts = set_apart(memories, nonce, assumption)
+        later_block = f"\n{assumption.heading()}\n\n{later}\n"
+        others = [m for m in memories if not assumption.holds(m)]
     system = f"{_SYNTH_SYSTEM}{_ABSTAIN_CONSERVATIVE} {FENCE_NOTE}"
     excerpts, _notes = _context_notes(
         excerpts,
@@ -571,8 +579,11 @@ async def _synthesize(
         max_tokens += 60
     # An ungrounded identifier means the window never reached
     # the entity; a refusal-first opener would deny what a retrieval miss hid.
-    premise_line_on = presupposition and not _forced_choice and not hedge_ident
-    if premise_line_on:
+    premise_line_on = bool(presupposition or assumption) and not _forced_choice and not hedge_ident
+    if premise_line_on and assumption:
+        _notes.append(_asm.instruction(unrecorded=presupposition))
+        max_tokens += 150
+    elif premise_line_on:
         # The inference clause rides only the world_knowledge="allow" posture:
         # under "forbid" a refused inference is the stated posture.
         _notes.append(_pl.instruction(infer_ok=bool(world_knowledge)))
@@ -593,8 +604,9 @@ async def _synthesize(
         attribution_block=_attribution_block,
         notes=_notes,
         raw_evidence=raw_evidence,
-        memories=memories,
+        memories=others,
         nonce=nonce,
+        later_block=later_block,
         parts=_context_block_chars(
             recent_block=recent_block,
             scratchpad=scratchpad,
@@ -613,12 +625,11 @@ async def _synthesize(
     # ask() reads it so synth_model on the wire is truthful.
     _LAST_SYNTH_MODEL.set(str(getattr(res, "model", "") or ""))
     text = str(res.text).strip()
+    premise = _pl.NO_LINE
     if premise_line_on:
-        text, _pverdict, _psentence = _pl.split_premise(text)
-        _pl.LAST_PREMISE.set(_pverdict)
-        text, _ = _pl.apply(text, _pverdict, _psentence)
-    else:
-        _pl.LAST_PREMISE.set(None)
+        later_keys = {row.memory_key for row in assumption.later} if assumption else ()
+        text, premise = _pl.read_reply(text, later_keys, refusable=presupposition)
+    _pl.LAST_PREMISE.set(premise)
     text = _checked_counts(text, question, count_mode=count_mode)
     if structured_mode:
         text = fold_count_answer(text)

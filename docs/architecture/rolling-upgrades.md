@@ -18473,6 +18473,26 @@ in ClickHouse as before.
      role change that keeps it, and that a grant N-1 revokes and writes again lists no
      class.
 
+778. **`memory.ask` compares what a request takes as given with later memories** (no
+     migration, no setting; the reply's `premise_verdict` can be `outdated`): for a request
+     that says what it takes as given (`Since …, can you …`) N finds the memory that recorded
+     it, prints the memories dated after that one under the question and asks for the
+     comparison in the first line the model writes. When one conflicts, N's reply has
+     `premise_verdict: "outdated"`, the key of the cited memory in `premise_conflict`, a
+     `premise_note`, and the tokens of those memories as `later` in `prompt_blocks`. N-1 answers
+     the same request without the comparison, as it does today, so during a rollout the answer
+     depends on the replica that serves it. `premise_verdict` is a plain string on both builds
+     and in every SDK, so a client of N-1's models reads the new value; one that compares it
+     with the two older values treats `outdated` as neither. N also reports the verdict of the
+     answer it serves, where N-1 reports that of the last synthesis call, whose answer may have
+     been dropped. With precedents on, each build can serve the answer the other stored for such
+     a request while the memories the answer was written from are unchanged and it is within the
+     precedents' maximum age. `presupposition_rule: false` turns the comparison off for one
+     request on N. Rolled back to N-1: no step. `tests/unit/test_assumption.py`,
+     `tests/unit/test_premise_line.py` and `tests/unit/test_memory_ask_deep_first.py` check N's
+     answers. The mixed-version gate does not check this rule: it needs a model that writes the
+     line.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

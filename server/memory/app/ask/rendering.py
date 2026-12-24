@@ -15,6 +15,7 @@ from server.memory.app.ask.question_shapes import (
 from server.memory.app.ask.result import _keys_of
 from server.memory.domain import served_label
 from server.memory.domain.ask_definitions import WindowClaims, window_claims
+from server.memory.domain.assumption import Assumption
 from server.memory.domain.search_types import is_computed_row
 
 logger = logging.getLogger(__name__)
@@ -215,6 +216,18 @@ def _render_window(
     return memories, excerpts, order_mode, nonce
 
 
+def set_apart(memories: list[Any], nonce: str, assumption: Assumption) -> tuple[str, str]:
+    """The text of the rows `assumption` holds, which go under the question, and that of the
+    others, each in the window's order."""
+    later: list[str] = []
+    others: list[str] = []
+    for m, line in zip(
+        memories, _window_lines(memories, nonce, window_claims(memories)), strict=True
+    ):
+        (later if assumption.holds(m) else others).append(line)
+    return "\n\n".join(later), "\n\n".join(others)
+
+
 def _context_block_chars(
     *,
     recent_block: str = "",
@@ -247,9 +260,12 @@ def _assemble_prompt(
     memories: list[Any],
     nonce: str,
     parts: dict[str, int],
+    later_block: str = "",
 ) -> tuple[str, str]:
     """`(system, user)` for one synthesis call: the notes are appended to the
-    system prompt and the question comes before the memories.
+    system prompt and the question comes before the memories, with `later_block`,
+    the rows an assumption is compared with, right under it. `memories` are the
+    rows of `excerpts` alone.
 
     Block accounting rides the assembly: the characters every block claims are
     folded into the ask's per-block token estimate (`memory.domain.prompt_blocks`).
@@ -260,7 +276,9 @@ def _assemble_prompt(
     joined = "".join(notes)
     notes_chars = len(joined)
     system = f"{system}{joined}"
-    user = f"Question: {question}\n{attribution_block}\n{_STORED_MEMORIES_HEAD}{excerpts}"
+    user = (
+        f"Question: {question}\n{attribution_block}{later_block}\n{_STORED_MEMORIES_HEAD}{excerpts}"
+    )
     try:
         from server.memory.domain import prompt_blocks as _pb
 
@@ -268,6 +286,7 @@ def _assemble_prompt(
         tally["system"] = len(static_system)
         tally["notes"] = notes_chars
         tally["question"] = len("Question: ") + len(question) + len(attribution_block)
+        tally["later"] = len(later_block)
         tally["raw_turns"] = len(_SOURCE_TURNS_HEAD) + len(raw_evidence) if raw_evidence else 0
         lines = _window_lines(memories, nonce, window_claims(memories))
         for kind, chars in _pb.row_chars(zip(memories, lines, strict=True)).items():

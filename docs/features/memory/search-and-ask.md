@@ -764,7 +764,10 @@ answer; it reads no budget and calls no model ([no server-side LLM](../../archit
 Superseded rows leave synthesis and sentences restating a retired value are masked
 (`superseded_dropped`, `stale_sentences_masked`); `include_superseded=true` keeps them as
 former values. A question whose premise no memory records is answered with that fact
-first (per request `presupposition_rule`). Cited keys get a `used_cited` usage event, so
+first (per request `presupposition_rule`). A request that states what it takes as given
+(`Since …, can you …`) is compared with the memories dated after the one that recorded it:
+when one conflicts, the answer opens with it, `premise_verdict` is `outdated` and
+`premise_conflict` names the memory it cites. Cited keys get a `used_cited` usage event, so
 ranking follows use.
 
 When the retrieved memories hold a definition whose name another definition of the

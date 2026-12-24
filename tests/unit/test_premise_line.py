@@ -147,3 +147,80 @@ def test_a_note_after_unsupported_keeps_the_refusal_first(after: str, refusal: s
     )
     # with no answer below, the refusal is the answer
     assert pl.apply(*pl.split_premise(line)) == (refusal, "premise_unsupported")
+
+
+LATER = {"new_job", "tea"}
+CHANGED = (
+    "On 2024-05-02 you took a job with office days all week [new_job], so Friday is no home day."
+)
+PLAN = "Pack a lunch for the office."
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        f"Premise: you work from home on Fridays — outdated — {CHANGED}",
+        f"Premise: outdated: {CHANGED}",
+        f"**Premise:** you work from home on Fridays — **outdated** — {CHANGED}",
+        f"**Premise: you work from home on Fridays - outdated - {CHANGED}**",
+        f"Premise: you work from home on Fridays — outdated (a later memory conflicts) — {CHANGED}",
+        f"Premise: the outdated calendar still holds — now outdated. {CHANGED}",
+    ],
+)
+def test_an_outdated_premise_opens_the_answer_with_the_later_memory(line: str) -> None:
+    text = f"{line}\n\n{PLAN}"
+    assert pl.split_premise(text, LATER) == (PLAN, "outdated", CHANGED)
+    answer, premise = pl.read_reply(text, LATER)
+    assert answer == f"{CHANGED}\n\n{PLAN}"
+    assert premise == pl.PremiseLine("outdated", CHANGED, "new_job")
+    # A prompt that printed no later memory offered no such verdict.
+    assert pl.split_premise(text) == (text, None, "")
+
+
+@pytest.mark.parametrize(
+    ("line", "verdict"),
+    [
+        ("Premise: the outdated docs are still in use — supported", "supported"),
+        ("Premise: the outdated docs are still in use", None),
+        ("Premise: you work from home on Fridays — not outdated", None),
+        ("Premise: you work from home on Fridays — not-outdated", None),
+    ],
+)
+def test_the_word_outdated_is_a_verdict_only_in_its_place(line: str, verdict: str | None) -> None:
+    assert pl.split_premise(f"{line}\n\n{PLAN}", LATER)[1] == verdict
+
+
+@pytest.mark.parametrize(
+    ("sentence", "key"),
+    [
+        ("You took a job in an office.", ""),
+        ("You took a job in an office [home].", ""),  # the memory that recorded it
+        ("You took a job in an office [home, `new_job`].", "new_job"),
+    ],
+)
+def test_the_key_is_that_of_a_later_memory_or_empty(sentence: str, key: str) -> None:
+    reply = f"Premise: you work from home on Fridays — outdated — {sentence}\n\n{PLAN}"
+    answer, premise = pl.read_reply(reply, LATER)
+    assert answer == f"{sentence}\n\n{PLAN}" and premise.key == key
+
+
+def test_an_answer_that_opens_with_the_change_is_left_alone() -> None:
+    assert pl.apply(PLAN, "outdated", CHANGED, "new_job")[1] == "premise_outdated"
+    for answer in (f"{CHANGED}\n\n{PLAN}", f"Your new job [new_job] changes that.\n\n{PLAN}"):
+        assert pl.apply(answer, "outdated", CHANGED, "new_job") == (
+            answer,
+            "premise_outdated:already_first",
+        )
+    late = f"{PLAN}\n\nYour new job [new_job] changes that."
+    assert pl.apply(late, "outdated", CHANGED, "new_job")[0] == f"{CHANGED}\n\n{late}"
+    # no sentence, nothing to put first; no answer, the sentence is the answer
+    assert pl.apply(PLAN, "outdated", "") == (PLAN, "")
+    assert pl.read_reply("Premise: Fridays — outdated", LATER) == ("", pl.PremiseLine("outdated"))
+    assert pl.apply("", "outdated", CHANGED) == (CHANGED, "premise_outdated")
+
+
+def test_advice_is_never_refused() -> None:
+    reply = f"Premise: Fridays at home — unsupported — The memories do not record it.\n\n{PLAN}"
+    assert pl.read_reply(reply, LATER, refusable=False) == (PLAN, pl.NO_LINE)
+    answer, premise = pl.read_reply(reply, LATER)
+    assert answer == f"The memories do not record it. {PLAN}" and premise.verdict == "unsupported"

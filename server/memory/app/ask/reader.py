@@ -1,5 +1,5 @@
 """What every synthesis call of one ask reads besides the window: the answer
-length and the premise check."""
+length, the premise check and the assumption it compares."""
 
 from __future__ import annotations
 
@@ -12,6 +12,8 @@ from server.memory.app.ask.identity import memory_identity_where
 from server.memory.app.ask.pool import _AskRun
 from server.memory.app.ask.question_shapes import is_count_intent
 from server.memory.app.ask.result import _by_keys, _keys_of
+from server.memory.domain.assumption import LATER_ROWS, Assumption
+from server.memory.domain.search_types import hit_row_key
 from server.observability import degradations
 
 logger = logging.getLogger(__name__)
@@ -45,6 +47,8 @@ class _AskReader:
     # The ordering question's window turns; set by _prepare_synthesis.
     order_turns_text: str = ""
     order_turns_note: str = ""
+    # What the request takes as given and the later rows of the window, None without one.
+    assumption: Assumption | None = None
 
     def first_kwargs(self) -> dict[str, Any]:
         return dict(
@@ -64,6 +68,7 @@ class _AskReader:
             premise_system=f"{self.premise_system}{self.order_turns_note}",
             world_knowledge=self.world_knowledge,
             scratchpad=self.scratchpad,
+            assumption=self.assumption,
         )
 
 
@@ -125,6 +130,21 @@ async def _check_premise(run: _AskRun, *, llm: Any, llm_cheap: Any) -> tuple[Any
 
         premise_system = _pn(premise, premise_rows)
     return premise, premise_system
+
+
+def _shown_assumption(run: _AskRun) -> Assumption | None:
+    """The run's assumption with the later rows the settled window holds. None when it holds
+    none, and when a check after the comparison (the tag belt, the authority, the similarity
+    knee) took the recording memory out of the pool: its key is not named then."""
+    assumption = run.assumption.among(run.memories) if run.assumption else None
+    if assumption is None or not any(
+        hit_row_key(m, assumption.namespace) == assumption.recorded_by for m in run.ranked
+    ):
+        return None
+    # Which rows the prompt holds, by session. Never the clause: it is the caller's text.
+    rows = sorted(f"{row.session_id}:{row.memory_key}" for row in assumption.later)
+    logger.info("%s %s", LATER_ROWS, " ".join(rows))
+    return assumption
 
 
 def _ac_premise_default() -> Any:

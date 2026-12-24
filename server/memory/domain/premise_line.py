@@ -13,18 +13,35 @@ no memory records>``. The line is stripped from the answer; when it says
 unsupported and the answer does not already open with a refusal, the
 model's own sentence is moved to the front. The model still writes the
 whole answer; code only guarantees the order the reader relies on.
+
+A request that says what it takes as given (`assumption`) has a third verdict:
+``outdated — <one sentence naming the later memory>``, whose sentence opens the
+answer.
 """
 
 from __future__ import annotations
 
 import contextvars
 import re
+from collections.abc import Collection
+from dataclasses import dataclass
 
-# The verdict of the most recent synthesis call: "supported", "unsupported",
-# or None when the call did not run with the line on or the line did not
-# parse. Read by ask() right after each _synthesize call.
-LAST_PREMISE: contextvars.ContextVar[str | None] = contextvars.ContextVar(
-    "loom_ask_last_premise", default=None
+
+@dataclass(frozen=True)
+class PremiseLine:
+    """What one synthesis call declared: "supported", "unsupported" or "outdated", with the
+    sentence after it and the later memory an `outdated` one cites. All "" when the line was
+    off or did not parse."""
+
+    verdict: str = ""
+    sentence: str = ""
+    key: str = ""
+
+
+NO_LINE = PremiseLine()
+# The line of the most recent synthesis call, which sets it whether or not the line was on.
+LAST_PREMISE: contextvars.ContextVar[PremiseLine] = contextvars.ContextVar(
+    "loom_ask_last_premise", default=NO_LINE
 )
 
 _PREMISE_LINE_RE = re.compile(
@@ -46,6 +63,15 @@ _PREMISE_NOTED_RE = re.compile(
     r"\([^()]*\)[\s*.,;—:\-–]*(.*)$",
     re.IGNORECASE,
 )
+# `… — outdated — On 2025-10-03 you began a night rota [user_rota], so …`. A clause that
+# holds the word ("the outdated docs are used") has no separator before it.
+_PREMISE_OUTDATED_RE = re.compile(
+    r"^\s*\**\s*premise\s*\**\s*:(?:.*?(?:[—:–]|\s-+))?\s*\**\s*"
+    r"(?:(?:now|partly|partially|likely|possibly)\s+)?(outdated)\s*\**\s*"
+    r"(?:\([^()]*\))?\s*\**\s*(?:[.,;—:\-–]+\s*(.*))?$",
+    re.IGNORECASE,
+)
+_CITED_RE = re.compile(r"\[([^\[\]]+)\]")
 
 # An answer that already opens with a refusal needs no reordering.
 REFUSAL_OPEN_RE = re.compile(
@@ -82,10 +108,11 @@ def instruction(infer_ok: bool = False) -> str:
     )
 
 
-def split_premise(text: str) -> tuple[str, str | None, str]:
+def split_premise(text: str, later: Collection[str] = ()) -> tuple[str, str | None, str]:
     """Strip a leading ``Premise:`` line. Returns (answer, verdict, sentence):
-    verdict is "supported" / "unsupported" or None when no line is present;
-    sentence is the text after the verdict, or after its note, on an unsupported
+    verdict is "supported" / "unsupported", or "outdated" when the prompt held
+    `later` memories to compare, or None when no line is present; sentence is the
+    text after the verdict, or after its note, on an unsupported or outdated
     line, or "". A ``supported`` with a note in parentheses stays in the answer,
     with no verdict, when more words follow the note or no answer is below."""
     first, _, below = text.partition("\n")
@@ -95,9 +122,19 @@ def split_premise(text: str) -> tuple[str, str | None, str]:
         m = _PREMISE_NOTED_RE.match(first)
         # Words after the note may say what the answer below does not; without an answer
         # below, the note is all there is to read.
-        if not m or (m[1].lower() == "supported" and (m[2] or not rest)):
+        if m and m[1].lower() == "supported" and (m[2] or not rest):
             return text, None, ""
+    if not m and later:
+        m = _PREMISE_OUTDATED_RE.match(first)
+    if not m:
+        return text, None, ""
     return rest, m[1].lower(), (m[2] or "").strip().strip("*").strip()
+
+
+def _cited(text: str, keys: Collection[str]) -> str:
+    """The first of `keys` that `text` cites, alone in its brackets or in a comma list."""
+    named = (key.strip(" `#") for m in _CITED_RE.finditer(text) for key in m[1].split(","))
+    return next((key for key in named if key in keys), "")
 
 
 def _as_refusal(sentence: str) -> str:
@@ -111,13 +148,20 @@ def _as_refusal(sentence: str) -> str:
     return s
 
 
-def apply(answer: str, verdict: str | None, sentence: str) -> tuple[str, str]:
+def apply(answer: str, verdict: str | None, sentence: str, key: str = "") -> tuple[str, str]:
     """Reorder so the refusal comes first when the model declared the premise
-    unsupported. Returns (answer, reason): reason is "" when nothing moved,
-    "premise_unsupported" when the refusal sentence was put in front, and
-    "premise_unsupported:already_first" when the answer already opened with
-    one. A supported or missing verdict leaves the answer alone."""
+    unsupported, and what changed when it declared it outdated. Returns
+    (answer, reason): reason is "" when nothing moved, "premise_<verdict>" when
+    the sentence was put in front, and "premise_<verdict>:already_first" when
+    the answer already opened with one; for an outdated premise, with that
+    sentence or a paragraph that cites its `key`. A supported or missing verdict
+    leaves the answer alone, as an outdated one without a sentence does."""
     text = (answer or "").strip()
+    if verdict == "outdated" and sentence:
+        if text.startswith(sentence) or (key and _cited(text.partition("\n\n")[0], {key})):
+            return answer, "premise_outdated:already_first"
+        # The model was told that its sentence goes first, so the answer does not say it.
+        return f"{sentence}\n\n{text}".strip(), "premise_outdated"
     if verdict != "unsupported":
         return answer, ""
     if not text:
@@ -125,3 +169,17 @@ def apply(answer: str, verdict: str | None, sentence: str) -> tuple[str, str]:
     if REFUSAL_OPEN_RE.search(text):
         return answer, "premise_unsupported:already_first"
     return f"{_as_refusal(sentence)} {text}", "premise_unsupported"
+
+
+def read_reply(
+    text: str, later: Collection[str] = (), *, refusable: bool = True
+) -> tuple[str, PremiseLine]:
+    """A reply's answer in the order the reader relies on, and the premise line it opened
+    with. `later` holds the keys of the memories printed as later than the assumption. An
+    advice request is not `refusable`: an `unsupported` it was not offered is no verdict."""
+    answer, verdict, sentence = split_premise(text, later)
+    if verdict is None or (verdict == "unsupported" and not refusable):
+        return answer or sentence, NO_LINE
+    key = _cited(sentence, later) if verdict == "outdated" else ""
+    answer, _ = apply(answer, verdict, sentence, key)
+    return answer, PremiseLine(verdict, sentence, key)

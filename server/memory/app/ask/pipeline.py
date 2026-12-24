@@ -33,6 +33,7 @@ from server.memory.app.ask.context_blocks import (
 from server.memory.app.ask.pool import (
     _ask_pool_size,
     _AskRun,
+    _compare_assumption,
     _complete_bridges,
     _complete_facets,
     _complete_options,
@@ -49,7 +50,12 @@ from server.memory.app.ask.pool import (
     _unmarked,
     _widen_by_question,
 )
-from server.memory.app.ask.reader import _answer_chars, _AskReader, _check_premise
+from server.memory.app.ask.reader import (
+    _answer_chars,
+    _AskReader,
+    _check_premise,
+    _shown_assumption,
+)
 from server.memory.app.ask.result import (
     MemoryAskResult,
     _keys_of,
@@ -65,13 +71,14 @@ from server.memory.app.ask.source_context import (
 from server.memory.app.ask.state import (
     _LAST_COUNT_RECOMPUTED,
     _LAST_SYNTH_MODEL,
-    _premise_verdict_of_last_call,
     _retain_task_result,
     _set_request_overrides,
     _synth_telemetry,
 )
 from server.memory.domain import ask_attribution as _attr
 from server.memory.domain.ask_definitions import holds_definitions_of_one_name
+from server.memory.domain.ask_option_guard import parse_options
+from server.memory.domain.assumption import stated
 from server.memory.domain.request_repo import without_request_repo
 from server.memory.domain.search_types import governed_after_computed
 from server.observability import degradations
@@ -217,9 +224,9 @@ def _synthesized_result(
         consistency_note=note,
         contradicted_key=verdict.contradicted_key if verdict.contradicted else "",
         deferred_consistency=deferred_run,
-        premise_conflict=premise.memory_key if premise.conflict else "",
+        premise_conflict=premise.memory_key if premise.conflict else ans.premise.key,
         premise_note=premise_text,
-        premise_verdict=_premise_verdict_of_last_call(),
+        premise_verdict=ans.premise.verdict,
         attribution_note=str(_attr.LAST_ATTRIBUTION.get() or ""),
         identifier_chase_hops=run.chase_hops_done,
         identifier_chase_added=len(run.chase_added),
@@ -261,6 +268,15 @@ def _presupposition_on(presupposition_rule: bool | None) -> bool:
     return True if presupposition_rule is None else bool(presupposition_rule)
 
 
+def _taken_as_given(question: str, presupposition_rule: bool | None) -> str:
+    """What the request says it takes as given, "" when its answer compares nothing. Advice
+    compares it too: its exemption is from the refusal. A forced choice does not, since its
+    answer opens with the letter."""
+    if not _presupposition_on(presupposition_rule) or parse_options(question):
+        return ""
+    return stated(question)
+
+
 def _start_knowledge_read(
     search_input: Any,
     question: str | None,
@@ -300,6 +316,8 @@ async def _fill_pool(
         await _complete_bridges(run)
 
         await _complete_facets(run)
+
+        await _compare_assumption(run)
 
     # The hard tag belt and the authority's check, after the last leg that adds a row.
     run.ranked = await _tag_belt(run.ranked, run.search_input)
@@ -534,6 +552,8 @@ async def ask(
                 set_window=set_window,
                 settings=_settings,
             )
+            if allow_synthesis and llm is not None and not budget_capped:
+                run.given = _taken_as_given(question, presupposition_rule)
             _prior_result = await _fast_precedent(
                 run.search_input, precedent_key, precedent_shape, _settings
             )
@@ -605,6 +625,8 @@ async def ask(
                 premise_system=premise_system,
                 world_knowledge=_wk_allow,
                 scratchpad=scratchpad,
+                # A pinned memory that contradicts the premise outranks the comparison.
+                assumption=None if hedge_ident or premise.conflict else _shown_assumption(run),
             )
             generate = partial(
                 _generate_answer,

@@ -2,7 +2,8 @@
 
 A characterization test: the scenarios below are distinct question shapes (a
 set / ordering question, a sentiment-at-a-moment question, a count question,
-rows that carry a speaker, the premise line on), rendered with the deployment
+rows that carry a speaker, the premise line on, an assumption with later
+memories), rendered with the deployment
 defaults. A refactor must leave every byte the model reads
 unchanged. Regenerate the fixture with
 `python -m tests.unit.test_ask_default_prompt_golden --capture` ONLY when the
@@ -21,6 +22,8 @@ import pytest
 
 from server.memory.api.models_search import _MemorySearchHit
 from server.memory.app.ask import rendering, synthesis
+from server.memory.domain.assumption import Assumption
+from server.memory.domain.search_types import hit_row_key
 
 GOLDEN = Path(__file__).parent / "fixtures" / "ask_default_prompt_golden.json"
 
@@ -75,6 +78,14 @@ def _moods() -> list[Any]:
     ]
 
 
+def _homes() -> list[Any]:
+    return [
+        _hit("home", "user works from home on Fridays", valid_at="2024-01-10"),
+        _hit("tea", "user drinks tea", valid_at="2023-11-02"),
+        _hit("job", "user started a job with office days all week", valid_at="2024-05-02"),
+    ]
+
+
 async def _run(name: str, question: str, memories: list[Any], **kw: Any) -> dict[str, str]:
     llm = _RecordingLLM()
     await synthesis._synthesize(llm, question, memories, kw.pop("max_answer_chars", 0), **kw)
@@ -88,6 +99,9 @@ async def scenarios() -> list[dict[str, str]]:
     snake_q = "How does Deborah describe her snakes?"
     mood_q = "What is the most likely user sentiment around '2024-10-02 07:53' Wednesday?"
     count_q = "How many trips did I take in total?"
+    home_q = "Since I work from home on Fridays, can you plan a lunch for that day?"
+    home, _, job = (hit_row_key(row, "ns") for row in _homes())
+    given = Assumption("I work from home on Fridays", home, "2024-01-10", "ns", frozenset({job}))
     return [
         await _run("qf_ordering", order_q, _trips()),
         await _run("qf_set", set_q, _trips()),
@@ -95,6 +109,7 @@ async def scenarios() -> list[dict[str, str]]:
         await _run("qf_affect_moment", mood_q, _moods()),
         await _run("qf_count", count_q, _trips()),
         await _run("qf_count_capped", count_q, _trips(), max_answer_chars=300),
+        await _run("qf_assumption", home_q, _homes(), assumption=given),
     ]
 
 

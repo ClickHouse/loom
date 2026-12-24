@@ -266,7 +266,7 @@ Ask a question and get a grounded answer synthesized from the caller's recalled 
 | `mid_routes` | `str` | `''` | Which routes use the mid tier: "" = the setting, "off", "uncertain" or a comma list of route reason tokens. |
 | `default_answer_chars` | `int \| None` | `None` | The deployment default for the answer length, pinned per request. |
 | `digest_descent` | `bool \| None` | `None` | Search-side digest descent for this call (None = on, False = off). |
-| `presupposition_rule` | `bool \| None` | `None` | Presupposition check in the synthesizer (None = on; False turns it off). |
+| `presupposition_rule` | `bool \| None` | `None` | Presupposition check in the synthesizer, and the comparison of what the request says it takes as given with later memories (None = on; False turns both off). |
 | `set_window` | `int \| None` | `None` | Synthesis window for set questions (None = setting, 0 = off). |
 | `knowledge` | `bool \| None` | `None` | Also read the knowledge plane (None = setting). |
 | `recent_messages` | `list[_RecentMessage]` | *(computed)* | The turns the question sits in, supplied by the caller and never stored — rendered as a RECENT TURNS block above the evidence so "and what did she say about that?" resolves against the turn above it. |
@@ -312,8 +312,8 @@ Ask a question and get a grounded answer synthesized from the caller's recalled 
 | `identifier_chase_hops` | `int` | Identifier chase: hops walked from the question's identifiers through the identifiers the reached memories name, and the memories those hops added to the window. 0 / 0 when the question named no identifier or the reached memories named… |
 | `identifier_chase_added` | `int` | Memories the identifier-chase hops added to the window. |
 | `premise_conflict` | `str` | The question's premise checked against PINNED or human-VERIFIED memories in the window (LOOM_MEMORY_ASK_PREMISE_CHECK). |
-| `premise_note` | `str` | One line naming the presupposition and what the trusted memory records; empty when no conflict was found. |
-| `premise_verdict` | `str` | The synthesizer's premise verdict (supported / unsupported / ""). |
+| `premise_note` | `str` | One line naming the presupposition and what the trusted or later memory records; empty when no conflict was found. |
+| `premise_verdict` | `str` | The premise verdict of the served answer: "supported", "unsupported" (no memory records it), "outdated" (a memory dated after the one that recorded it conflicts with it) or "". |
 | `attribution_note` | `str` | "fired" when the computed attribution note rode the synthesis call, "" otherwise. |
 | `depth` | `Literal['', 'excerpt', 'raw']` | Reading depth that produced the answer: "excerpt" = fact excerpts only, "raw" = the source turns behind the selected facts were opened too. |
 | `deep_fired` | `bool` | True when the deep-evidence pass ran (see `deep_reason`), even if it opened no source text. |
@@ -332,7 +332,7 @@ Ask a question and get a grounded answer synthesized from the caller's recalled 
 | `code_hits` | `int` | Code-plane grounding rows the synthesizer saw. |
 | `pool_facts` | `int` | Fact rows and verbatim chunk rows the synthesizer saw. |
 | `pool_chunks` | `int` | Verbatim chunk rows the synthesizer saw. |
-| `prompt_blocks` | `dict[str, int]` | Estimated tokens per block of the synthesis prompt — system, notes, window (fact and summary rows), chunks, code, chase, knowledge, raw_turns, timeline, recent, scratchpad, elision, graph, question, other (heads and separators) — summed… |
+| `prompt_blocks` | `dict[str, int]` | Estimated tokens per block of the synthesis prompt — system, notes, window (fact and summary rows), later (rows a stated assumption is compared with), chunks, code, chase, knowledge, raw_turns, timeline, recent, scratchpad, elision, graph… |
 | `deep_selector` | `Literal['', 'llm', 'top']` | Which selector chose the opened memories: "llm" or "top" ("" when the raw read did not run). |
 | `deep_first` | `Literal['', 'single', 'empty_block', 'deep_failed']` | How the deep-first order resolved. "single" = one synthesis with the raw turns (no excerpt synthesis ran); "empty_block" = the raw block was empty so the excerpt synthesis ran alone; "deep_failed" = the deep answer failed the citation… |
 | `synth_calls` | `int` | How many synthesis-family calls the ask made (primary, deep, escalation, fallbacks; 0 when nothing was synthesized). |
