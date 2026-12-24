@@ -344,14 +344,16 @@ def register_mirror() -> None:
 
 def _upsert_sql(columns: Sequence[str]) -> str:
     """Insert a row of `columns`, or replace the row of its key whole: every column it
-    leaves out takes its default, as a newer version does in ClickHouse."""
+    leaves out takes its default, as a newer version does in ClickHouse. A pin of an active
+    row keeps `updated_at`, which orders access decisions."""
     values = ", ".join(f"${i}" for i in range(1, len(columns) + 1))
     kept = [c for c in NAMES if c not in ("org", "namespace", "version", "updated_at")]
     sets = ", ".join(f"{c} = EXCLUDED.{c}" for c in kept)
     return (
         f"INSERT INTO loom.code_repos AS c ({', '.join(columns)}, version, updated_at) "
         f"VALUES ({values}, {_CLOCK}, now()) ON CONFLICT (org, namespace) DO UPDATE SET "
-        f"{sets}, updated_at = now(), version = {_NEXT_VERSION}"
+        f"{sets}, updated_at = CASE WHEN c.active AND EXCLUDED.pinned > c.pinned "
+        f"THEN c.updated_at ELSE now() END, version = {_NEXT_VERSION}"
     )
 
 

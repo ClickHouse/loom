@@ -281,14 +281,18 @@ async def _run(result: CodeEmbedRecoveryResult) -> None:
         and org_registry.takes_work(cfg.org, refused)
         and not await erasing.being_erased(cfg.org, cfg.namespace)
     ]
-    # The chunks of shared branches are rows of their repository's store: it is scanned beside
-    # the branches, which hold none.
-    stores = sorted({(org, store) for org, ns in repos if (store := content_store_of(org, ns))})
+    # The chunks of shared branches are rows of their repository's store: it is scanned in
+    # their place. What a branch's own name holds is the copy of a pin that did not finish,
+    # whose stubs would fill the page. Its summaries are its own.
+    store_of = {(org, ns): content_store_of(org, ns) for org, ns in repos}
+    chunked = [r for r in repos if not store_of[r]]
+    chunked += sorted({(org, store) for (org, _ns), store in store_of.items() if store})
     calls = _org_calls
     calls.start_pass()
     for table, text_of in _TABLES:
         # An org the last table may no longer call sends no call on this one.
-        scanned = [(org, ns) for org, ns in [*repos, *stores] if calls.may_call(org)]
+        held = chunked if table == "code_chunks" else repos
+        scanned = [(org, ns) for org, ns in held if calls.may_call(org)]
         if repos and not scanned:  # no call for it this pass
             if result.full_scan:
                 _watermark[table] = 0  # the scan from version 0 it owed comes next pass

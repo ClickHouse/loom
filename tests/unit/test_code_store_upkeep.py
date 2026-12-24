@@ -15,6 +15,7 @@ from server.code.app.index.entry_lock import EntryLockHeld
 from server.code.domain.index import repos
 from server.code.store.index import CodeRepo, content_store
 from server.code.workers import embed_recovery
+from server.core import org_registry
 
 STORE = "crs-0123456789abcdef01234567"
 
@@ -85,6 +86,29 @@ async def test_a_store_that_was_held_or_failed_is_tried_again_on_the_next_pass(
 
     assert store_sweep._due == []
     assert listed.await_count == 1, "the listing is read once a day, not at each pass"
+
+
+async def test_the_store_of_an_org_that_takes_no_work_waits_for_a_later_pass(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A suspended org's store stays due, and a shut cell gate (None) lists and frees nothing."""
+    listed = AsyncMock(return_value=[("active", STORE), ("suspended", STORE)])
+    freed = AsyncMock(return_value=0)
+    refused = AsyncMock(side_effect=[None, ["suspended"], []])
+    monkeypatch.setattr(store_sweep, "held_stores", listed)
+    monkeypatch.setattr(store_sweep, "free_store", freed)
+    monkeypatch.setattr(org_registry, "work_refused", refused)
+    monkeypatch.setattr(store_sweep, "_listed_at", -store_sweep._DAY_S)
+    monkeypatch.setattr(store_sweep, "_due", [])
+    monkeypatch.setattr(store_sweep.ch_core, "get_client", lambda: None)
+
+    await store_sweep.sweep_when_due()
+    assert listed.await_count == freed.await_count == 0
+    await store_sweep.sweep_when_due()
+    assert [c.args for c in freed.await_args_list] == [("active", STORE)]
+    await store_sweep.sweep_when_due()
+    assert [c.args[0] for c in freed.await_args_list] == ["active", "suspended"]
+    assert listed.await_count == 1
 
 
 async def test_vectors_written_to_a_store_republish_the_branches_that_name_them(

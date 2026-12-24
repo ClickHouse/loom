@@ -20,7 +20,7 @@ from __future__ import annotations
 import contextlib
 import functools
 import re
-from collections.abc import Collection, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -279,12 +279,15 @@ async def own_chunk_rows(repo: Any, org: str, ns: str, table: str, store: str) -
     return n
 
 
-async def own_tombstones(repo: Any, org: str, ns: str, store: str, served: str) -> int:
+async def own_tombstones(
+    repo: Any, org: str, ns: str, store: str, served: Callable[[], str]
+) -> int:
     """Write the retirements `ns`'s member rows hold as chunk tombstones of its own, read as
     the member rows stand, not through the store's content, which the freeing deletes while
     the retirement stays: the retirements of an interrupted repair (`rows_after_head`,
     `has_retired_file_chunks`) are the same ones after the branch is given rows of its own.
-    `served`: the label of the served model. The tombstones written."""
+    `served` gives the label of the served model, asked for a branch with a retirement alone.
+    The tombstones written."""
     members = await repo._ch.query_all(
         "SELECT * REPLACE (toString(indexed_commit) AS indexed_commit)"
         " FROM loom.code_chunk_members FINAL WHERE org = {org:String}"
@@ -292,7 +295,7 @@ async def own_tombstones(repo: Any, org: str, ns: str, store: str, served: str) 
         {"org": org, "ns": ns},
     )
     keep = ("org", "namespace", "path", *MEMBER_COLUMNS, *_RETIRED_COLUMNS)
-    models = await _store_models(repo, org, store, served) if members else []
+    models = await _store_models(repo, org, store, served()) if members else []
     rows = [
         build_row(
             "code_chunks",
@@ -323,11 +326,14 @@ async def _store_models(repo: Any, org: str, store: str, served: str) -> list[st
 
 
 async def drop_chunk_rows(repo: Any, org: str, ns: str, table: str) -> None:
-    """Delete the rows of `ns` in `table`."""
-    await repo._ch.execute(
-        f"DELETE FROM {table} WHERE org = {{org:String}} AND namespace = {{ns:String}}",
-        {"org": org, "ns": ns},
-    )
+    """Delete the rows of `ns` in `table`: no attempt is sent once a claim is lost."""
+    from server.code.store.index.base import _fenced
+
+    with _fenced():
+        await repo._ch.execute(
+            f"DELETE FROM {table} WHERE org = {{org:String}} AND namespace = {{ns:String}}",
+            {"org": org, "ns": ns},
+        )
 
 
 def chunk_source(org: str, namespace: str) -> ChunkSource:

@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import contextlib
 import time
-from datetime import UTC, datetime
 from typing import Any
 
 from server.auth.grant_claims import account_change
@@ -66,17 +65,17 @@ async def pin(cfg: Any, *, ch: Any | None = None) -> int:
             # before the copy, the lexical rows their insert made first, then the chunk rows
             # in every chunk table Loom names (`store_sweep.store_tables`), the ones the copy
             # writes: a table whose mapping was removed keeps the branch's rows for its return.
-            # A claim or lease lost from here on stops the pin: nothing is written or published
-            # after it.
+            # A claim or lease lost from here on stops the pin: nothing is deleted, written or
+            # published after it.
             tables = await store_sweep.store_tables(ch)
             with governance_journal.not_journalled("code.repo.pin"):
                 for table in [*store_sweep.LEXICAL_TABLES, *tables]:
-                    check_held()
                     await content_store.drop_chunk_rows(repo, org, ns, table)
             for table in tables:
                 copied += await content_store.own_chunk_rows(repo, org, ns, table, store)
-            served = get_embedder().model_name
-            await content_store.own_tombstones(repo, org, ns, store, served)
+            await content_store.own_tombstones(
+                repo, org, ns, store, lambda: get_embedder().model_name
+            )
             for label in twins:  # widths of one model may share a physical table
                 await fill_twin(ch, org, ns, label)
             await _publish(cfg, ch, repo, store)
@@ -86,7 +85,8 @@ async def pin(cfg: Any, *, ch: Any | None = None) -> int:
 async def _publish(cfg: Any, ch: Any, repo: Any, store: str) -> None:
     """Clear `content_store` and set `pinned`. The row is read again where it is written, under
     the claim `code.repo.remove` holds: a removal since the first read is not written over. The
-    version is above the row's, whatever the clock says, so the write is the one `FINAL` keeps."""
+    version is above the row's, whatever the clock says, so the write is the one `FINAL` keeps.
+    `updated_at` stays: the registrar orders access decisions by it, and a pin is none."""
     ns = cfg.namespace
     async with account_change(cfg.org, ns):
         row = await _live_row(cfg, ch)
@@ -94,14 +94,12 @@ async def _publish(cfg: Any, ch: Any, repo: Any, store: str) -> None:
             raise ValidationError(
                 f"{quoted_name(ns)} changed while it was pinned; retry", code="BUSY"
             )
-        now = datetime.now(UTC).replace(microsecond=0, tzinfo=None)
         check_held()  # after the last read; the write checks it again before each attempt
         await repo.insert_code_repo_row(
             {
                 **row,
                 "content_store": "",
                 "pinned": 1,
-                "updated_at": now,
                 "version": max(time.time_ns(), int(row.get("version") or 0) + 1),
             }
         )

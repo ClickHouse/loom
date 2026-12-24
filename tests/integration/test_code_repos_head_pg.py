@@ -213,6 +213,28 @@ async def test_a_decision_keeps_every_column_but_the_value_and_the_version(copie
     assert await _owed(copied, org) == [["code-app"], ["code-app"]]
 
 
+async def test_a_pin_keeps_the_time_of_the_row(copied: str) -> None:
+    """The registrar orders access decisions by `updated_at`, and a pin is none. A name added
+    again as a pinned branch is one."""
+    org = unique_org("repos-pin")
+    await pg_code_repos.put(_entry(org, "code-app", content_store="crs-1"))
+    back = "UPDATE loom.code_repos SET updated_at = updated_at - interval '1 hour' WHERE org = $1"
+    await _fetch(copied, back, org)
+    before = await pg_code_repos.row(org, "code-app")
+    assert before is not None
+    await pg_code_repos.put(_entry(org, "code-app", content_store="", pinned=1))
+    after = await pg_code_repos.row(org, "code-app")
+    _same(after, before, but={"content_store", "pinned", "version"})
+    assert after is not None and after["version"] > before["version"]
+
+    await pg_code_repos.put(_entry(org, "code-app"))
+    await pg_code_repos.deactivate(org, "code-app")
+    await _fetch(copied, back, org)
+    await pg_code_repos.put(_entry(org, "code-app", pinned=1))
+    again = await pg_code_repos.row(org, "code-app")
+    assert again is not None and again["updated_at"] > before["updated_at"]
+
+
 @pytest.fixture
 async def client(dsn: str, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[CHClient]:
     """A ClickHouse database of the test's own standing in for the configured schema, with

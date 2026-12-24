@@ -35,6 +35,7 @@ from server.code.app.index.pass_budget import CodeIngestResult, pass_budget
 from server.code.app.ingest import refresh_lease_name
 from server.code.domain.index import repos
 from server.code.store.index import CodeRepo, content_store
+from server.core.ch import CHClient
 from server.core.errors import ValidationError
 from server.settings import settings
 from tests.integration.store_writes import write_chunk_rows
@@ -168,6 +169,36 @@ async def _pin_loses_its_claim_as_it_reads_the_row_it_publishes(s: Any) -> None:
     assert reads == 2 and s.published == [], "nothing is published after the loss"
 
 
+def _lose_as_a_delete_is_sent(s: Any, table: str) -> None:
+    """Every lease lapses inside the client's call, after the caller's last check."""
+    guard = CHClient._guard_schema
+
+    async def losing(self: Any, op: str, sql: str, *args: Any, **kwargs: Any) -> None:
+        await guard(self, op, sql, *args, **kwargs)
+        if sql.startswith(f"DELETE FROM {table} "):
+            _lose(s.held)
+
+    s.mp.setattr(CHClient, "_guard_schema", losing)
+
+
+async def _pin_loses_its_claim_as_it_clears_an_earlier_copy(s: Any) -> None:
+    await _put(s)
+    await s.repo.insert_rows("code_chunks", [_own(s.org, "a.py", "f", "alpha", ns="shared")])
+    _lose_as_a_delete_is_sent(s, "loom.code_chunks")
+    with pytest.raises(EntryLockLost):
+        await store_pin.pin(s.shared)
+    assert await _count(s, "code_chunks", "shared") == 1, "the next holder's rows may be these"
+
+
+async def _freeing_loses_its_claim_as_it_deletes(s: Any) -> None:
+    await s.repo.insert_rows("code_chunks", [_own(s.org, "a.py", "f", "alpha", ns=s.store)])
+    _registry_of(s.mp, s.org, {})
+    _lose_as_a_delete_is_sent(s, "loom.code_chunks")
+    with pytest.raises(EntryLockLost):
+        await store_sweep.free_store(s.org, s.store)
+    assert await _count(s, "code_chunks", s.store) == 1
+
+
 async def _writer_loses_its_claim(s: Any) -> None:
     async with grants.branch_claim(s.org, "shared"):
         _lose(s.held)
@@ -225,6 +256,8 @@ async def _pass_loses_a_branchs_claim(s: Any) -> None:
 LOST: dict[str, Driver] = {
     "pin": _pin_loses_its_claim,
     "pin, at its publication": _pin_loses_its_claim_as_it_reads_the_row_it_publishes,
+    "pin, as it clears an earlier copy": _pin_loses_its_claim_as_it_clears_an_earlier_copy,
+    "the freeing, as it deletes": _freeing_loses_its_claim_as_it_deletes,
     "a writer of the branch (backfill, re-embed, describe, heal)": _writer_loses_its_claim,
     "the freeing's claim on a branch": _freeing_loses_a_branchs_claim,
     "the worker pass (poller, refresh, both authorities)": _pass_loses_a_branchs_claim,

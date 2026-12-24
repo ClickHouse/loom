@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import uuid
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock
@@ -160,18 +161,21 @@ async def test_a_pin_whose_branch_was_removed_before_it_published_writes_no_row(
 async def test_the_registry_row_a_pin_writes_is_newer_than_the_row_it_replaces(
     pin_env: Any,
 ) -> None:
-    """A clock behind the stored version still gives a version the registry keeps."""
+    """A clock behind the stored version still gives a version the registry keeps. The row's
+    time stays: the registrar orders access decisions by it, and a pin is none."""
     import time
+    from datetime import datetime
 
     repo, cfg, written, monkeypatch = pin_env
     ns = cfg.namespace
     ahead = time.time_ns() + 10**12
-    monkeypatch.setattr(reg, "live_row", AsyncMock(return_value={**_live(ns), "version": ahead}))
+    row = {**_live(ns), "version": ahead, "updated_at": datetime(2026, 1, 2, 3, 4, 5)}
+    monkeypatch.setattr(reg, "live_row", AsyncMock(return_value=row))
     await write_chunk_rows(repo, ORG, ns, new=[_row(ns, 0, "a.py", 1, "zero")])
 
     await store_pin.pin(cfg)
 
-    assert [r["version"] for r in written] == [ahead + 1]
+    assert [(r["version"], r["updated_at"]) for r in written] == [(ahead + 1, row["updated_at"])]
 
 
 async def test_the_copy_of_a_pin_that_failed_to_publish_is_not_sent_to_the_provider(
@@ -207,6 +211,49 @@ async def test_the_copy_of_a_pin_that_failed_to_publish_is_not_sent_to_the_provi
     assert embedder.sent == [], "the branch's own copy is not where its chunks are"
     assert call.embedded == 0 and result.rows_written == 0
     assert len(call.unanswered) == 1, "the page the command reads leaves it out"
+
+
+async def test_the_copy_of_a_pin_that_failed_does_not_hold_back_the_stubs_of_the_store(
+    pin_env: Any,
+) -> None:
+    """The recovery pass reads a shared branch's chunks from the store alone: two older stubs
+    under the branch's own name would fill its page of two at every scan from version 0."""
+    from server.code.app.index import store_sweep
+    from server.code.workers import embed_recovery as er
+    from server.embedding import embedder as embedders
+    from server.settings import settings
+    from tests.integration.test_code_content_store_live import _Counting
+
+    repo, cfg, _written, mp = pin_env
+    ns = cfg.namespace
+
+    def stub(i: int, text: str) -> dict[str, Any]:
+        row = {**_row(ns, i, "a.py", 1 + 4 * i, text), "embedding": [], "embedding_dim": 0}
+        return {**row, "chunk_id": str(uuid.uuid4())}  # no other test's member row names it
+
+    async def refused(self: Any, row: dict[str, Any]) -> None:
+        raise ValidationError("the registry refused the write", code="BUSY")
+
+    mp.setattr(reg, "live_row", AsyncMock(return_value=_live(ns)))
+    mp.setattr(CodeRepo, "insert_code_repo_row", refused)
+    await write_chunk_rows(repo, ORG, ns, new=[stub(0, "old zero"), stub(1, "old one")])
+    with pytest.raises(ValidationError):
+        await store_pin.pin(cfg)
+    live = await repo.live_member_rows_for_path(ORG, ns, "a.py")
+    await write_chunk_rows(
+        repo, ORG, ns, gone=[CodeRepo.tombstone_of("code_chunk_members", r) for r in live]
+    )
+    await store_sweep.free_store(ORG, STORE)
+    await write_chunk_rows(repo, ORG, ns, new=[stub(2, "new text")])
+    embedder = _Counting(embedders.get_embedder())
+    mp.setattr(embedders, "get_embedder", lambda: embedder)
+    mp.setattr(repos, "configured_repos", lambda: [cfg])
+    mp.setattr(settings, "code_embed_recovery_batch", 1)
+    mp.setattr(settings, "code_embed_recovery_full_scan_seconds", 0)
+
+    await er._run(er.CodeEmbedRecoveryResult())
+
+    assert len(embedder.sent) == 1 and "new text" in embedder.sent[0]
 
 
 async def test_a_pinned_branch_keeps_the_versions_of_its_rows(pin_env: Any) -> None:

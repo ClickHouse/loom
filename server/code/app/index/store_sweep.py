@@ -44,14 +44,14 @@ from server.code.app.index import grants, retire
 from server.code.app.index.entry_lock import (
     EntryLockHeld,
     EntryLockUnavailable,
-    check_held,
     copy_lease_name,
     pass_lease_name,
 )
 from server.code.domain.index import content_stores, repos
 from server.code.store.index import CodeRepo, content_store
+from server.code.store.index.base import _fenced
 from server.core import ch as ch_core
-from server.core import governance_journal
+from server.core import governance_journal, org_registry
 from server.core.ch import sequential_reads
 from server.core.naming import store_name_sql
 
@@ -237,7 +237,8 @@ async def _claimed(
 async def _free(ch: Any, org: str, store: str, candidates: list[str]) -> int:
     async with contextlib.AsyncExitStack() as stack:
         dropped = await _claimed(stack, ch, org, candidates)
-        return await _free_claimed(ch, org, store, dropped)
+        with _fenced():  # no attempt once a claim the freeing holds is lost, each branch's too
+            return await _free_claimed(ch, org, store, dropped)
 
 
 async def _free_claimed(ch: Any, org: str, store: str, dropped: list[str]) -> int:
@@ -251,7 +252,6 @@ async def _free_claimed(ch: Any, org: str, store: str, dropped: list[str]) -> in
     # First, before any row goes: a branch held in the store again is copied from the start, also
     # when this is stopped between the deletes.
     for name in names:
-        check_held()  # every claim the freeing holds, each branch's too
         await CodeRepo(ch).set_state(org, name, content_stores.COPY_MARKER_KEY, "0")
     # The lexical leg's rows go before the chunk rows they are made from: a freeing cut short
     # leaves the chunk rows, by which the store is listed and freed again (`held_stores`).
@@ -261,17 +261,14 @@ async def _free_claimed(ch: Any, org: str, store: str, dropped: list[str]) -> in
     for table, unnamed in ((_DOC_STATS, _UNNAMED), (_TERM_FREQ, _UNUSED_TERM)):
         row = await ch.query_one(f"SELECT count() AS n FROM {table} WHERE {unnamed}", params)
         if row and int(row["n"]):
-            check_held()
             await ch.execute(f"DELETE FROM {table} WHERE {unnamed}", params)
     freed = 0
     for table in await store_tables(ch):
         row = await ch.query_one(f"SELECT count() AS n FROM {table} WHERE {_UNNAMED}", params)
         if n := int(row["n"]) if row else 0:
-            check_held()
             await ch.execute(f"DELETE FROM {table} WHERE {_UNNAMED}", params)
             freed += n
     if names:
-        check_held()
         await ch.execute(
             "DELETE FROM loom.code_chunk_members WHERE org = {org:String}"
             " AND namespace IN {held:Array(String)}",
@@ -310,17 +307,24 @@ async def sweep_when_due() -> None:
     """Free every store that holds rows, once a day: a store whose last shared branch was
     pinned holds what the pinned branch's member rows name, a removed repository's store holds
     what its last purge left. A store that was held by a pin or another freeing, or whose
-    freeing failed, is tried again on the next pass."""
+    freeing failed, is tried again on the next pass, as is that of an org that is not active
+    on this cell; a shut cell gate frees nothing."""
     global _listed_at, _due
-    if time.monotonic() - _listed_at >= _DAY_S:
-        try:
+    try:
+        refused = await org_registry.work_refused()
+        if refused is None:
+            return
+        if time.monotonic() - _listed_at >= _DAY_S:
             _due = await held_stores(ch_core.get_client())
-        except Exception:
-            logger.exception("listing the stores to free failed")
-            return  # the next pass lists again
-        _listed_at = time.monotonic()
+            _listed_at = time.monotonic()
+    except Exception:
+        logger.exception("listing the stores to free failed")
+        return  # the next pass lists again
     waiting: list[tuple[str, str]] = []
     for org, store in _due:
+        if not org_registry.takes_work(org, refused):
+            waiting.append((org, store))
+            continue
         try:
             await free_store(org, store)
         except EntryLockHeld:
