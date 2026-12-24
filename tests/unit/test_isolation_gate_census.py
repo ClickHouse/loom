@@ -24,8 +24,8 @@ census reads ci.yml and the two files and fails when:
   closes the Postgres pool a store call opens;
 - an isolation file binds a top-level name twice, by `def`, `class` or `import`: the
   later binding replaces the earlier for every caller, and ruff's F811 says nothing once
-  the name is used between the two (a plain `import a.b` after `import a` binds the same
-  module again and passes).
+  the name is used between the two (a plain `import a` or `import a.b` of a name whose
+  latest binding is a plain import binds the same module again and passes).
 """
 
 from __future__ import annotations
@@ -206,26 +206,21 @@ def violations(source: str) -> list[str]:
                 found.append(f"{node.lineno}: an insert into {table.value}")
             if func.attr == "run" and isinstance(owner, ast.Name) and owner.id == "asyncio":
                 found.append(f"{node.lineno}: asyncio.run")
-    # Each top-level name and the module a plain `import a` or `import a.b` bound it to:
-    # '' for a `def`, a `class`, a `from` import or an `as` name.
-    bound: dict[str, str] = {}
+    # Each top-level name, and whether a plain `import a` or `import a.b` bound it last.
+    plain: dict[str, bool] = {}
     for node in tree.body:
         if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
-            names = [(node.name, "")]
+            names = [(node.name, False)]
         elif isinstance(node, ast.Import):
-            roots = [alias.name.split(".")[0] for alias in node.names]
-            names = [
-                (alias.asname, "") if alias.asname else (root, root)
-                for alias, root in zip(node.names, roots, strict=True)
-            ]
+            names = [(a.asname or a.name.split(".")[0], not a.asname) for a in node.names]
         elif isinstance(node, ast.ImportFrom):
-            names = [(alias.asname or alias.name, "") for alias in node.names]
+            names = [(a.asname or a.name, False) for a in node.names]
         else:
             continue
-        for name, module in names:
-            if name in bound and not (module and bound[name] == module):
+        for name, is_plain in names:
+            if name in plain and not (is_plain and plain[name]):
                 found.append(f"{node.lineno}: {name} defined again")
-            bound[name] = module
+            plain[name] = is_plain
     return sorted(set(found))
 
 
