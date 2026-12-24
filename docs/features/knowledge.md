@@ -8001,8 +8001,10 @@ filters count.
 [person grouping](namespaces-and-sharing.md#person-grouping) off, naming the refused
 `fields` and the namespaces (`denied_in`), and each of those namespaces gets an audit
 row, whether or not the field's class is hidden from you. A filter on one person still
-works there: `facets: {"assignee": "<address>"}` keeps that person's items, and the other
-fields are counted.
+works there, unless the field's class is hidden from you (403 `field_class_not_granted`):
+`facets: {"assignee": "<address>"}` keeps that person's items, and the other fields are
+counted. A filter on a hidden field is refused before the person-grouping check, so its
+403 writes no person-grouping audit row.
 
 `knowledge.source.list` answers `facet_fields`, each field the namespace's active
 sources declare with its declared `types` and `masked: true` when its class is one your
@@ -8080,10 +8082,12 @@ other than those above; `aggregate_type` for an aggregate over a field of a type
 not take, with `field` and `fn`; `facet_value_invalid` and `facet_range_type` as for a
 search's facet filter; and `person_grouping_denied` for a `group_by` over a person field
 where the namespace turned [person grouping](namespaces-and-sharing.md#person-grouping)
-off, a hidden column too, while a `where` on one person and an aggregate over the field
-are served. An `eq`, `in`, `lt`, `le`, `gt` or `ge` on a hidden column is a 403
-`AUTH_INSUFFICIENT` with reason `field_class_not_granted` and `field`, as for a search's
-facet filter.
+off, a hidden column too. A `where` on one person and an aggregate over the field are no
+grouping and are served there, unless the `where` compares a hidden column's values; an
+aggregate of a hidden column answers as above. An `eq`, `in`, `lt`, `le`, `gt` or `ge` on
+a hidden column is a 403 `AUTH_INSUFFICIENT` with reason `field_class_not_granted` and
+`field`, as for a search's facet filter. That 403 comes before the person-grouping check
+and writes no person-grouping audit row.
 
 ```bash
 loom call knowledge.query \

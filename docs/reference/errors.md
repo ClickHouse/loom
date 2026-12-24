@@ -161,9 +161,10 @@ A non-2xx response from `POST /v1/<op>` has one body shape:
   one that cannot be listed by the rule for a name above (an empty key, or one past 2,046
   bytes as an answer lists it) ends `loc` at its parent, and `msg` ends with
   ` (at a key whose name is not shown)`. Each key is judged alone, so the error of a
-  sibling key that can be listed still names it. The `loc`s listed take at most 16,384
-  bytes together as JSON with ASCII escapes: the list ends before the first error after
-  the first whose `loc` would pass that, and counts it and the rest in
+  sibling key that can be listed still names it. The first error is listed whatever the
+  size of its `loc`. The `loc`s of the errors after the first take, with the first's, at
+  most 16,384 bytes as JSON with ASCII escapes: the list ends before the first error
+  whose `loc` would take them past that, and counts it and the rest in
   `detail.errors_more`, the number of errors left out, present only when there are some.
   The `loom` command line prints each listed error on its own line under the refusal, as
   `<field>: <message>`, or `<message>` alone for an empty `loc`, and then
@@ -174,12 +175,14 @@ A non-2xx response from `POST /v1/<op>` has one body shape:
   200 characters, then the count. The dashboard's line names the first four and counts
   the others the same way. The call ledger row of the refusal, and the trace row of a
   code operation, keep 200 characters: `<field>: <message>` of the first error, then the
-  later errors in order while each fits whole, and `; …` when one does not. The client
-  line and the rows give a field at most 100 characters. A key or name segment that would
-  take it past that ends the field at its parent, and on a row so does one that holds a
-  quote mark or white space other than single spaces between words; an index never ends
-  the field. ` (at a name that is not shown)` then follows the field, since the segment
-  can be a field name as well as a key. A ` (at a key whose name is not shown)` that ends
+  later errors in order while each fits whole, and `; …` when one does not. On the client
+  line and the rows, a key or name segment that would take a field past 100 characters
+  ends the field at its parent, and on a row so does one that holds a quote mark or white
+  space other than single spaces between words. An index never ends the field, so the
+  indexes after the last name it shows can take it past 100 characters (`filter`, a key
+  of 93 characters and the index `0` write a field of 102). A field that ended at its
+  parent is followed by ` (at a name that is not shown)`, since the segment can be a
+  field name as well as a key. A ` (at a key whose name is not shown)` that ends
   a listed `msg` moves to after the field the same way, so a cut of a long message never
   drops it. The Python, TypeScript, Ruby, Rust, Java and .NET clients keep both fields on
   the error's `detail`; the Go client's error carries the code and the message. A list or

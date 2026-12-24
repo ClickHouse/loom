@@ -143,8 +143,9 @@ Then it writes from each build and reads from the other, and checks:
   serves, N refuses a `grants.create` that lists `field_classes` with a 503 `OVERLOADED`
   `rollout_incomplete` and a 30-second retry and writes one that lists `[]`, and N-1
   names `field_classes` in `ignored_args`; once N-1 stops, N writes the class, and a role
-  change N writes that leaves the classes out keeps it (skipped where N-1 carries the
-  grant column's migration);
+  change N writes that leaves the classes out keeps it; once N-1 serves again, a grant
+  N-1 revokes and writes again lists no class (skipped where N-1 carries the grant
+  column's migration);
 - a content read sent with `audience`, in the field or the `X-Loom-Audience` header, is
   served by N-1 for the caller alone, with no echo and the field in `ignored_args`; N
   narrows it to the audience, which reads no ordinary namespace, and answers the

@@ -18408,12 +18408,13 @@ in ClickHouse as before.
      the rest in `errors_more`; N-1 lists the first 20. A client reads `loc` as a list
      of segments and `errors_more` as the count left out on both builds, and a client
      that compares a `loc` with the keys it sent finds a long key whole on N and cut on
-     N-1. N's rows write `<field>: <message>` with a field of at most 100 characters: a
-     key or name segment that would take it past that, or that the 200-character bound
-     would change, ends the field at its parent with ` (at a name that is not shown)`, a
-     note that ends a listed `msg` moves to after the field, and the later errors follow
-     in order while each fits whole. N-1's rows join every error and cut the text at 200
-     characters, which can cut a key or drop the message. The code, the class and the
+     N-1. N's rows write `<field>: <message>`: a key or name segment that would take the
+     field past 100 characters, or that the 200-character bound would change, ends the
+     field at its parent with ` (at a name that is not shown)`; an index never ends it,
+     so the indexes after its last name can take it past 100; a note that ends a listed
+     `msg` moves to after the field; and the later errors follow in order while each
+     fits whole. N-1's rows join every error and cut the text at 200 characters, which
+     can cut a key or drop the message. The code, the class and the
      200-character bound are the same on both builds. Each build writes the rows of the
      calls it serves and no build rewrites one, so the rows of a rollout hold both forms
      for one refusal. No server, dashboard, CLI or SDK reader parses the text; a history
