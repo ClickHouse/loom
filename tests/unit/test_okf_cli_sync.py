@@ -25,7 +25,6 @@ from server.memory.app import pin_guard
 from server.memory.domain import okf_bundle as okf
 from server.memory.domain import okf_evidence as okf_ev
 from server.memory.domain import okf_lint
-from server.memory.domain.delete_marks import move_trace, set_aside_trace, trace_body
 from server.memory.domain.edge_relations import canonical_edge
 from server.memory.domain.files import files_for_set
 from server.memory.domain.graph_quality import canonical_entities
@@ -2014,16 +2013,10 @@ def _own_and_copies(loom: _FakeLoom) -> tuple[set[str], set[str]]:
     _stored(loom, "me", "inferred", "memory.consolidate", source_class="derived")
     _stored(loom, "okf-dev-b", "rewritten")
     _stored(loom, "okf-dev-b", "copy", "okf:semantic/copy.md")
-    # A copy set aside, and one moved to another key: each stores a marked trace, and a
-    # read serves the trace's body, which is the import's mark.
-    aside = trace_body(set_aside_trace("okf:decision/aside.md"))
-    _stored(loom, "okf-dev-b", "aside", aside, memory_type="decision", source_class="imported")
-    moved = move_trace("okf:semantic/moved.md", "0d2a9d0e-7b56-4d3c-9a58-1f2f5a3f8c11", "moved")
-    _stored(loom, "okf-dev-b", "moved-to", trace_body(moved), source_class="imported")
     _stored(loom, "okf-dev-b", "declared", "okf:semantic/declared.md", source_class="derived")
     _stored(loom, "me", "kept-its-agent", "okf:semantic/kept-its-agent.md")
     own = {"stated", "heard", "from-a-document", "inferred", "rewritten"}
-    return own, {"copy", "aside", "moved-to", "declared", "kept-its-agent"}
+    return own, {"copy", "declared", "kept-its-agent"}
 
 
 def test_an_own_export_plans_only_the_rows_no_import_wrote(
@@ -2032,11 +2025,11 @@ def test_an_own_export_plans_only_the_rows_no_import_wrote(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """Fails when an own export writes a copy (a plain one, one set aside, one moved, one
-    that declares `derived`, one under the agent of this Loom's rows), leaves out a row no
-    import wrote (a curated document's, a derived one, one rewritten under the import's
-    agent), reads other than an export of every row reads, does not mark the bundle
-    complete, or does not count the copies it left out on its summary line."""
+    """Fails when an own export writes a copy (a plain one, one that declares `derived`,
+    one under the agent of this Loom's rows), leaves out a row no import wrote (a curated
+    document's, a derived one, one rewritten under the import's agent), reads other than
+    an export of every row reads, does not mark the bundle complete, or does not count
+    the copies it left out on its summary line."""
     monkeypatch.setattr(cli_okf, "_server_build", lambda _url: "")
     own, copies = _own_and_copies(loom)
     whole = tmp_path / "whole"
@@ -2054,7 +2047,7 @@ def test_an_own_export_plans_only_the_rows_no_import_wrote(
     # Five concept files, their type's index, the root index and the log.
     assert capsys.readouterr().out.splitlines()[0] == (
         f"wrote 5 concepts to {repo} (8 new files, 0 changed, 0 unchanged, 0 removed), "
-        "5 rows left out as copies (--own)"
+        "3 rows left out as copies (--own)"
     )
 
 
@@ -2193,8 +2186,10 @@ def test_an_own_export_holds_home_the_evidence_linked_to_a_high_row_whoever_wrot
 
 
 def _links(root: Path) -> set[tuple[str, str, str]]:
-    """The typed links a bundle carries, each (from_key, relation, to_key)."""
-    links, _unresolved = okf.resolve_relates_to(cli_okf._walk_bundle(okf_lint.read_bundle(root)))
+    """The typed links a bundle carries, each (from_key, relation, to_key). Fails on a
+    link that names no concept of the bundle."""
+    links, unresolved = okf.resolve_relates_to(cli_okf._walk_bundle(okf_lint.read_bundle(root)))
+    assert unresolved == []
     return {(e["from_key"], e["relation"], e["to_key"]) for e in links}
 
 

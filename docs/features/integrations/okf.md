@@ -127,8 +127,9 @@ without what an import wrote:
 - **Session digests.** A digest repeats the rows it was built from: those under its own
   agent, user and session at the keys its `derived_from` names. The export writes it
   only when each of them is a row this Loom wrote, and a digest that names no row stays
-  home. An import stores a digest only beside the rows of its own session, so the
-  exchange, whose copies land in session `-`, stores none on the other machine
+  home. An import stores a digest only beside the rows of its own session, so in the
+  exchange, whose copies land in session `-`, the other machine stores the digest of
+  the default session and none of a named session
   ([what a run changes](../../operations/okf-sync.md#what-a-run-changes)).
 - **Links.** A typed link is written only between two rows of the bundle, as in any
   export, so a link between a row this Loom wrote and a copy stays on this machine. A

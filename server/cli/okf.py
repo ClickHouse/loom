@@ -89,7 +89,7 @@ from server.memory.domain.edge_relations import canonical_edge
 from server.memory.domain.files import detect_value_files, normalize_files
 from server.memory.domain.graph_quality import canonical_entities
 from server.memory.domain.procedural_contract import retype_for
-from server.memory.domain.provenance import class_from_trace
+from server.memory.domain.provenance import OKF_TRACE_PREFIX, class_from_trace
 from server.memory.domain.record_kinds import is_reserved
 from server.memory.domain.sensitivity import ATTRIBUTE_TAG_PREFIX, SENSITIVITY_TAG_PREFIX, is_high
 from server.memory.domain.set_chunk_session import SESSION_PREFIX
@@ -100,10 +100,6 @@ _BULK = 500
 _DIGESTS = 2000  # not a setting: the most digests memory.export_evidence serves in one call
 # Listings of a namespace that keeps changing before the export gives up calling it complete.
 _LIST_ATTEMPTS = 3  # not a setting: a CLI's consistency retry while a namespace changes
-# Every concept row the import writes carries this source_trace prefix, and every raw
-# chunk in its `source_url`; --prune deletes no concept row without it, and
-# `loom export --own` writes no row and no chunk with it.
-_TRACE_PREFIX = "okf:"
 # The agent of a concept that names none, imported without --agent.
 _NO_AGENT = "okf-import"
 # A target row: (agent, user_id, session_id, memory_key).
@@ -747,14 +743,21 @@ def _write_bundle(
 
 
 def _import_wrote(row: dict[str, Any]) -> bool:
-    """Whether an import wrote the row, which makes it a copy: its `source_trace` starts
-    with `okf:`. The import knows the rows it may overwrite or prune by this (`_home`,
-    `_prune`), and `loom export --own` leaves the same rows out. A read serves the body
-    of a trace (`delete_marks.trace_body`), so a copy that was set aside or moved still
-    reads `okf:`. Neither the class nor the agent says it: a curated document's row is
-    `imported` too, a copy can declare `derived`, and an import without `--agent` writes
-    under each row's own agent."""
-    return str(row.get("source_trace") or "").startswith(_TRACE_PREFIX)
+    """Whether an import wrote the row, which makes it a copy: the `source_trace` a read
+    served for it starts with `OKF_TRACE_PREFIX`, which every import writes on a concept
+    row and, as its `source_url`, on a raw chunk. `--prune` withdraws no row without it,
+    `_home` tells a copy from a concept coming home by it, and `loom export --own`
+    leaves the same rows out. Neither the class nor the agent says it: a curated
+    document's row is `imported` too, a copy can declare `derived`, and an import
+    without `--agent` writes under each row's own agent.
+
+    The server asks `provenance.is_okf_trace` of a stored trace, which looks behind a
+    set-aside prefix and before a move marker. A read serves the trace without them
+    (`delete_marks.trace_body`), so here the prefix alone answers, and a copy that was
+    set aside or moved is still a copy. The two differ only on a trace served as it is
+    stored, with its set-aside prefix: that row is a copy to `is_okf_trace` and none to
+    this test."""
+    return str(row.get("source_trace") or "").startswith(OKF_TRACE_PREFIX)
 
 
 def _source_row(agent: Any, user_id: Any, session_id: Any, memory_key: str) -> Row:
@@ -800,7 +803,7 @@ def _not_imported(read: _Planned) -> tuple[_Planned, Counter[str]]:
     kept_chunks = [
         c
         for c in chunks
-        if not c.source_url.startswith(_TRACE_PREFIX)
+        if not c.source_url.startswith(OKF_TRACE_PREFIX)
         and not c.session_id.startswith(SESSION_PREFIX)
     ]
     kept_digests = [
@@ -1243,7 +1246,7 @@ async def _import_evidence(
             "line_end": c.line_end,
             "created_at": c.created_at,
             # Not the file's `source_url`: the copy would read as a chunk this Loom wrote.
-            "source_url": f"{_TRACE_PREFIX}{c.file}",
+            "source_url": f"{OKF_TRACE_PREFIX}{c.file}",
         }
 
     def _digest(d: okf_ev.DigestRecord) -> dict[str, Any]:
@@ -1371,7 +1374,7 @@ def _concept_payload(c: okf.Concept, org: str, args: argparse.Namespace) -> dict
             "session_id": session_id,
             # The path inside the bundle, not where the bundle sits on disk: a run that
             # exports to a new directory must not look like a change to every row.
-            "source_trace": f"{_TRACE_PREFIX}{c.path}",
+            "source_trace": f"{OKF_TRACE_PREFIX}{c.path}",
         }
     )
     return payload
@@ -1624,7 +1627,7 @@ def _without_owned_and_marks(tags: list[str], home: bool) -> list[str]:
     """`tags` without those that are no difference on either side: a tag the server owns
     (a write drops the payload's and keeps the row's) and, on a row no import wrote
     (`home`), the import's own `okf:` tags."""
-    return [t for t in tags if not (is_reserved(t) or (home and t.startswith(_TRACE_PREFIX)))]
+    return [t for t in tags if not (is_reserved(t) or (home and t.startswith(OKF_TRACE_PREFIX)))]
 
 
 def _comparable_tags(row_tags: list[str], payload_tags: list[str]) -> set[str]:

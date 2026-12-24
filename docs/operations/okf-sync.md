@@ -364,9 +364,10 @@ Loom Lite runs, neither command takes a token; on a server with sign-in,
 
 The import writes the other machine's new and changed rows, withdraws the copies of the
 rows that machine deleted, and writes nothing for a row that has not changed
-([what a run writes](#what-a-run-writes)). The first import of a folder sends one
-`memory.set` for each of its concepts, and a later run sends one for each concept that
-is new or changed. The export rewrites the files of the rows
+([what a run writes](#what-a-run-writes)). It sends one `memory.set` for each row it
+does not count as unchanged: on the first import of a folder that is every row it
+writes, and a concept merged into another key or refused by a previous deletion is sent
+again on every run. The export rewrites the files of the rows
 that changed on this machine and removes those of the rows that left it. A run with
 nothing new on either machine changes no concept file. The root `index.md` and
 `log.md` carry the day of the export, so the first export of a day rewrites those two
@@ -378,10 +379,13 @@ out, so it costs what an export of every row costs
 digest of the folder on every run: the server embeds each of them again and writes the
 chunks again. `--no-evidence` on the import skips them.
 
-Session digests do not travel in this flow. A digest is stored only beside the rows of
-its own session, and the copies land in session `-`, so the import's evidence line
-counts each digest of the folder as skipped
-(`0/1 session digests re-embedded by the server, 1 skipped`) and the run exits 0.
+The digest of a named session does not travel in this flow. An import stores a digest
+only where it finds the rows the digest repeats, under the import's agent in the
+digest's own session, and the copies land in session `-`. The import's evidence line
+counts such a digest as skipped
+(`0/1 session digests re-embedded by the server, 1 skipped`) and the run exits 0. The
+digest of the default session, `-`, of rows with no user is stored: the copies of its
+rows are where the import looks for them.
 
 ### A delete
 
@@ -414,8 +418,9 @@ other machine. An edit made to a copy does not travel:
   `changed in Loom since the export, not written: export again and re-apply any edit of this file`,
   and exits 1. The line's advice to export again does not apply to a file from the other
   machine's folder, which this machine does not export. The import exits 1 until the
-  rewritten row is deleted or the writer changes the fact again, which the import then
-  writes over the rewritten row.
+  writer changes the fact again, which the import then writes over the rewritten row, or
+  until the rewritten row is deleted: deleting that row lets the next import write the
+  other machine's text back as a copy.
 
 To state something else about the same key, write a row under this machine's own agent:
 the machine then holds two rows, its own and the copy, and so does the other.

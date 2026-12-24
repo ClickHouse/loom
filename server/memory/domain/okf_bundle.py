@@ -948,15 +948,17 @@ def plan_bundle(
     links_complete: bool = False,
 ) -> dict[str, str]:
     """Return {relative_path: file_text} for a complete OKF v0.2 bundle.
-    `edges` are the namespace's live `operator_edges` rows.
+    `entries` are the rows the export writes: those it read, less the `high`
+    rows it holds home and, under `loom export --own`, the rows an import
+    wrote. `edges` are the live `operator_edges` rows it read, less, under
+    `--own`, those an import wrote; one is written when both its keys are
+    among `entries`.
     The root `index.md` frontmatter carries the generation pointer:
     `corpus_digest`, `concepts`, `exported_at` (a date), when known the
     `build_commit` that rendered it, `complete: true` when the export read
     every row of the namespace (prune trusts nothing else), and
     `links_complete: true` when it also read every typed link of it (the
-    import retracts a link on nothing else). `entries` and `edges` are what
-    the export wrote of those: every one, or, under `loom export --own`,
-    those no import wrote."""
+    import retracts a link on nothing else)."""
     concepts = plan_concepts(entries, edges)
     by_id = {c.id: c for c in concepts}
     links = related_links(concepts)
