@@ -19,6 +19,7 @@ from server.core import ch_params, governance_journal, grant_cache, pg, pg_grant
 from server.core.ch import decision_reads
 from server.core.ch import sequential_reads as ch_sequential_reads
 from server.core.datetimes import to_naive_utc
+from server.core.errors import ValidationError
 from server.core.grant_sql import (
     GRANT_RANK_SQL,
     LIVE_GRANT,
@@ -26,6 +27,7 @@ from server.core.grant_sql import (
     VERIFIED_EMAIL_SQL,
     grant_rank_sql,
     has_aliases_sql,
+    platform_row_refusal,
     refuse_undecided,
 )
 from server.core.pg_registry import folded_or_wide
@@ -73,9 +75,15 @@ async def _governed(
 ) -> None:
     """The rows through the governance journal (`governed_write`): a revocation's record
     before it, a grant's after it. A row that leaves out its expiry or reason
-    (`refuse_undecided`), and under Postgres one the head cannot store, is refused before
-    the journal reads or records anything. `keep_date` as `insert_row` reads it."""
+    (`refuse_undecided`), a platform grant out of its shape (`platform_row_refusal`: an
+    erasure's rewrite, `keep_date`, only blanks text in a row already checked), and under
+    Postgres one the head cannot store, is refused before the journal reads or records
+    anything. `keep_date` as `insert_row` reads it."""
     refuse_undecided(rows)
+    if not keep_date:
+        for row in rows:
+            if reason := platform_row_refusal(row):
+                raise ValidationError(reason)
     if pg.enabled():
         pg_grants.refuse(rows)
 
@@ -971,6 +979,37 @@ async def rows_granted_by(
             WHERE org = {org:String} AND granted_by = {by:String}
             """,
             params={"org": org, "by": granter},
+        )
+
+
+_PLATFORM_COLUMNS = "namespace, subject, role, granted_by, granted_at, expires_at, reason"
+
+
+async def live_platform_grants(
+    org: str, limit: int, *, ch: _CHClient | None = None
+) -> list[dict[str, Any]]:
+    """The live platform grants of `org`, soonest expiry first, at most `limit` rows."""
+    from server.core.ch import own_write_reads
+
+    if pg.enabled():
+        return await pg.fetch_rows(
+            f"SELECT {_PLATFORM_COLUMNS} FROM loom.namespace_grants"
+            f" WHERE org = $1 AND starts_with(subject, 'platform:') AND {LIVE_GRANT}"
+            " ORDER BY expires_at, namespace, subject LIMIT $2",
+            org,
+            limit,
+        )
+
+    ch = ch or _default_client()
+    with own_write_reads():  # an admin lists right after granting, on any replica
+        return await ch.query_all(
+            f"""
+            SELECT {_PLATFORM_COLUMNS} FROM loom.namespace_grants FINAL
+            WHERE org = {{org:String}} AND startsWith(subject, 'platform:') AND {LIVE_GRANT}
+            ORDER BY expires_at, namespace, subject
+            LIMIT {{limit:UInt32}}
+            """,
+            params={"org": org, "limit": limit},
         )
 
 

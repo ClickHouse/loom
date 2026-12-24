@@ -193,14 +193,13 @@ def test_a_restricted_namespace_beside_star_is_granted_at_the_callers_own_role(c
 
 def test_other_org_is_refused_and_a_platform_admin_mints_only_in_its_own(client) -> None:
     assert _mint(client, _bearer(["org_admin"], org="acme"), ["clickgap-public"]).status_code == 403
-    # a platform admin passes the gate for any org, but a child never changes org
-    assert (
-        _mint(client, _bearer(["platform_admin"], org="acme"), ["clickgap-public"]).status_code
-        == 403
-    )
-    assert _mint(client, _bearer(["platform_admin"], org="*"), ["clickgap-public"]).status_code == (
-        200
-    )
+    # a platform admin passes the gate for any org, but a child never changes org, and a
+    # token of `*` claims no org's namespaces, so it mints in none
+    for org in ("acme", "*"):
+        assert (
+            _mint(client, _bearer(["platform_admin"], org=org), ["clickgap-public"]).status_code
+            == 403
+        )
 
 
 def test_a_namespace_admin_cannot_reach_token_mint(client) -> None:

@@ -8657,7 +8657,7 @@
         "restricted_audit_inline": {
           "default": true,
           "type": "boolean",
-          "description": "Wait for the `namespace.restricted_access` audit row of each admitted restricted read before answering; false writes it beside the answer, lost if the process dies first."
+          "description": "Wait for the `namespace.restricted_access` audit row of each admitted restricted read, and the `namespace.platform_access` row of each namespace a platform grant admitted, before answering; false writes them beside the answer, lost if the process dies first."
         },
         "restricted_serve": {
           "default": true,

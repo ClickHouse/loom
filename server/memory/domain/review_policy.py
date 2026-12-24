@@ -502,6 +502,7 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "org.issuers.get",
             "org.list",
             "org.model_calls",
+            "org.platform_grants",
             "org.retention",
             "org.sso.get",
             "usage.month",

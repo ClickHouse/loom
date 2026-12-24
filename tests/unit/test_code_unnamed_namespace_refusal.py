@@ -547,12 +547,19 @@ def test_the_handlers_refusal_names_none_on_its_own(monkeypatch: pytest.MonkeyPa
 
 
 def test_the_listing_decides_the_names_and_keeps_to_one_org(served: Served) -> None:
-    """A token over every org reads each org's standard entries; the names a refusal
-    gives are those of the org the call acts in."""
-    auth = principal("viewer", org="*", namespaces=("*",))
-    assert asyncio.run(listing.readable_namespaces(auth, ORG)) == ["code-a", "code-b", "code-c"]
-    assert asyncio.run(listing.readable_namespaces(auth, "elsewhere")) == ["code-z"]
-    assert asyncio.run(listing.readable_namespaces(auth, "nowhere")) == []
+    """A token over every namespace of its org reads that org's standard entries; the
+    names a refusal gives are those of the org the call acts in. A token of `*` claims no
+    org's namespaces, so it reads none."""
+
+    def every(org: str) -> list[str]:
+        auth = principal("viewer", org=org, namespaces=("*",))
+        return asyncio.run(listing.readable_namespaces(auth, org))
+
+    assert every(ORG) == ["code-a", "code-b", "code-c"]
+    assert every("elsewhere") == ["code-z"]
+    assert every("nowhere") == []
+    star = principal("viewer", org="*", namespaces=("*",))
+    assert asyncio.run(listing.readable_namespaces(star, ORG)) == []
 
 
 # The directory keys of each org's entries, in the order they are configured.
@@ -565,11 +572,11 @@ KEYS = {
 
 @pytest.mark.parametrize("org", KEYS)
 def test_the_directory_is_read_for_the_entries_of_one_org_only(served: Served, org: str) -> None:
-    """Two orgs have entries and the token reaches both. Reading one org's names sends
+    """Two orgs have entries. Reading one org's names, with a token of that org, sends
     that org's entries as the `keys` of the directory read and of every other statement
     that takes keys, and no parameter of any statement holds another org or its entry.
     An org with no entry is read with no statement."""
-    auth = principal("viewer", org="*", namespaces=("*",))
+    auth = principal("viewer", org=org, namespaces=("*",))
     names = asyncio.run(listing.readable_namespaces(auth, org))
     assert names == sorted(ns for _, ns in KEYS[org] if ns != "code-sealed")
     if not KEYS[org]:

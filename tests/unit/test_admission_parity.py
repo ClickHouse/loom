@@ -245,8 +245,9 @@ def test_an_org_at_its_in_flight_cap_is_refused_and_a_finished_call_frees_its_sl
 def test_a_wildcard_org_token_at_its_orgs_cap_is_refused_before_the_namespace_tier(
     world: dict[str, Any], transport: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A token that names no org takes its target org's slot once authorized: at the cap
-    the call draws no namespace bucket, leaves no audit row and reaches no policy."""
+    """A token that names no org, a `*` token acting for a subject, takes its target org's
+    slot once authorized: at the cap the call draws no namespace bucket, leaves no audit
+    row and reaches no policy."""
     from server.core import tenant_slots
 
     monkeypatch.setattr(settings, "tenant_max_concurrent_requests", 1)
@@ -255,7 +256,12 @@ def test_a_wildcard_org_token_at_its_orgs_cap_is_refused_before_the_namespace_ti
     monkeypatch.setattr(settings, "web_workers", 1)
     monkeypatch.setitem(tenant_slots._IN_FLIGHT, ORG, 1)  # another call of the org is running
     wide = AuthInfo(
-        subject="ops", org="*", namespaces=("*",), roles=(Role.VIEWER,), is_service_account=True
+        subject="ops",
+        org="*",
+        namespaces=("*",),
+        roles=(Role.VIEWER,),
+        is_service_account=True,
+        impersonated_by="sa:relay",
     )
     if transport == "http":
         monkeypatch.setattr(bearer_mod, "authenticate_token", AsyncMock(return_value=wide))

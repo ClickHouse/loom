@@ -34,6 +34,7 @@ import { isCollectionName } from "../../lib/namespace";
 import { oneOf } from "../../lib/oneOf";
 import { usePageTab } from "../../lib/usePageTab";
 import { Bots } from "./Bots";
+import { OperatorAccess } from "./OperatorAccess";
 import {
   collectionPlace,
   isOthersPersonal,
@@ -46,9 +47,15 @@ import {
 
 type Filter = "all" | "pending" | "active7d";
 
-// Users holds the people, their stored credentials and the registered bots, one tab each
-// (`?tab=credentials`, `?tab=bots`).
-const USERS_TABS = { people: "People", credentials: "Credentials", bots: "Bots" } as const;
+// Users holds the people, their stored credentials, the registered bots and the operators
+// let into the org's namespaces, one tab each (`?tab=credentials`, `?tab=bots`,
+// `?tab=operators`).
+const USERS_TABS = {
+  people: "People",
+  credentials: "Credentials",
+  bots: "Bots",
+  operators: "Operator access",
+} as const;
 type UsersTab = keyof typeof USERS_TABS;
 const USERS_TAB_IDS = Object.keys(USERS_TABS) as UsersTab[];
 const USERS_DESCRIPTIONS: Record<UsersTab, string> = {
@@ -57,6 +64,8 @@ const USERS_DESCRIPTIONS: Record<UsersTab, string> = {
   credentials:
     "See the stored credentials you answer for, within the namespaces you can read: each one's owner, holder, verified scope, age and uses.",
   bots: "See each registered bot's namespaces and roles, flags, quota, use, identity mappings and delegations, within the namespaces you can read; a platform admin sees every role a bot is registered with.",
+  operators:
+    "See, give and end the grants that let an operator of this Loom deployment read or write a namespace of the organization.",
 };
 
 /**
@@ -259,7 +268,20 @@ export function Users() {
           <TabTrigger value="bots" icon="services">
             {USERS_TABS.bots}
           </TabTrigger>
+          <TabTrigger value="operators" icon="key">
+            {USERS_TABS.operators}
+          </TabTrigger>
         </Tabs.TriggersList>
+        <Tabs.Content value="operators">
+          {/* org.platform_grants answers the org's own tokens alone. */}
+          {whoami?.org === identity.org ? (
+            <OperatorAccess org={identity.org} />
+          ) : (
+            <p className="text-sm text-text-muted">
+              The org's operator grants are listed by its own admins, on a token of {identity.org}.
+            </p>
+          )}
+        </Tabs.Content>
         <Tabs.Content value="credentials">
           <Credentials org={identity.org} whoami={whoami} />
         </Tabs.Content>

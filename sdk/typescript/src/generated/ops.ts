@@ -22954,6 +22954,39 @@ export interface OrgModelCallsOutput {
   locked_by?: string;
 }
 
+export interface OrgPlatformGrantsInput {
+  /** The org whose platform grants are listed: the caller's own. */
+  org: string;
+  /** The most grants answered, soonest expiry first; 1 to 500. */
+  limit?: number;
+}
+
+export interface PlatformGrantEntry {
+  /** The namespace the grant admits the operator to. */
+  namespace: string;
+  /** The operator, spelled `platform:<subject>`. */
+  subject: string;
+  /** `viewer` or `writer`. */
+  role: "viewer" | "writer" | "admin";
+  /** The org admin who gave the grant. */
+  granted_by: string;
+  /** When the grant was written (UTC). */
+  granted_at: string; // date-time
+  /** When the grant ends (UTC), at most 30 days after it began. */
+  expires_at?: string | null;
+  /** Why the grant was given. */
+  reason?: string;
+}
+
+export interface OrgPlatformGrantsOutput {
+  /** The org. */
+  org: string;
+  /** The live platform grants; `grants.revoke` ends one at once. */
+  grants?: PlatformGrantEntry[];
+  /** Whether more live grants exist than `limit` answered. */
+  truncated?: boolean;
+}
+
 export interface OrgRetentionInput {
   org: string;
 }
@@ -27364,6 +27397,7 @@ export type OpName =
   | "org.issuers.set"
   | "org.list"
   | "org.model_calls"
+  | "org.platform_grants"
   | "org.retention"
   | "org.scim.issue"
   | "org.scim.revoke"
@@ -27956,6 +27990,7 @@ export interface OpMap {
   "org.issuers.set": { input: OrgIssuersSetInput; output: OrgIssuersOutput };
   "org.list": { input: OrgListInput; output: OrgListOutput };
   "org.model_calls": { input: OrgModelCallsInput; output: OrgModelCallsOutput };
+  "org.platform_grants": { input: OrgPlatformGrantsInput; output: OrgPlatformGrantsOutput };
   "org.retention": { input: OrgRetentionInput; output: OrgRetentionOutput };
   "org.scim.issue": { input: OrgScimIssueInput; output: OrgScimIssueOutput };
   "org.scim.revoke": { input: OrgScimRevokeInput; output: OrgScimRevokeOutput };
@@ -28548,6 +28583,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "org.issuers.set", group: "org", method: "issuersSet", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
   { name: "org.list", group: "org", method: "list", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: false },
   { name: "org.model_calls", group: "org", method: "modelCalls", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false, appliedFields: {"audience": "audience"} },
+  { name: "org.platform_grants", group: "org", method: "platformGrants", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false },
   { name: "org.retention", group: "org", method: "retention", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false },
   { name: "org.scim.issue", group: "org", method: "scimIssue", idempotent: false, role: "org_admin", maturity: "experimental", budgetP99Ms: 100, audit: true, readOnly: false, replays: false },
   { name: "org.scim.revoke", group: "org", method: "scimRevoke", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 100, audit: true, readOnly: false },

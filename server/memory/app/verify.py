@@ -58,7 +58,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from fastapi import HTTPException
 
 from server.auth.authz import row_in_scope, unwielded_note, wielding_admits_read
-from server.auth.context import current_auth, process_caller
+from server.auth.context import current_auth
 from server.auth.single_user import single_user_person, single_user_subject
 from server.core import request_work
 from server.core.ch import get_client
@@ -71,7 +71,7 @@ from server.identity.app.policy_gate import gate_row
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_crud import MemoryVerifyInput, MemoryVerifyOutput
 from server.memory.app import code_state, decision_review, id_namespace
-from server.memory.app.provenance import deciding_actor, hold_mark
+from server.memory.app.provenance import deciding_actor, hold_mark, writer_actor
 from server.memory.domain import protection, trust
 from server.memory.domain.code_change import STALE
 from server.memory.store.rows import identity_key, version_over
@@ -87,7 +87,7 @@ log = logging.getLogger(__name__)
 def _actor_for_caller(requested: str) -> str:
     auth = current_auth()
     if auth is not None and auth.subject:
-        return trust.actor_for(auth.subject, is_service_account=process_caller(auth))
+        return writer_actor()  # in another org, an operator attests as `platform:<subject>`
     actor = (requested or "").strip()
     person = single_user_person()
     you = trust.actor_for(person, is_service_account=False) if person else ""

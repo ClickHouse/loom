@@ -434,17 +434,18 @@ and a map naming more than 10,000 orgs, counting those prefixes.
   revoked needs `keep` or `drop`: under `keep` the target's end-user tokens for its id
   read its rows again.
 - **Grants.** A grant lands under the subject `grants.create` would write it under (a
-  verified email's account handle). It is left out when the person already holds that
-  role or higher there under a verified spelling, or a target admin revoked them there
-  under any spelling the directory ties to the subject or on the row it would write. No
-  grant lands under the reserved subject `public`: a source grant to it, or to an email
-  the target ties to an account whose login handle is `public`, is counted as
-  `grants_public_reserved` on its namespace. A
-  person is matched as the gate matches them, with the ASCII letters of a stored
-  subject folded to lower case and other letters left as they are. As with
-  `grants.create`, a request to raise a grant the person holds there past the new role
-  stays pending, and the grant answers any other request on its row, a request to join
-  included; one under another spelling stays for the target's admins.
+  verified email's account handle). It is left out when the person already holds that role
+  or higher there under a verified spelling, or a target admin revoked them there under any
+  spelling the directory ties to the subject or on the row it would write. No grant lands
+  under the reserved subject `public`: a source grant to it, or to an email the target ties
+  to an account whose login handle is `public`, is counted as `grants_public_reserved` on
+  its namespace. No platform grant (`platform:<subject>`) lands either: it admits an
+  operator of the source deployment, and is counted as `grants_platform_dropped`. A person
+  is matched as the gate matches them, with the ASCII letters of a stored subject folded to
+  lower case and other letters left as they are. As with `grants.create`, a request to raise
+  a grant the person holds there past the new role stays pending, and the grant answers any
+  other request on its row, a request to join included; one under another spelling stays for
+  the target's admins.
 - A map entry that names no org, namespace or subject of the bundle refuses the plan.
 
 ## Running it again

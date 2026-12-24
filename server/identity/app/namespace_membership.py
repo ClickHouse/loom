@@ -24,7 +24,7 @@ from server.core.ch import get_client, own_write_reads
 from server.core.grant_sql import LIVE_GRANT, UNENDED_GRANT
 from server.core.listed_names import quoted_name
 from server.core.logging_config import log_value
-from server.core.principals import is_public
+from server.core.principals import acting_subject, is_platform, is_public
 from server.identity.api.models import (
     NamespaceAccessibleEntry,
     NamespaceCancelRequestInput,
@@ -44,7 +44,7 @@ from server.identity.api.models import (
 )
 from server.identity.app import namespace as _registry
 from server.identity.app import namespace_kinds
-from server.identity.app.grants import public_reserved
+from server.identity.app.grants import PLATFORM_BY_CREATE, public_reserved
 from server.identity.app.invites import tell_admins
 from server.identity.app.namespace_classification import RESTRICTED, config_classification
 from server.identity.domain import join_policy as _jp
@@ -98,7 +98,9 @@ async def handle_namespace_join(
     and writes over one of them rather than file a second one under the spelling they
     signed in by: a row that already holds a request, which a new request replaces, then
     the highest active grant, then the row spelled as the caller. A join that would write
-    over a row stored under the reserved subject `public` is refused.
+    over a row stored under the reserved subject `public` is refused, as is a platform
+    admin's in another org, where it is `platform:<subject>`, whose grants an org admin
+    gives with `grants.create` alone (`PLATFORM_BY_CREATE`).
 
     Idempotent where the namespace takes the join: asking for a role at or below one held,
     or again for the role a request waits on while that join still waits, changes nothing.
@@ -106,11 +108,15 @@ async def handle_namespace_join(
     off a restricted namespace, so asking for it or less writes no grant that would
     replace it.
     """
+    from server.auth.context import current_auth
     from server.core.errors import ValidationError
 
     _refuse_outside_role_map("namespace.join", input.org, input.namespace)
     if is_collection(input.namespace):
         raise ValidationError("a collection is shared by grants, not joined")
+    auth = current_auth()
+    if auth is not None and is_platform(acting_subject(auth, input.org)):
+        raise ValidationError(PLATFORM_BY_CREATE)
     caller = _registry.resolve_subject(input.subject)
     held = sorted(await _caller_rows(input.org, input.namespace, caller), key=_write_order)
     subject = held[0][0] if held else caller

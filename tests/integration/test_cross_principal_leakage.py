@@ -2498,13 +2498,13 @@ def test_a_blank_or_dash_namespace_is_a_missing_one_for_every_token(
     control_plane_url, seed, tokens, mint_test_token, namespace
 ) -> None:
     """The gate checks no namespace for a blank or "-" one, only the caller's role
-    across the org. Run there, a write by a token claimed to namespace B, or by an
-    org-wide token claimed to a namespace of another name, would land in a namespace
+    across the org. Run there, a write by a token claimed to namespace B, or by a
+    token of the org claimed to a namespace of another name, would land in a namespace
     no claim or grant names, and a token claimed to namespace A would read it back.
     The call is refused as missing its namespace instead, for a write and a read
     alike, before its handler runs."""
-    org_wide = mint_test_token(
-        org="*", namespaces=["fleet-home"], roles=["writer"], subject="leak-fleet"
+    fleet = mint_test_token(
+        org=seed.org, namespaces=["fleet-home"], roles=["writer"], subject="leak-fleet"
     )
     body = {
         "org": seed.org,
@@ -2516,10 +2516,10 @@ def test_a_blank_or_dash_namespace_is_a_missing_one_for_every_token(
         ("b_writer", "memory.set", {**body, "value": "v"}),
         ("a_writer", "memory.get", body),
         ("b_viewer", "memory.search", {**body, "query": "q"}),
-        ("org_wide", "memory.set", {**body, "value": "v"}),
+        ("fleet", "memory.set", {**body, "value": "v"}),
     ]
     for who, op, payload in calls:
-        r = _post(control_plane_url, {**tokens, "org_wide": org_wide}[who], op, payload)
+        r = _post(control_plane_url, {**tokens, "fleet": fleet}[who], op, payload)
         assert r.status_code == 422, f"{who} {op}: {r.text[:200]}"
         detail = r.json()["detail"]
         assert detail["code"] == "VALIDATION_FAILED", r.text[:200]
@@ -2566,7 +2566,7 @@ def test_a_platform_admin_of_another_org_reads_and_writes_its_standard_namespace
         "-",
     )
     assert (row["actor"], row["source_class"], row["memory_type"]) == (
-        "process:leak-platform",
+        "platform:leak-platform",
         "asserted",
         "semantic",
     )

@@ -25,13 +25,13 @@ from server.core.ch import set_quota_key
 from server.core.ch_params import chunks, none_of, one_of
 from server.core.label_scope import LabelScope
 from server.core.naming import NOT_RESERVED_PG, is_reserved_name, not_reserved_sql, present
-from server.core.principals import COLLECTION_PREFIX
+from server.core.principals import COLLECTION_PREFIX, acting_subject
 from server.core.read_envelope import principal_set_digest
 
 if TYPE_CHECKING:
     from server.auth.authz import CachedGate
     from server.auth.fanout import Fanout
-    from server.auth.jwt import AuthInfo, AuthorizationClaims
+    from server.auth.jwt import AuthInfo
     from server.core.grant_cache import GrantMap
     from server.operations.base import Role
 
@@ -69,14 +69,6 @@ def caller_org(auth: Any) -> str | None:
     if settings.effective_identity_provider() == "single-user":
         return settings.self_signup_org
     return None
-
-
-def process_caller(auth: AuthorizationClaims) -> bool:
-    """Whether a program, not a person, makes `auth`'s calls: a service account's token,
-    and a delegation token, which its bot (`act`) carries for the person in `subject`.
-    Such a caller writes and decides as a process (`provenance.writer_actor`), so no check
-    that tells a person from an agent takes a bot for the person it reads as."""
-    return auth.is_service_account or bool(auth.act)
 
 
 def quota_key_for(auth: AuthInfo | None) -> str:
@@ -224,9 +216,9 @@ async def resolve_my_namespaces(
     auth = current_auth()
 
     # A subject string is not unique across orgs, so a caller that may not act in `org`
-    # reads none of its grants (the rule check_authorized applies before any grant read).
-    # A platform admin or an org-wide token may act there, and, as at the gate, the grants
-    # held there under its subject name count.
+    # reads none of its grants (the rule check_authorized applies before any grant read). A
+    # platform admin may act there, and holds the grants of its `platform:` spelling; a
+    # trusted caller acting for a subject holds that subject's.
     if auth is not None and not may_act_in_org(auth, org):
         return []
 
@@ -248,7 +240,9 @@ async def resolve_my_namespaces(
     jwt_namespaces: set[str] = set()
     resolved_subject: str | None = None
     if auth is not None and auth.subject:
-        resolved_subject = auth.subject
+        # In another org a platform admin holds the grants of `platform:<subject>` there,
+        # never those of a member who shares its name.
+        resolved_subject = acting_subject(auth, org)
         jwt_namespaces = set(named_claims(auth, org))
     if not resolved_subject:
         resolved_subject = subject
@@ -289,11 +283,10 @@ async def resolve_my_namespaces(
 
 def named_claims(auth: AuthInfo, org: str) -> list[str]:
     """The namespaces of `org` the token's claim names, in order, without `*`. A claim
-    names namespaces of the token's own org (of every org for an org-wide token): in
-    another org it names none, as a namespace there only shares a claimed name. A `-` or
-    blank entry names no namespace: an org-level row is filed under `-`, which is no
-    namespace a claim names."""
-    if auth.org not in ("*", org):
+    names namespaces of the token's own org only (`claims_org`): in another org it names
+    none, as a namespace there only shares a claimed name. A `-` or blank entry names no
+    namespace: an org-level row is filed under `-`, which is no namespace a claim names."""
+    if not auth.claims_org(org):
         return []
     return list(dict.fromkeys(ns for ns in auth.namespaces if present(ns) and ns != "*"))
 
@@ -656,7 +649,7 @@ def _wildcard_claim(auth: AuthInfo, org: str) -> bool:
     the gate takes it. A delegated token's does not: the gate admits it to a repository
     only through its creator's grant or the repository's org-wide readability
     (`authz._check_delegated`)."""
-    return not auth.creator and "*" in auth.namespaces and auth.org in ("*", org)
+    return not auth.creator and "*" in auth.namespaces and auth.claims_org(org)
 
 
 def _reads_repository_unasked(auth: AuthInfo, org: str, ns: str) -> bool:

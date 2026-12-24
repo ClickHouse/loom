@@ -234,7 +234,8 @@ def _actor(fallback: str) -> str:
 
 
 def _caller_is_human() -> bool:
-    from server.auth.context import current_auth, process_caller
+    from server.auth.context import current_auth
+    from server.core.principals import process_caller
 
     auth = current_auth()
     if auth is None:

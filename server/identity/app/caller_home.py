@@ -25,6 +25,7 @@ from server.core.errors import (
     ORG_REFUSED,
     WrongCellError,
 )
+from server.core.principals import acting_subject
 from server.identity.app import caller_defaults
 from server.operations.base import Role
 
@@ -397,7 +398,7 @@ async def _provisioned(auth: Any, org: str) -> str:
 
     if not provisioning_pending(auth.org, auth.subject):
         return ""
-    if any((await grant_map(org, auth.subject)).ranks.values()):
+    if any((await grant_map(org, acting_subject(auth, org))).ranks.values()):
         return ""
     for name in personal_candidates(auth.subject):
         owner = await namespace_owner(get_client(), org, name)

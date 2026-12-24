@@ -54,7 +54,7 @@ from server.core.naming import (
     reserved_for_sso,
 )
 from server.core.numbers import float32_shown
-from server.core.principals import COLLECTION_PREFIX, is_public
+from server.core.principals import COLLECTION_PREFIX, acting_actor, is_public
 from server.core.retention_stamps import EPOCH
 from server.core.ttl_cache import MISS, TtlCache
 from server.identity.api.models import (
@@ -582,7 +582,6 @@ async def admit_restrict(input: NamespaceRegisterInput, existing: dict[str, Any]
     )
     from server.auth.context import current_auth
     from server.core.errors import AuthInsufficientError
-    from server.memory.domain import trust
     from server.settings import settings
 
     if existing is None:
@@ -625,7 +624,7 @@ async def admit_restrict(input: NamespaceRegisterInput, existing: dict[str, Any]
     # the registration passed no admin check in `require_admin_of_existing`, so without
     # this note the call's stored answer would record none.
     note_admitted(person, input.org, input.namespace, Role.ADMIN)
-    return trust.actor_for(person.subject, is_service_account=False)
+    return acting_actor(person, input.org)
 
 
 class PersonRule(NamedTuple):
@@ -666,9 +665,9 @@ async def admit_person_rule(rule: PersonRule, after: str, ch: CHClient) -> str:
     it, and a turn-on unless the server requires sign-in and every live replica enforces
     the rule. Answers the person's actor, which the change's audit row names. The caller
     has passed the admin check."""
+    from server.auth import reach
     from server.auth.context import current_auth
     from server.core.errors import AuthInsufficientError, OverloadedError
-    from server.memory.domain import trust
     from server.settings import settings
 
     principal = current_auth()
@@ -685,7 +684,8 @@ async def admit_person_rule(rule: PersonRule, after: str, ch: CHClient) -> str:
         if not await machines.fleet_at(ch, rule.migration):
             raise OverloadedError(rule.behind, retry_after_s=30, reason="rollout_incomplete")
     note_budget_shape("review_policy")
-    return trust.actor_for(principal.subject, is_service_account=False)
+    bound = reach.current()
+    return acting_actor(principal, bound.org if bound else principal.org)
 
 
 def _person_rule(

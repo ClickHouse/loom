@@ -461,8 +461,14 @@ def test_a_wildcard_token_s_mcp_refusal_names_no_org_but_the_one_it_was_authoriz
         return False, False
 
     monkeypatch.setattr(mcp_auth, "_may_read", _no)
+    # A `*` token acting for a subject: the one `*` token that acts in an org.
     ops = AuthInfo(
-        subject="ops", org="*", namespaces=(), roles=(Role.WRITER,), is_service_account=True
+        subject="ops",
+        org="*",
+        namespaces=(),
+        roles=(Role.WRITER,),
+        is_service_account=True,
+        impersonated_by="sa:relay",
     )
     call = {"name": "loom_memory_set", "arguments": {"org": "acme", "namespace": "n"}}
     asyncio.run(mcp_auth._screen_tool_call({"id": 1, "method": "tools/call", "params": call}, ops))
@@ -478,8 +484,9 @@ def test_a_wildcard_token_s_mcp_refusal_names_no_org_but_the_one_it_was_authoriz
 def test_an_http_refusal_naming_another_org_is_ledgered_in_the_token_s(monkeypatch) -> None:
     """Fails when the row of an HTTP refusal before authorization, or the trace row of a
     refused code call, names an org the token may not act in, or the namespace named with
-    it: the row is in the token's org with no namespace. A token of every org (`*`) has no
-    org of its own, and with no token the row names what the body declares."""
+    it: the row is in the token's org with no namespace. A token of every org (`*`), here
+    acting for a subject, has no org of its own, and with no token the row names what the
+    body declares."""
     from server.auth import org_host
     from server.auth.context import set_current_auth
     from server.auth.jwt import AuthInfo
@@ -499,7 +506,12 @@ def test_an_http_refusal_naming_another_org_is_ledgered_in_the_token_s(monkeypat
         subject="eve", org="eve-org", namespaces=(), roles=(Role.WRITER,), is_service_account=False
     )
     every_org = AuthInfo(
-        subject="ops", org="*", namespaces=(), roles=(Role.WRITER,), is_service_account=True
+        subject="ops",
+        org="*",
+        namespaces=(),
+        roles=(Role.WRITER,),
+        is_service_account=True,
+        impersonated_by="sa:relay",
     )
     op = OPERATIONS_BY_NAME["memory.get"]
 

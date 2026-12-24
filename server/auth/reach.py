@@ -72,6 +72,8 @@ from server.core.principals import (
     PRINCIPAL_PREFIXES,
     PUBLIC,
     SERVICE_ACCOUNT,
+    acting_subject,
+    is_platform,
     is_principal_id,
 )
 from server.core.read_envelope import AUDIENCE_MAX_CHARS
@@ -255,7 +257,7 @@ def for_token(auth: AuthInfo | None, org: str) -> Reach:
     """Whom the request reads as, from the token alone: its reach for the caller alone,
     which a route that reads for no audience binds so its ledger row names the bot."""
     from server.auth.agents import bot_of
-    from server.auth.reader_identity import reader_subject
+    from server.auth.reader_identity import reader_in
 
     if auth is None:
         return Reach(org=org)
@@ -264,13 +266,18 @@ def for_token(auth: AuthInfo | None, org: str) -> Reach:
         mode = "delegated"
     elif auth.impersonated_by:
         mode = "strict" if auth.bot_flags.acting_for == "strict" else "attribution"
+    person = person_of(auth)
+    if person and is_platform(acting := acting_subject(auth, org)):
+        # An operator in another org reads as `platform:<subject>` there, never as the
+        # member who shares its handle.
+        person = acting
     return Reach(
         org=org,
         mode=mode,
         bot=bot_of(auth),
-        person=person_of(auth),
+        person=person,
         delegation_id=auth.delegation_id,
-        reader=reader_subject(auth),
+        reader=reader_in(auth, org),
     )
 
 

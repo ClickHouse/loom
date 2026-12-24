@@ -4778,6 +4778,12 @@ type OrgModelCallsInput = wire.OrgModelCallsInput
 // OrgModelCallsOutput is the response from org.model_calls.
 type OrgModelCallsOutput = wire.OrgModelCallsOutput
 
+// OrgPlatformGrantsInput is the request to org.platform_grants.
+type OrgPlatformGrantsInput = wire.OrgPlatformGrantsInput
+
+// OrgPlatformGrantsOutput is the response from org.platform_grants.
+type OrgPlatformGrantsOutput = wire.OrgPlatformGrantsOutput
+
 // OrgRetentionInput is the request to org.retention.
 type OrgRetentionInput = wire.OrgRetentionInput
 
@@ -4933,6 +4939,9 @@ type PersonDecisionRef = wire.PersonDecisionRef
 
 // PlaceOut is a model used by Loom operations.
 type PlaceOut = wire.PlaceOut
+
+// PlatformGrantEntry is a model used by Loom operations.
+type PlatformGrantEntry = wire.PlatformGrantEntry
 
 // PolicyCheckInput is the request to policy.check.
 type PolicyCheckInput = wire.PolicyCheckInput
@@ -13366,6 +13375,16 @@ func (s OrgService) ModelCalls(ctx context.Context, opts ...Option[OrgModelCalls
 	return callOperation[OrgModelCallsOutput](s.client, ctx, "org.model_calls", in)
 }
 
+// PlatformGrants calls org.platform_grants.
+// Use WithInput to supply additional request fields.
+func (s OrgService) PlatformGrants(ctx context.Context, opts ...Option[OrgPlatformGrantsInput]) (*OrgPlatformGrantsOutput, error) {
+	in := applyOptions(opts)
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[OrgPlatformGrantsOutput](s.client, ctx, "org.platform_grants", in)
+}
+
 // Retention calls org.retention.
 // Use WithInput to supply additional request fields.
 func (s OrgService) Retention(ctx context.Context, opts ...Option[OrgRetentionInput]) (*OrgRetentionOutput, error) {
@@ -15483,6 +15502,7 @@ var operationPolicies = map[string]operationPolicy{
 	"org.issuers.set":                        {idempotent: true, readOnly: false, replays: true},
 	"org.list":                               {idempotent: true, readOnly: false, replays: true},
 	"org.model_calls":                        {idempotent: true, readOnly: false, replays: true},
+	"org.platform_grants":                    {idempotent: true, readOnly: false, replays: true},
 	"org.retention":                          {idempotent: true, readOnly: false, replays: true},
 	"org.scim.issue":                         {idempotent: false, readOnly: false, replays: false},
 	"org.scim.revoke":                        {idempotent: true, readOnly: false, replays: true},

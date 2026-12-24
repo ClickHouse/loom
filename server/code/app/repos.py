@@ -35,6 +35,7 @@ from server.code.store.index import CodeRepo
 from server.core import pg, pg_registry
 from server.core.errors import IdentityIncompleteError
 from server.core.grant_sql import LIVE_GRANT, UNENDED_GRANT
+from server.core.principals import acting_subject
 from server.identity.domain.join_policy import effective_join_policy, listed_when_restricted
 from server.knowledge.domain import mark_notes
 from server.memory.app import code_plane_reads
@@ -711,7 +712,7 @@ async def _listing_gate(auth: Any, cfg: Any, state: _DirectoryState) -> bool | N
         # with no directory row the join takes nothing there, and after a failed read the
         # rule is unknown.
         policy = state.policies.get(key)
-        if policy is None or getattr(auth, "org", None) not in ("*", cfg.org):
+        if policy is None or getattr(auth, "org", None) != cfg.org:
             return None
         # Its members and requesters see their own row whatever the rule; a delegated
         # token, its creator's and its own, so a leave or a withdraw reaches its own.
@@ -871,10 +872,12 @@ async def _repo_directory_state(
 
         async def _spellings(subject: str) -> list[tuple[str, str]]:
             """(org, spelling) for each org the token may act in (`authz.may_act_in_org`:
-            its own, every org for `*` or a platform admin), as the gate reads a grant in
-            the entry's org: the login handle and the verified email are one person there,
-            so a grant under either is the caller's. Lowered, as the gate's own grant read
-            matches any case. With auth off, the subject alone in every org."""
+            its own, every org for a platform admin), as the gate reads a grant in the
+            entry's org: the login handle and the verified email are one person there, so a
+            grant under either is the caller's. The token's own subject is spelled as it
+            acts in each org (`acting_subject`): a platform admin is `platform:<subject>`
+            in another org, never a member who shares its name. Lowered, as the gate's own
+            grant read matches any case. With auth off, the subject alone in every org."""
             if not subject:
                 return []
             from server.auth.aliases import lowered, subject_aliases
@@ -883,7 +886,14 @@ async def _repo_directory_state(
             orgs = sorted({k[0] for k in keys if auth is None or may_act_in_org(auth, k[0])})
             if auth is None:
                 return [(o, subject.lower()) for o in orgs]
-            spelled = await _a_few_at_a_time(lambda o: subject_aliases(o, subject, ch=ch), orgs)
+            own = subject == auth.subject
+
+            def spelled_in(o: str) -> str:
+                return acting_subject(auth, o) if own else subject
+
+            spelled = await _a_few_at_a_time(
+                lambda o: subject_aliases(o, spelled_in(o), ch=ch), orgs
+            )
             return [(o, s) for o, each in zip(orgs, spelled, strict=True) for s in lowered(each)]
 
         # The three independent reads leave together (policies, maintainers, the
@@ -975,10 +985,10 @@ async def _inherited_roles(
 ) -> _Keyed:
     """The role a service account that inherits its creator's grants
     (`service_accounts.read_inheriting_creator`) holds through its creator's live grant on
-    each entry the token's `org` reaches (every configured org for an org-wide `*` token)
-    and not in `own`, the entries where it holds an active grant of its own. As the gate
-    (`authz._lookup_grant`), it reads the account row in the entry's org, and an org whose
-    row cannot be read inherits nothing, noted once as `account_row_unread`; as the other
+    each entry of the token's own `org` and not in `own`, the entries where it holds an
+    active grant of its own: its account and its creator are of that org, and its claim
+    names no other org's namespaces (`claims_org`). As the gate (`authz._lookup_grant`), a
+    row that cannot be read inherits nothing, noted as `account_row_unread`; as the other
     listings' gate (`CachedGate`), it reads the creator's cached grant map, where the
     gate's own read (`grant_role_for`) reads the creator's grant row fresh. Not on a
     restricted entry (`_is_restricted`), whose check reads no inheritance
@@ -988,41 +998,30 @@ async def _inherited_roles(
     from server.auth.service_accounts import RegistryUnreadable, read_inheriting_creator
     from server.core import grant_cache
 
-    unread: list[RegistryUnreadable] = []
-
-    async def _creator(o: str) -> str | None:
-        # Caught per org: an unread row costs that org's inheritance and leaves the
-        # grants this listing read standing.
-        try:
-            return await read_inheriting_creator(o, subject)
-        except RegistryUnreadable as err:
-            unread.append(err)
-            return None
-
-    # For an org-wide token every org but the account's is an uncached miss, so the
-    # account rows are read side by side, a few at a time.
-    orgs = sorted({k[0] for k in keys if org in ("*", k[0])})
-    creators = await _a_few_at_a_time(_creator, orgs)
-    if unread:
-        degradations.partial("identity", "account_row_unread", unread[0])
-    found = [(o, c) for o, c in zip(orgs, creators, strict=True) if c is not None]
-    creator_maps = await _a_few_at_a_time(lambda oc: grant_cache.grant_map(*oc), found)
-    maps = {o: m for (o, _), m in zip(found, creator_maps, strict=True)}
+    mine = [k for k in keys if k[0] == org and k not in own]
+    if not mine:
+        return {}
+    try:
+        creator = await read_inheriting_creator(org, subject)
+    except RegistryUnreadable as err:
+        # The grants this listing read stand; only the inheritance is lost.
+        degradations.partial("identity", "account_row_unread", err)
+        return {}
+    if creator is None:
+        return {}
+    creator_grants = await grant_cache.grant_map(org, creator)
     inherited: _Keyed = {}
-    for key in keys:
-        creator_grants = maps.get(key[0])
-        if creator_grants is None or key in own or _is_restricted(restricted_rows, *key):
-            continue
+    for key in mine:
         role = rank_role(creator_grants.rank(key[1]) or 0)
-        if role is not None:
+        if role is not None and not _is_restricted(restricted_rows, *key):
             inherited[key] = role.name.lower()
     return inherited
 
 
 # Reads one listing runs side by side: per org, beside its policies and maintainers
-# statements, each holding a ClickHouse connection (a `*` token or a platform admin reads
-# once per org), and its review count's statement; per mirror, its default branch, each
-# starting git on a cold cache.
+# statements, each holding a ClickHouse connection (a platform admin reads once per org),
+# and its review count's statement; per mirror, its default branch, each starting git on a
+# cold cache.
 # not a setting: one request's fan-out; the ClickHouse pool bounds the total
 _READS_AT_ONCE = 8
 

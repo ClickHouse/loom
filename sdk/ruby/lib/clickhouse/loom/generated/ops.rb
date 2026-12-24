@@ -483,6 +483,7 @@ module ClickHouse
         "org.issuers.set" => OpSpec.new("org.issuers.set", "org", "issuers_set", true, false, "org_admin", "experimental", %w[org issuer jwks_url audiences enabled required_claims].freeze, %w[org issuer].freeze),
         "org.list" => OpSpec.new("org.list", "org", "list", true, false, "platform_admin", "experimental", %w[cursor limit state cell origin unclaimed_before].freeze, [].freeze),
         "org.model_calls" => OpSpec.new("org.model_calls", "org", "model_calls", true, false, "org_admin", "experimental", %w[audience org include_per_item].freeze, %w[org].freeze),
+        "org.platform_grants" => OpSpec.new("org.platform_grants", "org", "platform_grants", true, false, "org_admin", "experimental", %w[org limit].freeze, %w[org].freeze),
         "org.retention" => OpSpec.new("org.retention", "org", "retention", true, false, "org_admin", "experimental", %w[org].freeze, %w[org].freeze),
         "org.scim.issue" => OpSpec.new("org.scim.issue", "org", "scim_issue", false, false, "org_admin", "experimental", %w[org].freeze, %w[org].freeze, false),
         "org.scim.revoke" => OpSpec.new("org.scim.revoke", "org", "scim_revoke", true, false, "org_admin", "experimental", %w[org token_id].freeze, %w[org].freeze),
@@ -4277,6 +4278,12 @@ module ClickHouse
         # Required: org.
         def model_calls(body = nil, request_options: nil, **fields)
           call_op("org.model_calls", body, fields, request_options)
+        end
+
+        # `org.platform_grants` (org_admin, Idempotency-Key, experimental).
+        # Required: org.
+        def platform_grants(body = nil, request_options: nil, **fields)
+          call_op("org.platform_grants", body, fields, request_options)
         end
 
         # `org.retention` (org_admin, Idempotency-Key, experimental).

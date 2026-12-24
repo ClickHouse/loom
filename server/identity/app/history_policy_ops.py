@@ -6,6 +6,7 @@ import json
 from typing import Any
 
 from server.core.errors import ValidationError, stored_caller_text
+from server.core.principals import acting_subject
 from server.identity.api.models_policy import (
     PolicyCheckInput,
     PolicyCheckOutput,
@@ -204,7 +205,7 @@ async def handle_policy_check(input: PolicyCheckInput) -> PolicyCheckOutput:
         operation=input.operation,
         args=project_args(input.args, op.input_model),
         now=input.at,
-        actor=str(getattr(auth, "subject", "") or "") if auth is not None else "",
+        actor=acting_subject(auth, input.org) if auth is not None else "",
         exposed_as=(input.agent or "-", input.user_id or "-", input.session_id or "-"),
     )
     from server.observability.events import get_emitter

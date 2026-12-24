@@ -751,15 +751,15 @@ def test_a_key_in_use_is_answered_before_the_recorded_checks(
 @_TRANSPORTS
 @pytest.mark.parametrize(
     ("token_org", "role"),
-    [("o", Role.VIEWER), ("*", Role.VIEWER), ("another", Role.PLATFORM_ADMIN)],
+    [("o", Role.VIEWER), ("*", Role.PLATFORM_ADMIN), ("another", Role.PLATFORM_ADMIN)],
 )
 def test_a_stored_answer_is_filed_under_the_org_the_call_acted_in(
     served: _Served, monkeypatch: pytest.MonkeyPatch, token_org: str, role: Role, transport: str
 ) -> None:
-    """Fails when the stored answer of a call made in org `o` by a token of `o`, a token
-    of every org or a platform admin of another org is filed under another org than `o`,
-    when its key is hashed over another org than the token's, or when the repeat, whose
-    key is hashed the same way, is not served it."""
+    """Fails when the stored answer of a call made in org `o` by a token of `o`, or by a
+    platform admin's token of every org or of another org, is filed under another org than
+    `o`, when its key is hashed over another org than the token's, or when the repeat,
+    whose key is hashed the same way, is not served it."""
     filed: list[str] = []
     hashed: list[str] = []
     store, scoped_key = idempotency.store, idempotency.scoped_key
@@ -969,6 +969,9 @@ _UNNOTED_CALLERS = {
     ),
     ("server/memory/app/copy_rule_standing.py", "_decided"): (
         "judges the kept claims of a rule's owner, not the caller"
+    ),
+    ("server/identity/app/grants.py", "_check_platform"): (
+        "its verdict is noted (`authz.note_admitted` at org_admin)"
     ),
     ("server/identity/app/grants.py", "_claim_names"): (
         "scopes a listing's statement by the token's own claim"

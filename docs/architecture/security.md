@@ -500,6 +500,63 @@ Each op declares `required_role`.
   Before a rollback starts an older replica, disable admin bots and revoke standalone
   CLI-minted admin subjects or tokens.
 
+#### Operators and tenant content
+
+An org's content is the org's: a token's claim reaches its own org only, and an operator of
+the deployment reads or writes a namespace of another org through a grant that org's admins
+gave it, audited in the org.
+
+- **A claim reaches its own org only.** A token's namespace claims (`namespaces`,
+  `ns_write`, `ns_roles`) name namespaces of the token's own org
+  (`AuthorizationClaims.claims_org`): every check that matched a token's org against `*`
+  matches its own org instead. A token of org `*` claims no org's namespaces, so in an org
+  it reaches only what a grant gives its subject. It spans orgs only as a wielded platform
+  admin or as a trusted caller acting for a subject (`authz._spans_orgs`), whose `*`
+  namespaces and `ns_roles` then count nowhere. A delegated child is minted in its parent's
+  own org (`delegation._child_org`), and `loom mint-token` mints `--org '*'` only with
+  `--platform-admin`. `tests/unit/test_star_org_claims.py` fails on a new comparison of a
+  token's org with `*`.
+- **A platform grant** is a namespace grant whose subject is `platform:<subject>`, a
+  reserved prefix that no account, sign-up or token takes (`principals.PLATFORM`). Only an
+  org admin of the org gives one, on its own token (`authz.org_reach`), at `viewer` or
+  `writer`, on a namespace that is neither restricted nor a collection, with an expiry at
+  most 30 days out and a reason (`grants._check_platform`). `grants.invite`,
+  `grants.approve` and `namespace.join` refuse the subject, and the grant store refuses a
+  row of any other shape but a revocation or an erasure's rewrite
+  (`grant_sql.platform_row_refusal`). The org's admins list the live ones
+  (`org.platform_grants`) and end one at once with `grants.revoke`. A snapshot's restore and
+  an instance import leave them out: they name an operator of the deployment that wrote
+  them.
+- **The gate's cross-org branch** admits a wielded platform admin in another org first
+  through a live platform grant (`authz._platform_grant_admits`) at the role the op needs,
+  read under `platform:<subject>` alone, never a restricted namespace or a collection. With
+  none it falls through to platform reach
+  ([who wields platform_admin](#who-wields-platform_admin)).
+- **Each use is audited in the org.** Each namespace a platform grant admits is noted in the
+  request (`request_work.note_platform_access`), from `check_authorized`, `CachedGate` and
+  the namespace fan-out alike, and written as one `namespace.platform_access` audit row per
+  namespace once the handler returns, naming the op, the transport and the token
+  (`restricted_access.note_platform_access`). A stored answer served for an idempotent retry
+  writes them again, and the routes outside the op registry write their own
+  (`tests/unit/test_raw_route_platform_access.py` holds every such route that calls the gate
+  to it).
+- **In another org the operator is `platform:<subject>`** (`principals.acting_subject`,
+  `acting_actor`). Its grants and aliases are read under that subject, so a member of the
+  org who shares the operator's handle lends it no grant, standing or inherited role
+  (`code.repos`, `grants.pending_for_me`, the collection reads), no verified identity to
+  read mirrored lists as (`reader_identity.reader_in`) and no namespace to own
+  (`own_namespace.caller_owns`). The rows it writes, the sources it registers, its
+  attestations and locks, its read receipts and exposure ledger and its audit rows name it
+  as their actor or person. `tests/unit/test_acting_subject_census.py` fails on a grant
+  read passed a token's subject straight, an `actor_for` call fed one outside
+  `server/core/principals.py`, and an unlisted `getattr(auth, "subject")`.
+
+**Why.** An org admin can see which operator reads which namespace and until when, and end
+it, from the org's own audit log and grant list. A member's grants are the member's: the
+operator who shares a handle with one is someone else, so it never acts under the member's
+name or grants. A `*` claim was the widest path from one org into another, and narrowing
+every match of it only refuses a token where it admitted one before.
+
 #### Who wields platform_admin
 
 `platform_admin` spans every org, so it counts on a token only where its principal wields it
@@ -650,8 +707,9 @@ Every other refusal gives its own reason only. The `namespace.restricted_access`
 row of a token holding the role without wielding it records the counted roles beside the
 minted ones (`wielded_roles`).
 
-A trusted caller holding the role acts for subjects of its own org only, unless its
-token is org-wide (`*`), and there holds `writer` on its claim plus the subject's grants.
+A trusted caller holding the role acts for subjects of its own org only, unless its token is
+org-wide (`*`), and there holds only what the subject's live grants give: its claim names no
+org's namespaces ([operators and tenant content](#operators-and-tenant-content)).
 
 A third-party client's session keeps the person's claim, at `writer`, and their grants:
 through it the person reads and writes their own namespaces and administers the standard

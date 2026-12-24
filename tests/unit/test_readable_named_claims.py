@@ -270,19 +270,23 @@ def test_a_platform_admins_claims_name_no_namespace_of_another_org(
 ) -> None:
     """Platform authority reaches another org's `team`; the claim's `team` is a namespace
     of the admin's own org, so neither the named claims nor an `all_mine` fan-out there
-    takes it as the caller's. A grant held there under the admin's name counts, as it
-    does at the gate: read on each request by a ClickHouse-only deployment, from the
-    grant map of the org asked for under Postgres."""
+    takes it as the caller's. A platform grant held there, under `platform:alice`, counts,
+    as it does at the gate, and a grant of the member of that org named alice does not:
+    read on each request by a ClickHouse-only deployment, from the grant map of the org
+    asked for under Postgres."""
     import server.core.grant_cache as grant_cache
     from server.auth import context
     from server.core import pg
 
+    held = {"platform:alice": {"docs"}, "alice": {"members"}}
+
     async def _granted(org: str, subjects: list[str]) -> set[str]:
         assert not postgres, "the Postgres mode reads no grant of its own"
-        return {"docs"} if org == ORG else set()
+        return {ns for s in subjects for ns in held.get(s, ())} if org == ORG else set()
 
     async def _read(org: str, subject: str) -> grant_cache.GrantMap:
-        return grant_cache.GrantMap(ranks={"docs": 1} if (org, subject) == (ORG, "alice") else {})
+        ranks = dict.fromkeys(held.get(subject, ()), 1) if org == ORG else {}
+        return grant_cache.GrantMap(ranks=ranks)
 
     async def _aliases(org: str, subject: str, *, ch: Any = None) -> list[str]:
         return [subject]

@@ -38,7 +38,7 @@ refuses to start with it (except the `make dev` stack).
 | Flag                       | Default      | Meaning                                                                                                                                                                                                                                                                                                                                                               |
 | -------------------------- | ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `--subject`                | _(required)_ | The principal (`sub`), recorded on every ledger row. `-`, an empty or padded name, a grant principal's spelling (`user:`, `group:`, `agent:`, `everyone`) and `unmapped:` are refused.                                                                                                                                                                                |
-| `--org`                    | _(required)_ | The org. `*` is a cross-org wildcard.                                                                                                                                                                                                                                                                                                                                 |
+| `--org`                    | _(required)_ | The org: the token's namespaces are this org's alone. `*` only with `--platform-admin`.                                                                                                                                                                                                                                                                               |
 | `--namespaces`             | none         | Readable namespaces, space- or comma-separated; `*` reads every namespace of the org. `-` names no namespace and is refused. Exclusive with `--namespace-role`.                                                                                                                                                                                                       |
 | `--roles`                  | `writer`     | `viewer`, `writer` and/or `admin`, applied to every namespace the token names.                                                                                                                                                                                                                                                                                        |
 | `--namespace-role NS=ROLE` | none         | Repeatable. Makes a **scoped** token: exactly these namespaces, in this order (the read priority), each with its own role (`ns_roles` claim).                                                                                                                                                                                                                         |
@@ -178,9 +178,11 @@ have separate access rules. When a read the list needs (a grant, the collections
 token reads) fails without an outage, it answers 503 `BACKEND_UNAVAILABLE`, retryable,
 rather than a shorter list.
 
-> **Warning: wildcards are wide.** `org="*"` or `namespaces=["*"]` reads everything below
-> it. Mint them only for operator tooling. They never count for a
-> [restricted namespace](#restricted-namespaces-classificationrestricted).
+> **Warning: wildcards are wide.** `namespaces=["*"]` reads every namespace of the token's
+> org. Mint it only for operator tooling. It never counts for a
+> [restricted namespace](#restricted-namespaces-classificationrestricted). A token's claim
+> never reaches another org: a token of org `*` claims no org's namespaces, so
+> `loom mint-token` mints `--org '*'` only with `--platform-admin`.
 
 ### Signing keys
 
@@ -210,13 +212,13 @@ Verification accepts only `HS256` and `RS256`; `alg=none` is rejected. The
 Roles are ordered; a higher role satisfies every check for a lower one. Each op declares its
 `required_role` (`GET /v1/operations`, and the [operations reference](../reference/operations.md)).
 
-| Role             | Grants                                                                                                                                                                                                                                                                                                                                                                                                             |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `viewer`         | Read.                                                                                                                                                                                                                                                                                                                                                                                                              |
-| `writer`         | Read and write memory, knowledge and the other data planes.                                                                                                                                                                                                                                                                                                                                                        |
-| `admin`          | Administer the namespace: grants, configuration, policy, restore into it. Not org-wide visibility.                                                                                                                                                                                                                                                                                                                 |
-| `org_admin`      | Every standard namespace of its own org, never a restricted one, a repository or another org's, with the org's accounts and its org-wide views (for example `cost.summary` without a namespace). Administers access (the grant ops and adoption) on every namespace of its org but a personal collection. Carried from sign-in by the org's org admins ([org admins](#org-admins)).                                |
-| `platform_admin` | Every namespace of every org but restricted ones and repositories (which it reads), and the cross-org operator views. Conferred at login to the handles in `LOOM_PLATFORM_ADMINS`, to its emails only when an IdP verified them, and to members of the IdP group `LOOM_OIDC_PLATFORM_ADMIN_GROUP` names; to every token of a bot registered `--platform-admin`; minted only for a service account, with an expiry. |
+| Role             | Grants                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `viewer`         | Read.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `writer`         | Read and write memory, knowledge and the other data planes.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `admin`          | Administer the namespace: grants, configuration, policy, restore into it. Not org-wide visibility.                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `org_admin`      | Every standard namespace of its own org, never a restricted one, a repository or another org's, with the org's accounts and its org-wide views (for example `cost.summary` without a namespace). Administers access (the grant ops and adoption) on every namespace of its org but a personal collection. Carried from sign-in by the org's org admins ([org admins](#org-admins)).                                                                                                                                                                       |
+| `platform_admin` | Every namespace of every org but restricted ones and repositories (which it reads), and the cross-org operator views. Conferred at login to the handles in `LOOM_PLATFORM_ADMINS`, to its emails only when an IdP verified them, and to members of the IdP group `LOOM_OIDC_PLATFORM_ADMIN_GROUP` names; to every token of a bot registered `--platform-admin`; minted only for a service account, with an expiry. In an org other than its own it acts as `platform:<subject>`, and a [platform grant](#platform-grants) lets it into a namespace there. |
 
 Grants carry only `viewer`, `writer` or `admin`, and so do tokens, except an
 [org admin's](#org-admins) and a `platform_admin` one. A `platform_admin` token is a bot's
@@ -287,6 +289,32 @@ holds the user's rows. On the dashboard, the namespace picker and **Namespaces i
 list the org's memory namespaces for an org admin, and a link to one opens. The account menu names
 the role a token carries, **Org admin** or **Platform admin**
 ([what an org admin reaches](../architecture/security.md#what-an-org-admin-reaches)).
+
+### Platform grants
+
+A platform grant lets one operator of the deployment, a platform admin, into one namespace
+of an org. It is a namespace grant whose subject is `platform:<subject>`, the operator's
+subject with the `platform:` prefix, which no account, sign-up or token takes:
+
+- only an org admin of the org gives one, on its own token: `grants.create` with the
+  `platform:` subject, `viewer` or `writer`, an `expires_at` at most 30 days out and a
+  `reason`. A namespace admin, a delegated or scoped token, the `admin` role, a restricted
+  namespace and a collection are refused, and so are `grants.invite`, `grants.approve` and
+  `namespace.join` for a `platform:` subject;
+- `org.platform_grants` lists the org's live ones, soonest expiry first, to the org's own
+  admins, and `grants.revoke` ends one at once. On the dashboard they are the
+  **Operator access** tab of the **Users** page;
+- each namespace a platform grant lets the operator into writes a
+  `namespace.platform_access` audit row in the org, once per request, naming the op, the
+  transport and the token, a stored answer replayed for an idempotent retry included;
+- in that org the operator is `platform:<subject>`: its grants are read under that subject
+  alone, never those of a member who shares its handle, and the rows it writes, its
+  attestations, locks and audit rows name it as their actor.
+
+A platform admin with no platform grant on a namespace still reaches it through its role
+([who wields platform_admin](../architecture/security.md#who-wields-platform_admin)). A
+namespace snapshot's restore and an instance import leave platform grants out
+(`grants_platform_dropped`).
 
 ## Namespace access
 
@@ -740,7 +768,7 @@ choice, which still applies to the `claude mcp add` command below it.
 `admin/token.mint` mint a token from the caller's own, through one policy (`server/auth/delegation.py`). The child gets
 what was asked for, cut to what the caller's token allows and to the caller's live grants:
 
-- the caller's org only (an org-wide `*` token names one);
+- the caller's own org only: a token of org `*` mints no child;
 - `viewer`, `writer` or `admin` only; `admin/token.mint` reads its `roles` and `ns_roles`
   as written and refuses any other spelling (another case, white space around the name)
   with 422, `VALIDATION_FAILED` for a `roles` entry and the list of failed checks for an
@@ -911,10 +939,10 @@ them, the dashboard's pending-approvals bell shows it, and, when the server send
 first four are emailed. From a terminal, `loom namespace requests` lists the requests you
 may decide, `loom namespace approve <ns> <subject>` approves one (`--role` gives another
 role) and `loom namespace deny <ns> <subject>` denies one; `loom worklist` ends with how
-many wait. A namespace can have no admin: one registered by its first write (a
-harness or bot writing to a new name), or one whose last admin's grants were revoked when
-their account was erased. A request there waits on the org's admins instead, who can adopt the
-namespace (`POST /v1/admin/namespace.adopt`): `grants.pending_for_me` lists it, marked
+many wait. A namespace can have no admin: one registered by its first write (a harness or
+bot writing to a new name), or one whose last admin's grants were revoked when their account
+was erased. A request there waits on the org's admins instead, who can adopt the namespace
+(`POST /v1/admin/namespace.adopt`): `grants.pending_for_me` lists it, marked
 `has_admin: false`, to a caller holding `admin` or above in the org (a flat `admin` token
 whose claim covers the namespace, `org_admin`, or `platform_admin`), on a token with no
 per-namespace roles, whom the gate admits as an admin of that namespace, and their

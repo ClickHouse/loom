@@ -63,6 +63,7 @@ from server.core.diagnostics import codes_only, private_work, public_diagnostics
 from server.core.hashing import as_valid_unicode, hash_text
 from server.core.naming import is_reserved_name, named
 from server.core.past_time import record_bound_ns
+from server.core.principals import acting_subject
 from server.core.read_envelope import SERVED_STATES, Coverage, continues, current_budget
 from server.insights.domain.audit_chain import MarkRemoved
 from server.knowledge.app import live_search
@@ -779,10 +780,11 @@ def _reset_for_tests() -> None:
     _unrecorded, _raised = 0, 0
 
 
-def _caller_subject(auth: AuthInfo | None) -> str:
-    """The subject of the request's token `auth`, '' with authentication off: the `actor`
-    a receipt names, and the caller a request match (`recorded`) is made for."""
-    return str(getattr(auth, "subject", "") or "")
+def _caller_subject(auth: AuthInfo | None, org: str) -> str:
+    """Who the request's token `auth` is in `org` (`acting_subject`: `platform:<subject>`
+    for an operator in another org), '' with authentication off: the `actor` a receipt
+    names, and the caller a request match (`recorded`) is made for."""
+    return acting_subject(auth, org) if auth is not None else ""
 
 
 async def recorded(
@@ -794,7 +796,7 @@ async def recorded(
     reads nothing and matches nothing. A failed read raises."""
     if not settings.read_receipts_enabled or not items:
         return set()
-    caller = _caller_subject(auth_context.current_auth())
+    caller = _caller_subject(auth_context.current_auth(), org)
     return await store.request_items(org, namespace, request_id, caller, items)
 
 
@@ -885,7 +887,11 @@ async def catch_up_watermark(org: str, namespace: str, item_key: str) -> int:
         return 0
     with own_write_reads():
         return await store.cursor_watermark(
-            org, namespace, CODE_CATCH_UP, item_key, _caller_subject(auth_context.current_auth())
+            org,
+            namespace,
+            CODE_CATCH_UP,
+            item_key,
+            _caller_subject(auth_context.current_auth(), org),
         )
 
 
@@ -981,8 +987,9 @@ def _principal(auth: AuthInfo | None, bound: Reach | None) -> _Principal:
     (`_audience`)."""
     from server.auth import agents
 
+    org = bound.org if bound is not None else str(getattr(auth, "org", "") or "")
     return _Principal(
-        actor=_caller_subject(auth),
+        actor=_caller_subject(auth, org),
         bot=as_valid_unicode(agents.bot_of(auth)),
         person=as_valid_unicode(_person(auth, bound)),
         audience=_audience(bound),

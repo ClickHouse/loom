@@ -17111,6 +17111,24 @@ in ClickHouse as before.
      `tests/integration/test_sign_in_reaches_restricted.py` check N's side; the
      mixed-version gate does not check this rule.
 
+737. **An operator reaches another org's namespace through a platform grant, and a token's claim reaches its own org only**
+     (no migration; wire change: the op `org.platform_grants`, the `platform:<subject>`
+     subject of `grants.create` and the audit event `namespace.platform_access` are new;
+     authorization answers change). On N the gate admits a wielded platform admin in another
+     org through a live platform grant first and writes a `namespace.platform_access` row
+     for each namespace it admits; there the platform admin's grant reads, rows and audit
+     rows name it `platform:<subject>`. A token of org `*` claims no org's namespaces, a
+     delegated child is minted in its parent's own org only, and `loom mint-token` mints
+     `--org '*'` only with `--platform-admin`. N-1 reads a platform grant as a grant to a
+     subject no token carries, writes no audit row for its use, and lets a `*` claim reach
+     every org, so beside N a `*` token or an operator's request would pass or fail by the
+     replica that served it. N is the first release after 1.4, whose upgrade is a full stop,
+     so no N-1 process serves beside it. A rollback is the full stop's restore: the platform
+     grants written on N admit nobody on N-1, and their rows stay until an org admin revokes
+     them or they expire. No gate holds the rollout. `tests/unit/test_platform_grants.py`,
+     `tests/unit/test_star_org_claims.py` and `tests/integration/test_platform_grants.py`
+     check N's side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

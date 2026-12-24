@@ -176,7 +176,12 @@ def _cmd_mint_token(args: argparse.Namespace) -> int:
                 f"    an agent's token is a service account's: --subject sa:{name}", file=sys.stderr
             )
         return 2
-    refused = _platform_admin_refusal(args) if args.platform_admin else None
+    if args.platform_admin:
+        refused = _platform_admin_refusal(args)
+    elif "org_admin" in args.roles:
+        refused = None  # `_org_admin_refusal` says why a token of `*` administers no org
+    else:
+        refused = _star_org_refusal(args.org)
     if refused:
         print(f"  ✗ {refused}", file=sys.stderr)
         return 2
@@ -418,6 +423,18 @@ async def _saves_to(
 
 # not a setting: the longest a minted platform-admin token may live; longer is a bot's job
 _PLATFORM_ADMIN_MAX_DAYS = 90
+
+
+def _star_org_refusal(org: str) -> str | None:
+    """Why a token of `org` with a tenant role cannot be minted, or None: a token's
+    namespaces are those of its own org (`AuthorizationClaims.claims_org`), so a viewer,
+    writer or admin token of `*` would read and write nothing."""
+    if org != "*":
+        return None
+    return (
+        "--org '*' mints only --platform-admin: a token's namespaces are its own org's, so "
+        "mint one token per org instead"
+    )
 
 
 def _platform_admin_refusal(args: argparse.Namespace) -> str | None:
@@ -989,7 +1006,12 @@ def _add_mint_token_parser(sub: Any) -> None:
         "mint-token", help="Mint a JWT locally (requires LOOM_JWT_SECRET and verified stores)."
     )
     p_mint.add_argument("--subject", required=True, help="The token's subject (sub claim).")
-    p_mint.add_argument("--org", required=True, help="The org the token belongs to.")
+    p_mint.add_argument(
+        "--org",
+        required=True,
+        help="The org the token belongs to; its namespaces are that org's. '*' only with "
+        "--platform-admin.",
+    )
     p_mint.add_argument(
         "--namespaces",
         nargs="+",

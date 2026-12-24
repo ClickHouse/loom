@@ -196,7 +196,8 @@ async def save_files(
     refused a token bound to one end user and checked its labels."""
     # Lazy: server.auth.context pulls in authz, which imports the op modules, and the
     # knowledge write path imports its own plane.
-    from server.auth.context import current_auth, process_caller
+    from server.auth.context import current_auth
+    from server.core.principals import process_caller
     from server.knowledge.app.writes import authorship_of
 
     auth = current_auth()

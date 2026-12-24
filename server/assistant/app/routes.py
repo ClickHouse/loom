@@ -53,7 +53,7 @@ from server.core.naming import sent_name_refusal
 from server.core.ratelimit import admit_route
 from server.core.request_ids import bind_request, request_id_from
 from server.identity.app.caller_home import default_namespace
-from server.identity.app.restricted_access import note_restricted_access
+from server.identity.app.restricted_access import note_platform_access, note_restricted_access
 from server.identity.app.traffic_class_registry import classify, classify_cached
 from server.observability import budget, cost_accumulator, genai, sli
 from server.observability.budgets import ledger_budget_ms
@@ -292,7 +292,9 @@ class _Held:
     async def close(self, error: BaseException | None) -> None:
         """Give everything back and write the row. The turn key is released first (a
         completed answer's key is ended by `turn_keys.complete`), and the rest is given
-        back even when a cancel ends that release's wait."""
+        back even when a cancel ends that release's wait. The answer's checks ran while it
+        streamed, so the audit row of each namespace a platform grant admitted the caller
+        on is written here, once."""
         try:
             await self.ticket.end_turn()
         finally:
@@ -302,6 +304,8 @@ class _Held:
             # its own, whose context this row does not see.
             set_ledger_run(self.answer.run_id)
             self.row.write(error)
+            with request_work.bind(self.row.work):
+                await note_platform_access(self.row.auth, op=runtime.ASSISTANT_OP, transport="http")
 
 
 class _AnswerStream(StreamingResponse):

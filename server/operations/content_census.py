@@ -568,6 +568,7 @@ NOT_CONTENT: dict[str, str] = {
     "server.identity.api.models_org_sso:OrgSsoConnection.admin_group": "config",
     "server.identity.api.models_org_sso:OrgSsoConnection.email_domains": "config",
     "server.identity.api.models_org_sso:OrgSsoConnection.issuer": "config",
+    "server.identity.api.models_platform_grants:PlatformGrantEntry.granted_by": "id",
     "server.identity.api.models_policy:PolicyCheckOutput.determining_rules": "id",
     "server.identity.api.models_policy:PolicyCheckOutput.errors": "error",
     "server.identity.api.models_policy:PolicyCheckOutput.rules": "config",

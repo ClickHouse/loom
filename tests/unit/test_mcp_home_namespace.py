@@ -453,10 +453,11 @@ def test_loom_search_from_a_qa_only_token_searches_its_claim(
 
 
 def test_a_restricted_namespace_is_off_limits_to_a_token_of_another_org(_wired) -> None:
-    # The gate refuses an org-`*` token on a restricted namespace, even named.
+    # The gate refuses an org-`*` token on a restricted namespace, even named, and a token
+    # of `*` claims no org's namespaces at all: it gets no default in any org.
     _wired(_StarTokenCH(saved="secret-team", grants=["secret-team", "alice"]))
     token = _token(("*", "secret-team"), subject="alice", org="*", creator="")
-    assert asyncio.run(home.default_namespace(token, "clickhouse")) == "alice"
+    assert asyncio.run(home.default_namespace(token, "clickhouse")) == ""
 
 
 def test_a_wildcard_token_whose_creator_holds_no_grant_has_no_default(_wired) -> None:

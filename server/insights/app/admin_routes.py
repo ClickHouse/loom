@@ -1783,7 +1783,8 @@ async def admin_request_alerts(
     The body confirms the dashboard's org. Even a platform administrator opening
     a second org must never receive another tenant's notifications here.
     """
-    from server.auth.context import process_caller, resolve_org_scope, set_current_auth
+    from server.auth.context import resolve_org_scope, set_current_auth
+    from server.core.principals import process_caller
     from server.identity.domain.read_scope import request_read_narrowed
     from server.observability.store import request_health
 

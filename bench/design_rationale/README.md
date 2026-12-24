@@ -60,22 +60,12 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.design_rationale score <taskset> --out
   --extraction-labels <dir>/extraction_labels.todo.json
 ```
 
-Each run creates its own orgs, so the server runs with auth off (as the dev setup starts
-it), or the token covers every org. For the writes:
-
-```bash
-loom mint-token --subject <name> --org '*' --namespaces '*' --roles writer
-```
-
-Erasing the namespaces at the end needs an org-wide admin:
-
-```bash
-loom mint-token --subject sa:<name> --org '*' --platform-admin --ttl-days 1
-```
-
-Pass the admin token as `--token` for the run to erase at the end. After a writer-token
-run, whose erasure is refused, rerun the same command with the admin token, or run the
-`loom namespaces-gc` command it printed.
+Each run creates its own orgs. With auth off (as the dev setup starts the server) the run
+sends no token. With auth on, a token's namespaces are its own org's, so the run mints one
+token for each of its orgs, an admin over every namespace of it (`--namespaces '*'`), signed
+with the key of this checkout's `.env`, as `bench/documents_scale.py` does. The same token
+erases the org's namespaces at the end; a refused erasure prints the `loom namespaces-gc`
+command that erases them.
 
 The server is a Loom server (and its ClickHouse) you started for this run, never one
 found listening, with real providers and the server's environment in the shell: arms 4

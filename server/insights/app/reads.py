@@ -118,10 +118,10 @@ def _write_claim(auth: AuthInfo, org: str) -> list[str] | None:
     """The namespaces of `org` the token's `ns_write` claim keeps its admin check to, as it
     keeps every check at writer and above, a platform or org admin's reach and a `*` claim
     included (`AuthorizationClaims.can_write`): None where nothing keeps it, with no such
-    claim or one of `*` in the token's org; none in another org."""
+    claim or one of `*` in the token's org; none in another org (`claims_org`)."""
     if not auth.write_namespaces:
         return None
-    if auth.org not in ("*", org):
+    if not auth.claims_org(org):
         return []
     if "*" in auth.write_namespaces:
         return None

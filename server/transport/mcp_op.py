@@ -587,6 +587,10 @@ _INSTEAD: dict[str, str] = {
     "org.domain.list": _ORG_TRUST_READ,
     "org.domain.remove": _org_admin_change("releases the org's mail domain"),
     "org.set_retention": _org_admin_change("sets the org's default retention"),
+    "org.platform_grants": operator_read(
+        "on the dashboard's Users page, under Operator access",
+        "the CLI's `loom call` with this operation",
+    ),
     "person.alias_add": _ALIAS_CHANGE,
     "person.alias_remove": _ALIAS_CHANGE,
     "extraction_policy.set": _EXTRACTION_RULES,

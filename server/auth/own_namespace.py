@@ -20,6 +20,7 @@ from server.auth.jwt import AuthInfo
 from server.auth.personal_namespace import is_own_namespace
 from server.auth.reader_identity import reader_subject
 from server.auth.service_accounts import RegistryUnreadable, read_sa_creator
+from server.core.principals import acting_subject, is_platform
 from server.settings import settings
 
 
@@ -59,6 +60,8 @@ async def caller_owns(org: str, namespace: str, owner_email: str, auth: AuthInfo
     owner = owner_email.strip()
     if auth is None or not auth.subject or not owner:
         return False
+    if is_platform(acting_subject(auth, org)):
+        return False  # an operator in another org is no member there, whatever its handle
     person = person_behind(auth)
     if person:
         return person_owns(person, namespace, owner)

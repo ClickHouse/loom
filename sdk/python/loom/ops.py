@@ -528,6 +528,7 @@ OpName = Literal[
     "org.issuers.set",
     "org.list",
     "org.model_calls",
+    "org.platform_grants",
     "org.retention",
     "org.scim.issue",
     "org.scim.revoke",
@@ -1120,6 +1121,7 @@ OP_NAMES: tuple[str, ...] = (
     "org.issuers.set",
     "org.list",
     "org.model_calls",
+    "org.platform_grants",
     "org.retention",
     "org.scim.issue",
     "org.scim.revoke",
@@ -6925,6 +6927,18 @@ OPS: dict[str, OpSpec] = {
         "OrgModelCallsInput",
         "OrgModelCallsBody",
         "OrgModelCallsOutput",
+        True,
+        "org_admin",
+        "experimental",
+        50,
+        False,
+        False,
+    ),
+    "org.platform_grants": OpSpec(
+        "org.platform_grants",
+        "OrgPlatformGrantsInput",
+        "OrgPlatformGrantsBody",
+        "OrgPlatformGrantsOutput",
         True,
         "org_admin",
         "experimental",
@@ -40327,6 +40341,32 @@ class OrgModelCallsOutput(TypedDict, total=False):
     updated_at: NotRequired[Optional[str]]
     locked: NotRequired[bool]
     locked_by: NotRequired[str]
+
+
+class OrgPlatformGrantsInput(TypedDict, total=False):
+    org: Required[str]
+    limit: NotRequired[int]
+
+
+class OrgPlatformGrantsBody(TypedDict, total=False):
+    org: NotRequired[str]
+    limit: NotRequired[int]
+
+
+class OrgPlatformGrantsOutput(TypedDict, total=False):
+    org: Required[str]
+    grants: NotRequired[list["PlatformGrantEntry"]]
+    truncated: NotRequired[bool]
+
+
+class PlatformGrantEntry(TypedDict, total=False):
+    namespace: Required[str]
+    subject: Required[str]
+    role: Required[Literal["viewer", "writer", "admin"]]
+    granted_by: Required[str]
+    granted_at: Required[str]  # date-time as ISO-8601 text
+    expires_at: NotRequired[Optional[str]]
+    reason: NotRequired[str]
 
 
 class OrgRetentionInput(TypedDict, total=False):

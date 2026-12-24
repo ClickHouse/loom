@@ -1,12 +1,16 @@
 """The grant subjects of collections besides Loom's own accounts
 (server/auth/gateway.py): an end user `user:<id>`, a group `group:<id>`, an
 agent `agent:<id>`, and `everyone`, which every request acting in the org
-holds. An id is lowercase: each principal has exactly one spelling."""
+holds. An id is lowercase: each principal has exactly one spelling.
+
+A platform admin acting in another org is `platform:<subject>` there, as a grant subject
+and as an actor (`acting_subject`, `acting_actor`)."""
 
 from __future__ import annotations
 
 import hashlib
 import re
+from typing import Any
 
 from server.core.naming import SENTINEL
 
@@ -22,10 +26,17 @@ SERVICE_ACCOUNT = "sa:"
 # How a receipt or a ledger row names an upstream user a trusted caller reported as no Loom
 # user (`X-Loom-Unmapped-Person`): never a Loom user id, so no token subject spells it.
 UNMAPPED = "unmapped:"
+# A platform admin in an org other than its token's: the subject of the org's platform
+# grants to it, and the actor of what it does there (`acting_subject`). No token, account or
+# sign-up takes it, so no member of the org shares the spelling.
+PLATFORM = "platform:"
 # What no Loom token's subject starts with (`is_reserved_subject`).
-RESERVED_PREFIXES = (*PRINCIPAL_PREFIXES, UNMAPPED)
-# Subjects with one spelling: service accounts and these principals.
-ONE_SPELLING = (SERVICE_ACCOUNT, *PRINCIPAL_PREFIXES)
+RESERVED_PREFIXES = (*PRINCIPAL_PREFIXES, UNMAPPED, PLATFORM)
+# Subjects with one spelling: service accounts, these principals and an operator's.
+ONE_SPELLING = (SERVICE_ACCOUNT, *PRINCIPAL_PREFIXES, PLATFORM)
+# The kinds of an actor string (`actor_for`): a person's, a program's.
+HUMAN_PREFIX = "human:"
+PROCESS_PREFIX = "process:"
 # The form of a principal id, for the readers that match it in a statement too.
 ID_PATTERN = r"[a-z0-9][a-z0-9._@-]{0,127}"
 _ID = re.compile(ID_PATTERN)
@@ -55,8 +66,8 @@ def principal_id(value: str, prefix: str) -> str:
 # Why a Loom token refuses a subject `is_reserved_subject` holds.
 RESERVED_SUBJECT = (
     "a token subject may not be a grant principal (user:, group:, agent:, everyone), "
-    "the reserved subject public, or an unmapped person (unmapped:), nor end in one "
-    "after a '/'"
+    "the reserved subject public, an unmapped person (unmapped:) or an operator "
+    "(platform:), nor end in one after a '/'"
 )
 # Why a Loom token refuses a subject that is empty or blank, or that starts or ends with
 # whitespace: the subject is who a row's `actor` and a subject revocation name, and a
@@ -77,11 +88,12 @@ def has_aliases(subject: str) -> bool:
 
 
 def is_reserved_subject(subject: str) -> bool:
-    """True for anything spelled like a grant principal, `public` or an unmapped person,
-    in any case, or ending in one after a `/` (an end user's revocation key,
+    """True for anything spelled like a grant principal, `public`, an unmapped person or
+    an operator, in any case, or ending in one after a `/` (an end user's revocation key,
     `<org>/user:<id>`): only an end-user issuer's token may produce a grant principal's
-    (not a Loom token, not a trusted caller), and `everyone`, `public` and `unmapped:`
-    none at all, so the erasure statements read an `unmapped:` value as no Loom user id."""
+    (not a Loom token, not a trusted caller), and `everyone`, `public`, `unmapped:` and
+    `platform:` none at all, so the erasure statements read an `unmapped:` value as no
+    Loom user id."""
     lowered = subject.lower().rpartition("/")[2]
     return lowered.startswith(RESERVED_PREFIXES) or lowered in (EVERYONE, PUBLIC)
 
@@ -186,3 +198,43 @@ def revocation_refusal(subject: str) -> str | None:
             "<org>/user:<id>, the id as its issuer signs it (lowercase)"
         )
     return None
+
+
+def is_platform(subject: str) -> bool:
+    """Whether `subject` is an operator's spelling in an org (`platform:<subject>`), in any
+    case: a grant under it is a platform grant."""
+    return subject.lower().startswith(PLATFORM)
+
+
+def actor_for(subject: str, *, is_service_account: bool) -> str:
+    """Actor string for a verifying caller: kind from the token, never the body."""
+    return f"{PROCESS_PREFIX if is_service_account else HUMAN_PREFIX}{subject}"
+
+
+def process_caller(auth: Any) -> bool:
+    """Whether a program, not a person, makes `auth`'s calls: a service account's token,
+    and a delegation token, which its bot (`act`) carries for the person in `subject`.
+    Such a caller writes and decides as a process (`acting_actor`), so no check that tells
+    a person from an agent takes a bot for the person it reads as."""
+    return bool(auth.is_service_account or auth.act)
+
+
+def acting_subject(auth: Any, org: str) -> str:
+    """Who `auth` is in `org`, for its grants, aliases and standing there and for the rows
+    that name it: `platform:<subject>` for a token that wields platform_admin in an org
+    other than its own (it acts for no subject: `wields_platform_admin` holds only on a
+    token its principal uses itself), the token's subject everywhere else. Subject names
+    are unique only within an org, so the operator never reads as a member of the org who
+    shares its name."""
+    if auth.wields_platform_admin and org != auth.org:
+        return PLATFORM + str(auth.subject)
+    return str(auth.subject)
+
+
+def acting_actor(auth: Any, org: str) -> str:
+    """The actor `auth` writes as in `org`: `platform:<subject>` where `acting_subject`
+    gives it, else `human:` or `process:` before the subject (`actor_for`)."""
+    subject = acting_subject(auth, org)
+    if is_platform(subject):
+        return subject
+    return actor_for(subject, is_service_account=process_caller(auth))

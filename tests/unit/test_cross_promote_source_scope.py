@@ -185,11 +185,11 @@ def test_the_local_single_user_copies_between_its_namespaces(
 
     set_current_auth(None)
     serve(monkeypatch)
-    assert copy_ops._resolve_subject_local() == "you"
+    assert copy_ops._resolve_subject_local("acme") == "you"
     for posture in NOT_LOCAL.values():
         serve(monkeypatch, **posture)
         with pytest.raises(ValidationError, match="needs an authenticated caller"):
-            copy_ops._resolve_subject_local()
+            copy_ops._resolve_subject_local("acme")
 
 
 @pytest.mark.asyncio

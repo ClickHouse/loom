@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Any
 
 from server.auth.fail_closed import marks_unverified
 from server.core.listed_names import quoted_scope
+from server.core.principals import acting_subject
 from server.memory.domain.decision_schema import SCHEMA_NAME, is_decision
 
 if TYPE_CHECKING:
@@ -62,7 +63,7 @@ async def is_member(auth: AuthInfo, org: str, namespace: str) -> bool:
 
     if not _is_code_namespace(org, namespace):
         return False
-    if not auth.subject or await _lookup_grant(org, namespace, auth.subject) is None:
+    if not auth.subject or await _lookup_grant(org, namespace, acting_subject(auth, org)) is None:
         return False
     try:
         # The read is the member's own: a platform admin's repository read is not

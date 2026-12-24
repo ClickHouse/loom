@@ -21512,6 +21512,23 @@ type OrgModelCallsOutput struct {
 	LockedBy    *string            `json:"locked_by,omitempty"`
 }
 
+// OrgPlatformGrantsInput is the request to org.platform_grants.
+type OrgPlatformGrantsInput struct {
+	Org   string `json:"org"`
+	Limit *int64 `json:"limit,omitempty"`
+}
+
+// OrgPlatformGrantsOutput is the response from org.platform_grants.
+type OrgPlatformGrantsOutput struct {
+	IgnoredArgs *[]string             `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string    `json:"did_you_mean,omitempty"`
+	Mirrored    *bool                 `json:"mirrored,omitempty"`
+	Degraded    *[]string             `json:"degraded,omitempty"`
+	Org         string                `json:"org"`
+	Grants      *[]PlatformGrantEntry `json:"grants,omitempty"`
+	Truncated   *bool                 `json:"truncated,omitempty"`
+}
+
 // OrgRetentionInput is the request to org.retention.
 type OrgRetentionInput struct {
 	Org string `json:"org"`
@@ -21977,6 +21994,17 @@ type PlaceOut struct {
 	Name      *string `json:"name,omitempty"`
 	StartLine *int64  `json:"start_line,omitempty"`
 	EndLine   *int64  `json:"end_line,omitempty"`
+}
+
+// PlatformGrantEntry is a model used by Loom operations.
+type PlatformGrantEntry struct {
+	Namespace string           `json:"namespace"`
+	Subject   string           `json:"subject"`
+	Role      string           `json:"role"`
+	GrantedBy string           `json:"granted_by"`
+	GrantedAt string           `json:"granted_at"`
+	ExpiresAt Optional[string] `json:"expires_at,omitempty"`
+	Reason    *string          `json:"reason,omitempty"`
 }
 
 // PolicyCheckInput is the request to policy.check.

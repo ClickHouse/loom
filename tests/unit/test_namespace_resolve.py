@@ -206,6 +206,9 @@ class _Auth:
     def can_access(self, org: str, ns: str) -> bool:
         return ns in self.readable
 
+    def claims_org(self, org: str) -> bool:
+        return org == self.org
+
 
 def _claim_gate(monkeypatch: pytest.MonkeyPatch, unchecked: Iterable[str] = ()) -> None:
     """The gate's read check, reduced to the token's claim. The check of a namespace in

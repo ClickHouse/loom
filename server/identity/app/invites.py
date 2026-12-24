@@ -57,6 +57,7 @@ from server.core.principals import (
     USER,
     end_user_revocation_subject,
     has_aliases,
+    is_platform,
     is_public,
     is_reserved_subject,
     principal_id,
@@ -76,6 +77,7 @@ from server.identity.api.models_grants import (
 )
 from server.identity.app import mail
 from server.identity.app.grants import (
+    PLATFORM_BY_CREATE,
     enforce_principal_target,
     listed_subject,
     public_reserved,
@@ -171,6 +173,8 @@ async def _held(org: str, person: str) -> str | None:
 
 
 async def handle_grants_invite(input: GrantsInviteInput) -> GrantsInviteOutput:
+    if is_platform(input.to.strip()):  # before `_person`, which names no platform grant
+        raise ValidationError(PLATFORM_BY_CREATE)
     person = _person(input.to)
     enforce_principal_target(input.namespace, person)
     subject = await _held(input.org, person)
@@ -472,7 +476,8 @@ async def handle_grants_cancel_invite(input: GrantsCancelInviteInput) -> GrantsC
 def _accepter(org: str) -> str:
     """The signed-in person accepting: a service account, a bot reading as a person, a
     principal, a trusted caller acting for someone or a token of another org is refused."""
-    from server.auth.context import current_auth, process_caller
+    from server.auth.context import current_auth
+    from server.core.principals import process_caller
 
     auth = current_auth()
     if auth is None or not auth.subject:

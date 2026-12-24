@@ -24,6 +24,7 @@ from server.auth.reader_identity import resolve_reader
 from server.core import cell, grant_cache
 from server.core.ch import own_write_reads
 from server.core.errors import ORG_REFUSED
+from server.core.principals import acting_subject
 from server.core.secrets_at_rest import seal, unseal
 from server.operations.base import Role
 from server.settings import settings
@@ -91,7 +92,7 @@ async def current_permit(scope: Scope, *, fresh: bool = True) -> AdminPermit:
     auth = current_auth()
     if not isinstance(auth, AuthInfo) or not authz.org_admin_of(auth, scope.org):
         raise Refused()
-    registrant = await aliases.canonical_subject(scope.org, auth.subject)
+    registrant = await aliases.canonical_subject(scope.org, acting_subject(auth, scope.org))
     metadata = _CLAIMS.validate_json(json.dumps(dataclasses.asdict(auth)), strict=True)
     permit = AdminPermit(auth, Approval(scope, registrant, metadata))
     await permit.validate(scope.org, fresh=fresh)
@@ -112,7 +113,7 @@ async def capture(auth: AuthInfo, scope: Scope) -> tuple[str, str]:
     await authz.check_authorized(auth, Role.ADMIN, scope.org, scope.namespace)
     if not authz.org_admin_of(auth, scope.org) or current_auth() is not auth:
         raise Refused()
-    registrant = await aliases.canonical_subject(scope.org, auth.subject)
+    registrant = await aliases.canonical_subject(scope.org, acting_subject(auth, scope.org))
     frame = {
         "format": 1,
         "scope": dataclasses.asdict(scope),
@@ -261,7 +262,7 @@ class Approval:
         except ORG_REFUSED:
             raise Refused() from None
         await self._revocations()
-        identity = await resolve_reader(scope.org, claims.subject)
+        identity = await resolve_reader(scope.org, acting_subject(claims, scope.org))
         if identity is None or identity.subject != self.registrant:
             raise Refused()
         if await scim.any_deactivated(list(identity.emails), org=scope.org):
@@ -269,7 +270,9 @@ class Approval:
         # Same metadata and role law as a real request, with fresh target grants and lineage:
         # the registrant's own, never the audience of the request that reads the source.
         if fresh:
-            spellings = await aliases.verified_spellings(scope.org, claims.subject)
+            spellings = await aliases.verified_spellings(
+                scope.org, acting_subject(claims, scope.org)
+            )
             grant_cache.invalidate(scope.org, [*spellings, claims.creator, *claims.parent_subjects])
             grant_cache.invalidate(scope.org, kind=grant_cache.GROUPS)
             grant_cache.invalidate(scope.org, kind=grant_cache.COLLECTIONS)

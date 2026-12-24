@@ -50,6 +50,7 @@ from server.core import request_work
 from server.core.background import TaskSet
 from server.core.errors import LoomServerError, caller_text, unverified_class
 from server.core.listed_names import quoted_scope
+from server.core.principals import acting_subject
 from server.identity.app import history_policy as _policy
 from server.identity.domain import policy_rules
 from server.operations.base import Operation, Role
@@ -244,7 +245,7 @@ def context_for(
         session_id=_label(identity, "session_id"),
         operation=op.name,
         args=project_args(raw_args or {}, op.input_model),
-        actor=str(getattr(auth, "subject", "") or "") if auth is not None else "",
+        actor=acting_subject(auth, str(identity.get("org", _SENTINEL))) if auth else "",
         exposed_as=identity.get("exposed_as"),
     )
 

@@ -504,9 +504,9 @@ def is_mine(item: StewardshipItem, spellings: frozenset[str]) -> bool:
 
 
 async def caller_spellings(org: str) -> frozenset[str]:
-    """The caller's subject (`acting_subject`) and its other spellings, lower-cased;
+    """The caller's subject in `org` (`acting_subject`) and its other spellings, lower-cased;
     empty for a caller with none."""
-    subject = acting_subject()
+    subject = acting_subject(org)
     if not subject:
         return frozenset()
     return frozenset(aliases.lowered(await aliases.subject_aliases(org, subject)))

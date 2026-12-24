@@ -14071,6 +14071,27 @@ fn org_retention() {
     );
 }
 #[test]
+fn org_platform_grants() {
+    let value: clickhouse_loom::OrgPlatformGrantsInput =
+        serde_json::from_str("{\"org\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::OrgPlatformGrantsOutput =
+        serde_json::from_str("{\"org\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["grants"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "org.platform_grants:grants"
+    );
+    assert_eq!(
+        encoded["truncated"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "org.platform_grants:truncated"
+    );
+}
+#[test]
 fn org_scim_issue() {
     let value: clickhouse_loom::OrgScimIssueInput =
         serde_json::from_str("{\"org\":\"sample\"}").unwrap();

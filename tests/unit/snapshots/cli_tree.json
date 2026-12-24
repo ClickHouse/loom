@@ -67734,7 +67734,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": "The org the token belongs to.",
+       "help": "The org the token belongs to; its namespaces are that org's. '*' only with --platform-admin.",
        "metavar": null
       },
       {

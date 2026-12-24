@@ -12,7 +12,7 @@ from server.auth import aliases, fail_closed, pg_sso_links
 from server.auth.jwt import AuthInfo
 from server.core import pg
 from server.core.background import bounded_gather
-from server.core.principals import SERVICE_ACCOUNT
+from server.core.principals import SERVICE_ACCOUNT, acting_subject, is_platform
 from server.core.ttl_cache import TtlCache
 from server.settings import settings
 
@@ -46,6 +46,16 @@ def reader_subject(auth: AuthInfo | None) -> str:
     if auth.session_id and not auth.creator and not auth.is_service_account:
         return auth.subject
     return ""
+
+
+def reader_in(auth: AuthInfo | None, org: str) -> str:
+    """`reader_subject` as the token reads in `org`: an operator in another org reads as
+    `platform:<subject>` (`acting_subject`), which no verified identity of a member who
+    shares its handle resolves to, so it reads what is open to anyone."""
+    reader = reader_subject(auth)
+    if reader and auth is not None and is_platform(acting := acting_subject(auth, org)):
+        return acting
+    return reader
 
 
 def signed_in_subject(auth: AuthInfo | None) -> str:

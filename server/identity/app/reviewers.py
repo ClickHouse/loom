@@ -28,6 +28,7 @@ from server.auth import aliases, context
 from server.auth.authz import CachedGate
 from server.auth.single_user import single_user_person
 from server.core.ch import sequential_reads
+from server.core.principals import acting_subject, process_caller
 from server.memory.app import review_routes
 from server.memory.app.provenance import deciding_actor
 from server.memory.domain import trust
@@ -53,9 +54,9 @@ class NotAReviewer(Exception):
 def person() -> AuthInfo | None:
     """The request's principal when it is signed in under a subject and a person makes
     its calls: not a service account, nor a bot reading as the person
-    (`context.process_caller`)."""
+    (`principals.process_caller`)."""
     auth = context.current_auth()
-    if auth is None or not auth.subject or context.process_caller(auth):
+    if auth is None or not auth.subject or process_caller(auth):
         return None
     return auth
 
@@ -142,9 +143,10 @@ async def reviewer_subjects(org: str, namespace: str, actor: str) -> Reviewer:
         raise NotAReviewer("actor")
     if not await CachedGate(auth, org).admits(namespace, Role.ADMIN):
         raise NotAReviewer("role")
+    me = acting_subject(auth, org)  # an operator in another org is `platform:<subject>`
     with sequential_reads():
-        tied = await aliases.read_aliases(org, auth.subject, None)
-    subjects = frozenset(subject.casefold() for subject in [auth.subject, *tied])
+        tied = await aliases.read_aliases(org, me, None)
+    subjects = frozenset(subject.casefold() for subject in [me, *tied])
     return Reviewer(subjects, own_call=own_call())
 
 

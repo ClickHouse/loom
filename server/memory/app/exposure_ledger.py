@@ -23,6 +23,7 @@ from typing import Any
 
 from server.core.ch_writes import encodable_row
 from server.core.datetimes import naive_utc_now
+from server.core.principals import acting_subject
 from server.memory.app import read_batch
 from server.memory.store import exposure_ledger as store
 
@@ -79,7 +80,7 @@ def build_row(
             "ts": naive_utc_now(),
             "org": org,
             "namespace": namespace,
-            "actor": str(getattr(auth, "subject", "") or "") if auth is not None else "",
+            "actor": acting_subject(auth, org) if auth is not None else "",
             "token_id": str(getattr(auth, "token_id", "") or "") if auth is not None else "",
             # `-` for a read that names no agent and a named one as it stands: the label a
             # `breadth_within` leaf keyed by agent counts under (`compile_breadth`).

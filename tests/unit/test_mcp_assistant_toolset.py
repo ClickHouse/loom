@@ -1103,21 +1103,13 @@ def _recording_cell(monkeypatch: pytest.MonkeyPatch) -> set[str]:
     return recorded
 
 
-@pytest.mark.parametrize("org_wide", [False, True])
 def test_on_a_recording_cell_a_cross_org_callers_own_org_is_recorded_with_its_default(
-    monkeypatch: pytest.MonkeyPatch, org_wide: bool
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # A platform admin, or an org-wide token whose sign-up org is `o`: its defaults read
-    # records `o`, as its first call there would, so `initialize` names its default and a
-    # call naming no org runs in it.
-    import dataclasses
-
-    from server.operations.base import Role
-
+    # A platform admin whose own org is `o`: its defaults read records `o`, as its first
+    # call there would, so `initialize` names its default and a call naming no org runs in
+    # it.
     admin = _admin_of_unheld_org(monkeypatch)
-    if org_wide:
-        monkeypatch.setattr(settings, "self_signup_org", "o")
-        admin = dataclasses.replace(admin, org="*", roles=(Role.WRITER,))
     recorded = _recording_cell(monkeypatch)
     text = asyncio.run(mcp_primer._initialize_instructions(admin, toolset="assistant"))
     assert "reads `alice`, the person's default" in text, text
@@ -1126,6 +1118,24 @@ def test_on_a_recording_cell_a_cross_org_callers_own_org_is_recorded_with_its_de
     result = _call_as(admin, "memory.search", {"query": "q"}, "assistant")
     assert result["isError"] is False, result
     assert ran == [("o", "alice")]
+
+
+def test_on_a_recording_cell_a_token_of_every_org_runs_nowhere(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A token of `*` claims no org's namespaces, its sign-up org's included, so a call
+    # naming no org reaches no handler.
+    import dataclasses
+
+    from server.operations.base import Role
+
+    monkeypatch.setattr(settings, "self_signup_org", "o")
+    admin = _admin_of_unheld_org(monkeypatch)
+    star = dataclasses.replace(admin, org="*", roles=(Role.WRITER,))
+    _recording_cell(monkeypatch)
+    ran = _fake_handler(monkeypatch, "memory.search")
+    result = _call_as(star, "memory.search", {"query": "q"}, "assistant")
+    assert result["isError"] is True and ran == [], result
 
 
 @pytest.mark.parametrize("answer", ["unknown", "serving"])

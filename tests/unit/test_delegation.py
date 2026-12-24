@@ -512,9 +512,9 @@ async def test_an_unreadable_classification_keeps_the_token_role_cap(world, monk
 @pytest.mark.asyncio
 async def test_a_cross_org_child_is_refused(world) -> None:
     assert "org" in await _refused(_login(), {"x": None}, org=OTHER)
-    # an org-wide parent names the org; the creator's grants there still decide
-    child = await _child(_login(org="*"), {"x": None}, org=OTHER)
-    assert child.org == OTHER and await _reaches(child, "x", org=OTHER)
+    # a parent of `*` claims no org's namespaces, so it mints a child in none, `*` included
+    for org in (OTHER, "*"):
+        assert "org" in await _refused(_login(org="*"), {"x": None}, org=org)
 
 
 @pytest.mark.asyncio

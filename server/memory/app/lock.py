@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING
 
 from fastapi import HTTPException
 
-from server.auth.context import current_auth, process_caller
+from server.auth.context import current_auth
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.memory.api.models_lock import (
@@ -27,8 +27,8 @@ from server.memory.api.models_lock import (
     MemoryUnlockOutput,
 )
 from server.memory.app.handlers import user_scope
+from server.memory.app.provenance import writer_actor
 from server.memory.domain import lock as _lock
-from server.memory.domain import trust as _trust
 from server.memory.domain.resolved_head import assert_head_at
 from server.memory.store.rows import version_over
 
@@ -37,9 +37,11 @@ if TYPE_CHECKING:
 
 
 def _actor(requested: str) -> str:
+    """The lock's holder: the caller's actor (`writer_actor`, `platform:<subject>` for an
+    operator in another org), else what the call names with auth off."""
     auth = current_auth()
     if auth is not None and auth.subject:
-        return _trust.actor_for(auth.subject, is_service_account=process_caller(auth))
+        return writer_actor()
     return (requested or "").strip()[:128]
 
 

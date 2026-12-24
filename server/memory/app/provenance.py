@@ -11,6 +11,7 @@ from datetime import datetime
 from typing import Any
 
 from server.auth.machines import fleet_at_cached
+from server.core import principals
 from server.core.ifc import HOLD_COLUMNS_MIGRATION, PROVENANCE_MIGRATION
 from server.memory.domain import trust
 from server.memory.domain.protection import AGENT, pin_mark
@@ -28,19 +29,20 @@ from server.settings import settings
 def writer_actor(fallback: str = "") -> str:
     """The writing principal as `kind:subject`, kind from the token: `process:` for a
     program's (`process_caller`: a service account's, a delegation token's, whose subject
-    is the person its bot reads as), `human:` for a person's; then the pipeline actor of
-    the enclosing stage (`pipeline_actor`); then `fallback`."""
+    is the person its bot reads as), `human:` for a person's, and `platform:<subject>` for
+    a platform admin in an org other than its own (`principals.acting_actor`, in the org
+    of the request's reach); then the pipeline actor of the enclosing stage
+    (`pipeline_actor`); then `fallback`."""
     # Lazy: server.auth.context pulls in authz → operations → handlers, and
     # the handlers import this module at load time.
-    from server.auth.context import current_auth, process_caller
+    from server.auth import reach
+    from server.auth.context import current_auth
 
     auth = current_auth()
-    if auth is None:
+    if auth is None or not auth.subject:
         return pipeline_actor_var.get() or fallback or ""
-    subject = str(getattr(auth, "subject", "") or "")
-    if not subject:
-        return pipeline_actor_var.get() or fallback or ""
-    return trust.actor_for(subject, is_service_account=process_caller(auth))
+    bound = reach.current()
+    return principals.acting_actor(auth, bound.org if bound is not None else auth.org)
 
 
 @contextlib.contextmanager
@@ -81,8 +83,11 @@ def session_owner() -> str:
     auth = current_auth()
     if auth is None:
         return pipeline_session_owner_var.get() or writer_actor()
+    actor = writer_actor()
+    if principals.is_platform(actor):
+        return actor  # an operator in another org is its `platform:` spelling there
     person = person_behind(auth)
-    return trust.actor_for(person, is_service_account=False) if person else writer_actor()
+    return trust.actor_for(person, is_service_account=False) if person else actor
 
 
 def capture_origin() -> str:

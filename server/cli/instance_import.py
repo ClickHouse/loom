@@ -74,7 +74,7 @@ from server.core.datetimes import (
 )
 from server.core.grant_sql import LIVE_GRANT
 from server.core.naming import is_anonymous_user
-from server.core.principals import USER
+from server.core.principals import USER, is_platform
 from server.core.retention_stamps import FOREVER_DAYS
 from server.core.shielded import in_thread
 from server.identity.domain.instance_map import MapFile
@@ -267,7 +267,8 @@ def build_plan(
         by_ns.setdefault(kind, set()).add(str(subject))
 
     for g in bundle.records("grants"):
-        add(g, "grant", g["subject"])
+        if not is_platform(str(g["subject"])):  # an operator of the source (`_grants`)
+            add(g, "grant", g["subject"])
     for r in rows:
         if not is_account(r) and r.get("owner_email"):
             add(r, "owner", r["owner_email"])
@@ -1043,6 +1044,34 @@ async def _held_grants(run: _Run) -> list[dict[str, Any]]:
     return held
 
 
+def _target_grants(
+    held: list[dict[str, Any]],
+) -> tuple[
+    dict[tuple[str, str, str], str],
+    dict[tuple[str, str, str], tuple[str, Any]],
+    dict[tuple[str, str, str], int],
+]:
+    """The target's grant rows as `_grants` decides over them: by (org, namespace, folded
+    subject), "" when revoked, else the highest live role; by the row's own subject, its
+    pending request and its last version."""
+    from server.operations.base import grant_rank
+
+    have: dict[tuple[str, str, str], str] = {}
+    asked: dict[tuple[str, str, str], tuple[str, Any]] = {}
+    read: dict[tuple[str, str, str], int] = {}
+    for r in held:
+        row_key = (str(r["org"]), str(r["namespace"]), str(r["subject"]))
+        read[row_key] = int(r["version"])
+        if r["live"] and r["pending_role"]:
+            asked[row_key] = (str(r["pending_role"]), r["pending_since"])
+        k = (str(r["org"]), str(r["namespace"]), gate_fold(str(r["subject"])))
+        if r["revoked"] or have.get(k) == "":
+            have[k] = ""
+        elif r["live"] and (k not in have or grant_rank(str(r["role"])) > grant_rank(have[k])):
+            have[k] = str(r["role"])
+    return have, asked, read
+
+
 async def _grants(run: _Run) -> None:
     """Each live source grant under its mapped subject, by the import, on a created
     namespace and on a merged one that carries its grants, as "Grants" in
@@ -1057,24 +1086,17 @@ async def _grants(run: _Run) -> None:
     from server.core.principals import is_public
     from server.operations.base import grant_rank
 
-    held = await _held_grants(run)
-    have: dict[tuple[str, str, str], str] = {}  # "" when revoked, else the highest live role
-    asked: dict[tuple[str, str, str], tuple[str, Any]] = {}  # by the row's own subject
-    read: dict[tuple[str, str, str], int] = {}  # each row's last version, by its own subject
-    for r in held:
-        row_key = (str(r["org"]), str(r["namespace"]), str(r["subject"]))
-        read[row_key] = int(r["version"])
-        if r["live"] and r["pending_role"]:
-            asked[row_key] = (str(r["pending_role"]), r["pending_since"])
-        k = (str(r["org"]), str(r["namespace"]), gate_fold(str(r["subject"])))
-        if r["revoked"] or have.get(k) == "":
-            have[k] = ""
-        elif r["live"] and (k not in have or grant_rank(str(r["role"])) > grant_rank(have[k])):
-            have[k] = str(r["role"])
+    have, asked, read = _target_grants(await _held_grants(run))
     spelled: dict[tuple[str, str], tuple[str, set[str], set[str]]] = {}
     rows = []
     async for g in run.bundle.arecords("grants"):
         d = run.by_source.get((g["org"], g["namespace"]))
+        if is_platform(str(g["subject"])):
+            # A platform grant admits an operator of the source deployment, who is no one on
+            # the target: its org's admins give their own.
+            if d is not None:
+                run.count(d, "grants_platform_dropped")
+            continue
         subject = run.subject(g["org"], g["subject"])
         if d is None or subject is None or (d.action == "merge" and not d.grants):
             continue

@@ -37,6 +37,8 @@ from server.core.principals import (
     PERSONAL_PREFIX,
     PUBLIC,
     USER,
+    acting_subject,
+    is_platform,
     is_public,
     personal_name,
     principal_id,
@@ -264,8 +266,12 @@ async def _held_by(org: str, subject: str) -> list[str]:
 
 async def principals(auth: AuthorizationClaims, org: str) -> list[str]:
     """Every grant subject this request holds: those its subject holds (`_held_by`) and
-    its agent (the caller checked it may act in `org`)."""
-    out = await _held_by(org, auth.subject)
+    its agent (the caller checked it may act in `org`). A platform admin in another org
+    holds its `platform:` grants alone, none of a member's who shares its handle."""
+    subject = acting_subject(auth, org)
+    if is_platform(subject):
+        return [subject]
+    out = await _held_by(org, subject)
     if auth.agent_principal:
         out.append(auth.agent_principal)
     return out
