@@ -26,11 +26,13 @@ from server.erasure.store.predicates import NS_EQ
 LABEL_SETS: Final = "loom.label_sets"
 LABEL_REMOVALS: Final = "loom.label_removals"
 LABEL_SETTINGS: Final = "loom.namespace_label_settings"
-# A label set that holds a person entry, plain or in a bot's form, whose person (`<P>` of
-# `user:<P>` and `user:<P>/<bot>`, lower-cased) is one of the user's lower-cased spellings.
+# A label set that holds a person entry, plain or in a bot's form, whose person
+# (`label_scope.person_of`: `<P>` of `user:<P>` and `user:<P>/<bot>`, lower-cased, without
+# the `#0` an older build's write appends) is one of the user's lower-cased spellings.
 LABEL_SET_USER: Final = (
     "arrayExists(e -> startsWith(lowerUTF8(e), 'user:') AND has({spellings:Array(String)},"
-    " splitByChar('/', substring(lowerUTF8(e), 6))[1]), input_namespaces)"
+    " splitByChar('/', replaceRegexpOne(substring(lowerUTF8(e), 6), '#0$', ''))[1]),"
+    " input_namespaces)"
 )
 
 

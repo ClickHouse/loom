@@ -104,10 +104,24 @@ def is_person_entry(entry: str) -> bool:
     return entry.startswith(PERSON_ENTRY_PREFIX)
 
 
+# What a build before person entries appends to every entry it reads from a run, a person
+# entry this build recorded too (`entry_parts`, at incarnation 0): a write it labels from
+# such a run carries `user:<P>#0` or `user:<P>/<bot>#0`.
+OLDER_PERSON_SUFFIX: Final = "#0"
+
+
+def person_parts(entry: str) -> tuple[str, str]:
+    """`(<p>, <bot>)` of a person entry `user:<P>/<bot>`, the person lower-cased, and
+    `(<p>, '')` of the plain `user:<P>`; either form read without the `OLDER_PERSON_SUFFIX`
+    an older build's write carries."""
+    named = entry.removeprefix(PERSON_ENTRY_PREFIX).removesuffix(OLDER_PERSON_SUFFIX)
+    person, _, bot = named.partition("/")
+    return person.lower(), bot
+
+
 def person_of(entry: str) -> str:
-    """The person a person entry names, lower-cased: `<p>` of `user:<P>` and its bot form
-    `user:<P>/<bot>`."""
-    return entry.removeprefix(PERSON_ENTRY_PREFIX).partition("/")[0].lower()
+    """The person a person entry names, lower-cased (`person_parts`)."""
+    return person_parts(entry)[0]
 
 
 def entry_namespace(entry: str) -> str:

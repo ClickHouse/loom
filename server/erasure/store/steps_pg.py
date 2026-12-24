@@ -1777,12 +1777,14 @@ WITH gone AS (
 SELECT count(*) FROM gone
 """
 # A set that holds a person entry, plain (`user:<P>`) or in a bot's form (`user:<P>/<bot>`),
-# whose person, lower-cased, is the spelling bound as $2 (`_LABEL_SET_OF_USER`: a step's
+# whose person, lower-cased and without the `#0` an older build's write appends
+# (`label_scope.person_of`), is the spelling bound as $2 (`_LABEL_SET_OF_USER`: a step's
 # page), or one of the lower-cased spellings bound as $2 (`_LABEL_SET_OF_SPELLINGS`: a
 # census, a dated count). Each binds `_person_spellings`, so the counts and the delete agree.
 _LABEL_SET_NAMING = (
     "EXISTS (SELECT 1 FROM unnest(input_namespaces) AS e(v) WHERE starts_with(lower(e.v),"
-    " 'user:') AND split_part(substr(lower(e.v), 6), '/', 1) {person})"
+    " 'user:') AND split_part(regexp_replace(substr(lower(e.v), 6), '#0$', ''), '/', 1)"
+    " {person})"
 )
 _LABEL_SET_OF_USER = _LABEL_SET_NAMING.format(person="= lower($2::text)")
 _LABEL_SET_OF_SPELLINGS = _LABEL_SET_NAMING.format(person="= ANY($2::text[])")

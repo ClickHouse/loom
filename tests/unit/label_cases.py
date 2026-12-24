@@ -398,6 +398,14 @@ WRITER_RULE_CASES: list[Case] = [
         label("user:p1"),
     ),
     Case(
+        # An older build appends `#0` to a person entry it labels a write with from a run
+        # this build recorded: the entry is still the person's, in its form.
+        "item_of_an_older_builds_person_entries",
+        Evidence(derived_from=("r1#0", "user:p1/sa:x#0", "user:P1#0"), derived_from_given=True),
+        target(),
+        label("r1#0", "user:p1", "user:p1/sa:x"),
+    ),
+    Case(
         "declared_person_entries_lower_cased",
         Evidence(declared=("user:P1", "user:P1/sa:x"), labels_given=True),
         target(),

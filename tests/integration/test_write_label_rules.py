@@ -15,7 +15,8 @@ such rows of a person whose login handle has capitals are stored under the handl
 directory spells it, and a user erasure under it deletes them with no residue;
 `namespace.register` turns `label_person_writes` on over HTTP and is refused over MCP, and
 a person's write there then carries what their run read, until the run lost reads,
-whether the read whose record failed was served in the same run or the marker was found;
+whether the read whose record failed was served in the same run or the marker was found,
+and a personal agent's write there that declares nothing is refused naming the setting;
 a bot's write audits what its token run read beyond its run (`token_run_excluded`) and
 what a declared-complete label leaves out (`excluded_reads`). The ops cases read the
 stored rows from ClickHouse, so they skip under the Postgres authority, whose erasure of
@@ -157,6 +158,9 @@ async def test_a_user_erasure_finds_each_form_of_the_persons_entry(client: Any) 
         (4, ["r1#0"]),
         # Declared under P1's address.
         (5, ["user:p1@example.com/sa:x"]),
+        # Written by an older build from a run this build recorded, which appends `#0`.
+        (6, ["user:p1#0"]),
+        (7, ["r1#0", "user:p1/sa:x#0"]),
     ):
         await label_sets.insert_set(org, "c~derived", set_id, entries, actor="sa:x", held=None)
     # A bot's read of a row labelled for P1 names P1 among its subjects.
@@ -165,8 +169,8 @@ async def test_a_user_erasure_finds_each_form_of_the_persons_entry(client: Any) 
     # The erasure is recorded after the reads: its census counts the reads up to then.
     with erasure_mutations.recorded_scope(datetime.now(UTC) + timedelta(seconds=1)):
         held = await census.table_residue(org, "user_id", "P1", ch=client, spellings=spellings)
-        assert (held["loom.label_sets"], held["loom.run_reads"]) == (3, 1)
-        assert await steps_labels.delete_label_sets_by_user(org, spellings) == 3
+        assert (held["loom.label_sets"], held["loom.run_reads"]) == (5, 1)
+        assert await steps_labels.delete_label_sets_by_user(org, spellings) == 5
         await steps_ledgers.delete_run_reads_by_user(org, spellings)
         left = await census.table_residue(org, "user_id", "P1", ch=client, spellings=spellings)
     assert (left["loom.label_sets"], left["loom.run_reads"]) == (0, 0)
@@ -540,6 +544,36 @@ async def test_person_read_during_outage_refuses_later_write(
         False,
     )
     assert await w.rows("loom.memory", "memory_key", "after_outage") == []
+
+
+async def test_a_personal_agent_that_declares_nothing_is_refused_where_people_are_labelled(
+    world: World,
+) -> None:
+    from server.auth.jwt import mint_token
+
+    w = world
+    agent = mint_token(
+        "sa:p1-helper", w.org, [NS], ["writer"], ttl_seconds=600, credential_kind="personal_agent"
+    )
+    body = {"namespace": NS, "agent": "a", "memory_key": "standup", "value": "Standup at nine."}
+    # Off by default: a personal agent's write needs no declaration.
+    assert (await w.ok(agent, "memory.set", body))["label_checked"] is True
+    register = {"namespace": NS, "owner_email": "owner@example.com", "label_person_writes": True}
+    await w.ok(w.admin, "namespace.register", register)
+    late = {**body, "memory_key": "standup_moved", "value": "Standup moves to ten."}
+    refused = await w.op(agent, "memory.set", late)
+    assert refused.status_code == 422, refused.text[:400]
+    detail = refused.json()["detail"]
+    assert (detail["reason"], detail["setting"], detail["namespaces"], detail["message"]) == (
+        "derivation_required",
+        "label_person_writes",
+        [],
+        labels.PERSONAL_AGENT_TEXT,
+    )
+    assert await w.rows("loom.memory", "memory_key", "standup_moved") == []
+    # A declaration says what it read: stored, labelled from it.
+    wrote = await w.ok(agent, "memory.set", {**late, "labels": []})
+    assert (wrote["label_checked"], wrote["input_namespaces"]) == (True, [])
 
 
 async def test_a_bots_write_audits_the_reads_its_label_leaves_out(world: World) -> None:

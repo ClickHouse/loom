@@ -16,6 +16,7 @@ from server.auth.context import current_auth_var, set_current_auth
 from server.auth.jwt import AuthInfo
 from server.core import grant_cache, label_scope
 from server.core.label_scope import LabelScope, Removal
+from server.memory.app import run_reads
 from server.operations.base import Role
 from server.settings import settings
 from tests.unit.ch_fake import RecordingCH
@@ -342,7 +343,7 @@ async def test_boot_installs_the_loader(monkeypatch: pytest.MonkeyPatch) -> None
     take the plain filter."""
     _removals(monkeypatch, LAPSED)
     _reach(monkeypatch, {})
-    namespace_labels.install(namespace_labels._no_bot)
+    namespace_labels.install(bot_of=run_reads.bot_family)
     assert label_scope.installed() and label_scope.readiness_check().ok
     params: dict[str, Any] = {}
     sql = await label_scope.where(params, org=ORG, targets=["t"])

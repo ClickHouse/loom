@@ -1,7 +1,7 @@
 """Every token the server mints names its credential kind (the `ck` claim), which decides
 the label rules its writes follow (`server.memory.domain.labels.writer_of`): each mint,
-delegation and hand-built delegation in `server/` passes `credential_kind=`, and the claim
-survives a round trip while an unknown kind reads as none."""
+delegation and hand-built delegation in `server/` passes `credential_kind=` by name, and
+the claim survives a round trip while an unknown kind reads as none."""
 
 from __future__ import annotations
 
@@ -35,7 +35,8 @@ def _missing() -> list[str]:
         for node in ast.walk(ast.parse(path.read_text(), str(path))):
             if not isinstance(node, ast.Call) or _called(node) not in MINTERS:
                 continue
-            if not any(k.arg in ("credential_kind", None) for k in node.keywords):
+            # By name: a `**` splat could leave it out unseen.
+            if not any(k.arg == "credential_kind" for k in node.keywords):
                 out.append(f"{path.relative_to(ROOT)}:{node.lineno} {_called(node)}")
     return out
 

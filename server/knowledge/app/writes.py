@@ -2225,9 +2225,8 @@ async def handle_knowledge_upsert(
 
     `stamp`: the authorship an in-process rewrite (a speaker erasure's, as `process:erasure`
     with the head's identity) or a write whose label names a person (as that person) stores;
-    None stamps the caller's (`authorship`). It decides who wrote the row alone: only
-    `rewrite` keeps the head's kind and class. Never a field of the op, and refused beside
-    `author`.
+    None stamps the caller's (`authorship`). Only `rewrite` keeps the head's kind and class.
+    Never a field of the op, and refused beside `author`.
 
     `carry_original`: false for a speaker erasure's rewrite, whose new version serves no
     original download (the head's bytes hold the removed turns). Never a field of the op.

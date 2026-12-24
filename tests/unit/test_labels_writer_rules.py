@@ -292,18 +292,20 @@ async def test_a_personal_agent_that_declares_nothing_is_refused_on_a_stable_op(
 async def test_a_write_for_one_person_is_that_persons_row(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    handles = {"p1": "P1", "p1@example.com": "P1"}
+    # P1 signs in with an SSO-verified address; Lee is a password account with no
+    # verified address, which the directory still knows by its handle.
+    accounts = {"p1": "P1", "lee": "Lee"}
     read: list[str] = []
 
     async def canonical_subject(org: str, subject: str, **_: Any) -> str:
-        return handles.get(subject.lower(), subject)
+        return {"p1@example.com": "P1"}.get(subject.lower(), subject)
 
-    async def verified_owner(org: str, subject: str, **_: Any) -> str | None:
-        read.append(subject)
-        return handles.get(subject.lower())
+    async def account_handle(org: str, name: str) -> str | None:
+        read.append(name)
+        return accounts.get(name.lower())
 
     monkeypatch.setattr(aliases, "canonical_subject", canonical_subject)
-    monkeypatch.setattr(aliases, "verified_owner", verified_owner)
+    monkeypatch.setattr(aliases, "account_handle", account_handle)
     # The audience is the handle the request's reach resolved, as the directory spells it.
     world.records["tok:jti-x::user:P1"] = _reads("c")
     got = await _label(audience="user:P1")
@@ -321,6 +323,9 @@ async def test_a_write_for_one_person_is_that_persons_row(
     # An entry declared under the person's address is stored under their handle too.
     spelled = LabelSet(("user:p1@example.com",), (), "bot", "agent")
     assert await labels.person_user(_ctx(), spelled, "P1") == "P1"
+    # A handle no verified address ties is still read as the account spells it.
+    lee = LabelSet(("user:lee/sa:x",), (), "bot", "agent")
+    assert await labels.person_user(_ctx(), lee, "") == "Lee"
     # A person no account is any longer keeps the entry's spelling.
     gone = LabelSet(("user:p3/sa:x",), (), "bot", "agent")
     assert await labels.person_user(_ctx(), gone, "") == "p3"
@@ -333,11 +338,11 @@ async def test_a_person_entry_declared_by_address_names_the_persons_handle(
     async def canonical_subject(org: str, subject: str, **_: Any) -> str:
         return {"p1@example.com": "P1"}.get(subject.lower(), subject)
 
-    async def verified_owner(org: str, subject: str, **_: Any) -> str | None:
-        return {"p1": "P1"}.get(subject.lower())
+    async def account_handle(org: str, name: str) -> str | None:
+        return {"p1": "P1"}.get(name.lower())
 
     monkeypatch.setattr(aliases, "canonical_subject", canonical_subject)
-    monkeypatch.setattr(aliases, "verified_owner", verified_owner)
+    monkeypatch.setattr(aliases, "account_handle", account_handle)
     # By the handle, lower-cased, as a request that reads as P1 holds it.
     got = await _label(labels=("user:P1@Example.com/sa:x",))
     assert got.entries == ("user:p1/sa:x",)
@@ -457,4 +462,6 @@ def test_a_person_entry_row_names_its_person_for_erasure() -> None:
         )
 
     assert subjects("user:P1/sa:x") == ["p1", "sa:x"] == subjects("user:p1")
+    # With the `#0` an older build's write appends to a person entry.
+    assert subjects("user:P1/sa:x#0") == ["p1", "sa:x"] == subjects("user:p1#0")
     assert subjects("r1") == ["sa:x"]

@@ -522,8 +522,8 @@ is theirs to share. A write whose label names more than one person is refused 42
 namespace towards the width.
 
 A write that carries a person entry is that person's row: the write stores the person as
-its `user_id`, spelled as the directory stores their login handle, so a user erasure
-under that handle reaches it. A write that names another concrete user, compared in any
+its `user_id`, spelled as the account stores its login handle, whether or not its address
+is verified, so a user erasure under that handle reaches it. A write that names another concrete user, compared in any
 case, is refused 422 `person_entry_user`; an address is read as the login handle the
 directory ties it to. A person entry a bot's write declares in `labels` names the person
 as a reader is matched: lower-cased, with an address read as the login handle the directory
@@ -819,7 +819,11 @@ A token from a build before this one names no credential kind, and its writer ru
 read from its other claims; a build before this one ignores the `ck` claim. Such a build
 admits no person entry, so it serves no row that carries one, and reads no person's run:
 turn `label_person_writes` on once every replica runs this build, since an older one
-stores a person's write there without its run's reads. A user erasure that a build before
+stores a person's write there without its run's reads. It reads a person entry this build
+recorded in a run as it reads a namespace's entry, with `#0` after it, so a bot's write it
+serves from that run carries `user:<p>#0` or `user:<p>/<bot>#0`. This build reads either
+as P's entry for a user erasure and for a write that cites the row
+(`label_scope.person_of`); P reads the row only through the bot form. A user erasure that a build before
 this one runs finds only the plain person entry, so it leaves a label set that holds the
 user's entry in a bot's form, which a write of this build stored, and its census does not
 count it: run a user erasure that ran during the rollout again once every replica runs

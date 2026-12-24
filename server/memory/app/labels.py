@@ -294,8 +294,8 @@ def _named(ctx: WriteContext, declared: Declared, rule: WriterRule) -> Declared:
         # Before any reach check: the gate answers no on a shadow, and an item read as
         # missing would leave its namespaces out of the label.
         raise ValidationError(LABEL_SHADOW_TEXT, reason="label_shadow")
-    persons = named if rule == "person" else (r.namespace for r in declared.derived_from)
-    if any(map(is_person_entry, persons)):
+    checked = named if rule == "person" else (r.namespace for r in declared.derived_from)
+    if any(map(is_person_entry, checked)):
         # An item's entry ('user:...#0') would read as a person's, not a namespace's; a
         # person's label carries no person entry, so a declared one would be lost and the
         # row served wider than asked.
@@ -368,13 +368,15 @@ async def person_user(ctx: WriteContext, label: LabelSet, requested: str) -> str
 async def _handle(ctx: WriteContext, person: str) -> str:
     """The login handle, as the directory stores it, of `person` (lower-cased, as a person
     entry names it): the write's audience's when it names the person, which the request's
-    reach resolved already; else read from the directory, an address through the person
-    it is tied to. `person` as named when no account is it."""
+    reach resolved already; else the account whose handle it is in any case, verified or
+    not, or for an address no handle is, the person it is tied to. `person` as named when
+    no account is it."""
     if rules.is_person_entry(ctx.audience) and rules.person_of(ctx.audience) == person:
         return ctx.audience.removeprefix(PERSON_ENTRY_PREFIX)
-    if "@" in person:
-        return await aliases.canonical_subject(ctx.org, person)
-    return await aliases.verified_owner(ctx.org, person) or person
+    handle = await aliases.account_handle(ctx.org, person)
+    if handle is None and "@" in person:
+        handle = await aliases.canonical_subject(ctx.org, person)
+    return handle or person
 
 
 def _refused(out: Refusal, limit: int) -> ValidationError:

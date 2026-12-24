@@ -20,13 +20,13 @@ the namespaces the removal rules dropped, or the refusal when no label can be co
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Final, Literal, cast
 
 from server.core import set_ids
-from server.core.label_scope import PERSON_ENTRY_PREFIX, RemovalRule, entry_namespace
+from server.core.label_scope import PERSON_ENTRY_PREFIX, RemovalRule, entry_namespace, person_parts
 from server.core.label_scope import is_person_entry as is_person_entry
 from server.core.label_scope import person_of as person_of
 from server.core.principals import BOT_CREDENTIALS, PERSON_CREDENTIALS, SERVICE_ACCOUNT
@@ -286,12 +286,17 @@ def person_entry(audience: str, family: str) -> str:
     return f"{audience.lower()}/{family}"
 
 
+def _plain(entry: str) -> str:
+    """The plain person entry `user:<p>` of a person entry or a single-person audience, the
+    person lower-cased: served to the person alone."""
+    return f"{PERSON_ENTRY_PREFIX}{person_of(entry)}"
+
+
 def _normal(entry: str, family: str) -> str:
-    """A person entry as a write of `family` carries it, the person lower-cased:
-    `user:<p>/<family>` kept, any other bot's form read as the plain `user:<p>`, served to
-    the person alone."""
-    _, _, bot = entry.partition("/")
-    plain = f"{PERSON_ENTRY_PREFIX}{person_of(entry)}"
+    """A person entry as a write of `family` carries it: `user:<p>/<family>` kept, any
+    other bot's form read as the plain `user:<p>`."""
+    _, bot = person_parts(entry)
+    plain = _plain(entry)
     return f"{plain}/{bot}" if bot == family else plain
 
 
@@ -389,9 +394,7 @@ def _persons(ev: Evidence, gathered: set[str], rule: WriterRule, family: str) ->
     if not ev.complete:
         audiences = {ev.request_audience, *ev.run_audiences}
         persons |= {person_entry(a, family) for a in audiences if is_person_entry(a)}
-        persons |= {
-            f"{PERSON_ENTRY_PREFIX}{person_of(a)}" for a in ev.cited_audiences if is_person_entry(a)
-        }
+        persons |= {_plain(a) for a in ev.cited_audiences if is_person_entry(a)}
     persons |= {_normal(e, family) for e in gathered if is_person_entry(e)}
     return persons
 
@@ -404,8 +407,7 @@ def _token_run_excluded(
     never added."""
     if rule != "bot" or not ev.run_recorded or ev.complete:
         return ()
-    read = {entry_namespace(e) for e in ev.token_run if not is_person_entry(e)}
-    return tuple(sorted(n for n in read - kept if _removal(n, t, rule) is None))
+    return _dropped(ev.token_run, t, rule, kept)
 
 
 def _excluded_reads(
@@ -415,12 +417,16 @@ def _excluded_reads(
     every reader of the target reaches anyway: audited, never added."""
     if not ev.complete:
         return ()
-    read = {
-        entry_namespace(e)
-        for e in (*ev.run, *ev.token_run, *ev.cited_run)
-        if not is_person_entry(e)
-    }
-    return tuple(sorted(n for n in read - kept if _removal(n, t, rule) is None))
+    return _dropped((*ev.run, *ev.token_run, *ev.cited_run), t, rule, kept)
+
+
+def _dropped(
+    read: Iterable[str], t: TargetFacts, rule: WriterRule, kept: set[str]
+) -> tuple[str, ...]:
+    """The namespaces of the read entries `read` that the label leaves out (not in `kept`),
+    sorted, but for those every reader of the target reaches anyway."""
+    names = {entry_namespace(e) for e in read if not is_person_entry(e)}
+    return tuple(sorted(n for n in names - kept if _removal(n, t, rule) is None))
 
 
 def _removal(namespace: str, t: TargetFacts, rule: WriterRule) -> str | None:

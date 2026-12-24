@@ -152,6 +152,9 @@ async def test_a_user_erasure_takes_each_form_of_the_persons_entry(
             (4, ["r1#0"]),
             # Declared under P1's address.
             (5, ["user:p1@example.com/sa:x"]),
+            # Written by an older build from a run this build recorded, which appends `#0`.
+            (6, ["user:P1#0"]),
+            (7, ["r1#0", "user:p1/sa:x#0"]),
         ):
             await label_sets_pg.insert_set(org, "c~derived", set_id, entries, actor="sa:x")
         ident = run_reads.Ident(actor="sa:x")
@@ -162,14 +165,14 @@ async def test_a_user_erasure_takes_each_form_of_the_persons_entry(
                 run_reads._row(org, "run:x1", "read", "r1", 0, "", BOT, ident),
             ]
         )
-        assert await _residue(org) == (3, 1)
+        assert await _residue(org) == (5, 1)
         # A rerun's count of what was written since finds what the step deletes.
         step = {"pg_label_state.delete"}
         written = await steps_pg.pg_written_after(
             org, "user_id", "P1", before, step, spellings=SPELLINGS
         )
-        assert written == 3
-        assert await steps_pg.delete_pg_label_sets_by_user(org, "P1", SPELLINGS) == 3
+        assert written == 5
+        assert await steps_pg.delete_pg_label_sets_by_user(org, "P1", SPELLINGS) == 5
         await steps_pg.delete_pg_run_reads_by_user(org, "P1", SPELLINGS)
         assert await _residue(org) == (0, 0)
         kept = (
