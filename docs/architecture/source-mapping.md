@@ -478,10 +478,13 @@ What the engine does with the list is in [access lists](#access-lists).
 
 ## Removal
 
-`removed` answers `gone`, `present` or `unknown` and raises nothing. With
-`fetch_not_found` it fetches the id: the `not_found` answer is `gone`, a readable
-document is `present`. A denial, a timeout, any other error and an unreadable result are
-`unknown`, and so is every id under the modes `listing` and `none`, which make no call.
+`removed` answers `gone`, `present` or `unknown`, and raises `rate_limited` and nothing
+else: the upstream's rate limit ends the turn as at any call. It fetches the id under
+`fetch_not_found`, and under any mode once the fetch declares a `tombstone`: the
+`not_found` answer is `gone`, a readable document is `present`, and a denial, a timeout,
+any other error and an unreadable result are `unknown`. Under the modes `listing` and
+`none` with no fetch `tombstone` it makes no call and answers `unknown`. An id this
+reader already read with a tombstone is `gone`, with no call (below).
 
 `gone` also needs evidence that the scope still reads, taken after the not-found answer.
 A server may answer for what a connection can no longer see as for what is not there,
@@ -501,8 +504,8 @@ at least one call after the fetch.
 A version 2 mapping may also declare a `tombstone`. A listed item its listing's
 `tombstone` marks removed is not fetched, and the page reports its id `gone`. A fetch
 whose result its fetch's `tombstone` marks is `not_found`. `removed` answers `gone` for
-an id this reader read either way, with no further call, and fetches any other id to
-read its tombstone.
+an id this reader read either way, with no further call, and for an id whose own fetch
+reads the tombstone, with no evidence call: the record itself says it was removed.
 
 A version 2 mapping's removals are evidence only once the
 [conformance harness](source-contract.md) proved them for its spec, so the reader says
@@ -958,7 +961,7 @@ What is counted and what ends the turn:
 | --------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | A fetch fails with `protocol`, `denied` or `not_found`, or `put` is refused with `SOURCE_ADDRESS_TAKEN` or as invalid input | `failed` counts the document and the turn goes on                                                                                                                                       |
 | A fetch fails with `upstream_unavailable`, or with `timeout` before the turn's deadline                                     | `failed` counts the document and the turn goes on; the third such fetch in a row ends the turn with its code, the page it was on not committed                                          |
-| A follow-up call of a fetch fails                                                                                           | `failed` counts the document under `follow_up_failed`, with no `denied` or `gone`                                                                                                       |
+| A follow-up call of a fetch fails                                                                                           | `failed` counts it under `follow_up_failed`, with no `denied` or `gone`; `upstream_unavailable` or `timeout` holds the cursor and counts toward three in a row, as at a fetch           |
 | A fetch fails with `too_large`, `put` answers `too_large`, or the `put` is over `SyncLimits.max_put_bytes`                  | `too_large` counts the document and the turn goes on; a `put` over the bound is not sent                                                                                                |
 | `put` answers `over_cap`                                                                                                    | `over_cap` counts it and each later document with no copy, which is not fetched and gets no put                                                                                         |
 | `put` answers `over_budget`                                                                                                 | `over_budget` counts it and each later document that needs an upload; no `put` is sent                                                                                                  |
@@ -986,18 +989,18 @@ The upstream's rate limit ends the turn at any call. The page it was on is not
 committed, so neither its removals nor its cursor are, and the turn's last commit
 carries the upstream's answer (`rate_limit_answers`). A document it cut is not counted.
 
-**A held cursor.** A document that failed with `upstream_unavailable` or `timeout` may
-read at the next pass. When the claim answers `cursor_hold_left` above 0, the page it
-was on commits its removals with the checkpoint the page started from, the turn ends
-with `listing: partial`, and its last commit says `held`. The server starts the next
-turn a minute later, or at once on a request, and that turn lists the page again. The
-server counts the turns in a row that held one cursor and answers `cursor_hold_left`
-as 3 less that count, so after three of them the turn commits the page and moves on,
-the document counted failed until a listing names it again. A commit that moves the
-checkpoint gives the passes back, and a server that answers no `cursor_hold_left`
-holds no cursor. A full listing held on any page but its first goes on from that
-page's cursor, so, as for any listing that does not fit one turn, that pass reports no
-`absent`.
+**A held cursor.** A document whose fetch, or a follow-up call of it, failed with
+`upstream_unavailable` or `timeout` may read at the next pass. When the claim answers
+`cursor_hold_left` above 0, the page it was on commits its removals with the checkpoint
+the page started from, the turn ends with `listing: partial`, and its last commit says
+`held`. The server starts the next turn a minute later, or at once on a request, and
+that turn lists the page again. The server counts the turns in a row that held one
+cursor and answers `cursor_hold_left` as 3 less that count, so after three of them the
+turn commits the page and moves on, the document counted failed until a listing names it
+again. A commit that moves the checkpoint gives the passes back, and a server that
+answers no `cursor_hold_left` holds no cursor. A full listing held on any page but its
+first goes on from that page's cursor, so, as for any listing that does not fit one
+turn, that pass reports no `absent`.
 
 After `over_cap` and `over_budget` the turn still updates what it can, reports
 removals and ends without an error. When an answer that asks for a wait ends the turn,

@@ -405,7 +405,8 @@ async def test_an_expired_cursor_starts_the_listing_over_once() -> None:
 async def test_a_tombstoned_item_is_neither_put_nor_proof_of_a_removal() -> None:
     """Fails when an item the listing marks removed is fetched or put, or when a version
     2 mapping's complete listing retires a copy it does not name: such a mapping proves
-    no removal yet."""
+    no removal until the claim names `removal_evidence` or `complete_enumeration`
+    proven, and this server's claim names neither."""
     raw = _mapping()
     raw["list"]["tombstone"] = {"path": "$.state", "equals": ["deleted"]}
     pages = _Pages([])

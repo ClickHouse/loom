@@ -1,13 +1,18 @@
 """A version 2 mapping's removals: the turn retires a copy on what its reader reports of a
 removal only once the claim names the word that proves it, `removal_evidence` for a
 tombstone or the mapped not-found answer and `complete_enumeration` for a copy a complete
-listing leaves unnamed."""
+listing leaves unnamed. The conformance harness proves both words on such a mapping's
+recording, and fails `removal_evidence` for one that reads a transient fault as gone."""
 
 from __future__ import annotations
 
+import json
+from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 import pytest
+from conformance_fakes import outcome, qualified, subject
 from loom_source_worker.sync import COMPLETE_ENUMERATION, REMOVAL_EVIDENCE
 from mapped_fakes import errored, structured
 from test_mcp_mapped_v2 import _mapping, _Pages, _reader, _record, _Tools
@@ -105,3 +110,103 @@ async def test_a_complete_listing_retires_what_it_leaves_unnamed_only_once_prove
     server.hold("old", "r1", "Text old.")
     await _turn(server, _Backend(_reader(_Tools(_Pages(["one"])), _mapping())))
     assert server.observed() == ([("old", "absent")] if retires else [])
+
+
+# What a mapping's recording lists after the first page, and the fetches it answers, in
+# the epoch after `c` was removed.
+_Removal = tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]
+_SCOPE = "space"
+_KEPT = {"a": structured(_record("a"))}
+
+
+def _listed_tombstone(raw: dict[str, Any]) -> _Removal:
+    raw["list"]["tombstone"] = {"path": "$.state", "equals": ["deleted"]}
+    return [{"id": "c", "rev": "r2", "state": "deleted"}], _KEPT
+
+
+def _fetched_tombstone(raw: dict[str, Any]) -> _Removal:
+    raw["fetch"]["tombstone"] = {"path": "$.state", "equals": ["archived"]}
+    archived = structured({**_record("c"), "state": "archived"})
+    return [{"id": "c", "rev": "r2"}], {**_KEPT, "c": archived}
+
+
+def _not_found(prefix: str) -> Callable[[dict[str, Any]], _Removal]:
+    """A mapping whose not-found answer is an error that starts with `prefix`."""
+
+    def declare(raw: dict[str, Any]) -> _Removal:
+        raw["removed"] = {
+            "mode": "fetch_not_found",
+            "not_found": {"is_error": True, "text_prefix": prefix},
+        }
+        return [], {**_KEPT, "c": errored(f"{prefix}: no page has the id c")}
+
+    return declare
+
+
+def _exchange(name: str, arguments: dict[str, Any], result: dict[str, Any]) -> str:
+    return json.dumps(
+        {"name": name, "arguments": arguments, "result": {"isError": False, **result}}
+    )
+
+
+def _recorded(pair: Path, declare: Callable[[dict[str, Any]], _Removal]) -> None:
+    """A spec of the mapping `declare` makes, claiming both proof words, with its recording
+    under `pair`: `e0` lists `a` and `b`, then `c`; in `e1`, `c` was removed."""
+    raw = _mapping()
+    rest, read = declare(raw)
+    # As `mapped_fakes.tool` defines them, so the mapping's pinned digests match.
+    tools = [
+        {
+            "name": name,
+            "inputSchema": {"type": "object"},
+            "outputSchema": {"type": "object"},
+            "annotations": {"readOnlyHint": True},
+        }
+        for name in ("list", "get")
+    ]
+    first = {"data": [{"id": "a", "rev": "r1"}, {"id": "b", "rev": "r1"}], "next_token": "2"}
+    epochs = {"e0": ([{"id": "c", "rev": "r1"}], {}), "e1": (rest, read)}
+    for epoch, (last, records) in epochs.items():
+        folder = pair / "fixtures" / epoch
+        folder.mkdir(parents=True)
+        (folder / "tools.json").write_text(json.dumps(tools))
+        (folder / "list-1.json").write_text(_exchange("list", {"space": _SCOPE}, structured(first)))
+        second = structured({"data": last, "next_token": None})
+        listed = _exchange("list", {"space": _SCOPE, "cursor": "2"}, second)
+        (folder / "list-2.json").write_text(listed)
+        for document_id, result in records.items():
+            fetched = _exchange("get", {"id": document_id}, result)
+            (folder / f"get-{document_id}.json").write_text(fetched)
+    expect = {"ids": ["a", "b", "c"], "deleted": "c", "unchanged": ["a"]}
+    manifest = {"version": 1, "transport": "mcp", "scope": _SCOPE, "expect": expect}
+    (pair / "fixtures" / "manifest.json").write_text(json.dumps(manifest))
+    spec = {"mapping": raw, "scope": _SCOPE, "words": [REMOVAL_EVIDENCE, COMPLETE_ENUMERATION]}
+    (pair / "spec.json").write_text(json.dumps(spec))
+
+
+@pytest.mark.parametrize(
+    "declare",
+    [
+        pytest.param(_listed_tombstone, id="listed-tombstone"),
+        pytest.param(_fetched_tombstone, id="fetched-tombstone"),
+        pytest.param(_not_found("Gone"), id="not-found"),
+    ],
+)
+async def test_the_harness_proves_a_version_2_mappings_removals(
+    tmp_path: Path, declare: Callable[[dict[str, Any]], _Removal]
+) -> None:
+    """Fails when the conformance harness cannot prove `removal_evidence` or
+    `complete_enumeration` for a version 2 mapping that declares its removals: the turn
+    would retire nothing such a mapping reports, ever."""
+    _recorded(tmp_path, declare)
+    result = await qualified(subject(tmp_path))
+    assert outcome(result, REMOVAL_EVIDENCE) == ("proven", "")
+    assert outcome(result, COMPLETE_ENUMERATION) == ("proven", "")
+
+
+async def test_a_not_found_answer_an_outage_matches_proves_no_removal(tmp_path: Path) -> None:
+    """Fails when a version 2 mapping whose not-found answer an upstream's 503 matches as
+    well is proven: a lookup that fails for a moment must not read as a removal."""
+    _recorded(tmp_path, _not_found("Error"))
+    result = await qualified(subject(tmp_path))
+    assert outcome(result, REMOVAL_EVIDENCE) == ("failed", "transient_gone:server_error")

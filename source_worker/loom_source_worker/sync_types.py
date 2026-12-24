@@ -31,7 +31,8 @@ ReaderCode = Literal[
     # left the worker.
     "profile_refused",
 ]
-# The codes that concern one document: the turn counts it and goes on.
+# The codes that concern one document: the turn counts it and goes on. A code added here
+# is a new reason of a commit's `failed_reasons`, a closed set on the server (`sync`).
 ONE_DOCUMENT: frozenset[ReaderCode] = frozenset(
     {"protocol", "too_large", "denied", "not_found", "profile_refused"}
 )

@@ -89,7 +89,10 @@ CURSOR_HOLD_WAIT_SECONDS = 60
 # The turns in a row that kept the stored cursor, until a commit moves it.
 _CURSOR_HELD = "cursor_held"
 # Why a turn counted a document `failed`: its fetch's code, a follow-up of its fetch that
-# failed, a text that is not UTF-8, or the server's refusal of its upload.
+# failed, a text that is not UTF-8, or the server's refusal of its upload. A commit that
+# names another reason is refused whole, so a worker sends a reason added here only to a
+# server that lists a `server_features` word for it, as a new `error` code is sent
+# (`upstream_disabled`).
 FAILED_REASONS = (
     "checks_required",
     "denied",
@@ -102,7 +105,6 @@ FAILED_REASONS = (
     "upstream_unavailable",
     "validation_failed",
 )
-_FAILED_REASONS = "failed_reasons"
 
 
 def _text(value: Any) -> str:
@@ -432,17 +434,22 @@ def cursor_noted(detail: dict[str, Any], *, kept: bool, held: bool) -> dict[str,
     return after
 
 
-def failed_reasons(detail: dict[str, Any]) -> dict[str, int]:
-    """Why the last turn's documents failed, by reason, as its commits counted them; a
-    count that is no whole number of 0 or more is left out, never shown as 0."""
-    reasons = detail.get(_FAILED_REASONS)
-    if not isinstance(reasons, dict):
+def _whole_counts(detail: dict[str, Any], key: str) -> dict[str, int]:
+    """The counts by name the state holds at `key`; one that is no whole number of 0 or
+    more is left out, never shown as 0."""
+    counts = detail.get(key)
+    if not isinstance(counts, dict):
         return {}
     return {
-        reason: count
-        for reason, count in reasons.items()
-        if isinstance(reason, str) and type(count) is int and count >= 0
+        name: count
+        for name, count in counts.items()
+        if isinstance(name, str) and type(count) is int and count >= 0
     }
+
+
+def failed_reasons(detail: dict[str, Any]) -> dict[str, int]:
+    """Why the last turn's documents failed, by reason, as its commits counted them."""
+    return _whole_counts(detail, "failed_reasons")
 
 
 def _mark_read_under(detail: dict[str, Any], claimed_at: datetime) -> dict[str, Any] | None:
@@ -657,16 +664,8 @@ def reader_options(detail: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def reader_stats(detail: dict[str, Any]) -> dict[str, int]:
-    """The counts the source's reader reported with the last turn that sent them; one
-    that is no whole number of 0 or more is left out, never shown as 0."""
-    counts = detail.get("reader_stats")
-    if not isinstance(counts, dict):
-        return {}
-    return {
-        name: count
-        for name, count in counts.items()
-        if isinstance(name, str) and type(count) is int and count >= 0
-    }
+    """The counts the source's reader reported with the last turn that sent them."""
+    return _whole_counts(detail, "reader_stats")
 
 
 __all__ = [

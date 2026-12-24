@@ -151,6 +151,13 @@ UPSTREAM_DISABLED = "upstream_disabled"
 # unnamed.
 REMOVAL_EVIDENCE: Final[Word] = "removal_evidence"
 COMPLETE_ENUMERATION: Final[Word] = "complete_enumeration"
+
+# A failed document is counted under a reason, which a commit's `failed_reasons` names:
+# its fetch's code of ONE_DOCUMENT or TRANSIENT, FOLLOW_UP_FAILED, INVALID_TEXT or a
+# refusal of _ONE_PUT in lower case. The server takes a closed set of reasons and refuses
+# a commit that names another, so a reason added later is sent only to a server that
+# lists a `server_features` word for it, as UPSTREAM_DISABLED is for its error.
+
 # The codes of a fetch whose failure the next pass may not meet: the upstream fails or a
 # call passed its deadline. Each costs its document, as a code of ONE_DOCUMENT does.
 TRANSIENT: frozenset[ReaderCode] = frozenset({"upstream_unavailable", "timeout"})

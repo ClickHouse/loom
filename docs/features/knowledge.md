@@ -1572,11 +1572,12 @@ reason: the fetch's code (`protocol`, `denied`, `not_found`, `upstream_unavailab
 for a text that is not UTF-8, or Loom's refusal of the upload (`checks_required`,
 `source_address_taken`, `validation_failed`). It is empty for a worker that does not
 report reasons and for a mirrored source, whose counts are shown to none. A document
-that failed with `upstream_unavailable` or `timeout` may read at the next pass, so the
-worker lists its page again at the next turn, a minute later, three turns in a row at
-most, and the source shows `importing` meanwhile. A full listing kept on any page but
-its first that way spans turns, so that pass retires no copy its listing left unnamed.
-Three such fetches in a row end the turn `failed` with that reason
+whose fetch, or a follow-up call of it, failed with `upstream_unavailable` or `timeout`
+may read at the next pass, so the worker lists its page again at the next turn, a minute
+later, three turns in a row at most, and the source shows `importing` meanwhile. A full
+listing kept on any page but its first that way spans turns, so that pass retires no
+copy its listing left unnamed. Three such failures in a row end the turn `failed` with
+that code, a follow-up's counted under `follow_up_failed`
 ([what is counted](../architecture/source-mapping.md#the-engines-turn)).
 
 #### The reader's report

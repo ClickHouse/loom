@@ -12,7 +12,7 @@ import pytest
 from loom_source_worker import sync
 from loom_source_worker.sync import CONSECUTIVE_TRANSIENT_MAX, SyncLimits, TurnReport
 from loom_source_worker.sync_types import ReaderError
-from mapped_fakes import errored, tool_call
+from mapped_fakes import errored, structured, tool_call
 from test_mcp_mapped_v2 import _mapping, _Pages, _reader, _Tools
 from test_sync_budget import _Shares, _Slow
 from test_sync_budget import _turn as _paced_turn
@@ -157,6 +157,43 @@ async def test_a_failed_follow_up_is_counted_apart_and_proves_nothing() -> None:
         {"id": "two"},
     ]
     assert "one" in server.copies and "two" not in server.copies
+
+
+def _with_comments(ids: list[str], failing: set[str]) -> tuple[dict[str, Any], _Tools]:
+    """A mapping whose fetch has a `comments` follow-up, over a server that lists `ids`
+    and answers that follow-up with `upstream_unavailable` for each of `failing`."""
+    raw = _mapping()
+    raw["fetch"]["follow_ups"] = [
+        {"name": "comments", "call": tool_call("comments", id={"$value": "document_id"})},
+    ]
+
+    def comments(arguments: dict[str, Any]) -> dict[str, Any]:
+        if arguments["id"] in failing:
+            raise ReaderError("upstream_unavailable")
+        return structured({"data": []})
+
+    pages = _Pages(ids)
+    pages.answers["comments"] = comments
+    return raw, _Tools(pages)
+
+
+async def test_a_follow_ups_outage_holds_the_cursor_and_counts_in_a_row() -> None:
+    """Fails when a follow-up's `upstream_unavailable` does not keep the cursor as its
+    fetch's would, is left out of the failures in a row that end the turn, or is counted
+    under another reason than `follow_up_failed`."""
+    raw, caller = _with_comments(["one", "two"], {"one"})
+    server = _Server()
+    server.hold_left = HOLD_PASSES
+    report = await _turn(server, _Backend(_reader(caller, raw)))
+    assert _ended(report) == ("partial", "", True, 1, 1, {sync.FOLLOW_UP_FAILED: 1})
+    assert server.checkpoint == ""
+
+    ids = ["d1", "d2", "d3", "d4"]
+    raw, caller = _with_comments(ids, set(ids))
+    report = await _turn(_Server(), _Backend(_reader(caller, raw)))
+    ran = {sync.FOLLOW_UP_FAILED: CONSECUTIVE_TRANSIENT_MAX}
+    assert _ended(report) == ("partial", "upstream_unavailable", False, 0, 3, ran)
+    assert caller.tools_called().count("comments") == CONSECUTIVE_TRANSIENT_MAX
 
 
 @pytest.mark.parametrize("code", sorted(sync.TRANSIENT))
