@@ -504,8 +504,7 @@ async def _point_lookup(
     identity: Any, input: MemoryGetInput, *, wide: bool = True, fallback_at_once: bool = False
 ) -> MemoryRow | None:
     """The row at `input.memory_key` for this identity, else, when `wide`, the same
-    user's row under any agent and session, with the row's own usage counters
-    (`_with_usage_totals` raises them).
+    user's row under any agent and session, with the row's own usage counters.
 
     A get names a key, not the agent that wrote it: a Claude Code session (agent
     `claude-code`) asking for a key loom_search just served must find the row even when the
@@ -543,16 +542,12 @@ async def _point_lookup(
         session_id="*",
     )
     any_agent_read = None
-    claim = BestEffortClaim(_fallback_slots(), width=asyncio.Semaphore(1))
     if fallback_at_once and not pg.enabled():
-        # Both lookups read the request's label scope; built here, it is never refused as
-        # best-effort work, and the lookup is the lane's one statement.
+        # Built outside the lane, so the lookup is the lane's only statement.
         await label_scope.scope(identity.org, [identity.namespace])
-        # A plain task: on a miss it is the get's own read, so it stays in the request's
-        # blocks as the own read does. Best effort: it takes a pool slot only when one is
-        # free at once, and a refused one is read after a miss. Once the own row answers it
-        # runs to its end: a cancelled statement closes its pooled connection and is logged
-        # as failed.
+        claim = BestEffortClaim(_fallback_slots(), width=asyncio.Semaphore(1))
+        # A plain task: on a miss it is the get's own read, held to the request's blocks.
+        # Not cancelled after a hit: a cancelled statement closes its pooled connection.
         with best_effort(claim):
             any_agent_read = asyncio.create_task(
                 read(namespace_wide, scope, "point_lookup_wide"),
@@ -568,15 +563,16 @@ async def _point_lookup(
         raise
     if own is not None:
         return own
-    any_agent = None
-    if any_agent_read is not None:
+    if any_agent_read is None:
+        any_agent = await read(namespace_wide, scope, "point_lookup_wide")
+    else:
         try:
             any_agent = await any_agent_read
         except Exception:
             if not claim.refused:
                 raise
-    if any_agent_read is None or claim.refused:  # no slot was free at once: read it in turn
-        any_agent = await read(namespace_wide, scope, "point_lookup_wide")
+        if claim.refused:  # no slot was free at once: read it in turn
+            any_agent = await read(namespace_wide, scope, "point_lookup_wide")
     return any_agent if any_agent is not None and same_user(any_agent, identity) else None
 
 
@@ -586,16 +582,6 @@ def _fallback_slots() -> BestEffortSlots:
     from server.code.app.lead import lead_slots
 
     return BestEffortSlots(limit=lead_slots())
-
-
-async def _with_usage_totals(row: MemoryRow, due: bool) -> MemoryRow:
-    """`row` with its usage counters raised to its usage totals, read when `due`."""
-    if not due:
-        return row
-    import server.memory.store as memory_repo
-
-    [counted] = await memory_repo.overlay_usage_totals_many([row])
-    return counted
 
 
 def _within_read_scope(input: MemoryGetInput) -> MemoryGetInput:
@@ -1024,10 +1010,13 @@ async def _handle_memory_get(
             return RowUpstream([], 0)
         return await upstream_changes(input.org, row, scope=request_scope(), op="memory.get")
 
-    # The usage totals raise the counters the answer serves; a canonical `follow` read came
-    # with its own. Nothing in the gather below reads a counter: the recall breakdown sums
-    # them after it.
-    totals_due = resolved_from is None and reads_usage_totals()
+    async def counted_row() -> MemoryRow:
+        """`row` with the usage totals the answer serves; nothing else in the gather below
+        reads a counter."""
+        if resolved_from is not None or not reads_usage_totals():
+            return row  # a canonical `follow` read came with its own totals
+        [counted] = await memory_repo.overlay_usage_totals_many([row])
+        return counted
 
     async def served_rows() -> list[dict[str, Any]] | None:
         """The recall breakdown's rows, keyed on the key's live rows inside the reader's
@@ -1063,7 +1052,7 @@ async def _handle_memory_get(
         asyncio.gather(
             upstream(),
             _names_replaced(input, row),
-            _with_usage_totals(row, totals_due),
+            counted_row(),
             served_rows(),
         ),
         row_trust(
@@ -1089,15 +1078,13 @@ async def _handle_memory_get(
         counted,
         sha=sha,
         canonical_key=(
-            str(counted.memory_key)
-            if resolved_from is not None
-            else canonical.get(input.memory_key)
+            str(row.memory_key) if resolved_from is not None else canonical.get(input.memory_key)
         ),
         duplicate_of=duplicate_of,
-        superseded_by=successors.get(str(counted.memory_id), ""),
+        superseded_by=successors.get(str(row.memory_id), ""),
         events=served_events,
         resolved_from=resolved_from,
-        conflict_verdict=verdict_from_status(counted.status, duplicate_of),
+        conflict_verdict=verdict_from_status(row.status, duplicate_of),
         recall_by_agent=recall_by_agent,
         instruction_refs=refs,
         upstream_changes=upstream_read.changes,
@@ -1110,7 +1097,7 @@ async def _handle_memory_get(
     set_dependencies(out, states)
     apply_row_trust(out, trust, upstream_state=upstream_read.state)
     await asyncio.gather(
-        mark_protected(input.org, [(out, counted)]), _read_flagged_fields(input, counted, sha, out)
+        mark_protected(input.org, [(out, row)]), _read_flagged_fields(input, row, sha, out)
     )
     return out
 

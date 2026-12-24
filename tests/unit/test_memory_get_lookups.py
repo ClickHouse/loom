@@ -22,6 +22,8 @@ from server.core.label_scope import LabelScope
 from server.memory import store as memory_repo
 from server.memory.api.models_crud import MemoryGetInput
 from server.operations.base import Role
+from server.settings import settings
+from tests.unit.memory_rows import projection_row
 
 _INPUT = MemoryGetInput(org="o", namespace="n", agent="claude-code", memory_key="k")
 _AT = datetime(2026, 1, 1, tzinfo=UTC)
@@ -141,14 +143,12 @@ async def test_an_any_agent_lookup_refused_a_slot_is_read_after_a_miss(
 async def test_the_any_agent_lookup_reads_the_label_scope_the_get_built(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The request's label scope is built before the lane, once: a label read refused as
-    best-effort work would fail the get (503) where `main` served the row."""
+    """The request's label scope is built once, outside the lane, so the any-agent lookup
+    is the lane's only statement."""
     built_in_lane: list[bool] = []
 
     async def scope(org: str, targets: Any, removals: Any) -> LabelScope:
         built_in_lane.append(ch._best_effort_var.get() is not None)
-        if built_in_lane[-1]:
-            raise namespace_labels.LabelStateUnavailable()  # what a refused label read raises
         await asyncio.sleep(0)  # a read: the other lookup starts meanwhile
         return LabelScope(targets=targets)
 
@@ -177,6 +177,50 @@ async def test_the_any_agent_lookup_reads_the_label_scope_the_get_built(
     finally:
         set_current_auth(None)
     assert (served, built_in_lane) == ("mcp", [False])
+
+
+class _Driver:
+    """The driver under a real `CHClient`: a point read of loom.memory under the `*` agent
+    answers `row`, every other statement nothing. It records each statement's agent (None
+    for one that reads no memory row) and whether it was sent in a best-effort block."""
+
+    def __init__(self, row: dict[str, Any]) -> None:
+        self.row = row
+        self.sent: list[tuple[str | None, bool]] = []
+
+    async def query(self, sql: str, parameters: Any = None, **_k: Any) -> Any:
+        agent = (parameters or {}).get("agent") if "FROM loom.memory" in sql else None
+        self.sent.append((agent, ch._best_effort_var.get() is not None))
+        await asyncio.sleep(0)
+        rows = [tuple(self.row.values())] if agent == "*" else []
+        return SimpleNamespace(column_names=tuple(self.row), result_rows=rows)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lane_full", [False, True], ids=["free", "full"])
+async def test_over_the_real_store_and_client_the_lookup_is_the_lanes_one_statement(
+    monkeypatch: pytest.MonkeyPatch, lane_full: bool
+) -> None:
+    """The any-agent lookup is the one statement the lane sends; with the lane full it is
+    refused before it is sent, and read after the miss."""
+    monkeypatch.setattr(settings, "ch_pool_maxsize", 64)
+    monkeypatch.setattr(label_scope, "_loader", None)
+    hm._fallback_slots.cache_clear()
+    driver = _Driver(projection_row(org="o", namespace="n", agent="mcp", memory_key="k"))
+    client = ch.CHClient()
+    client._client = driver
+    monkeypatch.setattr(ch, "_ch", client)
+    lane = hm._fallback_slots()
+    lane.in_use = lane.limit if lane_full else 0
+    try:
+        with ch.own_write_reads():
+            served = await _served_agent()
+    finally:
+        hm._fallback_slots.cache_clear()
+    lookups = sorted((agent, in_lane) for agent, in_lane in driver.sent if agent)
+    assert (served, lookups) == ("mcp", [("*", not lane_full), ("claude-code", False)])
+    assert [agent for agent, in_lane in driver.sent if in_lane] == ([] if lane_full else ["*"])
+    assert lane.in_use == (lane.limit if lane_full else 0)
 
 
 @pytest.mark.asyncio

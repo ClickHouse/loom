@@ -3486,8 +3486,8 @@ answered, such as the code index's coverage positive control, fills inside the l
 history policy gate a `lead` leg passes runs before the leg enters the lane, and the tracker
 binding gate its history leg's op runs reads outside it (`shared_work()`), so their
 statements hold ordinary pool slots and are never refused as best-effort work. A
-`memory.get` builds the label scope its lookups read before its lookup enters the lane, for
-the same reason.
+`memory.get` builds its label scope before its any-agent lookup enters the lane, for the
+same reason.
 
 `stops_when_cut()` is the block for a scan its caller cuts at a deadline of its own. A
 cancelled task closes its statement's connection, and ClickHouse stops a statement whose
