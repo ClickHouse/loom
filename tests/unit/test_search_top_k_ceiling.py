@@ -102,7 +102,7 @@ async def test_a_delegated_token_is_held_to_its_creators_grant_on_the_namespace(
     at viewer; a creator above the token leaves the token's own role."""
     from server.auth import delegation
 
-    held: dict[str, Role | None] = {"clickgap-public": Role.VIEWER}
+    held: dict[str, Role | None] = {"team": Role.VIEWER}
 
     async def creator_role(org: str, namespace: str, creator: str) -> Role | None:
         assert (org, creator) == ("clickhouse", "alice")
@@ -118,14 +118,14 @@ async def test_a_delegated_token_is_held_to_its_creators_grant_on_the_namespace(
         creator="alice",
     )
     current_auth_var.set(bot)
-    assert (await _apply_top_k_ceiling(_input(60)))[1] == 10
-    held["clickgap-public"] = None
-    assert (await _apply_top_k_ceiling(_input(60)))[1] == 10
-    held["clickgap-public"] = Role.ADMIN
-    assert (await _apply_top_k_ceiling(_input(60)))[1] == 30
+    assert (await _apply_top_k_ceiling(_input(60, ns="team")))[1] == 10
+    held["team"] = None
+    assert (await _apply_top_k_ceiling(_input(60, ns="team")))[1] == 10
+    held["team"] = Role.ADMIN
+    assert (await _apply_top_k_ceiling(_input(60, ns="team")))[1] == 30
     # A token with no creator keeps its own role.
     current_auth_var.set(_flat(Role.WRITER))
-    assert (await _apply_top_k_ceiling(_input(60)))[1] == 30
+    assert (await _apply_top_k_ceiling(_input(60, ns="team")))[1] == 30
 
 
 def test_output_field_and_ledger_key_exist() -> None:
