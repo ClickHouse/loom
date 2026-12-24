@@ -18549,7 +18549,7 @@ in ClickHouse as before.
      `tests/unit/test_crawl_group_membership.py` check N's side; the mixed-version gate
      does not check this rule.
 
-778. **A personal agent token reads its creator's connected accounts live** (no
+781. **A personal agent token reads its creator's connected accounts live** (no
      migration; a token claim and a mint field). N's `POST /v1/me/personal_tokens.create`
      signs the optional Boolean `live_accounts` claim into a personal agent token unless
      the body sends `live_accounts: false`. N runs `connected` and `obo` legs, fresh reads
