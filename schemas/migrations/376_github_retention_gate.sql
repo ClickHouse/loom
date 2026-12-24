@@ -1,0 +1,7 @@
+-- No statement: this file raises the build's schema version past the first build whose
+-- `github` turn feeds each listed issue to the gate, so it keeps an issue past the
+-- source's retention out (`GITHUB_RETENTION_MIGRATION` in
+-- server/knowledge/domain/source_controls.py). knowledge.source.set_retention and
+-- knowledge.source.add with retention above 0 write it on a `github` source only once
+-- every live process runs this version (`machines.fleet_at`): an older build reads such a
+-- controls row as unreadable and blocks the source's turns.

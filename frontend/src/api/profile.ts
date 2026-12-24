@@ -109,8 +109,8 @@ export async function setProfileSection(
   });
 }
 
-/** Tombstone a profile section (14-day grace, restorable). Sections
- *  live in loom.memory so memory.delete is the right primitive. */
+/** Tombstone a profile section; its text is refused from then on, so no restore brings it
+ *  back. Sections live in loom.memory so memory.delete is the right primitive. */
 export async function deleteProfileSection(id: Identity, label: string): Promise<void> {
   await post<void>("/v1/memory.delete", { ...id, memory_key: label });
 }

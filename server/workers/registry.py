@@ -645,6 +645,19 @@ _WORKERS: tuple[_Worker, ...] = (
         60,
         max_pass_attr="MAX_PASS_SECONDS",
     ),
+    # Always on: pairs name-only entity mentions and records that share a name or a reused
+    # key with candidate records, as suggestions for a namespace admin; it writes once
+    # every live replica holds the suggestion table. A pass that left a namespace a full
+    # window, or stopped at its deadline, is followed by the next one after the behind
+    # interval.
+    _Worker(
+        "entity_resolution",
+        "server.memory.workers.entity_resolution",
+        None,
+        "knowledge_entity_resolution_interval_seconds",
+        behind_interval="knowledge_entity_resolution_behind_interval_seconds",
+        max_pass_attr="MAX_PASS_SECONDS",
+    ),
     _Worker(
         "orphan_vector_reconcile",
         "server.memory.workers.orphan_vector_reconcile",
@@ -774,6 +787,15 @@ _WORKERS: tuple[_Worker, ...] = (
         "server.memory.workers.expiry_sweep",
         "memory_expiry_sweep_enabled",
         "memory_expiry_sweep_interval_seconds",
+    ),
+    # Always on: a namespace's `clean_up_auto` is the opt-in, and a pass with none turned on
+    # is two statements: the fleet read and the namespaces.
+    _Worker(
+        "memory_clean_up",
+        "server.memory.workers.clean_up",
+        None,
+        "memory_clean_up_interval_s",
+        behind_interval="memory_clean_up_behind_interval_s",
     ),
     _Worker(
         "delete_version_check",
@@ -1606,6 +1628,10 @@ ORG_PICKS: dict[str, OrgPicks] = {
         "server.memory.store.entity_identity.next_namespace",
         "server.memory.app.entity_redecide._Pass",
     ),
+    "entity_resolution": _picks(
+        "server.identity.store.ontology.next_entity_namespace",
+        "server.memory.app.entity_suggest_pass.run",
+    ),
     "sensitivity_sweep": _picks("server.memory.workers.sensitivity_sweep.run_pass"),
     "conversation_titler": _picks(
         "server.knowledge.store.conversations.titler_candidates",
@@ -1665,6 +1691,9 @@ ORG_PICKS: dict[str, OrgPicks] = {
     ),
     "memory_expiry_sweep": _picks(
         "server.memory.store.sweeps.find_expired_candidates", "server.memory.app.expiry.run_pass"
+    ),
+    "memory_clean_up": _picks(
+        "server.memory.store.clean_up.clean_up_namespaces", "server.memory.app.clean_up_pass.run"
     ),
     "observe_extract": _picks(
         "server.memory.workers.observe_extract.find_ready_sessions",

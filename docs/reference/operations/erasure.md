@@ -188,7 +188,7 @@ Check the status of an in-flight erasure request (queued, running, completed, fa
 | `found_after_preview` | `int \| None` |  |
 | `name_only_not_erased` | `int \| None` |  |
 | `deleted_documents_purged` | `int \| None` |  |
-| `copies_purged` | `int \| None` | More counts of a `speaker` erasure: listed documents whose head no longer held the person while an older version or a deleted head did (every version purged), listed documents no copy held the person's words in any more, listed documents… |
+| `copies_purged` | `int \| None` | More counts of a `speaker` erasure: documents whose head no longer held the person while an older version or a deleted head did (every version purged), listed or found by an older version naming them by email, Slack id or upstream id… |
 | `already_removed` | `int \| None` |  |
 | `left_out` | `int \| None` |  |
 | `code_rows_stripped` | `int \| None` |  |

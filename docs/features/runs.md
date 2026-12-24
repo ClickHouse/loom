@@ -26,6 +26,7 @@ A run row lives in `loom.agent_runs`. Most of what `run.get` shows is derived at
 | `memories_used`                    | stored            | `run.complete`: the agent's own statement of what it relied on                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `used_versions`                    | stored            | `run.complete`: the version the client named beside each key of `memories_used`, as decimal text; empty when it named none                                                                                                                                                                                                                                                                                                                                                   |
 | `misled`, `likely_used`            | stored            | `run.complete`: the keys `memories_misled` and `memories_likely_used` named that hold a live memory ([recalled is not relied on](#recalled-is-not-relied-on))                                                                                                                                                                                                                                                                                                                |
+| `private_signals`                  | derived           | what you reported of your own private notes on the run, from the usage events of your own namespace; only on your own reads ([recalled is not relied on](#recalled-is-not-relied-on))                                                                                                                                                                                                                                                                                        |
 | `grade`, `grade_source`, …         | stored            | `run.grade`, after the run closed                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `memories_written`                 | derived           | rows in `loom.memory` carrying the run's `run_id`, read live by `run.get`; a `run.list` row holds the keys the run's close counted, none while the run is active                                                                                                                                                                                                                                                                                                             |
 | `recalled`, `recalled_keys`        | derived           | the search trace log under the `run_id`, unioned with `run.complete(recalled_keys)`                                                                                                                                                                                                                                                                                                                                                                                          |
@@ -436,7 +437,9 @@ id under the run's identity:
   of the namespace matches is stored empty. `run.progress` names such a text in
   `skipped` by its place in `checks`, as `checks[2].summary: blacklisted`;
   `run.complete`, whose answer has no `skipped`, stores it empty as it does its
-  summary's texts. `name` and `subagent` are cleaned the same way and never emptied.
+  summary's texts. `name` and `subagent` are cleaned the same way and never emptied: a
+  `name` that restates a [private note](#recalled-is-not-relied-on), or that arrives while the
+  notes cannot be read, is stored as `check <check_id>`.
 - **Provenance.** A check reported by a plugin's hook is stored as observed, by the
   agent as asserted, and by CI as external.
 
@@ -1146,7 +1149,9 @@ These lists travel on `run.complete`:
   not say which memory was wrong.
 - **`memories_likely_used`** — at most 100 keys the session's client judges were used, from
   what it saw of the session. Each gets a `likely_used` event, which ranks no memory. The
-  field is not listed over MCP: an agent knows what it used.
+  field is not listed over MCP: an agent knows what it used. The Claude Code and Codex
+  plugins send it at session end
+  ([how they judge it](integrations/claude-code.md#what-the-hooks-do)).
 - **`memories_delivered`** — optional: the keys the client put in front of the model.
   When it is set, a `memories_used` key outside it earns nothing and `undelivered` in
   the response counts those keys, except one the run already holds as used or misleading:
@@ -1157,6 +1162,36 @@ These lists travel on `run.complete`:
 - **`recalled_keys`** — the keys Loom's tools served during the run (the Claude Code
   and Codex plugins stash them from `loom_search` and `memory.get` results and send them
   at session end). They are recorded for `run.get` and never credited.
+
+**Your private notes.** A run's row names the memories of its namespace alone. A key of your
+own [private notes](../architecture/security.md#private-notes) is taken out of every list
+above, of `metadata.recalled_keys` and of `reflection.evidence`, and so is a key neither the
+namespace nor your notes hold. A note you reported as used, misleading or likely used gets the
+same events in your own namespace, `run.complete` counts the used ones in `private_used`, and
+your own `run.get` and `run.list` show them in `private_signals` (`memory_key`, `signal`,
+`at`), up to 500 for a page of runs. Nobody else is shown any of it. `run.complete` waits
+until these events are stored, so a report sent again counts none of them twice. When it
+cannot, `degraded` says which of two things happened:
+
+- `private_notes_unread`: your notes could not be read or credited in time, and were left out
+  of the report. Send it again.
+- `private_labels_pending`: the events are recorded but not stored yet. The server holds them
+  in memory and sends them again itself. Do not send the report again: one that arrives
+  before they are stored counts a note twice.
+
+When `degraded` names both, the server cannot tell whether your notes' events were recorded.
+Do not send the report again: a note may be left without its credit, but none is counted
+twice.
+
+The run's texts leave your notes out too. A sentence of a goal, a request, a requirement, a
+report, a check, a commit subject, an intent, a metadata string or a lesson that restates one of
+your notes is cut before the text is stored
+([what counts as repeating](../architecture/security.md#private-notes)). `run.complete` cuts the
+texts the run already holds again, in case you saved the note during the run, and so does the
+server when it [closes the run itself](#a-run-its-client-never-completes). While
+your notes cannot be read, `run.begin`, `run.progress` and `run.intent` store these texts empty,
+except that a begin sent again keeps the ones its run holds, and `run.complete` answers 503
+`OVERLOADED` with `reason: "private_notes_unread"`: send it again.
 
 A run counts a key once in each list, however many calls name it, and a key that one call
 puts in several lists goes to the first of misled, used and likely used. A key used in one
@@ -1296,6 +1331,36 @@ step for the record, so a row written then could outlive an erasure it runs. The
 release records none of the reads it serves either, so a run that reads while it serves
 holds an incomplete record that is not marked as such.
 
+### Labelling a write from its run
+
+`memory.set`, `memory.pin` and `knowledge.upsert` compute each write's label from the
+writer's run and what the write declares ([labels](../architecture/labels.md#computing-a-writes-label)):
+
+- **The run.** A bot's write reads its run's record and the runs it continues; when that
+  holds no read, its token run's. A person's write reads neither.
+- **`derived_from_run`** cites another run whose reads the write derives from: one of the
+  writer's family, or of a bot that names the writer its companion writer, begun within
+  `LOOM_RUN_READS_RETENTION_DAYS`. Any other run answers 422 `derivation_unknown`, one body
+  for every case.
+- **`derived_from`** names items the write was built from, `memory:<namespace>/<key>` or
+  `knowledge:<namespace>/<source_uri>` on the memory writes, and source documents on
+  `knowledge.upsert`; an item the writer cannot read adds nothing.
+- **`labels`** names namespaces the content came from beyond what the run recorded;
+  `labels: []` declares content from outside Loom. `@me` in `labels` or `derived_from` is
+  the writer's personal collection.
+
+What every reader of the target reaches anyway is dropped. A write whose label is then
+empty is stored and answers `label_checked: true`. No labelled write is stored yet: a
+write whose label names a namespace is refused 422 `label_too_wide` with `cause:
+unstored`, naming them. A bot's write that declares nothing after a run that read nothing
+is stored unchecked on `memory.set` (`label_checked: false`) and refused 422
+`derivation_required` on `memory.pin` and `knowledge.upsert`. A bot's write that declares
+`labels: []` after its run read another namespace is refused 422 `derivation_required` on
+every op. Until every live replica records runs' reads, and while an older release serves
+again, a bot's write that declares nothing after a run that read nothing is stored
+unchecked on every op. A record, grant or item that cannot be read refuses the write 503
+`derivation_pending`; retry after `Retry-After`.
+
 ## What a run read
 
 `run.reliance` lists the items one run read, the revisions it was served, and what its
@@ -1338,12 +1403,12 @@ then also lists what the run was served from each of them:
 
 Each item has one state, true as of the read:
 
-| State                 | The dashboard's label                      | Shows                                                                                                                                                          | Does not show                                                                                                                              |
-| --------------------- | ------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| `returned`            | Recalled                                   | Loom served the item under the run.                                                                                                                            | That the agent read or used it.                                                                                                            |
-| `reported`            | Reported as relied on                      | The client named the item, and the record holds it at the revisions listed. The report named no version, or one the record does not hold (`reported_version`). | Which of those revisions the agent relied on.                                                                                              |
-| `reported_and_served` | Recalled, and reported as relied on        | The report names a version (`reported_version`) that is among the versions of a revision the record holds: the run was served the revision it reports.         | That the item changed the agent's answer.                                                                                                  |
-| `not_recorded`        | Reported as relied on, recall not recorded | The client named the item, and the run has no record of it.                                                                                                    | That the item was not served. It is never a mismatch: [what is not listed](#what-is-not-listed) gives the reasons a record can be missing. |
+| State                 | The dashboard's label                  | Shows                                                                                                                                                          | Does not show                                                                                                                              |
+| --------------------- | -------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `returned`            | Served                                 | Loom served the item under the run.                                                                                                                            | That the agent read or used it.                                                                                                            |
+| `reported`            | Reported as used                       | The client named the item, and the record holds it at the revisions listed. The report named no version, or one the record does not hold (`reported_version`). | Which of those revisions the agent used.                                                                                                   |
+| `reported_and_served` | Served, and reported as used           | The report names a version (`reported_version`) that is among the versions of a revision the record holds: the run was served the revision it reports.         | That the item changed the agent's answer.                                                                                                  |
+| `not_recorded`        | Reported as used, serving not recorded | The client named the item, and the run has no record of it.                                                                                                    | That the item was not served. It is never a mismatch: [what is not listed](#what-is-not-listed) gives the reasons a record can be missing. |
 
 An item's `revisions` are what the record holds, highest version first, and each one's
 `versions` are the stored versions under which the run was served one content. For a
@@ -2128,6 +2193,12 @@ decay a boost fades by does not restart.
   labels on a run a client named so. When the server cannot read the caller's grants to
   tell whether it is an admin, it answers `503 BACKEND_UNAVAILABLE`, writes nothing, and
   is safe to resend.
+- With `run_id`, the call also cancels what you reported on the run of your own
+  [private notes](#recalled-is-not-relied-on), in your own namespace, and counts those notes
+  in `private_retracted`, which only you are shown; `more` covers them too. The other counts
+  are the namespace's. When they cannot be cancelled within 5 seconds, the rest stands and
+  `degraded` says `private_notes_unread`: send the call again. The window form does not reach
+  them: send it with your own namespace as `namespace`.
 - `since` and `until`, instead of `run_id`, address a window of at most 30 days, in any
   run or none. They cancel only the caller's own labels, admin or not. `until` defaults to
   now, and `since` is no earlier than 1970-01-02. A window may run a minute past 30 days,
@@ -2588,7 +2659,7 @@ read the page's namespace, are not offered for it.
 
 The Runs page keeps the open run in its address: opening a run writes `run`, closing it
 removes `run` and `run_namespace`, and neither adds a history entry. A reload reopens the
-run, and so does Back from a document, the recall history or a session's code lookups
+run, and so does Back from a document, the recall history or a session's timeline
 opened from it. Switching namespace removes `run` and `run_namespace`.
 
 The replay shows what `run.get` answers of the run, under the run's id. Its head, for
@@ -2603,8 +2674,12 @@ live state." in its place.
 
 Under the head come the run's status, as History draws it, for a closed run and for one
 with no live state to say it, and its story: the user request, the expected outcome, the
-final response, **Did it hold up?** with its grade, the memories it relied on and wrote,
-and **Observations and cost**. What it did on the way follows:
+final response, **Did it hold up?** with its grade, **Memories the agent used**, then, where
+the run has any, **Memories that misled the agent** and **Likely used**, the memories it
+wrote, and **Observations and cost**. A [private note](#recalled-is-not-relied-on) of your own
+stands in the list of what you reported of it, as text with the badge **Private**; nobody
+else is shown it. Open the note from your own namespace. What the run did on the way
+follows:
 
 - **Summary**: what it did and the items it dropped. The Claude Code and Codex plugins
   fill it from the session's briefs ([a summary from a session
@@ -2629,7 +2704,7 @@ and **Observations and cost**. What it did on the way follows:
   read its namespace. A run waiting on questions all asked into inboxes you do not read
   says "It waits on a question in an inbox you do not read."
 - **What this run read** ([what a run read](#what-a-run-read)), which counts the items the run
-  was served and those its agent reported relying on, then **Recall history**: the keys
+  was served and those its agent reported as used, then **Recall history**: the keys
   the searches in the recall history returned under the run and those its close listed as
   recalled, a record apart from the reads, and the link to the run's recall history.
 
@@ -2641,9 +2716,9 @@ the replay shows the run as before rather than an empty section. A section whose
 (`run_get: checks_failed`), says so ("Couldn't read this run's checks, or which
 requirements they cover.") rather than drawing it empty.
 
-A run that names its session has **Code lookups in this session** beside its session id,
-which opens [the session's timeline](code-index/agent-use.md#a-sessions-timeline) on the
-Repositories page from the run's start.
+A run that names its session has **Session timeline** beside its session id, which opens
+[the session's timeline](code-index/agent-use.md#a-sessions-timeline) on the Repositories
+page from the run's start.
 
 History's **Status** column says how each run ended. A run its client closed as
 completed reads **Ended**, since a client closes a run so whether or not its task
@@ -2652,8 +2727,8 @@ draws it as a green **Completed**. A close Loom made reads **Idle-closed** when 
 named the run for the idle window or its MCP session went idle, and **Session ended**
 when its MCP session ended (`metadata.closed_by`). The **Grade** column shows **Pass**,
 **Fail** or **Ungraded**, and the grade filter (on a phone, in the View menu) lists the
-ungraded, graded, passed or failed runs (`run.list(grade=...)`). The **Relied on** and
-**Wrote** columns of an active run read "—": `run.list` holds what a run relied on and
+ungraded, graded, passed or failed runs (`run.list(grade=...)`). The **Used** and
+**Wrote** columns of an active run read "—": `run.list` holds what a run used and
 wrote once its close names and counts them, and the run's replay reads its writes live. A
 session heading's sums count its closed runs only.
 
@@ -2674,7 +2749,7 @@ reads it, and with `--served` what it was served. `loom runs list --namespace <n
 lists the namespace's runs, one line a run, with each run's grade.
 `loom runs grade <run_id> pass --namespace <ns>` records a grade on a closed run, `pass`
 or `fail`, and writes at once. `loom runs retract-credit <run_id> --namespace <ns>`
-cancels the usage credit the run gave the memories it relied on, and is a dry run until
+cancels the usage credit the run gave the memories it used, and is a dry run until
 `--apply`.
 
 ## The Loom-Run trailer

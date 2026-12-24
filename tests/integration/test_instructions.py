@@ -45,7 +45,11 @@ class _Repo:
 
     def __init__(self, base: str, mint: Any, org: str, repo_id: str) -> None:
         self.base, self.org, self.tag = base, org, f"repo:{repo_id}"
-        self.admin = mint(org=org, namespaces=["*"], roles=["org_admin", "admin", "writer"])
+        self._mint = mint
+        self.admin = self._token()
+        # The token each namespace's memories are written under: a write is a read of its
+        # namespace, which would label one token's write into another namespace.
+        self._writers: dict[str, str] = {}
         self._at = int(time.time()) - 10_000
 
     def remember(
@@ -61,7 +65,14 @@ class _Repo:
             "tags": [self.tag],
             **fields,
         }
-        return _ok(self.base, self.admin, "memory.set", body)
+        if namespace not in self._writers:
+            self._writers[namespace] = self._token()
+        return _ok(self.base, self._writers[namespace], "memory.set", body)
+
+    def _token(self) -> str:
+        return str(
+            self._mint(org=self.org, namespaces=["*"], roles=["org_admin", "admin", "writer"])
+        )
 
     def sync(
         self,

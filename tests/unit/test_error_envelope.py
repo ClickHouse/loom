@@ -531,7 +531,7 @@ def test_the_maintenance_middleware_answers_carry_their_class(
     from server.core.model_work_gate import ModelWorkGate
     from server.transport.model_maintenance import ModelMaintenanceMiddleware
 
-    monkeypatch.setattr(deployment_config, "drift", lambda: state == "drift")
+    monkeypatch.setattr(deployment_config, "drifted", lambda: state == "drift")
     gate = ModelWorkGate()
     if state != "drift":
         gate.close("t", refusal="off the gateway" if state == "refused" else "")

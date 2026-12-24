@@ -4,7 +4,7 @@ audit trace other domains read (`audit_rows_for_request`)."""
 from __future__ import annotations
 
 import base64
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Sequence
 from datetime import datetime
 from functools import partial
 from typing import Any
@@ -81,9 +81,11 @@ async def namespace_events(
     since: datetime | None,
     cursor: str | None,
     limit: int,
+    reasons: Sequence[str] = (),
 ) -> list[AuditListRow]:
     """Up to `limit` of one namespace's `event_type` rows, newest first, after `cursor`
-    (one `record_cursor` or `audit.list` issued). The caller authorizes the namespace."""
+    (one `record_cursor` or `audit.list` issued), with `reasons` only those whose subject
+    states one of them. The caller authorizes the namespace."""
     page = await audit_repo.list_page(
         org,
         scope_where=" AND namespace = {ns:String}",
@@ -91,6 +93,7 @@ async def namespace_events(
         event_type=event_type,
         since=since,
         before=_decode_page_cursor(cursor) if cursor else None,
+        reasons=reasons,
         limit=limit,
     )
     return [AuditListRow(**r.model_dump()) for r in page]

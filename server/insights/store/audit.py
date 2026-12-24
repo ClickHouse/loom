@@ -180,6 +180,7 @@ async def list_page(
     write: tuple[datetime, str] | None = None,
     document: tuple[list[str], list[str]] | None = None,
     term: tuple[str, str | None] | None = None,
+    reasons: Sequence[str] = (),
     limit: int,
     ch: _CHClient | None = None,
 ) -> list[AuditRow]:
@@ -196,7 +197,7 @@ async def list_page(
     them: a hash in `address_sha256`, `address_sha256s` or `released_sha256s`, an
     address in `source_uri` or `source_uris`. `term` = (kind, name or None) keeps only
     the ONTOLOGY_EVENTS rows of terms of that kind, of that exact name when given, that
-    are no dry run."""
+    are no dry run. `reasons` keeps only the rows whose subject's `reason` is one of them."""
     ch = ch or _default_client()
     where = scope_where
     params: dict[str, Any] = {**scope_params, "org": org, "lim": int(limit)}
@@ -239,6 +240,9 @@ async def list_page(
         if name is not None:
             where += " AND JSONExtractString(subject, 'name') = {term_name:String}"
             params["term_name"] = name
+    if reasons:
+        where += " AND JSONExtractString(subject, 'reason') IN {reasons:Array(String)}"
+        params["reasons"] = list(reasons)
     rows = await ch.query_all(
         f"""
         SELECT ts, event_type, org, namespace, actor, subject,

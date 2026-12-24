@@ -304,12 +304,12 @@ export function CodeView() {
 
   // A session's timeline is the page's object at its address (`?session=`), drawn in place of
   // the list and the repository. An id the timeline would refuse is dropped unread, with the
-  // compare and the window that go with it.
+  // compare, the window and the kind of step that go with it.
   const session = useUrlParam("session");
   const timeline = isSessionId(session);
   useEffect(() => {
     if (session === null || timeline) return;
-    for (const key of ["session", "compare", "hours"]) setViewParam(key, null);
+    for (const key of ["session", "compare", "hours", "show"]) setViewParam(key, null);
   }, [session, timeline]);
   if (timeline) {
     return (

@@ -2185,9 +2185,10 @@ PYTHONPATH=$PWD .venv/bin/python bench/baseline_replay.py \
 | ----------- | ---------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
 | 1 coverage  | `knowledge.get` of each mapped address, once per token, namespace, address and time                                                | per principal and class: present, missing by state, the map's reasons, gaps, unmapped, deleted upstream, stale map rows         |
 | 2 retrieval | `knowledge.search` of each query (`search.query` under `--op search.query`), once per namespace it names, hits folded to documents | recall@k, overlap@k and RBO against the recorded ranking; identifier misses and decoys; reach loss; the gaps the searches named |
+| checks      | `ops.capabilities` once, then each check row's read                                                                                | one comparison row per check and a summary per signal, beside the gates                                                         |
 
-**Recording.** JSONL, one recorded query a line; unknown keys are ignored. At most 100,000
-queries, and 1 MiB a line.
+**Recording.** JSONL, one recorded query or check a line; unknown keys are ignored. At most
+100,000 queries, 10,000 checks, and 1 MiB a line.
 
 | Field                       | Meaning                                                                                                 | Limit                                         |
 | --------------------------- | ------------------------------------------------------------------------------------------------------- | --------------------------------------------- |
@@ -2201,6 +2202,100 @@ queries, and 1 MiB a line.
 | `identifiers`               | the identifiers the query asks for                                                                      | 0-16, each 1-200 characters                   |
 | `ranked`                    | `{id, link, exists}` of each document, in rank order; `exists: false` for one deleted upstream since    | 0-1,000                                       |
 | `waived`                    | baseline ids whose absence is accepted                                                                  | 0-1,000                                       |
+
+**Checks.** A line of kind `check` names one Loom read and one figure of its answer, with
+the baseline's value of that figure on the same recording:
+
+```json
+{
+  "kind": "check",
+  "id": "links-1",
+  "signal": "links",
+  "principal": "bot",
+  "recorded_at": "2026-03-02T09:00:00Z",
+  "request": {
+    "op": "knowledge.get",
+    "arguments": { "namespace": "docs", "source_uri": "doc:runbook-7", "links": { "depth": 1 } }
+  },
+  "figure": {
+    "pointer": "/graph/edges",
+    "key": "relation",
+    "baseline": { "blocks": 2, "relates_to": 3 }
+  }
+}
+```
+
+| Field               | Meaning                                                                                                                                                                                              | Limit                                                       |
+| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------- |
+| `id`                | unique among the checks                                                                                                                                                                              | 1-128 of letters, digits, `.`, `_`, `:`, `-`                |
+| `signal`            | `links`, `facets`, `persons`, `exposure` or `named_read`                                                                                                                                             | required                                                    |
+| `principal`         | the label of the token it reads under; empty for the default token                                                                                                                                   | 0-64 characters, not `default` or `reference`               |
+| `recorded_at`       | when the baseline's figure was taken, ISO 8601 with an offset                                                                                                                                        | required                                                    |
+| `request.op`        | `knowledge.get`, `knowledge.search`, `knowledge.query`, `entity.history` or `live.query`                                                                                                             | required                                                    |
+| `request.arguments` | the op's own request fields; never `org` (the token's), `known_as_of` or `revision` (the replay sets the time), `rerank`, `narrow_spans` or `rewrite` (each asks for a model call)                   | at most 16,384 characters as JSON                           |
+| `figure.pointer`    | an RFC 6901 pointer to the figure in the answer, such as `/graph/edges` or `/calls/0/rows`                                                                                                           | at most 512 characters                                      |
+| `figure.key`        | `links`: what each listed link is counted by (default `relation`), such as `/edge/relation` for a hit's `linked`; `persons`: what names the person in each listed object (empty for a list of names) | a field name, or an RFC 6901 pointer into each listed entry |
+| `figure.baseline`   | the baseline's value: an object of counts for `links` and `facets`, a list of names for `persons`, a count for `exposure`, a list of objects for `named_read`                                        | required                                                    |
+
+The ops are the reads the replay runs: a check naming any other op, a write among them, is
+refused with its line, whatever its token may call. Every check runs after phase 2, under
+its principal's viewer token, whatever `--classes` or `--sample` select. A check whose op
+lists `known_as_of` in `ops.capabilities` sends its `recorded_at` (or `--as-of`), and its
+row's `as_of` names that time, unless it asks for what the op answers only for the
+present: on `knowledge.get`, `links`, `explain`, `items`, `fresh`, `include_turns`,
+`turns_cursor`, `machine_authored: "exclude"`, `include_superseded` or a figure under
+`/facets` or `/facet_explain`; on `knowledge.search`, `expand` with `links`, `linked_to`,
+`not_linked`, `order: "recent"`, a `cursor`, `namespaces`, `namespace_scope: "all_mine"`,
+`live_sources`, `glossary`, `sources`, `kinds`, `date: "created"` or
+`recheck_permissions`. Such a check, and a check of any other op, such as `live.query`,
+reads the present, and its row says `as_of: "live"`, since its figure may differ by time.
+A `knowledge.search` check sends `rerank: "none"`, so no check calls a model.
+`search.query` is not among the ops: it takes no `rerank`, and its legs rerank and expand
+the query as the deployment's defaults say.
+
+A figure under a `knowledge.get` graph (`/graph/...`) cut at the node cap or the reply
+budget is read on: the graph's `cut.next` is followed, up to 10 pages, each sent the
+check's `audience`; the figure's lists from several pages are concatenated, less a node
+an earlier page listed (a graph lists its item on every page), and counts summed. No
+other cut is read on. The answer's own `cut.next` reads on through the text and
+would read the figure again, and a `live.query` call's `next` reads a stored handle's page
+or reads every group again under a wider limit, so such a figure is `incomplete`. Leave
+`links.limit` unset in a check: a node cut on its own, past the limit or as a hub, is not
+read on, so the figure of a graph that lists one is `incomplete`.
+
+| Signal       | Loom's figure                                                                                           | Row figures                                                                                                                                     |
+| ------------ | ------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `links`      | the list at the pointer, counted by `figure.key`                                                        | per relation `loom`, `baseline` and `delta` (`by_relation`); `relations` and `relations_equal`                                                  |
+| `facets`     | an object of value to count, or an aggregate's `[value, count]` rows                                    | `agreement` = Σ min / Σ max over the values (1.0 when both sides are empty); `values_only_loom`, `values_only_baseline`                         |
+| `persons`    | a list of person addresses or principals, each folded to `entity:person/<key>` with its key case-folded | `matched`, `loom_only`, `baseline_only`, `precision`, `recall`                                                                                  |
+| `exposure`   | a count, or the length of a list                                                                        | `loom`, `baseline`, `delta`, `ratio` (null when the baseline is 0)                                                                              |
+| `named_read` | the rows at the pointer, each as JSON with its keys sorted and whole numbers in one form                | `equivalent` (the same rows, as many times each), row counts on each side and only on each side, and a sha256 digest of each side's sorted rows |
+
+A row's `state` is `compared`; `incomplete` when a cut graph still named a further page
+after 10 pages, or the answer said it was cut, whose figures are reported and never
+counted as equal in the summary; or `error`, with the HTTP status, the error code and its
+reason, such as `403 AUTH_INSUFFICIENT audience_required`, and never a body. An address
+the principal cannot read answers as one that holds nothing: `knowledge.get` answers
+`found: false`, and the row reads `figure_missing`. An answer says it was cut with
+`truncated` on the answer or on an object on the pointer's path (on a graph read on, a
+node it lists that is `truncated`), a cut beside a field on the path (a hit's `linked_cut`
+beside its `linked`), a `next_cursor` (`knowledge.search` ordered by date, and
+`entity.history` but for a figure under `/matches`, which its cursor does not page), a
+past-time coverage block that is not complete (`history_coverage` on `knowledge.get`,
+`coverage` elsewhere), `complete: false` on a `knowledge.query` result, a `live.query`
+call that answered `partial` or `cut_off` with the rows it read, or `entity.history`
+matches that list 20 names, the most it lists, since it does not say when a prefix
+matches more: keep a recorded prefix narrow. A `live.query` call that answered no rows is
+an error row naming its status and reason, such as `call unavailable breaker_open`. A
+figure the answer does not hold reads `figure_missing`, one in a shape its signal cannot
+read `figure_malformed`. A refused check does not stop the others; a field the server
+names in `ignored_args`, a past-time read answered for the present, an answer reranked
+though the check sent `rerank: "none"`, or a token the server does not accept stops the
+run. Each signal's summary counts its checks, compared, incomplete and error rows, with
+its headline over the compared rows: `relations_equal` of `relations` for links, the mean
+`agreement` for facets, overall `precision` and `recall` for persons, the checks with
+delta 0 (`equal`) for exposure, and the `equivalent` checks for named reads. Signals
+change no gate and no exit code: a deployment's own gates read the report's `signals`.
 
 **Id map.** CSV with the header `baseline_id,address,namespace,state,reason`. `state` is
 `mapped` (the default when `address` is set), `deleted_upstream`, `excluded`,
@@ -2224,12 +2319,12 @@ under the default token, which `default=env:VAR` names, else `--token-env`
 principals should: a document the reference token reads and the query's principal does
 not is a reach loss, unless the recording waives it.
 
-**Time.** Every call of the default replay sends `known_as_of`, the query's `recorded_at`
-unless `--as-of` names one time for all, so a document written after the recording does
-not count for Loom. A search at a past time reads one namespace, so a query over several
-sends one search per namespace with `namespace_scope: "this"` and merges the answers by
-rank. A server that does not apply `known_as_of`, or any other field every search sends,
-stops the run.
+**Time.** Every phase 1 and 2 call of the default replay sends `known_as_of`, the query's
+`recorded_at` unless `--as-of` names one time for all, so a document written after the
+recording does not count for Loom; a check sends it as **Checks** says. A search at a
+past time reads one namespace, so a query over several sends one search per namespace
+with `namespace_scope: "this"` and merges the answers by rank. A server that does not
+apply `known_as_of`, or any other field every search sends, stops the run.
 
 **Through `search.query`.** `--op search.query` measures what an agent's default search
 finds: phase 2 asks `search.query` for its knowledge section (`sections: ["knowledge"]`)
@@ -2290,16 +2385,21 @@ classes add `all_words`. A cell that measured no query has no gate.
 
 **Report and exit codes.** `--out` (default `parity-report`) receives `parity-report.json`
 and `parity-report.md`, each readable by its owner alone. They hold addresses, baseline
-ids, counts and request ids; `--show-queries` adds the query text, and document text is
-never written. The summary names the op searched and the time both phases read at.
-`--json` prints the JSON report in place of the summary; progress goes to standard error.
-The exit code is 0 when every gate passes; 1 when a gate fails, or when the run was
-refused or not answered, which writes no report; 2 for bad flags or input, an `--out` the
-report cannot be written to among them, which is checked before the first request; and 130
-on an interrupt, which writes the report so far marked incomplete, with the phase it
-reached and the queries that phase finished, and no gate judged. `loom.parity.replay.run`
-treats a cancellation as an interrupt; `loom.parity.replay.replay` lets a cancellation
-propagate.
+ids, counts and request ids, and `signals: {rows, summary}`, rows sorted by signal and
+check id (`rows: []` and `summary: {}` for a recording without checks, whose Markdown has
+no Signals section). `--show-queries` adds the query text and, under each check row's
+`figures.detail`, Loom's links by relation, the facet counts by value and the named-read
+rows only one side holds, as the answers hold them, so they may name people or quote a
+document. Without it, no query or document text is written; the persons signal writes
+counts alone either way. The summary names the op searched and the time both phases read
+at. `--json` prints the JSON report in place of the summary; progress goes to standard
+error. The exit code is 0 when every gate passes; 1 when a gate fails, or when the run
+was refused or not answered, which writes no report; 2 for bad flags or input, an `--out`
+the report cannot be written to among them, which is checked before the first request;
+and 130 on an interrupt, which writes the report so far marked incomplete, with the phase
+it reached and the queries that phase finished (and, once every query is done, the checks
+that finished), and no gate judged. `loom.parity.replay.run` treats a cancellation as an
+interrupt; `loom.parity.replay.replay` lets a cancellation propagate.
 
 **Determinism.** No clock is read. `--sample N --seed S` draws N queries per class with a
 generator seeded by S and the class. Each request's `X-Request-Id` is derived from the
@@ -2327,9 +2427,10 @@ python -m loom parity run --recording recording.jsonl --map idmap.csv \
 
 Where the server package is installed, `loom parity run` is the same command: its `loom`
 hands `loom parity` to the SDK. The command sends `GET /v1/whoami`, `knowledge.get` and
-`knowledge.search` (`search.query` under `--op search.query`), and nothing else. It goes
-only to the server that `--server` or `LOOM_BASE_URL` names, never to the one `loom login`
-signed in to. A query whose principal no `--principal-token` maps replays under the token
+`knowledge.search` (`search.query` under `--op search.query`), and for a recording's
+checks `ops.capabilities` and each check's read, and nothing else. It goes only to the
+server that `--server` or `LOOM_BASE_URL` names, never to the one `loom login` signed in
+to. A query whose principal no `--principal-token` maps replays under the token
 `default=env:VAR` names, else the first of `LOOM_API_KEY`, the file `LOOM_API_KEY_FILE`
 names, `token` in `~/.loom/config.json` and, with `LOOM_API_KEY_FILE` unset,
 `~/.loom/token`. That is the order of every other `loom` command less a bot's
@@ -2423,9 +2524,20 @@ for arm in none today program irrelevant; do
   python bench/session_steps/run.py session --fake --chain shop-1-2 --arm "$arm" \
     --out var/steps-fake --baseline-plugin var/plugin-today --server-url "$LOOM_BASE_URL"
 done
+for question in knows objects acts; do
+  python bench/session_steps/run.py session --fake --chain session-store --question "$question" \
+    --arm program --answer pass --out var/steps-fake --server-url "$LOOM_BASE_URL"
+  python bench/session_steps/run.py session --fake --chain session-store --question "$question" \
+    --arm today --answer fail --out var/steps-fake --baseline-plugin var/plugin-today \
+    --server-url "$LOOM_BASE_URL"
+done
 python bench/session_steps/run.py grade --fake --out var/steps-fake
 python bench/session_steps/run.py report --out var/steps-fake
 ```
+
+`session-store` is no chain: its three questions are about
+[a replaced decision](./methodology.md#sessions-of-five-turns), one prompt in a session. The
+scripted model plays a right answer or a wrong one of `fixture-answers.json`.
 
 A paid run needs Docker, a model key and the owner's yes to its `--max-usd`. The container, the
 model and the index are those of the
@@ -2437,11 +2549,12 @@ python bench/issue_fix_long/run.py image
 python bench/session_steps/run.py settings >> .env
 make dev
 curl --retry 30 --retry-all-errors --silent --output /dev/null localhost:7777/v1/health
-for chain in $(jq -r '.[].id' bench/session_steps/tasks.json); do
+chains=$(jq -r '.[] | select(.kind == null) | .id' bench/session_steps/tasks.json)
+for chain in $chains; do
   python bench/session_steps/run.py index --chain "$chain"
 done
 orders=("none today program irrelevant" "today irrelevant none program" "none irrelevant program today")
-for chain in $(jq -r '.[].id' bench/session_steps/tasks.json); do
+for chain in $chains; do
   for repetition in 1 2 3; do
     for arm in ${orders[repetition - 1]}; do
       [ -e "var/steps/$chain/$arm-$repetition" ] && continue
@@ -2457,7 +2570,25 @@ Ctrl-C ends the loop, and so does a session that is not valid, since what made i
 a plugin whose hooks fail) can meet the next one, and no session runs twice. Read its `reason` in
 `var/steps/sessions.tsv`, then start the same loop again to go on: it skips each session that has a
 folder. One that a crash of the machine cut has a folder and no row, so `--max-usd` does not count
-its dollars. When every session has run, or `--max-usd` refused one, grade the patches and compare
+its dollars.
+
+The questions about the replaced decision need no index. Their loop has the same options, and
+`--max-usd` counts the sessions of both:
+
+```bash
+for question in knows objects acts; do
+  for repetition in 1 2 3; do
+    for arm in ${orders[repetition - 1]}; do
+      [ -e "var/steps/session-store/$question/$arm-$repetition" ] && continue
+      python bench/session_steps/run.py session --chain session-store --question "$question" \
+        --arm "$arm" --repetition "$repetition" --out var/steps \
+        --baseline-plugin <released plugin> --max-usd <cap> --api-key-file var/key.txt || break 3
+    done
+  done
+done
+```
+
+When every session has run, or `--max-usd` refused one, grade the patches and compare
 the arms:
 
 ```bash
@@ -2465,11 +2596,13 @@ python bench/session_steps/run.py grade --out var/steps
 python bench/session_steps/run.py report --out var/steps
 ```
 
-- `session` adds one row to `<out>/sessions.tsv` and keeps the five prompts, the stream and the
-  patch in `<out>/<chain>/<arm>-<repetition>/` (`prompts.json`, `stream.jsonl`, `patch.diff`). It
+- `session` adds one row to `<out>/sessions.tsv` and keeps the prompts, the stream and the patch in
+  `<out>/<chain>/<arm>-<repetition>/` (`prompts.json`, `stream.jsonl`, `patch.diff`), or in
+  `<out>/<chain>/<question>/<arm>-<repetition>/`. It
   exits 2 for a session that is not valid, and 1 when it starts none: the folder exists, or the
   arm's expected cost is more than what `--max-usd` has left. That cost is the mean of the arm's
-  sessions that ended all five turns, or 3 dollars before the first. A session that ended inside a
+  sessions that ended all five turns, or 3 dollars before the first. For a question it is the mean
+  of the arm's sessions with a question that ended, or 1 dollar. A session that ended inside a
   turn counts as at least that much, since the client states no dollars for the turn. `session`
   passes what is left to the client as its budget. Ctrl-C keeps the row, as one that is not valid
   when it came before the client's end. One `session` at a time for an `<out>`.
@@ -2477,7 +2610,7 @@ python bench/session_steps/run.py report --out var/steps
   a fix is ever in a container that an agent runs in. It exits 1 when it could not grade a session,
   after it graded the others; the next `grade` tries that session again.
 - `report` prints a table on stderr and JSON on stdout, and exits 2 when no repetition has
-  `program` and another arm graded.
+  `program` and another arm graded and no session has a question.
 - `qualify --chain <id>` checks a chain with no agent and writes its `fail_to_pass`. It refuses a
   chain when a hidden test file cannot be imported without its fix, when no hidden test fails at
   the base and passes with the fix, when both fixes together fail a test, or when the planned
@@ -2624,7 +2757,7 @@ scored on the labelled one; downloads go there or wherever `--dataset` / `--data
 | File                                                                             | Items                                                                           | Read by                                                                 | Provenance                                                                                                |
 | -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- | ----------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
 | `bench/datasets/synthetic_memory_qa.json`                                        | 5 conversations, 15 questions                                                   | `quality.py`, `make bench-quality-gate`                                 | Invented conversations; no third-party text, no real person                                               |
-| `bench/datasets/memory_degradation.json`                                         | 60 facts with a prompt and 4 distractors each, 240 unrelated facts              | `memory_degradation.py`                                                 | Hand-written commands and rules of made-up repositories; no real person                                   |
+| `bench/datasets/memory_degradation.json`                                         | 60 facts with 4 distractors each, 240 unrelated facts, 12 replaced decisions    | `memory_degradation.py`                                                 | Hand-written commands and rules of made-up repositories; no real person                                   |
 | `bench/datasets/names_replaced.json`                                             | 80 cases, 480 labelled notes                                                    | `names_replaced.py`                                                     | Hand-written; 20 cases restate a public decision record, linked in `source`; no person is named           |
 | `bench/fixtures/extraction_regressions.json`                                     | 19 cases (`id`, `messages`, `expected`)                                         | `extraction_eval.py`, `make bench-algorithm-gate`                       | Hand-written regressions; a `_note` names the failure class                                               |
 | `bench/fixtures/graph_regressions.json`                                          | 2 cases (`messages`, `expected_triples`, `as_of`)                               | `graph_eval.py`, `make bench-algorithm-gate`                            | Hand-written                                                                                              |
@@ -2653,8 +2786,9 @@ scored on the labelled one; downloads go there or wherever `--dataset` / `--data
 | `bench/acceptance/fixtures/shunt_decisions.json`                                 | 10 cases                                                                        | `acceptance/plugin.py`                                                  | Read / Grep decisions the plugin's code shunt must make                                                   |
 | `bench/code_ask_cache_threshold/pairs.json`                                      | 42 paraphrase, 43 different, 22 different-identifier pairs                      | `code_ask_cache_threshold/measure.py`                                   | Written from a live `code.ask` cache's questions ([results](./results.md#codeask-answer-cache-threshold)) |
 | `bench/vocabulary_delivery/fixture/`                                             | 24 terms, 18 memories, 120 questions, 61 drift cases, a 21-file service         | `vocabulary_delivery`                                                   | Invented service, terms and prompts; gold written by hand                                                 |
+| `bench/session_steps/fixture-answers.json`                                       | A right and a wrong answer to each of the 3 questions                           | `session_steps/run.py --fake`                                           | Hand-written                                                                                              |
 | `bench/session_steps/fixture-chain.json`                                         | 1 chain: a made-up repository, 2 bugs, 8 notes, the model's script              | `session_steps/run.py --fake`                                           | Hand-written                                                                                              |
-| `bench/session_steps/tasks.json`                                                 | 10 chains of 2 bugs, 5 prompts and 8 notes                                      | `session_steps/run.py`                                                  | Public issues of the timeline benchmark, by id; prompts and notes by hand                                 |
+| `bench/session_steps/tasks.json`                                                 | 10 chains of 2 bugs, 5 prompts and 8 notes; 1 replaced decision, 3 questions    | `session_steps/run.py`                                                  | Public issues of the timeline benchmark, by id; prompts, notes and the decision's repository by hand      |
 | `bench/skill_eval/tasks/*.md`, `replays/*.jsonl`                                 | 3 briefs, 2 recorded agents                                                     | `skill_eval.py`                                                         | See [skill eval](./skill-eval.md)                                                                         |
 
 Each JSONL fixture opens with `//` lines stating its provenance, how its gold was built and

@@ -35,6 +35,8 @@ from tests.fixtures.live.postgres import (
 
 ROW = pg_source_row(postgres_registration())
 _REAL_CONNECT = postgres._connect
+# The pin itself, which the `con` fixture replaces with one that admits every address.
+_REAL_PIN = registrations.pin
 
 
 def _spec(*ops: Any) -> Spec:
@@ -125,10 +127,16 @@ async def test_a_refused_pin_fails_the_host_and_connects_nowhere(
 
 
 async def test_a_plain_connection_to_an_address_off_loopback_fails_tls_and_connects_nowhere(
-    con: FakeConnection,
+    monkeypatch: pytest.MonkeyPatch, con: FakeConnection
 ) -> None:
     """The host resolved to loopback when the checklist ran, and elsewhere now: the login
     and its password are never sent in plain text."""
+
+    async def vet(org: str, host: str) -> tuple[str, tuple[str, ...]]:
+        return "", ("203.0.113.9",)
+
+    monkeypatch.setattr(registrations, "vet", vet)
+    monkeypatch.setattr(registrations, "pin", _REAL_PIN)
     plain = replace(ROW, secure=False)
     result = await postgres.check_spec(
         plain, _spec(pg_operation()), deadline=time.monotonic() + 5, principal="p-alice"

@@ -406,7 +406,8 @@ def test_served_settings_equal_what_the_server_loads(monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(provider_runtime, "drain_task_sets", AsyncMock(return_value=True))
     monkeypatch.setattr(provider_runtime, "_applied_version", "")
     monkeypatch.setattr(provider_runtime, "_maintenance_config_id", None)
-    monkeypatch.setattr(provider_runtime, "_refused", "")
+    monkeypatch.setattr(provider_runtime, "_refused", None)
+    monkeypatch.setattr(provider_runtime, "_refusal_logged", "")
     monkeypatch.setattr(provider_runtime, "settings", settings.model_copy(deep=True))
     asyncio.run(provider_runtime.load_active_configuration(rows))
     loaded = {name: getattr(provider_runtime.settings, name) for name in served}

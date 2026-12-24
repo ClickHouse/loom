@@ -367,6 +367,24 @@ def test_a_page_store_source_stores_its_ids_in_one_form(fake: _Store) -> None:
     assert fake.probes[-1][0] == "notion"
 
 
+def test_list_and_inspect_answer_the_blocks_a_page_store_s_last_turn_left_out(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = {"page_ids": ["01234567-89ab-cdef-0123-456789abcdef"]}
+    asyncio.run(app.handle_knowledge_source_add(_add(kind="notion", config=config)))
+    # As a turn stores them: summed over the pages it wrote, by block type.
+    left_out = {"audio": 1, "child_database": 2}
+    detail = {"status": "ok", "skipped_blocks": left_out}
+    fake.states["design-decks"] = {"state_value": "stamp", "detail": json.dumps(detail)}
+    monkeypatch.setattr(settings, "knowledge_source_sync_enabled", True)
+    listed = asyncio.run(
+        app.handle_knowledge_source_list(KnowledgeSourceListInput(org=ORG, namespace=NS))
+    )
+    assert listed.sources[0].sync.skipped_blocks == left_out
+    body = KnowledgeSourceInspectInput(org=ORG, namespace=NS, name="design-decks")
+    assert asyncio.run(app.handle_knowledge_source_inspect(body)).sync.skipped_blocks == left_out
+
+
 def test_a_dry_run_probes_and_writes_nothing(fake: _Store) -> None:
     out = asyncio.run(app.handle_knowledge_source_add(_add(dry_run=True)))
     assert out.dry_run
@@ -622,8 +640,9 @@ def test_list_and_inspect_return_config_and_sync_never_the_credential(
     # Derived from the setting when shown, never stored; empty with no revoked token. A
     # recording source read by scope shows its window from its stored cursor.
     derived = {"revoked_purge_at", "window_phase", "window_end"}
-    # A github source's, from each repository's state; empty for any other kind.
-    derived.add("repositories")
+    # A github source's, from each repository's state; empty for any other kind. A page
+    # store workspace source's traversal, from its stored state; null for any other.
+    derived |= {"repositories", "traversal"}
     # Counted by the list from the source's held values, and when read from its waits;
     # never stored.
     counted = {"held_now", "failed_counts"}
@@ -1125,10 +1144,10 @@ def test_a_source_without_meeting_or_chat_documents_answers_no_counts(fake: _Sto
     seen = asyncio.run(app.handle_knowledge_source_inspect(body))
     assert seen.time_precision_counts == {}
     assert [d.time_precision for d in seen.documents] == [""]
-    # A kind whose sync writes no meeting or chat is not read at all.
+    # A kind whose maps inspect does not count (`domain.turn_mapped`) is not read at all.
     fake.turn_reads.clear()
     key = (ORG, NS, "design-decks")
-    fake.rows[key] = dataclasses.replace(fake.rows[key], kind="notion")
+    fake.rows[key] = dataclasses.replace(fake.rows[key], kind="github")
     seen = asyncio.run(app.handle_knowledge_source_inspect(body))
     assert seen.time_precision_counts == {} and fake.turn_reads == []
     # The item time is the document's own, read with no turn map.
@@ -2990,6 +3009,34 @@ def test_parse_links_answers_each_link_and_reads_no_store(fake: _Store) -> None:
         ("", {}, True),
     ]
     assert fake.rows == {} and fake.probes == []
+
+
+@pytest.mark.parametrize(
+    ("given", "found"),
+    [
+        ("01234567-89ab-cdef-0123-456789abcdef", "01234567-89ab-cdef-0123-456789abcdef"),
+        ("0123456789ABCDEF0123456789abcdef", "01234567-89ab-cdef-0123-456789abcdef"),
+        (
+            "https://www.notion.so/acme/Plan-0123456789abcdef0123456789abcdef",
+            "01234567-89ab-cdef-0123-456789abcdef",
+        ),
+        (
+            "https://www.notion.so/acme/0123456789abcdef0123456789abcdef?v=fedcba9876543210fedcba9876543210",
+            "01234567-89ab-cdef-0123-456789abcdef",
+        ),
+        (
+            "https://acme.notion.site/Rows-fedcba9876543210fedcba9876543210?p=0123456789abcdef0123456789abcdef",
+            "01234567-89ab-cdef-0123-456789abcdef",
+        ),
+        ("https://example.com/Plan-0123456789abcdef0123456789abcdef", ""),
+        ("the planning rows", ""),
+    ],
+    ids=["dashed", "bare", "page-link", "view-link", "peeked", "other-host", "no-id"],
+)
+def test_notion_id_reads_an_id_or_a_page_store_link(given: str, found: str) -> None:
+    from server.knowledge.domain.source_links import notion_id
+
+    assert notion_id(given) == found
 
 
 def test_list_and_inspect_answer_items_and_id_list_config(fake: _Store, fleet: Any) -> None:

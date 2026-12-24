@@ -90,20 +90,20 @@ never named, and an item whose access list excludes the caller is counted nowher
 
 ### Legs
 
-| Field                        | Meaning                                                                                                                                                                                                                                                                                                        |
-| ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `leg`                        | `memory`, `knowledge`, `profile`, `conversations`, `tracker`, `catalog`, `skills`, `code`, `live`, `live:<name>`, `links_expand` (the linked items a search's `expand` adds to its hits: [expanding hits with links](../features/knowledge.md#expanding-hits-with-links)), or a `context.pack` section's name. |
-| `state`                      | The leg state below.                                                                                                                                                                                                                                                                                           |
-| `reason`                     | A leg reason below, or the error code of a leg that failed.                                                                                                                                                                                                                                                    |
-| `hits`                       | Hits the leg returned, when it reports them. For `links_expand`, the hits the expansion gave linked items, counted before the reply budget, which may leave a counted hit with neither `linked` nor `linked_cut`.                                                                                              |
-| `ms`                         | Milliseconds the leg took.                                                                                                                                                                                                                                                                                     |
-| `retry_after_s`              | Seconds until a rate-limited or broken upstream takes the leg's next call.                                                                                                                                                                                                                                     |
-| `namespaces`                 | The readable namespaces a fan-out or scope limit concerns.                                                                                                                                                                                                                                                     |
-| `namespaces_more`            | How many more names the summary view left out of `namespaces`.                                                                                                                                                                                                                                                 |
-| `held_back`                  | `{count, reason}`: hits held back behind a leading answer.                                                                                                                                                                                                                                                     |
-| `vector`                     | `{namespace, method, skipped}` per namespace: the vector index method used, or why it was not.                                                                                                                                                                                                                 |
-| `rerank`                     | `{endpoint, state, reason}`: the second-stage reranker, `applied` or `skipped`.                                                                                                                                                                                                                                |
-| `lexical`, `literal`, `tier` | How the leg's word, literal and tiered reads ran.                                                                                                                                                                                                                                                              |
+| Field                        | Meaning                                                                                                                                                                                                                                                                                                                        |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `leg`                        | `memory`, `knowledge`, `profile`, `conversations`, `tracker`, `catalog`, `skills`, `code`, `live`, `live:<name>`, `links_expand` (the linked items a search's `expand` adds to its hits: [expanding hits with links](../features/knowledge.md#expanding-hits-with-links)), a `context.pack` section's name, or `facet_counts`. |
+| `state`                      | The leg state below.                                                                                                                                                                                                                                                                                                           |
+| `reason`                     | A leg reason below, or the error code of a leg that failed.                                                                                                                                                                                                                                                                    |
+| `hits`                       | Hits the leg returned, when it reports them. For `links_expand`, the hits the expansion gave linked items, counted before the reply budget, which may leave a counted hit with neither `linked` nor `linked_cut`.                                                                                                              |
+| `ms`                         | Milliseconds the leg took.                                                                                                                                                                                                                                                                                                     |
+| `retry_after_s`              | Seconds until a rate-limited or broken upstream takes the leg's next call.                                                                                                                                                                                                                                                     |
+| `namespaces`                 | The readable namespaces a fan-out or scope limit concerns.                                                                                                                                                                                                                                                                     |
+| `namespaces_more`            | How many more names the summary view left out of `namespaces`.                                                                                                                                                                                                                                                                 |
+| `held_back`                  | `{count, reason}`: hits held back behind a leading answer.                                                                                                                                                                                                                                                                     |
+| `vector`                     | `{namespace, method, skipped}` per namespace: the vector index method used, or why it was not.                                                                                                                                                                                                                                 |
+| `rerank`                     | `{endpoint, state, reason}`: the second-stage reranker, `applied` or `skipped`.                                                                                                                                                                                                                                                |
+| `lexical`, `literal`, `tier` | How the leg's word, literal and tiered reads ran.                                                                                                                                                                                                                                                                              |
 
 A leg or a source leaves out its null fields. The documents leg's `lexical` says how its
 keyword ranking scored: `exhaustive` (every posting or every chunk's text), `pruned` (the
@@ -148,6 +148,7 @@ not in memory does, else `warm`; it is absent when no vector read ran or none wa
 | `namespace_bound`         | A bound trimmed a `searched` leg; `namespaces` names those past it.             | no      |
 | `not_configured`          | The leg is not configured.                                                      | no      |
 | `sources_unread`          | Source states could not be read.                                                | no      |
+| `access_lists`            | Too many access lists to check; the items of the rest are left out.             | no      |
 | `cards_unread`            | Source cards could not be read.                                                 | no      |
 | `lexical_capped`          | Very common words were ranked over a sample of the chunks.                      | no      |
 | `owner`                   | The live source is a connected account that only its owner's own session reads. | yes     |
@@ -214,7 +215,8 @@ The sections of `context.pack` are `skills`, `other_namespaces`, `working_memory
 `profile`, `namespace_health`, `namespace_guide`, `mentor`, `memory_stack`, `memories`,
 `procedures`, `knowledge`, `conversations` and `runs`, each listed under its own name when
 the request asked for it. The `vocabulary` section has no leg: it reads the namespace's
-own terms, not a search. A request narrowed to one user or session does not run
+own terms, not a search. Neither has `private_notes`: a leg would tell every caller of a
+section only one person is served. A request narrowed to one user or session does not run
 `skills`, `other_namespaces`, `namespace_health` or `mentor`, which are not listed, nor
 `conversations` or `runs`, which are listed `skipped` with `identity`. A section without
 the words it searches by is listed `skipped` with `no_query`: `memories` outside a startup
@@ -344,16 +346,13 @@ serve mirrored copies; the memory leg, the memories of one user (`user_id` other
 `-`), when a namespace it reads holds one the search would serve. A `code.search` over
 several namespaces or a repository group counts the lexical candidates of the namespaces
 the audience cut, at most 200 each, and its `code` leg is `partial` with `audience`
-whatever comes of the count; it names `code_index: audience_uncounted` in `degraded` when
-the count fails or does not finish inside the fan-out's deadline. The count reads the
-first 32 lexemes of the question alone, with its template headings stripped when it has
-more than `LOOM_CODE_SEARCH_QUERY_MAX_TOKENS` lexemes. While the lexical leg's trim is
-off (that setting at 0, or a question that has at most that many lexemes with the
-identifiers `expand` adds), the leg searches the first 32 lexemes of the question and
-those identifiers, and the count is a lower bound, since the vector leg's candidates are
-not counted. With the trim on, the leg searches the rarest lexemes instead, so the count
-can be higher or lower than what the leg would have read there
-([audiences and code](../architecture/sharing.md#audiences-and-code)).
+whatever comes of the count; it names `code_index: audience_uncounted` in `degraded`
+when the search runs no lexical leg (`legs="vector"`), when a statement of the count
+finds the ClickHouse slots for best-effort work busy, or when the count fails or does
+not finish inside the fan-out's deadline. Except for a symbol-shaped question or a
+refused `pattern`, the count is a lower bound on what the search would have read there
+whenever the vector leg would fill its pool of 200, and otherwise for a search without
+`expand` ([audiences and code](../architecture/sharing.md#audiences-and-code)).
 
 | `trimmed` reason | Items a request option left out                  |
 | ---------------- | ------------------------------------------------ |

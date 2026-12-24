@@ -1321,9 +1321,10 @@ _CONNECTIONS_COUNTER: Any = None
 def record_code_connection(client: str, binding: str) -> None:
     """Add one to `loom.code.connections`: an MCP connection that lists code tools, by
     `client` (a `CallIdentity.client`) and `binding`, where its code reads that name no
-    namespace are sent, whether or not the caller may read it: `bound` (the repository the
-    connection names), `defaulted` (the deployment's default, or the one repository its
-    caller reads) or `refused`. Never raises."""
+    namespace are sent: `bound` (the repository the connection names, whether or not the
+    caller may read it), `defaulted` (the one repository its caller reads, or the
+    deployment's default, which a connection that says nothing of where it works takes only
+    where its caller reads it) or `refused`. Never raises."""
     global _CONNECTIONS_COUNTER
     try:
         from opentelemetry import metrics as _metrics

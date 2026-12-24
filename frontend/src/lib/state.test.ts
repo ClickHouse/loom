@@ -338,6 +338,13 @@ describe("navigating actions mirror the view into the URL", () => {
     expect(window.location.pathname).toBe("/conversations");
   });
 
+  it("a link that names a conversation thread opens it", () => {
+    useStore.setState({ pendingConversationThread: null });
+    useStore.getState().navigate("sessions", { query: { thread: "t-1" } });
+    expect(useStore.getState().pendingConversationThread).toEqual({ threadId: "t-1" });
+    expect(window.location.pathname + window.location.search).toBe("/conversations?thread=t-1");
+  });
+
   it("editing a profile section lands on /profile, and clearing the request pushes nothing", () => {
     useStore.getState().requestEditProfile("role");
     expect(window.location.pathname).toBe("/profile");
@@ -385,6 +392,18 @@ describe("the object a page shows is in its URL", () => {
     expect(navigationHref("knowledge")).toBe("/documents?namespace=team&doc=x");
     expect(navigationHref("sessions")).toBe("/conversations?namespace=team&thread=t");
     expect(navigationHref("graph")).toBe("/graph?namespace=team");
+  });
+
+  // Fails when the Library does not own the key: a navigation back to it, a reload or a
+  // copied link would search without the facet filters its address names.
+  it("the Library owns ?passage_facets=: boot and a navigation to it keep it, and no other view carries it", () => {
+    const picks = "component:A,component:B,severity:S1";
+    setLocation(`/library?passage_facets=${encodeURIComponent(picks)}&stray=1`);
+    expect(new URLSearchParams(navigationHref("knowledge").split("?")[1]).get("passage_facets")).toBe(picks);
+    expect(navigationHref("memories")).toBe("/memories?namespace=team");
+    useStore.getState().bootView("knowledge");
+    expect(new URLSearchParams(window.location.search).get("passage_facets")).toBe(picks);
+    expect(new URLSearchParams(window.location.search).get("stray")).toBeNull();
   });
 
   // Fails when Runs does not own the key: boot rewrites the address it arrived at with the
@@ -628,7 +647,13 @@ describe("a navigation leaves a place for Back to restore", () => {
   beforeEach(() => {
     document.body.innerHTML = '<main id="main"><button data-focus-key="memory:k">k</button></main>';
     setLocation("/memories?memory=k");
-    useStore.setState({ identity, view: "memories", inspectedMemoryKey: "k", inspectedAgent: "bot" });
+    useStore.setState({
+      identity,
+      view: "memories",
+      inspectedMemoryKey: "k",
+      inspectedAgent: "bot",
+      inspectedFrom: "session",
+    });
   });
 
   it("the entry being left remembers the open memory and the focused key; the new one counts", () => {
@@ -645,7 +670,14 @@ describe("a navigation leaves a place for Back to restore", () => {
     useStore.getState().navigate("graph", { query: { seed: "x" }, back: "memory k", note: "Graph, walked from x" });
     spy.mockRestore();
     expect(left).toMatchObject({
-      loomPlace: { scrollTop: 420, focusKey: "memory:k", inspected: "k", inspectedAgent: "bot", inspectedOwner: null },
+      loomPlace: {
+        scrollTop: 420,
+        focusKey: "memory:k",
+        inspected: "k",
+        inspectedAgent: "bot",
+        inspectedOwner: null,
+        inspectedFrom: "session",
+      },
     });
     expect(history.state).toMatchObject({ loomBack: "memory k" });
     expect(window.location.pathname + window.location.search).toBe("/graph?namespace=team&seed=x");
@@ -661,6 +693,7 @@ describe("a navigation leaves a place for Back to restore", () => {
     useStore.setState({
       view: "graph",
       inspectedMemoryKey: null,
+      inspectedFrom: undefined,
       identity: { org: "dev", namespace: "team", agent: "loom-ui" },
     });
     history.replaceState({ loomNamespace: "team" }, "", "/memories");
@@ -671,11 +704,13 @@ describe("a navigation leaves a place for Back to restore", () => {
       inspected: "k",
       inspectedAgent: "bot",
       inspectedOwner: null,
+      inspectedFrom: "session",
     });
     expect(useStore.getState()).toMatchObject({
       view: "memories",
       inspectedMemoryKey: "k",
       inspectedAgent: "bot",
+      inspectedFrom: "session",
       navSeq: seq,
     });
   });

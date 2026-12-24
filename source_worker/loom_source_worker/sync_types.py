@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
-from typing import Any, ClassVar, Literal, Protocol, runtime_checkable
+from typing import Any, ClassVar, Final, Literal, Protocol, runtime_checkable
 
 from .budget import Observation
 from .field_profile import FieldCounts
@@ -79,6 +80,34 @@ class SyncAccess:
     checked_at: str = ""
 
 
+# A link's relation and a facet's field: the server's syntax for both.
+NAME_SYNTAX: Final = re.compile(r"[a-z][a-z0-9_]{0,63}")
+MAX_LINKS: Final = 256  # not a setting: the links of one document the harness compares
+MAX_FACETS: Final = 64  # not a setting: likewise for facets
+FACET_VALUE_CHARS: Final = 256  # not a setting: a facet value is a label, not text
+
+
+@dataclass(frozen=True, slots=True)
+class LinkOut:
+    """A typed link the upstream states from a document: `relation` is a verb of the
+    namespace's relation registry, `to` an upstream id of the same source or an
+    absolute https link. The worker never builds an address: the server resolves `to`.
+    `basis` says how the upstream states it, `declared` by a field or `stated` in the
+    text."""
+
+    relation: str
+    to: str
+    basis: Literal["declared", "stated"] = "declared"
+
+
+@dataclass(frozen=True, slots=True)
+class FacetOut:
+    """A typed field value the upstream gives a document."""
+
+    field: str
+    value: str
+
+
 @dataclass(frozen=True, repr=False)
 class SyncDocument:
     """One fetched document. `tags` are the reader's own, stored after the tags that
@@ -87,7 +116,9 @@ class SyncDocument:
     that reads one; None when the document carries none. `created_at` (ISO 8601 with an
     offset) and `author` (a display name) are empty when the upstream gives none: a date
     is never filled from the other one. `fields_digest` names the field profile its
-    record was read through, '' for none."""
+    record was read through, '' for none. `links` and `facets` are what the upstream
+    states of the document, which the conformance harness judges (`relations`,
+    `facets`); a put carries neither."""
 
     id: str
     title: str
@@ -101,6 +132,8 @@ class SyncDocument:
     created_at: str = ""
     author: str = ""
     fields_digest: str = ""
+    links: tuple[LinkOut, ...] = ()
+    facets: tuple[FacetOut, ...] = ()
 
 
 @dataclass(frozen=True)

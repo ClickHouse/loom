@@ -138,7 +138,23 @@ class Validity(_Sparse):
     to: datetime | None = None
 
 
-class GraphEdge(BaseModel):
+class EntityResolution(_Sparse):
+    """How a link to an entity address resolves for the caller."""
+
+    # The record addresses the link resolves to, at most 10.
+    targets: list[str] = Field(default_factory=list, max_length=10)
+    # strong: one record, or the records of one verified key, answers; lead: several
+    # candidates, none chosen; unset when no record answers.
+    strength: Literal["strong", "lead"] | None = None
+    # exact (by key or alias), verified (by a verified key), tied, suggested (a name only,
+    # with suggestions waiting for a namespace admin) or unresolved.
+    outcome: Literal["exact", "verified", "suggested", "tied", "unresolved"]
+    # The rule that chose the target: context:<attribute>, recency:<seconds> or
+    # decision:<id>.
+    rule: str | None = None
+
+
+class GraphEdge(_Sparse):
     """One logical link, however many rows assert it."""
 
     model_config = ConfigDict(populate_by_name=True, serialize_by_alias=True)
@@ -165,6 +181,9 @@ class GraphEdge(BaseModel):
     validity: Validity = Field(default_factory=Validity)
     # Hops from the item read.
     hop: int = Field(ge=1)
+    # For a link to an entity address: how it resolves for the caller; left out
+    # otherwise.
+    entity: EntityResolution | None = None
 
 
 class NodeCut(_Sparse):
@@ -208,8 +227,9 @@ class GraphNode(_Sparse):
     # `external`, `imported`); left out for an entity and an item that names none, which
     # take the answer's.
     source_class: str | None = None
-    # live; revised (changed since the link named a revision); gone (deleted); or
-    # unresolved (an entity no item stands for).
+    # live (an entity: one record, or one verified key's records, answers it); revised
+    # (changed since the link named a revision); gone (deleted); or unresolved (an entity
+    # no record answers strongly).
     state: NodeState
     # Hops from the item read: 0 for the item itself.
     hop: int = Field(ge=0)
