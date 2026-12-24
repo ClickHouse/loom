@@ -1050,7 +1050,8 @@ function CurrentFindings({
     );
     if (n > 0 || stewardship.nobody_to_act) actions.push({ title: "Stewardship" });
   }
-  if (primer?.over && !primer.unavailable) actions.push({ title: "Startup budget" });
+  // A pin count beyond the scan limit always exceeds the budget.
+  if (primer?.over) actions.push({ title: "Startup budget" });
   finding("Worth pinning", pin);
   finding("Pins to remove", unpin);
   const schedule = status.state && STATES[status.state];

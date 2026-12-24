@@ -1177,6 +1177,16 @@ const lastPass = (over: Partial<CuratorLastPass> = {}): CuratorLastPass => ({
 const passCard = () => within(card("Scheduled pass"));
 
 describe("CuratorPanel's scheduled pass", () => {
+  it("keeps the startup budget warning when there are too many pins to measure", async () => {
+    const primer = { ...must(FULL.primer, "the primer"), pinned: 0, pinned_tokens: 0, unavailable: "too_large" };
+    await show({ primer }, "overview");
+    expect(screen.getByText(/Some checks were incomplete/)).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "Startup budget" }));
+    const budget = within(card("Startup budget"));
+    expect(budget.getByText("Over budget")).toBeVisible();
+    expect(budget.getByText("Too many pinned facts to measure")).toBeVisible();
+  });
+
   it("keeps reports visible when there are no flagged memories", async () => {
     await show(reported({ items: [], reports: { ...NO_REPORTS, missing: 2 } }), "overview");
     await userEvent.click(screen.getByRole("button", { name: "Needs a second look" }));

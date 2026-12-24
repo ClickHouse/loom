@@ -323,16 +323,14 @@ export function ReportsPanel() {
         onChanged={() => setReload((n) => n + 1)}
       />
       {reporterOnly && <SectionHeading label="Reports you filed" level={2} />}
-      {canSubmit && (
-        <ReportMissingButton
-          place={identity}
-          onFiled={() => {
-            reviewDecided();
-            setReload((n) => n + 1);
-            setFolds((n) => n + 1);
-          }}
-        />
-      )}
+      <ReportMissingButton
+        place={identity}
+        onFiled={() => {
+          reviewDecided();
+          setReload((n) => n + 1);
+          setFolds((n) => n + 1);
+        }}
+      />
       <ListToolbar label="Report filters" search={false}>
         {/* The filters scroll sideways in their own box, so the bar keeps its one row at any
             width; its 4 px padding (outside the bar's layout, by the negative margin) is the

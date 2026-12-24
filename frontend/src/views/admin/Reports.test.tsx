@@ -110,18 +110,22 @@ afterEach(() => {
 });
 
 describe("the Reports tab", () => {
-  it("offers viewers their report history without sending them to a disabled action", async () => {
+  it("offers viewers their history and explains who can file a report", async () => {
     seed("viewer");
     vi.mocked(listReports).mockResolvedValue({ reports: [] });
     render(<ReportsPanel />);
     const check = () => {
       expect(screen.queryByText(/Report a problem/)).toBeNull();
-      expect(screen.queryByRole("button", { name: /Report missing knowledge/ })).toBeNull();
+      const file = screen.getByRole("button", { name: /Report missing knowledge/ });
+      expect(file).toHaveAttribute("aria-disabled", "true");
+      expect(file).toHaveAccessibleDescription(/Needs writer/);
       expect(screen.queryByRole("button", { name: /Open (Memories|Documents)/ })).toBeNull();
       expect(screen.getByText(/writer access/)).toBeVisible();
     };
     await screen.findByText("No open reports");
     check();
+    await userEvent.click(screen.getByRole("button", { name: /Report missing knowledge/ }));
+    expect(screen.queryByRole("dialog")).toBeNull();
     await userEvent.click(chip("Show all reports"));
     await screen.findByText("You haven’t filed any reports");
     check();
