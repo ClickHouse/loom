@@ -68,10 +68,16 @@ error the same way: the other members' parts are merged, and the files the
 failed member owns go to the converter as `--failed-files`, NUL-separated so a
 name holding a tab or a newline arrives as the one path it is. Those in the
 delta are warned about, counted and listed in `skipped_files`; a converted
-file that refers to a constant defined in one of them is skipped too. The
-pass fails instead with `SCIP_STOP_ON_FAILED_DOCUMENT=1`, when a member is
-killed by a signal (exit above 128: a heap abort, a SIGKILL), or when every
-member failed.
+file that refers to a constant defined in one of them is skipped too. A
+project no member names, or one more than one member reads through its
+references, is not one member's to lose, and its failure fails the pass. A run
+whose config does not load (exit 1, nothing on stderr, a TypeScript diagnostic
+on stdout) is a failed member's in either case, as every pass fails it the same
+way until the config changes: its files, those of the project it emits among
+them, go to the converter as failed, though no other run survived. The pass
+fails instead with `SCIP_STOP_ON_FAILED_DOCUMENT=1`, when a member is killed by
+a signal (exit above 128: a heap abort, a SIGKILL), when a project shared so
+fails otherwise, or when every member failed otherwise.
 
 ## Requirements
 
@@ -289,8 +295,13 @@ file list, never a glob read here; a pass that cannot run that compiler stops
 with a message, because there is no index without it. A delta selects members by
 `select_projects_for_delta`: the member whose directory holds a changed path, every
 member for a shared config or lockfile, and in addition the member whose file
-list holds a changed source that lies in no member's directory. The merge keeps
-a document from the member whose file list holds it.
+list holds a changed source that lies in no member's directory, or a file of an
+added or deleted file's name beside it (`view.tsx` beside a deleted `view.ts`),
+which the compiler's list takes back or leaves out. A config the window changes or
+deletes adds the member whose run emits each project that owns a file at the head
+that the config's project could own at the base (`taken_over`): one the config
+stopped listing, or one of a project a reference it dropped reached. The merge
+keeps a document from the member whose file list holds it.
 
 Requirements: node 22 or 24, `npm i -g @sourcegraph/scip-typescript@0.4.0`, the
 checkout `install`ed (`pnpm install --frozen-lockfile --ignore-scripts` is

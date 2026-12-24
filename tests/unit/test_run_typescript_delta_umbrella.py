@@ -95,6 +95,13 @@ if [[ -n "${BROKEN_PROJECT-}" && "$2" == *"$BROKEN_PROJECT"* ]]; then
   echo "error: no files got indexed. To fix this problem, make sure that the TypeScript projects"
   exit 1
 fi
+if [[ -n "${CRASH_PROJECT-}" && "$2" == *"$CRASH_PROJECT"* ]]; then
+  # A process that throws: a diagnostic on stdout, then the stack on stderr.
+  echo "error TS5023: Unknown compiler option 'bogusOption'."
+  echo "TypeError: Cannot read properties of undefined (reading 'fileName')" >&2
+  echo "    at ProjectIndexer.index (indexer.js:1:1)" >&2
+  exit 1
+fi
 exec "$REAL_PYTHON" "$SCIP_WRITER" "$@"
 """
 
@@ -2205,19 +2212,88 @@ def test_a_referenced_indexer_killed_before_its_output_fails_the_pass(tmp_path: 
     assert "convert" not in (tmp_path / "calls").read_text()
 
 
-def test_a_referenced_project_whose_tsconfig_fails_to_load_fails_the_pass(
+def test_a_referenced_project_whose_tsconfig_fails_to_load_has_its_files_marked_stale(
     tmp_path: Path,
 ) -> None:
     """scip-typescript prints a config's diagnostics on stdout and skips the project, then
     ends like an empty run: exit 1, the report on stdout, nothing on stderr. Only a stdout
-    holding nothing but the report is an empty project, so this pass fails with the exit
-    status instead of dropping the project's files."""
+    holding nothing but the report is an empty project, so the pass does not drop the
+    project's files: `tools`, which no member names, is a failed run, as every pass fails
+    it until its config loads, and its file goes to the converter as failed, its rows kept
+    and marked stale, while `app` and `lib` are merged."""
     repo = _closure_repo(tmp_path)
     head = _git(repo, "rev-parse", "HEAD")
-    with pytest.raises(subprocess.CalledProcessError) as failed:
-        _run_indexing(tmp_path, repo, "--full", head, broken_project="tools")
-    assert failed.value.returncode == 1
-    assert "convert" not in (tmp_path / "calls").read_text()
+    _indexed, documents = _run_indexing(tmp_path, repo, "--full", head, broken_project="tools")
+    assert documents == {"packages/app/indexed.ts", "packages/lib/indexed.ts"}
+    assert _failed((tmp_path / "calls").read_text()) == ["packages/app/tools/t.ts"]
+
+
+def _shared_errored(tmp_path: Path) -> tuple[Path, str]:
+    """The root names `app` and `m1`; `m1` references `shared`, which no member names and
+    whose config names an option tsc 5.9.3 rejects (TS5025), and `app` lists
+    `../shared/x.ts`, which it owns, as an error-free holder. `shared` holds view.ts and
+    view.tsx, of which tsc lists view.ts."""
+    references = [{"path": "app"}, {"path": "m1"}]
+    shared = {"compilerOptions": {"strictt": True}, "include": ["."]}
+    return _layout(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps({"files": [], "references": references}),
+            "app/tsconfig.json": json.dumps({"files": ["a.ts", "../shared/x.ts"]}),
+            "app/a.ts": "export const a = 1;\n",
+            "m1/tsconfig.json": json.dumps(
+                {"include": ["."], "references": [{"path": "../shared"}]}
+            ),
+            "m1/m.ts": "export const m = 1;\n",
+            "shared/tsconfig.json": json.dumps(shared),
+            "shared/x.ts": "export const x = 1;\n",
+            "shared/view.ts": "export const v = 1;\n",
+            "shared/view.tsx": "export const v = 2;\n",
+        },
+    )
+
+
+@pytest.mark.parametrize("window", ["app drops x.ts", "view.ts deleted"])
+def test_a_shared_project_whose_config_does_not_load_has_its_files_marked_stale(
+    tmp_path: Path, window: str
+) -> None:
+    """`shared` (`_shared_errored`) runs for `m1` when the window drops x.ts from app's
+    `files`, which leaves x.ts to `shared`, or deletes shared/view.ts, which gives the list
+    view.tsx back. Its run fails on its config, as every pass fails it until the config
+    loads, so the pass moves on: the files `shared` owns are skipped, their rows kept and
+    marked stale, by the project that emits them, which no member's directory holds, and
+    the runs that succeeded are merged."""
+    repo, base = _shared_errored(tmp_path)
+    if window == "app drops x.ts":
+        (repo / "app/tsconfig.json").write_text(json.dumps({"files": ["a.ts"]}))
+    else:
+        (repo / "shared/view.ts").unlink()
+    head = _commit(repo, window)
+    proc = _compiled_status(tmp_path, repo, base, head)
+    assert proc.returncode == 0, proc.stderr
+    assert "shared failed (exit 1)" in proc.stderr
+    delta = json.loads((tmp_path / "delta.json").read_text())
+    if window == "app drops x.ts":
+        assert [f["path"] for f in delta["files"]] == ["app/a.ts", "m1/m.ts"]
+        assert "shared/x.ts" in delta["skipped_files"]
+    else:
+        assert delta["files"] == []
+        assert delta["skipped_files"] == ["shared/view.tsx"]
+        assert delta["deleted_files"] == ["shared/view.ts"]
+
+
+def test_a_shared_project_whose_indexer_throws_fails_the_pass(tmp_path: Path) -> None:
+    """`shared` (`_shared_errored`) runs for `m1` when the window deletes shared/view.ts,
+    and its indexer prints a diagnostic, then throws, its stack on stderr: that is no
+    config that does not load, and a shared project's failure is not one member's to
+    lose, so the pass fails with its exit status."""
+    repo, base = _shared_errored(tmp_path)
+    (repo / "shared/view.ts").unlink()
+    head = _commit(repo, "view.ts deleted")
+    proc = _compiled_status(tmp_path, repo, base, head, {"CRASH_PROJECT": "shared"})
+    assert proc.returncode == 1
+    assert "scip-typescript failed on" in proc.stderr
+    assert not (tmp_path / "delta.json").exists()
 
 
 def _sibling_repo(tmp_path: Path) -> Path:
@@ -2528,8 +2604,8 @@ def test_a_config_no_build_reads_runs_no_indexer_beside_a_member_whose_config_do
     """The root names `app` and `bad`, whose config names an option tsc 5.9.3 rejects
     (TS5025), and the window edits `tools/tsconfig.json` alone, which no reference or
     `extends` reaches: it gives no project a file, so the pass selects no member, runs no
-    indexer and ends with no TypeScript change, where rebuilding `bad`, whose run fails,
-    would end it with every member failed and keep the watermark where it is."""
+    indexer and ends with no TypeScript change, where rebuilding `bad`, whose run fails on
+    its config, would mark the files of a member no change touched stale."""
     references = [{"path": "app"}, {"path": "bad"}]
     bad = {"compilerOptions": {"strictt": True}, "files": ["b.ts"]}
     repo, base = _layout(

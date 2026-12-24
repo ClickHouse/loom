@@ -159,6 +159,18 @@ config_not_loaded() {
   grep -qE '(^|\): )error TS[0-9]+: ' "$1"
 }
 
+# unloaded_run <run> <status>: whether run <run> failed on its config alone, as
+# scip-typescript 0.4.0 reports a project whose config does not load: exit 1, no output,
+# nothing on stderr, and a TypeScript diagnostic on stdout (`config_not_loaded`). A
+# process that throws prints its stack on stderr, one killed exits past 128, and neither
+# is read so. Nor is a member's own config with a JSON syntax error, without references:
+# 0.4.0 throws on it with the diagnostic on stderr, which tells it from a crash no surer
+# than the stack does, so such a pass fails as one that crashed.
+unloaded_run() {
+  local part="$WORK/index.part.$1"
+  [[ "$2" == 1 && ! -e "$part.scip" && ! -s "$part.err" ]] && config_not_loaded "$part.log"
+}
+
 # paths_rewrite [tsconfig...]: scip_ts_paths.py over the given configs, or
 # over every workspace package's tsconfig.json when none is given; the same
 # files are restored on exit.
@@ -188,8 +200,9 @@ index_workspace() {
   local targets=() configs=() gone=() known_args=() proj tracked t
   # The merge, the plan and the retirement lists assign ownership over the members in
   # the tree: one whose config is gone compiles nothing and owns nothing, so a file it
-  # named belongs to the member above it, which the filter selects with it and whose run
-  # the merge keeps its document from, or, with none, to no member.
+  # named belongs to the member above it, and to the project whose compiler file list
+  # holds it, which the filter selects with it and whose runs the merge keeps its document
+  # from, or, with neither, to no member.
   for t in "${ALL_PROJECTS[@]}"; do
     if [[ -f "${t%/}" || -d "${t%/}" ]]; then
       known_args+=(--known-project "$t")
@@ -351,13 +364,14 @@ JSONEOF
   # no sibling's document and the sibling's delta does not need its output. A
   # shared project of the closures — one no member owns, or one more than one
   # member's merge reads — is not one member's to lose, so its failure fails the
-  # pass. With SCIP_STOP_ON_FAILED_DOCUMENT=1, a member killed by a signal, or a
-  # pass whose every member failed, the pass fails too, unless each of them failed on a
-  # config that does not load (`config_not_loaded`): every pass fails such a run until
-  # the config changes, so the pass moves on with their files marked stale, as it does
-  # beside a member that ran and as a pass with no member list does.
+  # pass, unless its config does not load. With SCIP_STOP_ON_FAILED_DOCUMENT=1, a member
+  # killed by a signal, or a pass whose every member failed, the pass fails too, unless
+  # each of them failed on a config that does not load (`unloaded_run`): every pass fails
+  # such a run until the config changes, so the pass moves on with its files marked
+  # stale, by the project that emits them, as it does beside a member that ran and as a
+  # pass with no member list does.
   local kind run own excl arg i runs=() owns=() exclusive=() emitters=() parts=() merge_args=() rc
-  local -a pair_run=() pair_member=() failed_runs=() run_ok=()
+  local -a pair_run=() pair_member=() failed_runs=() run_ok=() unloaded_runs=()
   # The plan is a file of NUL-terminated fields, read here field by field: a member
   # directory is a path, and a tab in it is a byte of the name. A tab-separated plan cut
   # `packages/li<TAB>b` at the tab, the indexer ran `packages/li`, and the delta left
@@ -421,8 +435,9 @@ JSONEOF
     fi
     # A project no member owns, or one more than one member's merge reads: its
     # documents are another member's input too, so its failure is not one
-    # member's to lose.
-    if [[ "${exclusive[run]}" == 0 ]]; then
+    # member's to lose, unless its config does not load, which every pass fails alike.
+    unloaded_run "$run" "$rc" && unloaded_runs[run]=1
+    if [[ "${exclusive[run]}" == 0 && "${unloaded_runs[run]:-0}" == 0 ]]; then
       echo ">> scip-typescript failed on ${runs[run]} (exit $rc)" >&2
       exit "$rc"
     fi
@@ -447,7 +462,7 @@ JSONEOF
     fi
   done
   for run in "${failed_runs[@]}"; do
-    config_not_loaded "$WORK/index.part.$run.log" || unloaded=0
+    [[ "${unloaded_runs[run]:-0}" == 1 ]] || unloaded=0
   done
   if [[ $any_survived == 0 && $unloaded == 0 ]]; then
     echo ">> every member failed — no delta" >&2
@@ -482,20 +497,26 @@ JSONEOF
     merge_args+=(--paths "$WORK/changed.txt")
   fi
   if [[ ${#failed_runs[@]} -gt 0 ]]; then
-    # Every file a failed run's members own: the converter lists only the delta's
-    # own as skipped (`DeltaStream.tail`) and needs the rest to know which
-    # references lost their definition.
+    # Every file a failed run's members own, and those of the project it emits, which
+    # can lie outside their directories: the converter lists only the delta's own as
+    # skipped (`DeltaStream.tail`) and needs the rest to know which references lost
+    # their definition. A shared run's members ran their own runs, so its emitter alone
+    # stands for it.
     # Keyed by the whole member: a newline-separated string cannot tell a member from
     # a line of another member's name.
     local -A failed_members=()
+    local failed
     for i in "${!pair_run[@]}"; do
       case " ${failed_runs[*]} " in
         *" ${pair_run[i]} "*) ;;
         *) continue ;;
       esac
-      [[ -n "${failed_members["${pair_member[i]}"]:-}" ]] && continue
-      failed_members["${pair_member[i]}"]=1
-      merge_args+=(--failed-project "${pair_member[i]}")
+      for failed in "${pair_member[i]}" "${emitters[${pair_run[i]}]:-}"; do
+        [[ -n "$failed" && -z "${failed_members["$failed"]:-}" ]] || continue
+        [[ "$failed" == "${pair_member[i]}" && "${exclusive[${pair_run[i]}]}" == 0 ]] && continue
+        failed_members["$failed"]=1
+        merge_args+=(--failed-project "$failed")
+      done
     done
     merge_args+=(--failed-paths "$WORK/failed.txt")
     CONVERT_ARGS+=(--failed-files "$WORK/failed.txt")
@@ -506,10 +527,10 @@ JSONEOF
     # document the merged index lacks, is compiled by no build now, and the delta retires
     # its rows, after a config change any such file, else one the window changed. A file
     # a member that did not run owns keeps them. A member skipped because its config is
-    # gone owns nothing: a file it named is a member's above it, if one is, and else no
-    # member's, which the delta retires itself, for an upload, whose apply reads no live
-    # paths, as in the worker's full pass. A failed member's files stay skipped
-    # (`--failed-project`).
+    # gone owns nothing: a file it named is a member's above it, if one is, and the
+    # project's whose compiler file list holds it, and else no member's, which the delta
+    # retires itself, for an upload, whose apply reads no live paths, as in the worker's
+    # full pass. A failed member's files stay skipped (`--failed-project`).
     for t in "${targets[@]}"; do
       merge_args+=(--rebuilt-project "$t")
     done
