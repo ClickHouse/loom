@@ -18012,8 +18012,9 @@ in ClickHouse as before.
      it. N's full `loom code backfill` also pins its commit beside a watermark; N-1 reads
      no pin there and resumes such a cursor on whatever tree it runs at, as N-1 resumes any
      later backfill's cursor, so a stopped N run is best rerun from N. The pin row's
-     `detail` names the watermark N's run pinned behind, which N-1 never reads. While both builds
-     serve, an N-1 slice beside N's pin still advances the cursor on the tip's files; files
+     `detail` names the watermark N's run pinned behind, which N-1 never reads. While both
+     builds serve, an N-1 slice, which under ClickHouse alone takes no refresh lease, beside
+     N's pin still advances the cursor on the tip's files; files
      it leaves out of the pinned tree are re-ingested by content reconciliation after the
      watermark.
 

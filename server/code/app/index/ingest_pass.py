@@ -192,7 +192,9 @@ async def _run(result: CodeIngestResult, org: str = "", namespace: str = "") -> 
     starts = cut_points(pass_context.resume_cursor())
     repos = rotate_to(repos, starts.get("commits", ""), key=cut_key)
     if not pg.enabled() or (org and namespace):
-        await _serve(result, budget, repos, starts, None)
+        # A code.refresh holds the entry's refresh lease already; the poller takes it for
+        # a first index's slice alone (`_leased_slice`).
+        await _serve(result, budget, repos, starts, None, lease_slices=not (org and namespace))
         return
     # In Postgres mode the pass runs each entry under its refresh lease, and the mirror
     # sweep keeps the mirrors of the entries it serves until it ends.
@@ -258,6 +260,8 @@ async def _serve(
     entries: list[Any],
     starts: Mapping[str, str],
     leased: dict[tuple[str, str], leases.Lease] | None,
+    *,
+    lease_slices: bool = False,
 ) -> None:
     """The phases of `_run` over `entries`, given in the commit phase's order, each leg
     starting at the entry `starts` names. With `leased` (in Postgres mode, a pass that is
@@ -267,7 +271,8 @@ async def _serve(
     unit ends, and its lease is given up then (`_give_up`), so a `code.refresh` of it waits
     for its own work alone; the post-steps count against the legs' budget for that.
     Without `leased` no refresh waits on this pass, so every entry's post-steps run after
-    the last leg, outside the legs' budget."""
+    the last leg, outside the legs' budget. With `lease_slices`, each first-index slice
+    runs under the entry's refresh lease (`_leased_slice`)."""
     held: dict[tuple[str, str], leases.Lease] = {} if leased is None else leased
     repos = [c for c in entries if leased is None or (c.org, c.namespace) in leased]
     with fencing(held):
@@ -317,7 +322,11 @@ async def _serve(
             await _give_up(org, ns, result, held)
         await ingest_round_robin(plans, result, commit_budget)
         legs = (
-            ("bootstrap", _bootstrap_leg, [p for p in plans if p.bootstrap]),
+            (
+                "bootstrap",
+                _leased_slice if lease_slices else _bootstrap_leg,
+                [p for p in plans if p.bootstrap],
+            ),
             ("walk", _walk_leg, [p for p in plans if p.walk]),
             ("documents", _documents_leg, [p for p in plans if p.documents]),
         )
@@ -455,6 +464,26 @@ async def _bootstrap_leg(plan: RepoPass, result: CodeIngestResult, budget: PassB
         at = f"edges{progress['edges_done']}" if "edges_done" in progress else done
         result.cut(f"{plan.cfg.namespace}:bootstrap@{at}/{total}", cfg=plan.cfg)
     result.note = f"bootstrap {progress['stage']}: {progress['done']}/{progress['total']}"
+
+
+async def _leased_slice(plan: RepoPass, result: CodeIngestResult, budget: PassBudget) -> None:
+    """`_bootstrap_leg` under the entry's refresh lease, taken without waiting, for a pass
+    that holds none: ClickHouse alone, not a code.refresh. A code.refresh and `loom code
+    backfill` hold that lease while they write the index, and either can re-pin the first
+    index's commit (`first_index_head`): one that did so while a slice ran would pair the
+    slice's cursor with another tree. An entry held elsewhere waits for the next pass."""
+    from server.code.app.ingest import refresh_lease_name
+
+    name = refresh_lease_name(plan.cfg.org, plan.cfg.namespace)
+    async with contextlib.AsyncExitStack() as stack:
+        try:
+            await stack.enter_async_context(leases.cluster_lease(name, ttl_s=entry_lease_ttl_s()))
+        except leases.LeaseBusy:
+            logger.info(
+                "code_ingest: %s is being indexed elsewhere; its slice waits", plan.cfg.label
+            )
+            return
+        await _bootstrap_leg(plan, result, budget)
 
 
 async def _walk_leg(plan: RepoPass, result: CodeIngestResult, budget: PassBudget) -> None:

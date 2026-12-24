@@ -828,7 +828,9 @@ that worker.
 namespace's refresh lease (`code_refresh:<org>/<namespace>`) too, from before the run
 resolves the head to its end. Each waits for it up to the `code_ingest` deadline, so neither
 a refresh nor, in Postgres mode, the pass indexes the entry beside it, and `loom code ship`
-exits 75 while it writes. When the lease store does not answer, the run stops in Postgres
+exits 75 while it writes. Under ClickHouse alone the pass takes the lease for a slice of a
+first index only, without waiting: a slice of an entry held elsewhere waits for the next
+pass, and a lease store that does not answer fails that entry's slice in the pass. When the lease store does not answer, the run stops in Postgres
 mode and goes on without the lease under ClickHouse alone, as a refresh does. A run that
 loses the lease stops; run it again to resume.
 

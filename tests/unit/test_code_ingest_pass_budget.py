@@ -29,7 +29,7 @@ from server.code.app.index import pass_stream as ingest_stream
 from server.code.app.index.round_reads import RoundReads, rounds
 from server.settings import settings
 from server.workers import pass_context, status_store
-from tests.unit.code_fixtures import repo_config
+from tests.unit.code_fixtures import free_leases, repo_config
 
 
 class _Clock:
@@ -121,6 +121,7 @@ def _wire_run(
     monkeypatch.setattr(ingest_commit_mod, "time", clock)
     monkeypatch.setattr(ingest_stream, "time", clock)
     monkeypatch.setattr(ingest_fetch, "time", clock)
+    free_leases(monkeypatch)  # a first-index slice's refresh lease
     return order
 
 
@@ -152,6 +153,38 @@ def test_every_entrys_commits_run_before_any_bootstrap_slice_before_any_walk(
     ]
     assert result.partial is False and result.resume == ""
     assert result.budget_s == 675.0
+
+
+@pytest.mark.parametrize("refresh", [False, True], ids=["poller", "code.refresh"])
+def test_a_first_index_slice_holds_the_entry_s_refresh_lease(
+    monkeypatch: pytest.MonkeyPatch, refresh: bool
+) -> None:
+    """ClickHouse alone, the poller takes the entry's refresh lease for a slice, which a
+    code.refresh of the entry already holds; the walk takes none."""
+    import contextlib
+    from collections.abc import AsyncIterator
+
+    from server.code.app.index import sandbox
+    from server.core import leases
+
+    monkeypatch.setattr(sandbox, "_available", True)  # a self-registered entry is served
+    a, b = _cfg("code-a"), _cfg("code-b", source="registry")
+    plans = {
+        "code-a": ingest_budget.RepoPass(a, object(), "h", "w", False, walk=True),
+        "code-b": ingest_budget.RepoPass(b, object(), "h", "", True, bootstrap=True),
+    }
+    order = _wire_run(monkeypatch, [a, b], plans, _Clock())
+    taken: list[str] = []
+
+    @contextlib.asynccontextmanager
+    async def cluster_lease(name: str, **_k: Any) -> AsyncIterator[None]:
+        taken.append(name)
+        yield None
+
+    monkeypatch.setattr(leases, "cluster_lease", cluster_lease)
+    asyncio.run(w.run_pass("o", "code-b") if refresh else w.run_pass())
+    assert "bootstrap:code-b" in order
+    assert taken == ([] if refresh else ["code_refresh:o/code-b"])
 
 
 def test_a_spent_budget_stops_starting_units_the_pass_succeeds_partial_with_the_resume_point(

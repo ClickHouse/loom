@@ -15,7 +15,7 @@ import pytest
 from server.llm import customer
 from server.observability import genai
 from server.settings import settings
-from tests.unit.code_fixtures import repo_config
+from tests.unit.code_fixtures import free_leases, repo_config
 from tests.unit.model_client import through_the_model_client
 from tests.unit.not_public import NOT_PUBLIC, NotPublic, not_public, unfiltered_lines
 from tests.unit.test_conflict_resolver import row_env  # noqa: F401
@@ -811,6 +811,7 @@ def test_code_ingest_names_each_repos_org_in_its_commits_bootstrap_and_walk(
     monkeypatch.setattr(w, "_run_repo", run_repo)
     monkeypatch.setattr(w, "_bootstrap_leg", leg)
     monkeypatch.setattr(w, "_walk_leg", leg)
+    free_leases(monkeypatch)  # the slice's refresh lease
     result = pass_budget.CodeIngestResult()
     asyncio.run(w._run(result))
     assert seen == ["acme"] * 3 and not result.errors

@@ -725,7 +725,11 @@ and the ingest worker in slices, whose position is in `code_index_state`
 rows came from other connections, and a replica that has yet to receive them would bind
 nothing. Every slice of the worker's first index, of the files and of
 their edges, reads one commit (`backfill_head:index`), which becomes the watermark; the
-commit walk then takes what the branch gained meanwhile. Each slice first reads the
+commit walk then takes what the branch gained meanwhile. Each slice holds the entry's
+refresh lease, as a code.refresh and `loom code backfill` do while they write the index,
+so no other builder re-pins the commit while a slice pairs its cursor with that commit's
+tree: in Postgres mode the pass holds it for the entry, and under ClickHouse alone the
+poller takes it for the slice. Each slice first reads the
 watermark sequentially and runs nothing once it is written, so a plan read from a replica
 behind the last slice does not start the index again. Every full `loom code backfill`
 pins its commit there too, beside a watermark as well, and resumes a cursor only at its

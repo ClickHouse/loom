@@ -18,6 +18,7 @@ from server.llm import customer
 from server.memory.app import model_attribution
 from server.memory.domain import provenance, trust
 from server.settings import settings
+from tests.unit.code_fixtures import free_leases
 from tests.unit.identity_world import AGENT_NS, IdentityDirectory, embedding_stub
 from tests.unit.identity_world import directory as directory  # the fixture
 from tests.unit.switch_state import switch_off
@@ -495,6 +496,7 @@ def test_code_refresh_runs_the_ingest_pass_as_its_caller(monkeypatch) -> None:
     monkeypatch.setattr(ip, "_run_repo", run_repo)
     monkeypatch.setattr(ip, "_bootstrap_leg", leg)
     monkeypatch.setattr(ip, "_post_steps", nothing)
+    free_leases(monkeypatch)  # the poller's slice takes the refresh lease
     switch_off()
     asyncio.run(ip._run(ip.CodeIngestResult()))  # the poller: no caller
     caller = AuthInfo(
