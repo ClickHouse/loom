@@ -222,6 +222,19 @@ async def test_the_writer_may_delete_when_both_grant_listings_name_alter_delete(
     )
 
 
+_RETENTION = (
+    "retention",
+    "--org",
+    "team",
+    "--writer-user",
+    "w",
+    "--source",
+    "s",
+    "--repo",
+    "acme/widgets",
+)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("flags", "called", "kwargs"),
@@ -229,12 +242,12 @@ async def test_the_writer_may_delete_when_both_grant_listings_name_alter_delete(
         (
             ["--follow", "docs/records"],
             "follow",
-            dict(namespace="docs", name="records", deletes=True),
+            dict(allowed_repos={"acme/widgets"}, namespace="docs", name="records", deletes=True),
         ),
         (
             ["--follow", "a/b/records"],
             "follow",
-            dict(namespace="a/b", name="records", deletes=True),
+            dict(allowed_repos={"acme/widgets"}, namespace="a/b", name="records", deletes=True),
         ),
         (["--clear"], "unfollow", {}),
     ],
@@ -246,9 +259,12 @@ async def test_retention_binds_or_clears_the_source_it_names(monkeypatch, flags,
     calls = {name: AsyncMock(return_value={"follows": None}) for name in ("follow", "unfollow")}
     for name, call in calls.items():
         monkeypatch.setattr(feed, name, call)
-    args = _parse("retention", "--org", "team", "--writer-user", "w", "--source", "s", *flags)
-    assert await cli._work(args, record, "owner", set(), set(), None, True) == {"follows": None}
-    calls[called].assert_awaited_once_with(record, org="team", owner_uuid="owner", **kwargs)
+    args = _parse(*_RETENTION, *flags)
+    allowed = {"acme/widgets"}
+    assert await cli._work(args, record, "owner", allowed, set(), None, True) == {"follows": None}
+    calls[called].assert_awaited_once_with(
+        record, org="team", owner_uuid="owner", repo="acme/widgets", **kwargs
+    )
 
 
 @pytest.mark.asyncio
@@ -258,17 +274,19 @@ async def test_retention_refuses_a_source_without_its_namespace(monkeypatch, val
 
     follow = AsyncMock()
     monkeypatch.setattr(feed, "follow", follow)
-    args = _parse(
-        "retention", "--org", "team", "--writer-user", "w", "--source", "s", "--follow", value
-    )
+    args = _parse(*_RETENTION, "--follow", value)
     with pytest.raises(FeedInputError, match="<namespace>/<name>"):
         await cli._work(args, object(), "owner", set(), set(), None, True)
     follow.assert_not_awaited()
 
 
-def test_retention_takes_exactly_one_of_follow_and_clear():
+def test_retention_takes_a_repository_and_exactly_one_of_follow_and_clear():
     base = ["retention", "--org", "team", "--writer-user", "w", "--source", "s"]
-    for extra in ([], ["--follow", "docs/records", "--clear"]):
+    for extra in (
+        ["--repo", "acme/widgets"],
+        ["--repo", "acme/widgets", "--follow", "docs/records", "--clear"],
+        ["--follow", "docs/records"],
+    ):
         with pytest.raises(SystemExit):
             _parse(*base, *extra)
 

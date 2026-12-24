@@ -71,10 +71,11 @@ DOCUMENT_COLUMNS = {
 # The ignore lists of the record: one row per label, login or comment login, retired by
 # `deleted`.
 FILTER_COLUMNS = {**IDENTITY, "kind": "String", "value": "String", "deleted": "UInt8"}
-# The knowledge table source whose retention the record follows: one row per organization,
-# cleared by `deleted`.
+# The knowledge table source whose retention a repository of the record follows: one row
+# per repository, cleared by `deleted`.
 RETENTION_COLUMNS = {
     **IDENTITY,
+    "repository": "String",
     "source_namespace": "String",
     "source_name": "String",
     "source_id": "UUID",
@@ -206,7 +207,7 @@ def statements() -> list[str]:
         create_table("feed_providers", PROVIDER_COLUMNS, "org, repository"),
         create_table("feed_documents", DOCUMENT_COLUMNS, "org, repository, number"),
         create_table("feed_filters", FILTER_COLUMNS, "org, kind, value"),
-        create_table("feed_retention", RETENTION_COLUMNS, "org"),
+        create_table("feed_retention", RETENTION_COLUMNS, "org, repository"),
         # an older record's item tables gain the column before the views read it
         "ALTER TABLE feed_issues ADD COLUMN IF NOT EXISTS `upstream_id` String DEFAULT ''",
         "ALTER TABLE feed_prs ADD COLUMN IF NOT EXISTS `upstream_id` String DEFAULT ''",
@@ -622,15 +623,15 @@ async def hidden_comment_counts(ch: _CHClient, org: str, logins: Sequence[str]) 
     return {str(row["value"]): int(row["comments"]) for row in rows}
 
 
-async def retention_binding(ch: _CHClient, org: str) -> dict[str, Any] | None:
-    """The knowledge source whose retention the record follows, or None."""
+async def retention_binding(ch: _CHClient, org: str, repo: str) -> dict[str, Any] | None:
+    """The knowledge source whose retention the repository follows, or None."""
     # PREWHERE names the sort key, which every version of a row shares, so it is exact
     # before the merge; `deleted` is read from the merged row.
     return await ch.query_one(
         "SELECT source_namespace, source_name, toString(source_id) AS source_id "
-        "FROM feed_retention FINAL PREWHERE org = {org:String} WHERE deleted = 0 "
-        "LIMIT 1 SETTINGS select_sequential_consistency = 1",
-        {"org": org},
+        "FROM feed_retention FINAL PREWHERE org = {org:String} AND repository = {repo:String} "
+        "WHERE deleted = 0 LIMIT 1 SETTINGS select_sequential_consistency = 1",
+        {"org": org, "repo": repo},
     )
 
 
@@ -649,35 +650,39 @@ async def expired_items(
     org: str,
     repo: str,
     cutoff: datetime,
-    after: tuple[datetime, int, int],
+    after: tuple[datetime, int],
     limit: int,
 ) -> list[dict[str, Any]]:
-    """Up to `limit` issues and change requests of the repository last updated before
-    `cutoff`, as `number`, `is_pr` and `updated_at`, oldest first after `after`, the
-    `(updated_at, number, is_pr)` of the last one read. The read names no body."""
-    # `updated_at` is outside the sort key: each table's rows of the repository are read,
-    # their key columns and `updated_at` alone. The answer decides what is deleted, so
-    # the condition cache is off.
+    """Up to `limit` items of the repository last updated before `cutoff`, as `number`,
+    `is_pr` and `updated_at`, oldest first after `after`, the `(updated_at, number)` of
+    the last one read. An item's time is the latest of its row's and its comments', never
+    earlier than its document's, which leaves out ignored comments; a number whose
+    comments alone are stored is an item too. The read names no body."""
+    # `updated_at` is outside the sort keys: each table's rows of the repository are read,
+    # their key columns and `updated_at` alone. A repository numbers its issues and change
+    # requests in one sequence, so a number names one item and its comments.
     return await ch.query_all(
-        """SELECT number, is_pr, updated_at FROM (
-    SELECT number, toUInt8(0) AS is_pr, updated_at FROM feed_issues FINAL
+        """SELECT number, max(pr) AS is_pr, max(changed) AS updated_at FROM (
+    SELECT number, toUInt8(0) AS pr, updated_at AS changed FROM feed_issues FINAL
     PREWHERE org = {org:String} AND repository = {repo:String}
-    WHERE updated_at < {cutoff:DateTime64(3, 'UTC')}
     UNION ALL
-    SELECT number, toUInt8(1) AS is_pr, updated_at FROM feed_prs FINAL
+    SELECT number, toUInt8(1) AS pr, updated_at AS changed FROM feed_prs FINAL
     PREWHERE org = {org:String} AND repository = {repo:String}
-    WHERE updated_at < {cutoff:DateTime64(3, 'UTC')}
+    UNION ALL
+    SELECT item_number AS number, toUInt8(0) AS pr, updated_at AS changed
+    FROM feed_comments FINAL PREWHERE org = {org:String} AND repository = {repo:String}
 )
-WHERE (updated_at, number, is_pr) > ({at:DateTime64(3, 'UTC')}, {number:UInt64}, {is_pr:UInt8})
-ORDER BY updated_at, number, is_pr LIMIT {limit:UInt64}
-SETTINGS select_sequential_consistency = 1, use_query_condition_cache = 0""",
+GROUP BY number
+HAVING updated_at < {cutoff:DateTime64(3, 'UTC')}
+    AND (updated_at, number) > ({at:DateTime64(3, 'UTC')}, {number:UInt64})
+ORDER BY updated_at, number LIMIT {limit:UInt64}
+SETTINGS select_sequential_consistency = 1""",
         {
             "org": org,
             "repo": repo,
             "cutoff": cutoff,
             "at": after[0],
             "number": after[1],
-            "is_pr": after[2],
             "limit": limit,
         },
     )
@@ -691,12 +696,12 @@ async def document_items(
     if not numbers:
         return {}
     # PREWHERE names sort key columns only, which every version of a row shares, so it
-    # is exact before the merge. The answer decides what is deleted.
+    # is exact before the merge.
     rows = await ch.query_all(
         "SELECT number, item_id FROM feed_documents FINAL "
         "PREWHERE org = {org:String} AND repository = {repo:String} "
         "AND number IN {numbers:Array(UInt64)} LIMIT {limit:UInt64} "
-        "SETTINGS select_sequential_consistency = 1, use_query_condition_cache = 0",
+        "SETTINGS select_sequential_consistency = 1",
         {"org": org, "repo": repo, "numbers": list(numbers), "limit": len(numbers)},
     )
     return {int(row["number"]): str(row["item_id"]) for row in rows}
@@ -709,8 +714,9 @@ _EMPTY_SHA256 = hashlib.sha256(b"").hexdigest()
 async def tombstone_documents(ch: _CHClient, org: str, repo: str, numbers: Sequence[int]) -> None:
     """Write the documents of `numbers` that are not deleted again as tombstones, under
     the record writer's lease: `deleted = 1` with no title, body, link or label of the
-    issue, only `repository:<repo>`, as a retracted issue's row. The new version moves
-    `changed_at`, so a reader that lists by it takes each for a document that is gone."""
+    issue, and `repository:<repo>` as the one label, the label a retracted issue's row
+    keeps. The new version moves `changed_at`, so a reader that lists by it takes each
+    for a document that is gone."""
     if not numbers:
         return
     values = {

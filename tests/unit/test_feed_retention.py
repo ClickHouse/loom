@@ -1,12 +1,13 @@
-"""A tracker record bound to a knowledge table source follows that source's retention and
-first-run window: each sync scans a stream with no cursor from the source's floor, writes
-no row it read from before it, and retires the stored items past retention, documents as
-tombstones before their rows, each page under its audit row. The record is a
-clickhouse-local database; the source, its controls, its holds and the audit log are
-fakes."""
+"""A repository of a tracker record bound to the knowledge table source that reads its
+documents follows that source's retention and first-run window: each sync scans a stream
+with no cursor from the source's floor, writes no row it read from before it, and retires
+the stored items past retention, documents as tombstones before their rows, each page
+under its audit row. The record is a clickhouse-local database; the sources, their
+controls, their holds and the audit log are fakes."""
 
 import hashlib
 import math
+import uuid
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import timedelta
@@ -40,6 +41,8 @@ from tests.unit.test_feed_documents import (
 from tests.unit.test_feed_documents import local as local
 
 REPO = "widgets/repo"
+# A second repository of the record, read by a source of its own.
+OTHER = "widgets/other"
 STREAMS = ("items", "comments", "review_comments")
 # Item times: past retention, inside it but before the first-run window, and recent.
 OLD, MID, NEW = NOW - timedelta(days=400), NOW - timedelta(days=200), NOW - timedelta(days=1)
@@ -48,7 +51,13 @@ CUTOFF = NOW - timedelta(days=365)
 FLOOR = NOW - timedelta(days=110)
 
 
-def _source(reader: str = "table", source_id: str = "22222222-2222-4333-8444-555555555555"):
+def _source(
+    reader: str = "table",
+    source_id: str = "22222222-2222-4333-8444-555555555555",
+    *,
+    name: str = "records",
+    item: str = REPO,
+):
     config = AssignedSourceConfig(
         version=1,
         reader=reader,
@@ -63,13 +72,13 @@ def _source(reader: str = "table", source_id: str = "22222222-2222-4333-8444-555
     src = encode_assigned_source(
         org="team",
         namespace="docs",
-        name="records",
+        name=name,
         source_id=source_id,
         worker_subject="sa:worker",
         registrant="sa:control",
         access=NAMESPACE_ACCESS,
         config=config,
-        items=(AssignedItem(id="documents"),),
+        items=(AssignedItem(id=item),),
     )
     return replace(src, created_at=NOW - timedelta(days=10))
 
@@ -112,7 +121,7 @@ async def world(local, monkeypatch):
     the source, controls, holds and audit log it reads in the deployment."""
     state = SimpleNamespace(
         record=local,
-        source=SOURCE,
+        sources={SOURCE.name: SOURCE},
         controls=CONTROLS,
         held=HELD,
         audit_error=None,
@@ -128,9 +137,8 @@ async def world(local, monkeypatch):
         yield lambda uncertain: None
 
     async def source(org, namespace, name):
-        src = state.source
-        found = src and (org, namespace, name) == (src.org, src.namespace, src.name)
-        return src if found else None
+        src = state.sources.get(name)
+        return src if src and (org, namespace) == (src.org, src.namespace) else None
 
     async def controls(src):
         if isinstance(state.controls, Exception):
@@ -218,17 +226,25 @@ async def _seed(record):
 
 
 async def _follow(state, **changes):
-    options = dict(org="team", owner_uuid=OWNER, namespace="docs", name="records", deletes=True)
+    options = dict(
+        org="team",
+        owner_uuid=OWNER,
+        repo=REPO,
+        allowed_repos={REPO, OTHER},
+        namespace="docs",
+        name="records",
+        deletes=True,
+    )
     return await app.follow(state.record, **(options | changes))
 
 
-async def _sync(state, deletes=True):
+async def _sync(state, deletes=True, repo=REPO):
     return await app.sync(
         state.record,
         org="team",
         owner_uuid=OWNER,
-        repo=REPO,
-        allowed_repos={REPO},
+        repo=repo,
+        allowed_repos={REPO, OTHER},
         say=state.said.append,
         deletes=deletes,
     )
@@ -261,7 +277,8 @@ DOCUMENTS = (
 async def test_a_bound_sync_reads_from_the_floor_and_retires_what_is_past_retention(world):
     await _seed(world.record)
     before = {row["item_id"]: row for row in await world.record.query_all(DOCUMENTS)}
-    assert await _follow(world, name=" Records ") == {"follows": "docs/records"}
+    followed = await _follow(world, repo=REPO.upper(), name=" Records ")
+    assert followed == {"repository": REPO, "follows": "docs/records"}
     # The provider's pages hold items from before the window, which the scan does not write.
     world.pages = {
         "items": [_raw(5, OLD), _raw(6, NEW), _raw(7, MID)],
@@ -369,18 +386,19 @@ async def test_retirement_goes_a_page_at_a_time_past_held_items_and_stops_at_its
 async def test_an_unbound_record_keeps_its_history_and_scans_from_its_cursors(world):
     await _seed(world.record)
     await _follow(world)
-    assert await app.unfollow(world.record, org="team", owner_uuid=OWNER) == {"follows": None}
-    assert await store.retention_binding(world.record, "team") is None
-    world.source = None  # nothing is read in the deployment
+    cleared = await app.unfollow(world.record, org="team", owner_uuid=OWNER, repo=REPO)
+    assert cleared == {"repository": REPO, "follows": None}
+    assert await store.retention_binding(world.record, "team", REPO) is None
+    world.sources = {}  # nothing is read in the deployment
     assert await _sync(world, deletes=False) == dict(items=0, comments=0, review_comments=0)
     assert world.since == dict.fromkeys(STREAMS)
     assert await _numbers(world.record, "feed_issues") == [1, 2, 4]
     assert await _numbers(world.record, "feed_prs") == [3]
     assert world.events == [] and world.audits == []
     # Following again reads as the last write.
-    world.source = SOURCE
+    world.sources = {SOURCE.name: SOURCE}
     await _follow(world)
-    assert await store.retention_binding(world.record, "team") == {
+    assert await store.retention_binding(world.record, "team", REPO) == {
         "source_namespace": "docs",
         "source_name": "records",
         "source_id": SOURCE.source_id,
@@ -394,12 +412,14 @@ async def test_an_unbound_record_keeps_its_history_and_scans_from_its_cursors(wo
     [
         ("could not be read", dict(controls=ControlsUnreadable("a column is missing"))),
         ("could not be read", dict(held=HoldsUnreadable("TimeoutError"))),
-        ("gone or no longer a table source", dict(source=None)),
+        ("gone or no longer a table source", dict(sources={})),
         (
             "gone or no longer a table source",
-            dict(source=_source(source_id="3" * 8 + SOURCE.source_id[8:])),
+            dict(sources={"records": _source(source_id="3" * 8 + SOURCE.source_id[8:])}),
         ),
-        ("gone or no longer a table source", dict(source=_source(reader="pages"))),
+        ("gone or no longer a table source", dict(sources={"records": _source(reader="pages")})),
+        # The source now reads another repository's container.
+        ("gone or no longer a table source", dict(sources={"records": _source(item=OTHER)})),
     ],
 )
 async def test_a_retention_that_cannot_be_applied_refuses_the_run_before_any_request(
@@ -461,17 +481,118 @@ async def test_follow_takes_only_a_table_source_of_the_feed_organization(world, 
     ):
         with pytest.raises(domain.FeedInputError, match="must be a table source"):
             await _follow(world, **changes)
-    world.source = _source(reader="pages")
+    world.sources = {"records": _source(reader="pages")}
     with pytest.raises(domain.FeedInputError, match="must be a table source"):
         await _follow(world)
-    assert await store.retention_binding(world.record, "team") is None
+    # A repository outside the allowlist or not configured, and a source of another
+    # repository's container.
+    with pytest.raises(domain.FeedInputError, match="allowlist"):
+        await _follow(world, allowed_repos={OTHER})
+    with pytest.raises(domain.FeedInputError, match="not configured"):
+        await _follow(world, repo=OTHER)
+    world.sources = {"records": _source(item=OTHER)}
+    with pytest.raises(domain.FeedInputError, match="that reads the repository"):
+        await _follow(world)
+    assert await store.retention_binding(world.record, "team", REPO) is None
     # A record of an earlier version has no table for the binding until `init` runs.
     older = dict(org="team", owner_uuid=OWNER, schema_version=7)
     monkeypatch.setattr(store, "owner", AsyncMock(return_value=older))
-    world.source = SOURCE
+    world.sources = {SOURCE.name: SOURCE}
     with pytest.raises(domain.FeedInputError, match="record predates retention; rerun init"):
         await _follow(world)
-    assert await app.unfollow(world.record, org="team", owner_uuid=OWNER) == {"follows": None}
+    cleared = await app.unfollow(world.record, org="team", owner_uuid=OWNER, repo=REPO)
+    assert cleared == {"repository": REPO, "follows": None}
+
+
+@needs_clickhouse
+@pytest.mark.asyncio
+async def test_an_item_is_as_recent_as_its_latest_comment_and_a_comment_alone_retires(world):
+    """An issue past retention whose comment is recent stays, as its document's time is the
+    comment's; a comment whose item the record does not hold is an item of its own, retired
+    once it is past retention."""
+    issues = [_issue(1, updated_at=OLD.isoformat()), _issue(2, updated_at=OLD.isoformat())]
+    await world.record.insert("feed_issues", [row | IDENTITY for row in issues])
+    comments = [
+        _comment(10, OLD, "old reply"),
+        _comment(20, NEW, "recent reply", number=2),
+        _comment(30, OLD, "old reply on an issue not held", number=3),
+        _comment(31, OLD, "and another", number=3),
+        _comment(40, NEW, "recent reply on an issue not held", number=4),
+    ]
+    await world.record.insert("feed_comments", [row | IDENTITY for row in comments])
+    retention = app.FeedRetention(SOURCE, EMPTY, CUTOFF, FLOOR)
+    retired = await app._retire(
+        world.record,
+        app._PROVIDERS["github"],
+        "team",
+        REPO,
+        OWNER,
+        TARGET,
+        retention,
+        resume_until=math.inf,
+    )
+    assert retired == 2
+    assert await _numbers(world.record, "feed_issues") == [2]
+    assert await _numbers(world.record, "feed_comments", "comment_id") == [20, 40]
+    assert [fields["subject"]["items"] for _, fields in world.audits] == [2]
+
+
+@needs_clickhouse
+@pytest.mark.asyncio
+async def test_each_repository_follows_the_source_of_its_own_container(world):
+    """Two sources each read one repository's container: each repository follows its own,
+    its holds are read at its own source's copies, and its audit row names it."""
+    others = _source(source_id="33333333-2222-4333-8444-555555555555", name="others", item=OTHER)
+    world.sources["others"] = others
+    world.metadata.side_effect = lambda repo, token: dict(id=7, full_name=repo, private=False)
+    configured = await store.repository(world.record, "team", REPO)
+    later = NOW + timedelta(seconds=2)
+    other = configured | {"repository": OTHER, "revision": uuid.uuid4(), "version": later}
+    await world.record.insert("feed_repositories", [other])
+    identity = IDENTITY | {"repository": OTHER}
+    stamp = OLD.isoformat()
+    raw = [dict(number=n, title="Other", created_at=stamp, updated_at=stamp) for n in (1, 2)]
+    issues = [domain.item_row(OTHER, data, is_pr=False) | {"is_private": 0} for data in raw]
+    await world.record.insert("feed_issues", [row | identity for row in issues])
+    await world.record.insert("feed_issues", [_issue(1, updated_at=stamp) | IDENTITY])
+    spec = app._PROVIDERS["github"]
+    for numbers, scope in (([1, 2], identity), ([1], IDENTITY)):
+        await app._compose(
+            world.record,
+            spec,
+            scope,
+            numbers,
+            private=False,
+            observed=NOW,
+            ignored=domain.Filters(),
+        )
+    # A source of one repository's container reads none of the other's documents.
+    with pytest.raises(domain.FeedInputError, match="that reads the repository"):
+        await _follow(world, repo=OTHER)
+    assert (await _follow(world, repo=OTHER, name="others"))["follows"] == "docs/others"
+    assert (await _follow(world))["follows"] == "docs/records"
+    # A hold on the copy of the other repository's issue 1, at its own source's address,
+    # and one at the address of the first source, where no copy of it lives.
+    world.held = HeldSet(
+        {},
+        {
+            assigned_uri(others.source_id, f"{OTHER}#1"): (1,),
+            assigned_uri(SOURCE.source_id, f"{OTHER}#2"): (2,),
+        },
+    )
+    assert (await _sync(world, repo=OTHER))["retired"] == 1
+    stored = await world.record.query_all(
+        "SELECT repository, number FROM feed_issues FINAL ORDER BY repository, number"
+    )
+    assert [(row["repository"], row["number"]) for row in stored] == [(OTHER, 1), (REPO, 1)]
+    ((_, fields),) = world.audits
+    assert fields["subject"] == {
+        "source": "others",
+        "repository": OTHER,
+        "items": 1,
+        "cutoff": "2024-01-03T00:00:00.000Z",
+        "mechanism": "retention",
+    }
 
 
 @pytest.mark.asyncio
@@ -480,18 +601,19 @@ async def test_the_retirement_statements_bind_typed_parameters_and_name_no_body(
     ch.on("FROM feed_issues FINAL", [])
     ch.on("AS now_ms", [{"now_ms": 2_000, "prior_ms": 1_000}])
     ch.on("FROM feed_documents FINAL", [{"number": "4", "item_id": f"{REPO}#4"}])
-    after = (OLD, 3, 0)
+    after = (OLD, 3)
     await store.expired_items(ch, "team", REPO, CUTOFF, after, 500)
     assert await store.document_items(ch, "team", REPO, [4, 5]) == {4: f"{REPO}#4"}
     await store.tombstone_documents(ch, "team", REPO, [4])
     await store.delete_items(ch, "team", REPO, [4], [6])
     listed, documents, _clock, tombstone, *deletes = ch.calls
-    assert listed.params == dict(
-        org="team", repo=REPO, cutoff=CUTOFF, at=OLD, number=3, is_pr=0, limit=500
-    )
+    assert listed.params == dict(org="team", repo=REPO, cutoff=CUTOFF, at=OLD, number=3, limit=500)
+    # The reads name no body; the caller runs them as decision reads (`_retire`).
     for read in (listed, documents):
-        assert "body" not in read.sql and "use_query_condition_cache = 0" in read.sql
-    assert "{cutoff:DateTime64(3, 'UTC')}" in listed.sql and "{is_pr:UInt8}" in listed.sql
+        assert "body" not in read.sql and "condition_cache" not in read.sql
+    assert "{cutoff:DateTime64(3, 'UTC')}" in listed.sql and "{number:UInt64}" in listed.sql
+    # An item's time takes in its comments.
+    assert "FROM feed_comments FINAL" in listed.sql and "GROUP BY number" in listed.sql
     # The tombstone names every document column in its declared order, then the version.
     columns = ", ".join(f"`{column}`" for column in store.DOCUMENT_COLUMNS)
     assert tombstone.sql.startswith(f"INSERT INTO feed_documents ({columns}, version) SELECT ")

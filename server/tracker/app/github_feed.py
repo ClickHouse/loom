@@ -13,6 +13,7 @@ from functools import partial
 from typing import Any
 
 from server.clients import github_feed as provider
+from server.core.ch import decision_reads
 from server.core.datetimes import as_aware_utc, iso_utc_ms, utc_now
 from server.core.lease_writes import fenced
 from server.core.repo_base import _CHClient
@@ -37,7 +38,7 @@ TURN_TIMEOUT_S = 120  # not a setting: execution ceiling for one operator CLI tu
 # Version 5 adds feed_filters, the ignore lists the composer applies.
 # Version 6 adds comment ignore lists and the shared composer's documents.
 # Version 7 adds `upstream_id` to the item tables, and the item views derive ids from it.
-# Version 8 adds feed_retention, the knowledge source whose retention the record follows.
+# Version 8 adds feed_retention, the knowledge source whose retention a repository follows.
 SCHEMA_VERSION = 8
 _DOCUMENTS_VERSION = 4
 _FILTERS_VERSION = 5
@@ -606,7 +607,7 @@ async def sync(
     say: Callable[[str], None] | None = None,
     deletes: bool = False,
 ) -> dict[str, int]:
-    """Scan every stream of the repository and publish it. A record that follows a
+    """Scan every stream of the repository and publish it. A repository that follows a
     source's retention (`follow`) scans a stream with no cursor from the source's floor
     and writes no row it read from before the floor, then retires the stored items past
     the retention, which takes the writer's `ALTER DELETE` (`deletes`); its counts add
@@ -626,7 +627,7 @@ async def sync(
     mint = _minter(spec, application)
     repo = spec.validate(repo)
     # Before any request: a retention that cannot be read reads and writes nothing.
-    retention = await _retention(ch, org, version, deletes=deletes)
+    retention = await _retention(ch, org, first["repository"], version, deletes=deletes)
     floor = retention.floor if retention else None
     target = await store.database_uuid(ch)
     counts: dict[str, int] = {}
@@ -864,12 +865,12 @@ async def ignore(
     }
 
 
-_DELETE_GRANT = "a bound record needs ALTER DELETE on the feed database; grant it to the writer"
+_NO_DELETE = "a bound repository needs ALTER DELETE on the feed database; grant it to the writer"
 
 
 @dataclass(frozen=True, slots=True)
 class FeedRetention:
-    """The retention a record follows for one run, read before its first request."""
+    """The retention a repository follows for one run, read before its first request."""
 
     source: KnowledgeSource
     held: HeldSet  # the legal holds of the source's namespace
@@ -880,22 +881,28 @@ class FeedRetention:
 
 
 async def _retention(
-    ch: _CHClient, org: str, version: int, *, deletes: bool
+    ch: _CHClient, org: str, repo: str, version: int, *, deletes: bool
 ) -> FeedRetention | None:
-    """The retention of the source the record follows, or None for a record that follows
-    none and keeps its whole history. A source gone or no longer a table source, controls
-    or holds that cannot be read, and a writer that cannot delete refuse the run."""
+    """The retention of the source the repository `repo` follows, or None for one that
+    follows none and keeps its whole history. A source gone, no longer a table source of
+    the repository, controls or holds that cannot be read, and a writer that cannot
+    delete refuse the run."""
     if version < _RETENTION_VERSION:
         return None
-    binding = await store.retention_binding(ch, org)
+    with decision_reads():  # it decides whether the run deletes anything
+        binding = await store.retention_binding(ch, org, repo)
     if binding is None:
         return None
     if not deletes:
-        raise domain.FeedInputError(_DELETE_GRANT)
+        raise domain.FeedInputError(_NO_DELETE)
     src = await read_item.source(org, binding["source_namespace"], binding["source_name"])
-    if src is None or src.source_id != binding["source_id"] or not domain.follows_retention(src):
+    if (
+        src is None
+        or src.source_id != binding["source_id"]
+        or not domain.follows_retention(src, repo)
+    ):
         raise domain.FeedInputError(
-            "the record's retention source is gone or no longer a table source; "
+            "the repository's retention source is gone or no longer a table source of it; "
             "run tracker-feed retention again"
         )
     try:
@@ -911,25 +918,48 @@ async def _retention(
     return FeedRetention(src, held, controls.cutoff(now), controls.upload_floor(anchor, now))
 
 
+async def _configured(ch: _CHClient, org: str, owner_uuid: str, repo: str) -> tuple[int, str]:
+    """The record's schema version and the stored name of the configured `repo`."""
+    version = await require_owner(ch, org, owner_uuid)
+    row = await store.repository(ch, org, repo)
+    if not row:
+        raise domain.FeedInputError("repository feed is not configured")
+    return version, str(row["repository"])
+
+
 async def follow(
-    ch: _CHClient, *, org: str, owner_uuid: str, namespace: str, name: str, deletes: bool
+    ch: _CHClient,
+    *,
+    org: str,
+    owner_uuid: str,
+    repo: str,
+    allowed_repos: set[str],
+    namespace: str,
+    name: str,
+    deletes: bool,
 ) -> dict[str, Any]:
-    """Bind the record to the table source `name` of `namespace`, a source of the feed's
-    organization assigned to a worker subject (`domain.follows_retention`): each `sync`
+    """Bind the configured repository `repo` to the table source `name` of `namespace`, a
+    source of the feed's organization assigned to a worker subject that reads the
+    repository's documents (`domain.follows_retention`): each `sync` of the repository
     then follows its retention and first-run window. The writer must hold `ALTER DELETE`
     on the record (`deletes`)."""
-    if await require_owner(ch, org, owner_uuid) < _RETENTION_VERSION:
+    if repo.lower() not in {allowed.lower() for allowed in allowed_repos}:
+        raise domain.FeedInputError("repository is outside the registered source allowlist")
+    version, repo = await _configured(ch, org, owner_uuid, repo)
+    if version < _RETENTION_VERSION:
         raise domain.FeedInputError("record predates retention; rerun init")
     if not deletes:
-        raise domain.FeedInputError(_DELETE_GRANT)
+        raise domain.FeedInputError(_NO_DELETE)
     src = await read_item.source(org, namespace, normalize_name(name))
-    if src is None or not domain.follows_retention(src):
+    if src is None or not domain.follows_retention(src, repo):
         raise domain.FeedInputError(
-            "retention source must be a table source of the feed organization"
+            "retention source must be a table source of the feed organization "
+            "that reads the repository"
         )
     async with fenced(_key(await store.database_uuid(ch))) as uncertain:
         await require_owner(ch, org, owner_uuid)
         row = identity(org) | dict(
+            repository=repo,
             source_namespace=src.namespace,
             source_name=src.name,
             source_id=uuid.UUID(src.source_id),
@@ -938,21 +968,23 @@ async def follow(
         uncertain(True)
         await store.put_retention(ch, row)
         uncertain(False)
-    return {"follows": f"{src.namespace}/{src.name}"}
+    return {"repository": repo, "follows": f"{src.namespace}/{src.name}"}
 
 
-async def unfollow(ch: _CHClient, *, org: str, owner_uuid: str) -> dict[str, Any]:
-    """Stop following a source's retention: the record keeps its history from then on."""
-    if await require_owner(ch, org, owner_uuid) >= _RETENTION_VERSION:
+async def unfollow(ch: _CHClient, *, org: str, owner_uuid: str, repo: str) -> dict[str, Any]:
+    """Stop following a source's retention for the configured repository `repo`: it keeps
+    its history from then on."""
+    version, repo = await _configured(ch, org, owner_uuid, repo)
+    if version >= _RETENTION_VERSION:
         async with fenced(_key(await store.database_uuid(ch))) as uncertain:
             await require_owner(ch, org, owner_uuid)
-            binding = await store.retention_binding(ch, org)
+            binding = await store.retention_binding(ch, org, repo)
             if binding is not None:
                 uncertain(True)
-                cleared = {"source_id": uuid.UUID(binding["source_id"]), "deleted": 1}
-                await store.put_retention(ch, identity(org) | binding | cleared)
+                cleared = {"repository": repo, "source_id": uuid.UUID(binding["source_id"])}
+                await store.put_retention(ch, identity(org) | binding | cleared | {"deleted": 1})
                 uncertain(False)
-    return {"follows": None}
+    return {"repository": repo, "follows": None}
 
 
 async def _retire(
@@ -966,58 +998,61 @@ async def _retire(
     *,
     resume_until: float,
 ) -> int:
-    """Retire the repository's issues and change requests last updated before the
-    retention's cut-off, oldest first, one page under each lease and at most
-    RETIRE_PER_TURN a run, starting no page at or after `resume_until`; how many it
-    retired. An issue whose document's copy a legal hold keeps stays, as does every item
-    of a source held whole. A page writes its audit row, then its documents as
-    tombstones, so the table source retires their copies, then deletes its item rows and
-    their comments."""
+    """Retire the repository's items last updated before the retention's cut-off, oldest
+    first, one page under each lease and at most RETIRE_PER_TURN a run, starting no page
+    at or after `resume_until`; how many it retired. An item's time is the latest of its
+    row's and its comments' (`store.expired_items`). An issue whose document's copy a
+    legal hold keeps stays, as does every item of a source held whole. A page writes its
+    audit row, then its documents as tombstones, so the table source retires their
+    copies, then deletes its item rows and their comments."""
     src, cutoff, held = retention.source, retention.cutoff, retention.held
     if cutoff is None or src.name in held.sources:
         return 0
     retired = 0
-    after = (domain.EPOCH, 0, 0)
+    after = (domain.EPOCH, 0)
     while retired < RETIRE_PER_TURN and time.monotonic() < resume_until:
         limit = min(DOCUMENT_BATCH, RETIRE_PER_TURN - retired)
         async with fenced(_key(target)) as uncertain:
             await require_owner(ch, org, owner_uuid)
-            page = await store.expired_items(ch, org, repo, cutoff, after, limit)
-            if not page:
-                return retired
-            last = page[-1]
-            after = (domain.utc(last["updated_at"]), int(last["number"]), int(last["is_pr"]))
-            issues = [int(item["number"]) for item in page if not item["is_pr"]]
-            prs = [int(item["number"]) for item in page if item["is_pr"]]
-            if not held.empty():
-                # A change request has no document, so no copy of its own to hold.
-                documents = await store.document_items(ch, org, repo, issues)
-                kept = {
-                    number
-                    for number, item_id in documents.items()
-                    if held.covers(src.name, assigned_uri(src.source_id, item_id))
-                }
-                issues = [number for number in issues if number not in kept]
-            if issues or prs:
-                # The record of the page first: a failed one ends the run with nothing deleted.
-                await audit.emit_strict(
-                    "tracker.feed.retired",
-                    org=org,
-                    namespace=src.namespace,
-                    actor=writer_actor(spec.actor),
-                    subject={
-                        "source": src.name,
-                        "repository": repo,
-                        "items": len(issues) + len(prs),
-                        "cutoff": iso_utc_ms(cutoff),
-                        "mechanism": "retention",
-                    },
-                )
-                uncertain(True)
-                await store.tombstone_documents(ch, org, repo, issues)
-                await store.delete_items(ch, org, repo, issues, prs)
-                uncertain(False)
-                retired += len(issues) + len(prs)
+            with decision_reads():  # each statement decides or makes a delete
+                page = await store.expired_items(ch, org, repo, cutoff, after, limit)
+                if not page:
+                    return retired
+                last = page[-1]
+                after = (domain.utc(last["updated_at"]), int(last["number"]))
+                numbers = [int(item["number"]) for item in page]
+                if not held.empty():
+                    # A change request has no document, so no copy of its own to hold.
+                    documents = await store.document_items(ch, org, repo, numbers)
+                    kept = {
+                        number
+                        for number, item_id in documents.items()
+                        if held.covers(src.name, assigned_uri(src.source_id, item_id))
+                    }
+                    numbers = [number for number in numbers if number not in kept]
+                if numbers:
+                    # The page's record first: a failed one ends the run with nothing deleted.
+                    await audit.emit_strict(
+                        "tracker.feed.retired",
+                        org=org,
+                        namespace=src.namespace,
+                        actor=writer_actor(spec.actor),
+                        subject={
+                            "source": src.name,
+                            "repository": repo,
+                            "items": len(numbers),
+                            "cutoff": iso_utc_ms(cutoff),
+                            "mechanism": "retention",
+                        },
+                    )
+                    prs = {int(item["number"]) for item in page if item["is_pr"]}
+                    issues = [number for number in numbers if number not in prs]
+                    uncertain(True)
+                    await store.tombstone_documents(ch, org, repo, issues)
+                    changes = [number for number in numbers if number in prs]
+                    await store.delete_items(ch, org, repo, issues, changes)
+                    uncertain(False)
+                    retired += len(numbers)
         if len(page) < limit:
             return retired
     return retired

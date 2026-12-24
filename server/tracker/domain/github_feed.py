@@ -31,6 +31,8 @@ from server.tracker.domain.item_ids import item_id
 
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 SECRET_PURPOSE = "tracker-github-feed"
+# The item of a table source over a table with no container column: the whole table.
+WHOLE_TABLE = "*"
 
 
 class Scan(NamedTuple):
@@ -100,7 +102,7 @@ def writer_grants(lines: list[str], database: str) -> None:
         for table in (name, f"`{name}`")
     }
     # `init` adds a column an older record's item tables lack and replaces its views; a
-    # record that follows a source's retention deletes the rows past it.
+    # repository that follows a source's retention deletes the rows past it.
     allowed = {
         "SELECT",
         "INSERT",
@@ -133,43 +135,36 @@ def writer_grants(lines: list[str], database: str) -> None:
 
 def can_delete(lines: list[str], database: str) -> bool:
     """Whether grants that `writer_grants` accepts hold `ALTER DELETE` on the record
-    database, which a record that follows a source's retention needs."""
+    database, which a repository that follows a source's retention needs."""
     scopes = _record_scopes(database)
     return any(
         scope in scopes and "ALTER DELETE" in access for access, scope, _ in map(_grant, lines)
     )
 
 
-def follows_retention(src: KnowledgeSource) -> bool:
-    """Whether a record may follow `src`'s retention: a source assigned to a worker subject
-    that reads a table, whose copies live in its namespace, so it takes retention and a
-    first-run window."""
+def follows_retention(src: KnowledgeSource, repository: str) -> bool:
+    """Whether the record's `repository` may follow `src`'s retention: a source assigned
+    to a worker subject that reads a table, whose copies live in its namespace, so it
+    takes retention and a first-run window, and whose item is that repository's
+    container or the whole table, so it holds the repository's copies."""
     try:
-        config, _items = decode_assigned_source(src)
+        config, items = decode_assigned_source(src)
     except AssignedSourceRefused:
         return False
-    return config.reader == TABLE_READER and retention_governed(src)
+    return (
+        config.reader == TABLE_READER
+        and retention_governed(src)
+        and any(item.id in (WHOLE_TABLE, repository) for item in items)
+    )
 
 
 def within(
     records: dict[str, list[dict[str, Any]]], floor: datetime
 ) -> dict[str, list[dict[str, Any]]]:
-    """The rows of a scan from `floor` on, by table. An issue, change request or comment
-    last updated before it is not written, as a scan from a cursor at the floor would not
-    read it, and neither is a comment on an item left out."""
-    older = {
-        row["number"]
-        for table in ("feed_issues", "feed_prs")
-        for row in records.get(table, ())
-        if row["updated_at"] < floor
-    }
+    """The rows of a scan last updated at `floor` or later, by table: a scan from a cursor
+    at the floor would not read the others."""
     return {
-        table: [
-            row
-            for row in rows
-            if row["updated_at"] >= floor
-            and (table != "feed_comments" or row["item_number"] not in older)
-        ]
+        table: [row for row in rows if row["updated_at"] >= floor]
         for table, rows in records.items()
     }
 

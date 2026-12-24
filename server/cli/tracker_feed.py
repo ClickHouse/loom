@@ -156,7 +156,7 @@ async def _connection(args: argparse.Namespace, endpoint: Any, deployment: Any) 
 
 async def _validate_writer(client: Any, database: str) -> bool:
     """Refuse a writer whose grants or record tables the feed does not accept; whether
-    it holds `ALTER DELETE` on the record, which a record that follows a source's
+    it holds `ALTER DELETE` on the record, which a repository that follows a source's
     retention needs."""
     from server.tracker.domain.github_feed import can_delete, writer_grants
     from server.tracker.store import github_feed as store
@@ -222,11 +222,19 @@ async def _work(
         )
     if args.feed_command == "retention":
         if args.clear:
-            return await feed.unfollow(record, **scope)
+            return await feed.unfollow(record, **scope, repo=args.repo)
         namespace, _, name = args.follow.rpartition("/")
         if not namespace or not name:
             raise FeedInputError("--follow takes the source as <namespace>/<name>")
-        return await feed.follow(record, **scope, namespace=namespace, name=name, deletes=deletes)
+        return await feed.follow(
+            record,
+            **scope,
+            repo=args.repo,
+            allowed_repos=allowed,
+            namespace=namespace,
+            name=name,
+            deletes=deletes,
+        )
     return await feed.sync(
         record,
         **scope,
@@ -395,10 +403,11 @@ def register_tracker_feed(sub: Any) -> None:
             "keep everything."
         ),
         "retention": (
-            "Follow the retention and first-run window of a knowledge table source that reads "
-            "the feed's documents: each sync then retires the issues and pull requests last "
-            "updated before the source's retention, and starts a stream with no cursor at the "
-            "window. The writer needs ALTER DELETE on the record."
+            "Follow, for one repository, the retention and first-run window of the knowledge "
+            "table source that reads its documents: each sync of the repository then retires "
+            "the issues and pull requests last updated before the source's retention, and "
+            "starts a stream with no cursor at the window. The writer needs ALTER DELETE on "
+            "the record."
         ),
     }
     for name in ("init", "configure", "sync", "documents", "ignore", "retention"):
@@ -470,16 +479,24 @@ def register_tracker_feed(sub: Any) -> None:
                 command.add_argument(flag, action="append", default=[], help=text)
         elif name == "retention":
             command.add_argument("--source", required=True, help="Name of the tracker source")
+            command.add_argument(
+                "--repo",
+                required=True,
+                help="A configured repository of the source: owner/name, or workspace/TEAM",
+            )
             binding = command.add_mutually_exclusive_group(required=True)
             binding.add_argument(
                 "--follow",
                 metavar="NAMESPACE/NAME",
-                help="The knowledge table source of the record's organization to follow",
+                help=(
+                    "The knowledge table source of the record's organization that reads the "
+                    "repository's documents"
+                ),
             )
             binding.add_argument(
                 "--clear",
                 action="store_true",
-                help="Stop following a source's retention; the record keeps its history",
+                help="Stop following a source's retention; the repository keeps its history",
             )
         else:
             command.add_argument("--source", required=True, help="Name of the tracker source")

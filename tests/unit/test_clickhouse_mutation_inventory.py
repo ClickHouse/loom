@@ -1468,8 +1468,8 @@ def test_only_the_patch_parts_module_folds_patches() -> None:
 
 
 # The tracker feed's lightweight deletes, which go to the team's own record database and
-# not to Loom's: the rows of the items past the retention of the knowledge source a record
-# follows, and their comments (docs/architecture/github-feed.md, "Retention").
+# not to Loom's: the rows of a repository's items past the retention of the knowledge source
+# it follows, and their comments (docs/architecture/github-feed.md, "Retention").
 _RECORD_DELETE_RE = re.compile(r"DELETE\s+FROM\s+(?P<table>feed_\w+)")
 _EXPECTED_RECORD_DELETES = Counter(
     {

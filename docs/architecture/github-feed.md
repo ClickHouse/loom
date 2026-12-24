@@ -102,6 +102,10 @@ database. The record-writer credential cannot address Loom's own database; copie
 content is never written there. In the deployment's store the feed holds its lease and,
 after each `sync`, one `loom.code_index_state` row per source with the provider, the
 time and a result code. That row carries no repository, host, token or copied content.
+A `sync` of a repository that follows a source's [retention](#retention) also writes
+one `tracker.feed.retired` row to `loom.audit_log` for each page it retires, in the
+source's namespace: the source's name, the repository, the number of items, the
+cut-off and the mechanism `retention`, with no copied content.
 
 ## Record and progress
 
@@ -433,30 +437,35 @@ limited to the numbers of the organization's issues, which takes the key columns
 `author` of every conversation comment and no body.
 
 The record is the team's. `feed_documents`, `feed_filters` and `feed_retention` are
-outside Loom's stores, erasure and census, and the team erases them with the rest of the record. A
-reader of the `documents` view takes a row the lists mark deleted for a document that
-is gone, because the team's row says so.
+outside Loom's stores, erasure and census, and the team erases them with the rest of
+the record. A reader of the `documents` view takes a row the lists mark deleted for a
+document that is gone, because the team's row says so.
 
 ## Retention
 
-A record can follow the retention of the knowledge table source that reads its
-`documents` view. `loom tracker-feed retention --follow <namespace>/<name>` binds the
-record to that source and `--clear` ends the binding. The source must be a table source
-of the feed's organization, assigned to a worker subject, whose copies take retention
-(`follows_retention`); a mirrored source takes none, so a record cannot follow one.
-`feed_retention` holds the binding: `ReplacingMergeTree(version)` ordered by `org`,
-with no partition and no TTL, holding `source_namespace`, `source_name`, `source_id`
-and `deleted` beside the identity columns. A cleared binding is written again with
-`deleted = 1` under a later version. A record that follows no source keeps its whole
-history.
+A repository of the record can follow the retention of the knowledge table source that
+reads its documents. `loom tracker-feed retention` binds the repository it names with
+`--repo` to the source `--follow <namespace>/<name>` names, and `--clear` ends the
+binding. The source must be a table source of the feed's organization, assigned to a
+worker subject, whose copies take retention, and whose item is the repository's
+`container` value or `*`, the whole table (`follows_retention`). A mirrored source
+takes no retention, so no repository can follow one, and a source of another container
+holds none of the repository's copies. A profile with a `container` column has one
+source for each container, so each repository follows its own; every repository can
+follow a source of the whole table. `feed_retention` holds the bindings:
+`ReplacingMergeTree(version)` ordered by `(org, repository)`, with no partition and no
+TTL, holding `source_namespace`, `source_name`, `source_id` and `deleted` beside the
+identity columns and `repository`. A cleared binding is written again with
+`deleted = 1` under a later version. A repository that follows no source keeps its
+whole history.
 
-Before its first request, each `sync` of a bound record reads the source by name, its
-controls in force and the legal holds of its namespace. A source that is gone, that
-another source of the same name replaced or that is no longer a table source refuses
-the run, as do controls or holds that cannot be read; nothing is then read upstream or
-written. From the controls the run takes two times:
+Before its first request, each `sync` of a bound repository reads the source by name,
+its controls in force and the legal holds of its namespace. A source that is gone, that
+another source of the same name replaced or that no longer reads the repository as a
+table source refuses the run, as do controls or holds that cannot be read; nothing is
+then read upstream or written. From the controls the run takes two times:
 
-- The cut-off, `retention_days` before now: an item last updated before it is past
+- The cut-off, `retention_days` before now: an item whose time is before it is past
   retention. A source with no retention has none and retires nothing.
 - The floor: the later of the cut-off and the start of the source's first-run window,
   `backfill_days` before the source's creation.
@@ -464,34 +473,40 @@ written. From the controls the run takes two times:
 A stream with no cursor, such as that of a new repository or one a private
 observation reset, starts at the floor instead of at the start of the repository's
 history. The run writes no item or comment the provider returns that was last updated
-before the floor, and no comment on an item it left out. A stream with a cursor scans
-from its cursor.
+before the floor. A stream with a cursor scans from its cursor.
 
-After the streams, the run retires the repository's issues and pull requests last
-updated before the cut-off, oldest first by `(updated_at, number, is_pr)`. It takes
-`DOCUMENT_BATCH` (500) items a page and `RETIRE_PER_TURN` (5,000) a run, and starts no
-page once the turn's time is up; the next run takes the rest. Each page, under the
-writer lease:
+An item's time is the latest `updated_at` of its row and its comments, which is the
+document's `updated_at` and so the copy's date when the profile maps `date` to the
+view's `updated_at`. Comments whose item the record does not hold, such as those on an
+item the floor left out, make an item of their own number. After the streams, the run
+retires the repository's items whose time is before the cut-off, oldest first by
+`(updated_at, number)`. It takes `DOCUMENT_BATCH` (500) items a page and
+`RETIRE_PER_TURN` (5,000) a run, and starts no page once the turn's time is up; the
+next run takes the rest. Each page, under the writer lease:
 
 1. Writes one `tracker.feed.retired` audit row in the source's namespace, with the
    source, the repository, the number of items and the cut-off. A failed write ends
    the run with nothing deleted.
-2. Writes the page's documents again as tombstones under a later version: `deleted =
-1`, with no title, body, link or label of the issue, only
-   `repository:<repository>`. The table source reads them as changed and retires its
-   copies.
+2. Writes the page's documents again as tombstones under a later version, with
+   `deleted = 1`, no title, body or link, and `repository:<repository>` as the one
+   label. The table source reads them as changed and retires its copies.
 3. Deletes the page's comment rows, then its issue rows, then its pull request rows,
    with a lightweight `DELETE FROM` each. A run cut between two leaves rows the next
    run lists again, never a comment without its item.
 
 An issue whose document's copy a legal hold covers stays with its comments, and the
 pages go on past it. A hold on the whole source stops retirement. A pull request has
-no document, so no copy of its own to hold. The reads that decide a delete take no
-body and skip the query condition cache.
+no document, so no copy of its own to hold. The reads that decide a delete, the
+binding a run reads among them, take no body and run as decision reads, with the
+query condition cache off.
+
+Retirement runs in a `sync` of the repository. A bound repository that is no longer
+synced, because it left the source allowlist or its job stopped, keeps its rows past
+retention until a `sync` runs again or the team erases them.
 
 Deletes take `ALTER DELETE` on the record. The CLI reads it from the writer's grants:
-`retention --follow` and every `sync` of a bound record refuse a writer without it. A
-record that follows no source needs no such grant.
+`retention --follow` and every `sync` of a bound repository refuse a writer without it.
+A record none of whose repositories follows a source needs no such grant.
 
 ## Record version
 
@@ -512,7 +527,7 @@ owner row of the current version, 8. The writer therefore needs `ALTER ADD COLUM
 only version 6 or earlier refuses a writer that holds either grant, so the grants follow
 the upgrade of every scheduled feed job and precede the rerun of `init`. A build that
 reads only version 7 or earlier refuses a writer that holds `ALTER DELETE`, which a
-[bound record](#retention) needs, so that grant also follows the upgrade of every
+[bound repository](#retention) needs, so that grant also follows the upgrade of every
 scheduled feed job. An upgrade from
 a version below 6 first writes every repository row of the organization again with its
 `documents` cursor at 0, so the next `sync` of each repository composes its documents
@@ -537,8 +552,8 @@ hold every issue and whose `ignore` command is refused until `init` is rerun, a
 version-5 record whose `ignore` command refuses a comment login with `record predates
 comment ignore lists; rerun init`, and a version-6 record whose items are published
 without `upstream_id`, their ids in the earlier `source_id` form, until `init` is
-rerun, and a version-7 record whose `retention` command is refused with `record
-predates retention; rerun init`.
+rerun, and a version-7 record whose `retention` command is refused with
+`record predates retention; rerun init`.
 
 ## Validation and rollout
 
@@ -549,9 +564,12 @@ middle of a scan. A private ClickHouse verifies the contract, current
 views, replay, interrupted cursor publication, the issue documents as a reader's
 credential reads them, the upgrade of a version-4 record with the ignore lists
 applied by the next turn, a comment login that hides an issue's comments and
-keeps the issue, and the delete of a writer granted `ALTER DELETE`. clickhouse-local
-runs the retirement of a bound record page by page past a held issue, and its first
-scan from the floor. A read-only token, when available,
+keeps the issue, and a repository that follows a table source's retention: its sync
+retires the record past the cut-off but for a held issue, the source's next turn
+removes the tombstoned copies with the mechanism `retention`, and a new repository's
+first scan starts at the window. clickhouse-local runs the retirement page by page past
+a held issue, the item time its comments set, and two repositories that each follow
+the source of their own container. A read-only token, when available,
 checks a bounded public-repository slice; a write-capable CLI token is never substituted.
 The feed adds no Loom wire operation or automatic worker. Existing deployments and
 registered trackers are unchanged until an operator initializes and schedules a feed.
@@ -623,6 +641,6 @@ registered trackers are unchanged until an operator initializes and schedules a 
   lease, and the change sets every rebuild cursor before it writes the lists, so no
   document composed under the earlier lists outlasts the rebuild.
 - The marker of a record version follows the tables and views that version needs.
-- A record deletes only the rows of items past the retention of the source it follows,
-  each page after its audit row and its documents' tombstones, and never an issue
-  whose copy a legal hold keeps.
+- A record deletes only the rows of a repository's items past the retention of the
+  source that reads that repository and that it follows, each page after its audit row
+  and its documents' tombstones, and never an issue whose copy a legal hold keeps.

@@ -1019,19 +1019,20 @@ Once every replica runs this release, a switch is served from the next request.
 
 ## Tracker feed retention
 
-A [feed record](../features/tracker/github-feed.md#retention) can follow the retention and
-first-run window of the knowledge table source that reads its documents. It needs record
-version 8, which adds `feed_retention`. No migration of Loom's database is involved.
-Upgrade in this order:
+A repository of a [feed record](../features/tracker/github-feed.md#retention) can follow
+the retention and first-run window of the knowledge table source that reads its
+documents. It needs record version 8, which adds `feed_retention`. No migration of
+Loom's database is involved. Upgrade in this order:
 
 1. Roll out this release to every scheduled feed job. A feed job of the earlier release
    refuses a version-8 record at its first read, and a writer that holds `ALTER DELETE`.
 2. Run `loom tracker-feed init` once with the record's usual flags. It creates
    `feed_retention` and writes the version-8 owner row.
 3. To follow a source, grant the writer `ALTER DELETE` on the record's database and run
-   `loom tracker-feed retention --follow <namespace>/<name>`. The next `sync` of each
-   repository retires its items past the source's retention, at most 5,000 a run. A
-   record that follows no source needs no new grant and keeps its whole history.
+   `loom tracker-feed retention --repo <repository> --follow <namespace>/<name>` for
+   each repository. The next `sync` of the repository retires its items past the
+   source's retention, at most 5,000 a run. A record none of whose repositories follows
+   a source needs no new grant and keeps its whole history.
 
 ## The reserved subject `public`
 

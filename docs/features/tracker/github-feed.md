@@ -300,9 +300,14 @@ sets every repository's rebuild cursor to its first issue, so each repository's 
 
 ### Retention
 
-A knowledge table source can read the `documents` view into Loom. When that source has a
+A knowledge table source can read the `documents` view into Loom, one source for each
+repository when its profile maps the view's `repository` to `container`. When that
+source has a
 [retention or a first-run window](../../architecture/source-governance.md#retention-and-its-scope),
-the record can follow them, so the team's copy keeps no more than the source does:
+the repository can follow them, so the team's copy of it keeps no more than the source
+does. Map the profile's `date` to the view's `updated_at`, as the
+[example profile](../../guides/document-worker-as-a-service.md#the-table-profile) does,
+so the copies and the record's rows share one cut-off:
 
 ```sql
 GRANT ALTER DELETE ON team_feed.* TO feed_writer;
@@ -310,33 +315,41 @@ GRANT ALTER DELETE ON team_feed.* TO feed_writer;
 
 ```bash
 loom tracker-feed retention --org acme --source widgets --writer-user feed_writer \
-  --follow team/records
-loom tracker-feed retention --org acme --source widgets --writer-user feed_writer --clear
+  --repo acme/widgets --follow team/widgets-issues
+loom tracker-feed retention --org acme --source widgets --writer-user feed_writer \
+  --repo acme/widgets --clear
 ```
 
-- `--follow` takes the table source as `<namespace>/<name>`: a source of the record's
-  organization assigned to a worker subject. A mirrored source is refused, since its
-  copies take no retention.
-- Before any request, each `sync` reads the source's retention, its first-run window and
-  the legal holds of its namespace. A source removed or replaced, or a retention or a
-  hold that cannot be read, refuses the run with nothing written.
+- `--repo` names a configured repository of the source's allowlist, and `--follow` the
+  table source as `<namespace>/<name>`: a source of the record's organization assigned
+  to a worker subject, whose item is that repository or `*`, the whole table. A
+  mirrored source is refused, since its copies take no retention, as is a source of
+  another repository.
+- Before any request, each `sync` of the repository reads the source's retention, its
+  first-run window and the legal holds of its namespace. A source removed or replaced,
+  one that no longer reads the repository, or a retention or a hold that cannot be read
+  refuses the run with nothing written.
 - A stream with no cursor, such as a new repository's, starts at the later of the
   retention's cut-off and the window's start, and the run stores nothing older.
-- The run then retires the issues and pull requests last updated before the cut-off,
-  with their comments. It first writes a `tracker.feed.retired` audit event in the
-  source's namespace, then each issue's document again with `deleted = 1` and no text,
-  so the table source drops its copy, and then deletes the rows. An issue whose copy a
-  legal hold keeps stays. A run retires at most 5,000 items, so a long history spreads
-  over several runs. `sync` prints how many it retired and adds `retired` to its counts.
-- The writer needs `ALTER DELETE`. Without it, `retention --follow` and every `sync` of a
-  bound record refuse with `a bound record needs ALTER DELETE on the feed database;
-grant it to the writer`.
-- `--clear` ends the binding, and the record keeps its history from then on.
+- The run then retires the issues and pull requests whose latest update, their own or
+  a comment's, is before the cut-off, with their comments, and the comments whose issue
+  the record does not hold once they are as old. It first writes a
+  `tracker.feed.retired` audit event in the source's namespace, then each issue's
+  document again with `deleted = 1` and no text, so the table source drops its copy, and
+  then deletes the rows. An issue whose copy a legal hold keeps stays. A run retires at
+  most 5,000 items, so a long history spreads over several runs. `sync` prints how many
+  it retired and adds `retired` to its counts.
+- Retirement runs in a `sync` of the repository: one no longer synced, because it left
+  the allowlist or its job stopped, keeps its rows until it is synced again or erased.
+- The writer needs `ALTER DELETE`. Without it, `retention --follow` and every `sync` of
+  a bound repository refuse with
+  `a bound repository needs ALTER DELETE on the feed database; grant it to the writer`.
+- `--clear` ends the binding, and the repository keeps its history from then on.
 
 Retention needs a record of schema version 8. Once every scheduled feed job runs the
 current build, run the same `init` command again, then grant `ALTER DELETE` and run
-`retention --follow`. A feed job of an earlier build refuses a writer that holds
-`ALTER DELETE`, as it refuses the upgraded record.
+`retention --follow` for each repository. A feed job of an earlier build refuses a
+writer that holds `ALTER DELETE`, as it refuses the upgraded record.
 
 ### Ignored labels and logins
 
