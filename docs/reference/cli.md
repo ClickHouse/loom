@@ -934,7 +934,7 @@ python scripts/codegen/docs_reference.py
 | `loom session list` | list your sessions, latest first | `--namespace`, `--branch`, `--limit`, `--json`, `--org`, `--server`, `--profile` |
 | `loom runs` | List your active runs and a PR's runs, read one run whole, grade a closed run and retract a run's credit (`loom runs --help`; `loom history run` prints the text a run was served). | `--namespace`, `--repo`, `--state`, `--all`, `--pr`, `--watch`, `--interval`, `--json`, `--org`, `--server`, `--profile` |
 | `loom runs list` | the runs, one line each | `--json`, `--org`, `--server`, `--profile`, `--namespace`, `--status`, `--agent`, `--session`, `-q`, `--served-key`, `--served-kind`, `--limit`, `name=value` [fields](#operation-fields) of `run.list` |
-| `loom runs show` | one run: its state, code, checks, decisions, grade and figures | `--json`, `--org`, `--server`, `--profile`, `--namespace`, `<RUN>`, `--served` |
+| `loom runs show` | one run: its state, code, checks, decisions, grade, the memories it used and those that misled it, and figures | `--json`, `--org`, `--server`, `--profile`, `--namespace`, `<RUN>`, `--served` |
 | `loom runs grade` | record whether a closed run's result held up | `--json`, `--org`, `--server`, `--profile`, `--namespace`, `<RUN_ID>`, `<grade>`, `--source`, `--reason`, `--ref` |
 | `loom runs retract-credit` | cancel the usage credit of a run or of a window; a dry run without --apply | `--json`, `--org`, `--server`, `--profile`, `--namespace`, `<RUN_ID>`, `--since`, `--until`, `--apply`, `--dry-run` |
 | `loom guardrails` | Show, set and clear the extraction rules of an org or a namespace, and list, add, remove and sweep the patterns a namespace never saves (`loom guardrails --help`). |  |

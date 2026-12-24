@@ -26,7 +26,8 @@ server answers.
 `set` changes settings of a registered namespace, written as `name=value` tokens. It
 reads the row and sends the stored owner and tags with only the fields that differ, so
 every other setting keeps its value. It is a dry run until `--apply`, which sends a
-person's change (`protected_prefixes`) only once the person at the terminal agrees.
+person's change (`protected_prefixes`, `document_review`, `memory_protection` or
+`classification`) only once the person at the terminal agrees.
 
 `tune` reads the drafts of changes to the namespace's guide, categories and other
 settings, and writes nothing. `--out FILE` keeps them with the values they were read

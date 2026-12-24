@@ -244,7 +244,12 @@ def _list_parser(actions: Any) -> None:
 
 
 def _show_parser(actions: Any) -> None:
-    p = _action(actions, "show", "one run: its state, code, checks, decisions, grade and figures")
+    p = _action(
+        actions,
+        "show",
+        "one run: its state, code, checks, decisions, grade, the memories it used and those "
+        "that misled it, and figures",
+    )
     _fleet_namespaces(p, on_action=True)
     p.add_argument(
         "run_id",
@@ -610,10 +615,10 @@ def _signal_lines(run: Mapping[str, Any]) -> list[str]:
 
 
 def _figure_lines(answer: Mapping[str, Any], run: Mapping[str, Any]) -> list[str]:
-    """The memories the run used, those that misled it and those it wrote, how many keys its
-    recorded searches returned or its close listed as served, what it observed, then its
-    turns, cost, time and budget. Turns and cost are a session's: a run that names none has
-    neither."""
+    """The memories the run used, was misled by or likely used (`_signal_lines`) and those it
+    wrote, how many keys its recorded searches returned or its close listed as served, what
+    it observed, then its turns, cost, time and budget. Turns and cost are a session's: a run
+    that names none has neither."""
     keys = int(_number(answer.get("recalled", -1)))
     lines = [
         *_signal_lines(run),
