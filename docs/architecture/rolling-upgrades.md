@@ -18755,10 +18755,10 @@ in ClickHouse as before.
      ClickHouse authority in the statement that reads the user's own originals, under
      the Postgres authority in the one Postgres statement of each batch. An original
      such a job names in its namespace is in no batch: its objects, its catalog rows and
-     its bytes rows stay, and the user's upload record of it goes, as the record of every
-     original of the user's does. A server of N-1 reads the file alone. Both builds read
-     columns and JSON keys both write, and a job row with no transcript or artifact key
-     names none of that kind. A rollback needs no step of its own.
+     its bytes rows stay, and the user's upload record of it goes where the step's filter
+     takes it. A server of N-1 reads the file alone. Both builds read columns and JSON
+     keys both write, and a job row with no transcript or artifact key names none of that
+     kind. A rollback needs no step of its own.
      `tests/unit/test_legal_holds_local_ch.py`,
      `tests/unit/test_document_object_store.py`,
      `tests/integration/test_knowledge_pg_jobs.py`,
