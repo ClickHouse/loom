@@ -178,6 +178,9 @@ BASELINE = {
     # a string check: `_target`'s ValueError is one of two Loom-written words, and the
     # word only picks the counter a dropped value is counted under.
     "server/knowledge/domain/declared_links.py": 1,
+    # a string check: the ValueError of a person or an address is compared with one
+    # Loom-written word, which only picks the reason the value is dropped under.
+    "server/knowledge/domain/facets.py": 1,
     # TranscriptInvalid's text: Loom-written, a field's path and what it must be, never its value
     "server/knowledge/domain/media.py": 2,
     "server/knowledge/domain/query.py": 1,
