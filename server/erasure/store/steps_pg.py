@@ -121,7 +121,7 @@ from server.core import (
 from server.core.ch_params import chunks, none_of
 from server.core.datetimes import as_aware_utc, to_naive_utc
 from server.core.grant_sql import LIVE_GRANT
-from server.core.principals import personal_name
+from server.core.principals import HUMAN_PREFIX, PROCESS_PREFIX, personal_name
 from server.erasure.domain.held_scope import HELD_PARAMS, DocFilter
 from server.erasure.domain.person_keys import person_keys
 from server.erasure.domain.scopes import (
@@ -167,7 +167,6 @@ from server.memory.domain.pg_followers import (
     lock_markers_sql,
 )
 from server.memory.domain.sealed_memory import key_sql
-from server.memory.domain.trust import HUMAN_PREFIX, PROCESS_PREFIX
 from server.settings import settings
 from server.tasks.domain import outbox
 from server.tasks.domain.questions import QUESTION_KIND

@@ -24,7 +24,7 @@ from server.core.ch import get_client, own_write_reads
 from server.core.grant_sql import LIVE_GRANT, UNENDED_GRANT
 from server.core.listed_names import quoted_name
 from server.core.logging_config import log_value
-from server.core.principals import acting_subject, is_platform, is_public
+from server.core.principals import is_platform, is_public, subject_in
 from server.identity.api.models import (
     NamespaceAccessibleEntry,
     NamespaceCancelRequestInput,
@@ -115,7 +115,7 @@ async def handle_namespace_join(
     if is_collection(input.namespace):
         raise ValidationError("a collection is shared by grants, not joined")
     auth = current_auth()
-    if auth is not None and is_platform(acting_subject(auth, input.org)):
+    if auth is not None and is_platform(subject_in(auth, input.org)):
         raise ValidationError(PLATFORM_BY_CREATE)
     caller = _registry.resolve_subject(input.subject)
     held = sorted(await _caller_rows(input.org, input.namespace, caller), key=_write_order)

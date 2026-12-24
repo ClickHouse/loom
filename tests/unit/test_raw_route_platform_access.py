@@ -122,6 +122,10 @@ ROUTE_ADDERS = frozenset({"add_api_route", "add_api_websocket_route"})
 # why no platform grant admits a caller there.
 NO_PLATFORM_ADMISSION: dict[str, str] = {
     "server/transport/http.py": "the op route: `gates.handled` writes the rows of every op",
+    "server/assistant/app/routes.py": (
+        "the answer acts in the token's own org (`auth.org`), where the caller is its subject "
+        "and no platform grant admits it"
+    ),
     "server/auth/org_claims.py": "`admits` is an owner claim's match, not the gate",
     "server/identity/app/claim_release.py": (
         "`may_administer` asks admin, which no platform grant gives"
@@ -178,7 +182,6 @@ def test_every_route_that_asks_the_gate_writes_the_platform_access_rows() -> Non
     stale = sorted(set(NO_PLATFORM_ADMISSION) - set(silent))
     assert not stale, f"listed modules that write the rows or ask no gate now: {stale}"
     assert {m for m, writes in found.items() if writes} >= {
-        "server/assistant/app/routes.py",
         "server/health.py",
         "server/knowledge/app/download_routes.py",
         "server/knowledge/app/upload_routes.py",

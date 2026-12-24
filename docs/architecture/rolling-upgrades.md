@@ -17123,9 +17123,13 @@ in ClickHouse as before.
      subject no token carries, writes no audit row for its use, and lets a `*` claim reach
      every org, so beside N a `*` token or an operator's request would pass or fail by the
      replica that served it. N is the first release after 1.4, whose upgrade is a full stop,
-     so no N-1 process serves beside it. A rollback is the full stop's restore: the platform
-     grants written on N admit nobody on N-1, and their rows stay until an org admin revokes
-     them or they expire. No gate holds the rollout. `tests/unit/test_platform_grants.py`,
+     so no N-1 process serves beside it. N-1 reserved no `platform:` subject, so a namespace
+     admin may have granted one there, with no expiry or reason: on N such a row admits the
+     operator of that subject at writer at most, until it is revoked or its own expiry, and
+     `org.platform_grants` lists it to the org's admins, who end it with `grants.revoke`. A
+     rollback is the full stop's restore: the platform grants written on N admit nobody on
+     N-1, and their rows stay until an org admin revokes them or they expire. No gate holds
+     the rollout. `tests/unit/test_platform_grants.py`,
      `tests/unit/test_star_org_claims.py` and `tests/integration/test_platform_grants.py`
      check N's side; the mixed-version gate does not check this rule.
 

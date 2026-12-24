@@ -25,7 +25,7 @@ from server.core.ch import set_quota_key
 from server.core.ch_params import chunks, none_of, one_of
 from server.core.label_scope import LabelScope
 from server.core.naming import NOT_RESERVED_PG, is_reserved_name, not_reserved_sql, present
-from server.core.principals import COLLECTION_PREFIX, acting_subject
+from server.core.principals import COLLECTION_PREFIX, subject_in
 from server.core.read_envelope import principal_set_digest
 
 if TYPE_CHECKING:
@@ -242,7 +242,7 @@ async def resolve_my_namespaces(
     if auth is not None and auth.subject:
         # In another org a platform admin holds the grants of `platform:<subject>` there,
         # never those of a member who shares its name.
-        resolved_subject = acting_subject(auth, org)
+        resolved_subject = subject_in(auth, org)
         jwt_namespaces = set(named_claims(auth, org))
     if not resolved_subject:
         resolved_subject = subject

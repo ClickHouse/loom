@@ -68,6 +68,12 @@ describe("OperatorAccess", () => {
     expect(ends - before).toBeLessThanOrEqual(7 * 86_400_000 + 60_000);
   });
 
+  it("ends the longest grant short of the server's bound", () => {
+    const now = Date.parse("2026-01-01T00:00:00Z");
+    expect(platform.platformGrantExpiry(7, now)).toBe("2026-01-08T00:00:00.000Z");
+    expect(platform.platformGrantExpiry(platform.PLATFORM_GRANT_DAYS, now)).toBe("2026-01-30T23:00:00.000Z");
+  });
+
   it("says when the list could not be read", async () => {
     vi.mocked(platform.listPlatformGrants).mockRejectedValue(new Error("down"));
     render(<OperatorAccess org="acme" />);

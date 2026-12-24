@@ -188,7 +188,8 @@ async def test_policy_check_pins_breadth_to_verified_subject_and_matches_protect
 
     monkeypatch.setattr(ch_core, "get_client", lambda: ch)
     monkeypatch.setattr(events, "get_emitter", lambda: SimpleNamespace(flush_now=flush_now))
-    monkeypatch.setattr(auth_context, "current_auth", lambda: SimpleNamespace(subject="verified"))
+    caller = SimpleNamespace(subject="verified", org=_IDENTITY["org"], wields_platform_admin=False)
+    monkeypatch.setattr(auth_context, "current_auth", lambda: caller)
     monkeypatch.setattr(settings, "policy_mode", "enforce")
     output = await history_policy_ops.handle_policy_check(
         PolicyCheckInput(

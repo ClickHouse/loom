@@ -66,6 +66,7 @@ from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.errors import AuthInsufficientError, PreconditionFailedError
 from server.core.hashing import served_content_sha256
 from server.core.listed_names import quoted_name
+from server.core.principals import HUMAN_PREFIX, actor_for
 from server.identity.app import reviewers
 from server.identity.app.policy_gate import gate_row
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
@@ -90,10 +91,10 @@ def _actor_for_caller(requested: str) -> str:
         return writer_actor()  # in another org, an operator attests as `platform:<subject>`
     actor = (requested or "").strip()
     person = single_user_person()
-    you = trust.actor_for(person, is_service_account=False) if person else ""
+    you = actor_for(person, is_service_account=False) if person else ""
     if not actor and you:
         actor = you
-    if actor.startswith(trust.HUMAN_PREFIX) and actor != you and single_user_subject():
+    if actor.startswith(HUMAN_PREFIX) and actor != you and single_user_subject():
         raise AuthInsufficientError(
             f"On this single-user server only {you!r} verifies as a person."
             if you

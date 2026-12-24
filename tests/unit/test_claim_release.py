@@ -23,10 +23,10 @@ from fastapi import HTTPException
 from server.auth import revocation
 from server.auth.jwt import mint_token
 from server.core.errors import LoomServerError
+from server.core.principals import actor_for
 from server.identity.app import account_admin
 from server.identity.app import claim_release as cr
 from server.identity.app import namespace_classification as nc
-from server.memory.domain.trust import actor_for
 from server.settings import settings
 
 # A grant's expiry and reason, as the release reads each live grant.

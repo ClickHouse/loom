@@ -59,6 +59,7 @@ from server.core.errors import (
 )
 from server.core.hashing import served_content_sha256
 from server.core.pg_lease import PublicationPending
+from server.core.principals import HUMAN_PREFIX, PROCESS_PREFIX
 from server.erasure.app import ledger_reads
 from server.erasure.domain.scopes import ERASED, may_cover
 from server.identity.app.policy_gate import gate_row
@@ -352,7 +353,7 @@ async def _erasure_reaching(
     running since `namespaces_since`, else a user erasure of the actor in the ledger since
     `users_since`; "unreadable" when the ledger or the directory cannot be read."""
     margin = ledger_reads.LEDGER_CLOCK_MARGIN_S
-    subject = trust.subject_of(actor) if actor.startswith(trust.HUMAN_PREFIX) else ""
+    subject = trust.subject_of(actor) if actor.startswith(HUMAN_PREFIX) else ""
     try:
         users, others, spellings = await asyncio.gather(
             ledger_reads.unfinished_reaching(org, namespace, None, users_since, margin),
@@ -492,7 +493,7 @@ async def on_verify(row: MemoryRow, *, actor: str, revoke: bool, sha: str) -> Ve
     after = [*records, new] if new is not None else records
     proj = projection(after, current_sha256=sha, head_actor=facts.head_actor)
     # A process's check is never a person's own call, on a server without sign-in either.
-    by_agent = bool(mark) or actor.startswith(trust.PROCESS_PREFIX)
+    by_agent = bool(mark) or actor.startswith(PROCESS_PREFIX)
     kept = not revoke and by_agent and proj.persons_own
     if repeat is not None and not kept and proj.actor and repeat.action in kind_of(proj.actor):
         proj = proj._replace(at=next_second(_now(), max(r.at for r in after)))
@@ -504,7 +505,7 @@ def _confirming(actor: str, mark: str) -> tuple[str, tuple[str, ...]]:
     """The action and `fields` of the record `actor`'s confirmation makes: a service
     account's check, or a person's confirm, marked when an agent makes it for them (`mark`,
     `provenance.hold_mark`)."""
-    if actor.startswith(trust.PROCESS_PREFIX):
+    if actor.startswith(PROCESS_PREFIX):
         return "process_checked", ()
     return "confirm", (AS_AGENT,) if mark else ()
 

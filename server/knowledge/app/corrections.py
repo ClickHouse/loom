@@ -80,7 +80,7 @@ from server.knowledge.store import pg_corrections
 from server.memory.app.provenance import acting_actor, deciding_actor
 from server.memory.domain.provenance import is_pipeline_actor
 from server.memory.domain.sensitivity import reads_high
-from server.memory.domain.trust import subject_of
+from server.memory.domain.trust import author_of
 
 LIST_OP = "knowledge.corrections.list"
 
@@ -445,7 +445,7 @@ async def not_independent(row: dict[str, Any], reviewer: Reviewer, person: str |
     the reviewer's own, so an item that rests on one refuses too, whoever filed its other
     reports. Each test is `Reviewer.independent_of`, which the single user always
     passes: it has no second person to be independent of."""
-    if not reviewer.independent_of({subject_of(row["opened_by"])}):
+    if not reviewer.independent_of({author_of(row["opened_by"])}):
         return "actor"
     namespace = row["namespace"]
     rests = [

@@ -405,11 +405,12 @@ def test_an_org_past_the_bound_is_refused_on_both_transports(
     _charged_before_refused(env, caller)
 
 
-@_ORG_CALLERS
+@pytest.mark.parametrize("caller", ["platform", "off"])
 @pytest.mark.parametrize("transport", ["http", "mcp"])
 def test_an_org_at_the_bound_is_admitted(env: _Env, caller: str, transport: str) -> None:
     """Fails when an org of exactly 2,048 bytes is refused for its length on either
-    transport, for a token of every org, a platform admin or with auth off."""
+    transport, for a platform admin or with auth off (a writer of every org acts in no
+    org: `authz.may_act_in_org`)."""
     env.carry(caller)
     org = "g" * ORG_MAX_BYTES
     body = {"org": org, "namespace": "n"}
@@ -1225,13 +1226,14 @@ def test_an_unread_grant_marks_the_unknown_id_of_a_restricted_namespace_past_the
 # The readers of a namespace-list erasure that names a namespace past the bound and
 # `team`: the caller, the listed name that is restricted with no grant on it, whether
 # `erasure.status` answers that erasure, and whether it answers one of `team` alone. The
-# claims of the member and of the org admin of every org name both namespaces and the
-# delegated token's creator holds a grant on both, so the gate admits each to every listed
-# name within the bound.
+# member's claims name both namespaces and the delegated token's creator holds a grant on
+# both, so the gate admits each to every listed name within the bound. A token of `*`
+# claims no org's namespaces, so it reads no list.
 _LIST_READERS: dict[str, tuple[AuthInfo | None, str, bool, bool]] = {
     "auth-off": (None, "", True, True),
     "org-admin": (_claiming(_token(ORG, Role.ORG_ADMIN), "personal"), "", True, True),
-    "platform-admin": (_claiming(_token("*", Role.PLATFORM_ADMIN), "personal"), "", True, True),
+    # A list needs a token of the saga's org (`claims_org`): an operator's of `*` is not.
+    "platform-admin": (_claiming(_token("*", Role.PLATFORM_ADMIN), "personal"), "", False, False),
     "star-writer": (_token(ORG, Role.WRITER), "", True, True),
     "member": (_claiming(_token(ORG, Role.WRITER), _PAST, "team"), "", False, True),
     "delegated-star-writer": (
@@ -1241,12 +1243,12 @@ _LIST_READERS: dict[str, tuple[AuthInfo | None, str, bool, bool]] = {
         True,
     ),
     "platform-admin-of-another-org": (_token("other", Role.PLATFORM_ADMIN), "", False, False),
-    # An org admin of every org holds no org-wide view: it reads a list as a member does.
+    # An org admin of every org claims no org's namespaces, so it reads no list.
     "org-admin-of-every-org": (
         _claiming(_token("*", Role.ORG_ADMIN), _PAST, "team"),
         "",
         False,
-        True,
+        False,
     ),
     "org-admin-hidden": (_claiming(_token(ORG, Role.ORG_ADMIN), "personal"), _PAST, False, True),
     "platform-admin-hidden": (_token("*", Role.PLATFORM_ADMIN), "team", False, False),
@@ -1259,11 +1261,11 @@ def test_a_list_erasure_naming_a_namespace_past_the_bound_is_read_by_no_caller_a
 ) -> None:
     """Fails when `erasure.status` answers a namespace-list erasure that names a namespace
     no call may name to a caller that reads a list by being admitted to each name (a
-    member, an org admin of every org, a delegated token whatever its claim), to a token
-    of another org, or to a caller from whom an org-wide read hides a listed name; or
-    answers it as an unknown id with auth off, to an org admin of the erasure's org, to a
-    platform admin or to a `*` claim that is not delegated. The list of `team` alone is
-    the control: the member, the org admin of every org and the delegated token read it."""
+    member, a delegated token whatever its claim), to a token of another org or of `*`,
+    or to a caller from whom an org-wide read hides a listed name; or answers it as an
+    unknown id with auth off, to an org admin of the erasure's org or to a `*` claim that
+    is not delegated. The list of `team` alone is the control: the member and the
+    delegated token read it, and a token of `*` does not."""
     from server.auth import delegation
     from server.core import grant_cache
     from server.erasure.api.erasure import ErasureStatusInput

@@ -3830,7 +3830,7 @@ both tables (`server/memory/app/webhook_boot.py`).
   ([who a copy names](document-sources.md#a-worker-subjects-turn)).
 - A worker with no auth context writes as its pipeline actor (`pipeline_actor` in
   `server/memory/domain/provenance.py`). `worker:<name>` is a kind no token maps to:
-  `trust.actor_for` yields only `human:` or `process:`. `profile.structured` and the
+  `principals.actor_for` yields only `human:` or `process:`. `profile.structured` and the
   worker's `users_behind` trust a profile row only when its `actor` is
   `worker:structured-profile`, so a caller who writes the profile key with `memory.set`
   cannot forge a served profile or mark a user current.

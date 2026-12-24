@@ -100,7 +100,7 @@ class Place:
         )
         self.headers = {"Authorization": f"Bearer {token}"}
         from server.auth.jwt import verify_token
-        from server.memory.domain.trust import actor_for
+        from server.core.principals import actor_for
 
         auth = verify_token(token)
         # The writer the server records for this admin's calls.

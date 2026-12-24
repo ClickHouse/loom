@@ -35,7 +35,7 @@ from server.code.store.index import CodeRepo
 from server.core import pg, pg_registry
 from server.core.errors import IdentityIncompleteError
 from server.core.grant_sql import LIVE_GRANT, UNENDED_GRANT
-from server.core.principals import acting_subject
+from server.core.principals import subject_in
 from server.identity.domain.join_policy import effective_join_policy, listed_when_restricted
 from server.knowledge.domain import mark_notes
 from server.memory.app import code_plane_reads
@@ -875,8 +875,8 @@ async def _repo_directory_state(
             its own, every org for a platform admin), as the gate reads a grant in the
             entry's org: the login handle and the verified email are one person there, so a
             grant under either is the caller's. The token's own subject is spelled as it
-            acts in each org (`acting_subject`): a platform admin is `platform:<subject>`
-            in another org, never a member who shares its name. Lowered, as the gate's own
+            acts in each org (`subject_in`): a platform admin is `platform:<subject>` in
+            another org, never a member who shares its name. Lowered, as the gate's own
             grant read matches any case. With auth off, the subject alone in every org."""
             if not subject:
                 return []
@@ -889,7 +889,7 @@ async def _repo_directory_state(
             own = subject == auth.subject
 
             def spelled_in(o: str) -> str:
-                return acting_subject(auth, o) if own else subject
+                return subject_in(auth, o) if own else subject
 
             spelled = await _a_few_at_a_time(
                 lambda o: subject_aliases(o, spelled_in(o), ch=ch), orgs

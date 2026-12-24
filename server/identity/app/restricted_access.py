@@ -118,7 +118,7 @@ async def note_restricted_access(
         if not is_restricted_cached(str(org), str(namespace)):
             return False
         from server.core import request_work
-        from server.core.principals import acting_actor
+        from server.core.principals import actor_in
         from server.observability import audit
 
         filed = request_work.filed_in()
@@ -128,7 +128,7 @@ async def note_restricted_access(
             EVENT_TYPE,
             org=row_org,
             namespace=row_namespace,
-            actor=acting_actor(auth, str(org)),
+            actor=actor_in(auth, str(org)),
             subject={
                 "op": op,
                 "transport": transport,
@@ -170,7 +170,7 @@ async def note_platform_access(auth: AuthorizationClaims | None, *, op: str, tra
     if auth is None or not pairs:
         return 0
     try:
-        from server.core.principals import acting_actor
+        from server.core.principals import actor_in
         from server.observability import audit
         from server.settings import settings
 
@@ -179,7 +179,7 @@ async def note_platform_access(auth: AuthorizationClaims | None, *, op: str, tra
                 PLATFORM_EVENT_TYPE,
                 org=org,
                 namespace=namespace,
-                actor=acting_actor(auth, org),
+                actor=actor_in(auth, org),
                 subject={"op": op, "transport": transport, "token_id": auth.token_id},
             )
             for org, namespace in pairs

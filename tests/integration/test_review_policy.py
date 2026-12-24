@@ -2334,8 +2334,8 @@ async def _offers(space: _Space, ch: Any) -> dict[str, str]:
     by `apply_to`. Not through a capture: the second session's capture names the memory the
     fake model stored of the first session's correction, which gives it another group."""
     from server.core.datetimes import naive_utc_now
+    from server.core.principals import actor_for
     from server.memory.domain import user_corrections as uc
-    from server.memory.domain.trust import actor_for
     from server.memory.store import user_corrections as corrections_repo
 
     bot = actor_for(BOT, is_service_account=True)

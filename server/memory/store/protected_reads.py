@@ -8,9 +8,10 @@ from collections.abc import Collection
 from typing import Final
 
 from server.core import pg, pg_registry
+from server.core.principals import HUMAN_PREFIX
 from server.core.repo_base import _CHClient, _default_client
 from server.core.ttl_cache import TtlCache
-from server.memory.domain import protection, trust
+from server.memory.domain import protection
 from server.memory.store import review_gate
 
 # not a setting: how long a read may show a rule a person just changed
@@ -70,7 +71,7 @@ async def counts(ch: _CHClient, org: str, namespace: str) -> tuple[int, int] | N
             SELECT DISTINCT agent, user_id, session_id, memory_key
             FROM loom.memory
             WHERE org = {{org:String}} AND namespace = {{ns:String}}
-              AND (pinned = 1 OR startsWith(verified_by, '{trust.HUMAN_PREFIX}'))
+              AND (pinned = 1 OR startsWith(verified_by, '{HUMAN_PREFIX}'))
             LIMIT {{keys:UInt32}}
         )
         SELECT (SELECT count() FROM held) AS keys,

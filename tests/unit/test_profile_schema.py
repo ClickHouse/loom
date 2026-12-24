@@ -10,8 +10,8 @@ from typing import Any
 import pytest
 
 from server.core.errors import ValidationError
+from server.core.principals import actor_for
 from server.memory.domain import profile_schema as ps
-from server.memory.domain import trust
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 
 
@@ -555,10 +555,10 @@ async def test_an_expired_redacted_or_high_profile_is_no_profile(gone: dict[str,
 @pytest.mark.parametrize(
     "actor",
     [
-        trust.actor_for("alice", is_service_account=False),
+        actor_for("alice", is_service_account=False),
         # A service account named after the worker still writes as a `process` actor.
-        trust.actor_for("structured-profile-worker", is_service_account=True),
-        trust.actor_for("structured-profile", is_service_account=True),
+        actor_for("structured-profile-worker", is_service_account=True),
+        actor_for("structured-profile", is_service_account=True),
     ],
 )
 async def test_a_profile_row_a_caller_wrote_is_no_profile(actor: str) -> None:

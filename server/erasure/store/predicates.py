@@ -17,14 +17,20 @@ import re
 from collections.abc import Iterable, Sequence
 from typing import Any
 
-from server.core.principals import SERVICE_ACCOUNT, UNMAPPED, USER
+from server.core.principals import (
+    HUMAN_PREFIX,
+    PROCESS_PREFIX,
+    SERVICE_ACCOUNT,
+    UNMAPPED,
+    USER,
+)
 from server.erasure.domain.scopes import ERASED, MEMORY_ACTS, PERSON_COLUMNS
 from server.knowledge.domain.addresses import key, person_address
 from server.knowledge.domain.item_links import person_asserter
 from server.memory.domain.curator import REPORT_SOURCE_PREFIX
 from server.memory.domain.definitions import CURATOR_DRAFT_KIND
 from server.memory.domain.delete_marks import MOVE_MARK
-from server.memory.domain.trust import HUMAN_PREFIX, PROCESS_PREFIX, fold_principal
+from server.memory.domain.trust import fold_principal
 from server.tasks.domain.questions import QUESTION_KIND
 from server.tasks.domain.reminders import REMINDER_KIND
 
@@ -347,7 +353,7 @@ def names_user(column: str) -> str:
 # sign-in names them, bare or as the `user:` principal, as is the org admin who set a group
 # consent; the revoker after `admin:` from the admin routes (a bot's disable revokes its
 # consents), where the operator's subject may itself be `user:<id>`, or after `human:` or
-# `process:` from an op (`trust.actor_for`).
+# `process:` from an op (`principals.actor_for`).
 CONSENT_PREFIXES = f"^(admin:)?({USER})?"
 # A consent the user gave a bot, set for a group, opted out of or revoked, under any of
 # their spellings, as `names_user` compares them.

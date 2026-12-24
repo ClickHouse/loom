@@ -585,7 +585,7 @@ async def authorize(
         return
     bot_flags_gate(op, auth, target, transport=transport)
     from server.auth.answer_tokens import is_answer_token
-    from server.auth.authz import gate_flags
+    from server.auth.authz import gate_flags, may_act_in_org
     from server.auth.gateway import is_end_user
     from server.auth.personal_namespace import ensure_personal_namespace_cached
     from server.code.app.member_writes import authorize_op
@@ -637,7 +637,7 @@ async def authorize(
                     f"{e.message}; {remedy}", **namespaces_field(readable)
                 ) from None
             raise
-        if not auth.claims_org(target.org or ""):
+        if not may_act_in_org(auth, target.org or ""):
             raise PermissionError(
                 f"token of org {quoted_name(auth.org)} cannot act in org {quoted_name(target.org)}"
             ) from None

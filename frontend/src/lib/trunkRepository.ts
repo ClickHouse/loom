@@ -55,10 +55,10 @@ export function useTrunkRepository(
   return { loading: false, repository: trunkRepository(namespace, read.rows) };
 }
 
-/** The caller as the server stamps the rows it writes (`trust.actor_for`), which the code
- *  member rule compares a row's `actor` with (`member_writes.assert_own_row`): a trunk's
- *  reader edits and deletes the rows it wrote. null with sign-in off or no subject, where no
- *  member rule applies. */
+/** The caller as the server stamps the rows it writes (`principals.actor_for`), which the
+ *  code member rule compares a row's `actor` with (`member_writes.assert_own_row`): a
+ *  trunk's reader edits and deletes the rows it wrote. null with sign-in off or no subject,
+ *  where no member rule applies. */
 export function callerActor(whoami: WhoAmI | null): string | null {
   if (!whoami?.authenticated || !whoami.subject) return null;
   return `${whoami.is_service_account === true ? "process:" : "human:"}${whoami.subject}`;

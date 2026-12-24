@@ -12,6 +12,18 @@ export const PLATFORM_GRANT_DAYS = 30;
 export const PLATFORM_GRANT_ROLES = ["viewer", "writer"] as const;
 export type PlatformGrantRole = (typeof PLATFORM_GRANT_ROLES)[number];
 
+const DAY_MS = 86_400_000;
+const HOUR_MS = 3_600_000;
+
+/**
+ * The expiry of a grant that ends after `days`. The server refuses one past its own clock
+ * plus PLATFORM_GRANT_DAYS, so the longest ends an hour short of that: a browser clock
+ * somewhat ahead of the server's still passes.
+ */
+export function platformGrantExpiry(days: number, now = Date.now()): string {
+  return new Date(now + Math.min(days * DAY_MS, PLATFORM_GRANT_DAYS * DAY_MS - HOUR_MS)).toISOString();
+}
+
 /** `server/identity/api/models_platform_grants.py::PlatformGrantEntry`. */
 export interface PlatformGrant {
   namespace: string;

@@ -16,7 +16,7 @@ from fastapi import HTTPException
 import server.auth.self_signup as ss
 from server.auth import login, revocation
 from server.auth.jwt import verify_token
-from server.memory.domain.trust import HUMAN_PREFIX, PROCESS_PREFIX
+from server.core.principals import HUMAN_PREFIX, PROCESS_PREFIX
 from server.operations.base import Role
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 

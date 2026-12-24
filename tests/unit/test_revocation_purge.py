@@ -18,6 +18,7 @@ import pytest
 from server.auth import context as auth_context
 from server.core import ch, pg
 from server.core.datetimes import UNIX_EPOCH
+from server.core.principals import actor_for
 from server.erasure.app import receipt_markers
 from server.knowledge.app import catalog, document_removals, mirrors
 from server.knowledge.app import revocation_purge as rp
@@ -36,7 +37,6 @@ from server.knowledge.store import revocation_queue
 from server.knowledge.store.document_purge import PurgeResult
 from server.knowledge.store.revocation_queue import PendingPage, Revocation
 from server.knowledge.workers import source_governance as governance
-from server.memory.domain import trust
 from server.observability import metrics_gauges
 from server.settings import settings
 
@@ -450,7 +450,9 @@ async def test_queue_writes_an_entry_due_by_the_setting_once(
     """Fails when the due time is not the learned time plus the setting, when a second
     trigger moves an entry still pending, or when the learned row is not written by the
     trigger's principal, with times to the second as every answer gives them."""
-    caller = SimpleNamespace(subject="ada", is_service_account=False, act=None)
+    caller = SimpleNamespace(
+        subject="ada", org=ORG, wields_platform_admin=False, is_service_account=False, act=None
+    )
     monkeypatch.setattr(auth_context, "current_auth", lambda: caller)
     world.copies = {NS: ["drive/a"]}
     assert await rp.queue(
@@ -464,7 +466,7 @@ async def test_queue_writes_an_entry_due_by_the_setting_once(
     assert not await rp.queue(_src(), cause="access_revoked", learned_at=later)
     assert world.entry().learned_at == LEARNED and len(world.writes) == 1
     ((event, ns, actor, subject),) = world.audits
-    assert (event, ns, actor) == (rp.LEARNED, NS, trust.actor_for("ada", is_service_account=False))
+    assert (event, ns, actor) == (rp.LEARNED, NS, actor_for("ada", is_service_account=False))
     assert subject == {
         "source": "notes",
         "source_id": "s-1",

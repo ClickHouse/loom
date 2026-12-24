@@ -18,6 +18,7 @@ from typing import Any
 
 from server.core import org_registry
 from server.core.ch import caller_shaped, sequential_reads
+from server.core.principals import HUMAN_PREFIX
 from server.core.repo_base import _CHClient, _default_client
 from server.identity.domain.read_scope import ReadFilters, scope_where
 from server.memory.domain.copy_rules import (
@@ -28,7 +29,6 @@ from server.memory.domain.copy_rules import (
     updated_since,
 )
 from server.memory.domain.delete_marks import TRACE_BODY_SQL, copy_rule_trace
-from server.memory.domain.trust import HUMAN_PREFIX
 from server.memory.store.receipt_reads import READER, SERVED_TO_NARROW
 from server.memory.store.rows import MemoryRow, _hydrate
 from server.memory.store.sql import _MEMORY_FINAL_PROJECTION, attested_sql

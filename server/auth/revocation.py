@@ -1116,8 +1116,8 @@ _NAMED_BOT_PARAMS = {
 # The bot a row's revoker is, over `revoked_by`: the bot of an `sa:` subject as `_NAMED_BOT`
 # reads one, else ''. The subject is stored bare by a token that ends itself (a bot's or an
 # agent's own, `/oauth/revoke`), after `admin:` by the platform-admin routes and after
-# `process:` or `human:` by an op (`trust.actor_for`). Such a row follows the org of the
-# revoker's registry row too, whatever its key names. `_revoker_bot` reads it in Python.
+# `process:` or `human:` by an op (`principals.actor_for`). Such a row follows the org of
+# the revoker's registry row too, whatever its key names. `_revoker_bot` reads it in Python.
 _REVOKER_BOT = "extract(lower(revoked_by), {by_re:String})"
 _REVOKER_PREFIXES = ("admin:", "process:", "human:")
 _REVOKER_BOT_PARAMS = {"by_re": f"^(?:{'|'.join(_REVOKER_PREFIXES)})?sa:([^:]+)"}

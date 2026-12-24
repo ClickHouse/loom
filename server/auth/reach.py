@@ -72,9 +72,9 @@ from server.core.principals import (
     PRINCIPAL_PREFIXES,
     PUBLIC,
     SERVICE_ACCOUNT,
-    acting_subject,
     is_platform,
     is_principal_id,
+    subject_in,
 )
 from server.core.read_envelope import AUDIENCE_MAX_CHARS
 from server.operations.base import Role
@@ -267,7 +267,7 @@ def for_token(auth: AuthInfo | None, org: str) -> Reach:
     elif auth.impersonated_by:
         mode = "strict" if auth.bot_flags.acting_for == "strict" else "attribution"
     person = person_of(auth)
-    if person and is_platform(acting := acting_subject(auth, org)):
+    if person and is_platform(acting := subject_in(auth, org)):
         # An operator in another org reads as `platform:<subject>` there, never as the
         # member who shares its handle.
         person = acting

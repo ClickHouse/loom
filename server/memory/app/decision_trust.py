@@ -30,6 +30,7 @@ from pydantic import BaseModel
 from server.auth import aliases as auth_aliases
 from server.auth.authz import row_reach
 from server.core.datetimes import as_aware_utc
+from server.core.principals import HUMAN_PREFIX
 from server.knowledge.app import discussion_reads
 from server.knowledge.app.discussion_reads import ItemFacts
 from server.memory.api.models_crud import MemoryGetByIdOutput, MemoryGetOutput
@@ -177,7 +178,7 @@ def review_offer(
         if facts is not None and origin in DISCUSSION_ORIGINS
         else frozenset[str]()
     )
-    participant = caller.startswith(trust.HUMAN_PREFIX) and not emails.isdisjoint(aliases)
+    participant = caller.startswith(HUMAN_PREFIX) and not emails.isdisjoint(aliases)
     actions, refusals = allowed_actions(
         can_write=can_write,
         is_admin=is_admin,
@@ -523,7 +524,7 @@ async def caller_aliases(org: str, actor: str) -> list[str]:
     """A person's lower-cased spellings, their handle and each verified email the directory
     ties to their account, as a participant is matched; [] for any other actor. Raises
     when the directory cannot be read: the handle alone would refuse a participant."""
-    if not actor.startswith(trust.HUMAN_PREFIX):
+    if not actor.startswith(HUMAN_PREFIX):
         return []
     return auth_aliases.lowered(await auth_aliases.aliases_of(org, trust.subject_of(actor)))
 

@@ -137,10 +137,10 @@ def single_user_person() -> str:
 
 
 def acting_subject(org: str) -> str:
-    """The caller's subject in `org`: the token's as it acts there
-    (`principals.acting_subject`: a platform admin in another org is `platform:<subject>`),
-    else `single_user_subject()`; '' for neither."""
+    """The caller's subject in `org`: the token's as it acts there (`principals.subject_in`:
+    a platform admin in another org is `platform:<subject>`), else `single_user_subject()`;
+    '' for neither."""
     auth = context.current_auth()
     if auth is not None:
-        return principals.acting_subject(auth, org) if auth.subject else ""
+        return principals.subject_in(auth, org) if auth.subject else ""
     return single_user_subject()

@@ -300,7 +300,8 @@ subject with the `platform:` prefix, which no account, sign-up or token takes:
   `platform:` subject, `viewer` or `writer`, an `expires_at` at most 30 days out and a
   `reason`. A namespace admin, a delegated or scoped token, the `admin` role, a restricted
   namespace and a collection are refused, and so are `grants.invite`, `grants.approve` and
-  `namespace.join` for a `platform:` subject;
+  `namespace.join` for a `platform:` subject. On a repository the grant is `viewer`: the
+  operator reads the index and writes no file rule or decision there;
 - `org.platform_grants` lists the org's live ones, soonest expiry first, to the org's own
   admins, and `grants.revoke` ends one at once. On the dashboard they are the
   **Operator access** tab of the **Users** page;

@@ -181,6 +181,7 @@ def test_a_child_is_minted_in_its_parents_own_org() -> None:
     [
         (["--roles", "writer"], "--org '*' mints only --platform-admin"),
         (["--roles", "viewer", "--namespaces", "*"], "--org '*' mints only --platform-admin"),
+        (["--roles", "org_admin"], "--org '*' mints only --platform-admin"),
     ],
 )
 def test_mint_token_refuses_a_tenant_role_for_every_org(
@@ -199,6 +200,47 @@ def test_an_org_admin_of_every_org_administers_none() -> None:
     with acting_as(_token("*", Role.ORG_ADMIN)) as auth:
         assert auth is not None
         assert "administers no org" in authz._not_org_admin_of(auth, ORG)
+
+
+@pytest.mark.parametrize(
+    ("auth", "refusal"),
+    [
+        (_token("*", Role.PLATFORM_ADMIN), "the default namespace is refused"),
+        (_token(OTHER), "token of org 'ops' cannot act in org 'acme'"),
+    ],
+    ids=["platform admin of *", "token of another org"],
+)
+async def test_a_refused_default_is_said_to_whoever_may_act_in_the_org(
+    monkeypatch: pytest.MonkeyPatch, auth: AuthInfo, refusal: str
+) -> None:
+    """A call naming no namespace whose default was refused: a token that may act in the
+    org (`may_act_in_org`) gets the default's refusal, any other that it cannot act there."""
+    from server.auth import tenancy
+    from server.code.app import member_writes
+    from server.core.errors import IdentityIncompleteError
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import gates
+
+    async def _noop(*_a: Any, **_k: Any) -> None:
+        return None
+
+    async def incomplete(*_a: Any, **_k: Any) -> None:
+        raise IdentityIncompleteError("name a namespace")
+
+    async def held(_org: str) -> bool:
+        return False
+
+    monkeypatch.setattr(authz, "check_acted_for", _noop)
+    monkeypatch.setattr(tenancy, "acted_for_and_held", _noop)
+    monkeypatch.setattr(tenancy, "is_held", held)
+    monkeypatch.setattr(member_writes, "authorize_op", incomplete)
+    monkeypatch.setattr(
+        gates, "gate_default_refused", lambda: PermissionError("the default namespace is refused")
+    )
+    op = OPERATIONS_BY_NAME["memory.search"]
+    target = gates.Target(org=ORG, namespace=None, named_namespace=None, register_namespace=None)
+    with pytest.raises(PermissionError, match=refusal):
+        await gates.authorize(op, auth, target, transport="http")
 
 
 # ---- the census -------------------------------------------------------------------------------

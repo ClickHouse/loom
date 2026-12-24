@@ -988,13 +988,14 @@ _PLATFORM_COLUMNS = "namespace, subject, role, granted_by, granted_at, expires_a
 async def live_platform_grants(
     org: str, limit: int, *, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
-    """The live platform grants of `org`, soonest expiry first, at most `limit` rows."""
+    """The live platform grants of `org`, soonest expiry first, at most `limit` rows: those
+    to `platform:` in any case, as the gate reads a subject (`principals.is_platform`)."""
     from server.core.ch import own_write_reads
 
     if pg.enabled():
         return await pg.fetch_rows(
             f"SELECT {_PLATFORM_COLUMNS} FROM loom.namespace_grants"
-            f" WHERE org = $1 AND starts_with(subject, 'platform:') AND {LIVE_GRANT}"
+            f" WHERE org = $1 AND starts_with(lower(subject), 'platform:') AND {LIVE_GRANT}"
             " ORDER BY expires_at, namespace, subject LIMIT $2",
             org,
             limit,
@@ -1005,7 +1006,8 @@ async def live_platform_grants(
         return await ch.query_all(
             f"""
             SELECT {_PLATFORM_COLUMNS} FROM loom.namespace_grants FINAL
-            WHERE org = {{org:String}} AND startsWith(subject, 'platform:') AND {LIVE_GRANT}
+            WHERE org = {{org:String}} AND startsWith(lowerUTF8(subject), 'platform:')
+              AND {LIVE_GRANT}
             ORDER BY expires_at, namespace, subject
             LIMIT {{limit:UInt32}}
             """,

@@ -13,6 +13,7 @@ from typing import Any
 from server.auth.machines import fleet_at_cached
 from server.core import principals
 from server.core.ifc import HOLD_COLUMNS_MIGRATION, PROVENANCE_MIGRATION
+from server.core.principals import actor_for
 from server.memory.domain import trust
 from server.memory.domain.protection import AGENT, pin_mark
 from server.memory.domain.protection import vouched as _vouched
@@ -30,9 +31,9 @@ def writer_actor(fallback: str = "") -> str:
     """The writing principal as `kind:subject`, kind from the token: `process:` for a
     program's (`process_caller`: a service account's, a delegation token's, whose subject
     is the person its bot reads as), `human:` for a person's, and `platform:<subject>` for
-    a platform admin in an org other than its own (`principals.acting_actor`, in the org
-    of the request's reach); then the pipeline actor of the enclosing stage
-    (`pipeline_actor`); then `fallback`."""
+    a platform admin in an org other than its own (`principals.actor_in`, in the org of the
+    request's reach); then the pipeline actor of the enclosing stage (`pipeline_actor`);
+    then `fallback`."""
     # Lazy: server.auth.context pulls in authz → operations → handlers, and
     # the handlers import this module at load time.
     from server.auth import reach
@@ -42,7 +43,7 @@ def writer_actor(fallback: str = "") -> str:
     if auth is None or not auth.subject:
         return pipeline_actor_var.get() or fallback or ""
     bound = reach.current()
-    return principals.acting_actor(auth, bound.org if bound is not None else auth.org)
+    return principals.actor_in(auth, bound.org if bound is not None else auth.org)
 
 
 @contextlib.contextmanager
@@ -87,7 +88,7 @@ def session_owner() -> str:
     if principals.is_platform(actor):
         return actor  # an operator in another org is its `platform:` spelling there
     person = person_behind(auth)
-    return trust.actor_for(person, is_service_account=False) if person else actor
+    return actor_for(person, is_service_account=False) if person else actor
 
 
 def capture_origin() -> str:
@@ -147,7 +148,7 @@ def acting_actor() -> str:
     if actor:
         return actor
     you = single_user_subject()
-    return trust.actor_for(you, is_service_account=True) if you else ""
+    return actor_for(you, is_service_account=True) if you else ""
 
 
 def deciding_actor() -> str:
@@ -163,7 +164,7 @@ def deciding_actor() -> str:
     if actor:
         return actor
     you = single_user_person()
-    return trust.actor_for(you, is_service_account=False) if you else ""
+    return actor_for(you, is_service_account=False) if you else ""
 
 
 def label_actor() -> str:

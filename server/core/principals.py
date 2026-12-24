@@ -4,7 +4,7 @@ agent `agent:<id>`, and `everyone`, which every request acting in the org
 holds. An id is lowercase: each principal has exactly one spelling.
 
 A platform admin acting in another org is `platform:<subject>` there, as a grant subject
-and as an actor (`acting_subject`, `acting_actor`)."""
+and as an actor (`subject_in`, `actor_in`)."""
 
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ SERVICE_ACCOUNT = "sa:"
 # user (`X-Loom-Unmapped-Person`): never a Loom user id, so no token subject spells it.
 UNMAPPED = "unmapped:"
 # A platform admin in an org other than its token's: the subject of the org's platform
-# grants to it, and the actor of what it does there (`acting_subject`). No token, account or
+# grants to it, and the actor of what it does there (`subject_in`). No token, account or
 # sign-up takes it, so no member of the org shares the spelling.
 PLATFORM = "platform:"
 # What no Loom token's subject starts with (`is_reserved_subject`).
@@ -214,12 +214,12 @@ def actor_for(subject: str, *, is_service_account: bool) -> str:
 def process_caller(auth: Any) -> bool:
     """Whether a program, not a person, makes `auth`'s calls: a service account's token,
     and a delegation token, which its bot (`act`) carries for the person in `subject`.
-    Such a caller writes and decides as a process (`acting_actor`), so no check that tells
-    a person from an agent takes a bot for the person it reads as."""
+    Such a caller writes and decides as a process (`actor_in`), so no check that tells a
+    person from an agent takes a bot for the person it reads as."""
     return bool(auth.is_service_account or auth.act)
 
 
-def acting_subject(auth: Any, org: str) -> str:
+def subject_in(auth: Any, org: str) -> str:
     """Who `auth` is in `org`, for its grants, aliases and standing there and for the rows
     that name it: `platform:<subject>` for a token that wields platform_admin in an org
     other than its own (it acts for no subject: `wields_platform_admin` holds only on a
@@ -231,10 +231,10 @@ def acting_subject(auth: Any, org: str) -> str:
     return str(auth.subject)
 
 
-def acting_actor(auth: Any, org: str) -> str:
-    """The actor `auth` writes as in `org`: `platform:<subject>` where `acting_subject`
-    gives it, else `human:` or `process:` before the subject (`actor_for`)."""
-    subject = acting_subject(auth, org)
+def actor_in(auth: Any, org: str) -> str:
+    """The actor `auth` writes as in `org`: `platform:<subject>` where `subject_in` gives
+    it, else `human:` or `process:` before the subject (`actor_for`)."""
+    subject = subject_in(auth, org)
     if is_platform(subject):
         return subject
     return actor_for(subject, is_service_account=process_caller(auth))

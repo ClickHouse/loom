@@ -19,8 +19,8 @@ from server.auth import sharing
 from server.auth.jwt import mint_token
 from server.core import grant_cache
 from server.core.naming import MINT_NAMESPACES_MAX, NO_NAMESPACE_NAMED
+from server.core.principals import actor_for
 from server.identity.app import me_callers, token_grants
-from server.memory.domain.trust import actor_for
 from server.operations.base import Role, grant_rank
 from server.settings import settings
 from tests.unit.claims_fake import MemoryClaims

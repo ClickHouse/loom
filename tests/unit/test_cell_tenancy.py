@@ -37,6 +37,12 @@ def _auth(org: str, *roles: Role) -> AuthInfo:
     )
 
 
+def _org_wide(org: str) -> AuthInfo:
+    """A token of `org` that acts in an org: for `*`, a platform admin's. A `*` claim names
+    no org's namespaces, so a plain `*` token acts in none (`authz.may_act_in_org`)."""
+    return _auth(org, Role.PLATFORM_ADMIN) if org == "*" else _auth(org)
+
+
 class _PG:
     """The cell's Postgres as the check sees it: which orgs it holds, and its mode."""
 
@@ -2507,7 +2513,7 @@ async def test_an_org_wide_token_on_the_callers_own_routes_is_checked_in_its_fal
 
     monkeypatch.setattr(settings, "cell", "eu-1")
     monkeypatch.setattr(settings, "self_signup_org", "signups")
-    monkeypatch.setattr("server.auth.jwt.verify_token", lambda _t, *, secret=None: _auth("*"))
+    monkeypatch.setattr("server.auth.jwt.verify_token", lambda _t, *, secret=None: _org_wide("*"))
     checked: list[str] = []
 
     async def _held(org: Any, auth: Any) -> None:
@@ -2525,6 +2531,32 @@ async def test_an_org_wide_token_on_the_callers_own_routes_is_checked_in_its_fal
     await tenancy_gate.TenancyMiddleware(app)(scope, AsyncMock(), send)
     app.assert_not_awaited()
     assert checked == ["signups"]
+
+
+@pytest.mark.asyncio
+async def test_a_plain_org_wide_token_acts_in_no_sign_up_org(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A `*` writer's claim names no org's namespaces, so the caller's routes refuse it
+    before the sign-up org is checked."""
+    from server.transport import tenancy_gate
+
+    monkeypatch.setattr(settings, "cell", "eu-1")
+    monkeypatch.setattr(settings, "self_signup_org", "signups")
+    monkeypatch.setattr("server.auth.jwt.verify_token", lambda _t, *, secret=None: _auth("*"))
+    held = AsyncMock()
+    monkeypatch.setattr(tenancy, "ensure_held", held)
+    app, send = AsyncMock(), AsyncMock()
+    scope = {
+        "type": "http",
+        "method": "GET",
+        "path": "/v1/me/sharing-summary",
+        "headers": [(b"authorization", b"Bearer x")],
+    }
+    await tenancy_gate.TenancyMiddleware(app)(scope, AsyncMock(), send)
+    app.assert_not_awaited()
+    held.assert_not_awaited()
+    assert send.await_args_list[0].args[0]["status"] == 401
 
 
 def test_the_mcp_pre_checks_refusal_row_names_no_tenant(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2633,7 +2665,7 @@ def _person(org: str) -> AuthInfo:
     """A token whose subject is an email, which the SCIM deactivation read checks."""
     from dataclasses import replace
 
-    return replace(_auth(org), subject="alice@example.com")
+    return replace(_org_wide(org), subject="alice@example.com")
 
 
 def test_the_mcp_pre_check_checks_an_org_wide_tokens_sign_up_org(
@@ -2646,12 +2678,12 @@ def test_the_mcp_pre_check_checks_an_org_wide_tokens_sign_up_org(
     naming another org is the gate's."""
     rows = _pre_check_rows(monkeypatch)
     for args in ({"memory_key": "k"}, {"memory_key": "k", "org": "placed-elsewhere"}):
-        answer = _pre_check(_auth("*"), args)
+        answer = _pre_check(_org_wide("*"), args)
         assert answer is not None
         assert answer["result"]["structuredContent"]["code"] == "WRONG_CELL"
         assert "us-1" in str(answer)
     assert rows == [("WRONG_CELL", "placed-elsewhere", False)] * 2
-    assert _pre_check(_auth("*"), {"memory_key": "k", "org": "held"}) is None
+    assert _pre_check(_org_wide("*"), {"memory_key": "k", "org": "held"}) is None
     assert len(rows) == 2
 
 
@@ -2665,7 +2697,7 @@ def test_the_mcp_pre_check_of_a_sign_up_org_configured_here_is_a_503(
     monkeypatch.setattr(settings, "self_signup_org", "sign-up")
     monkeypatch.setattr(cell, "mine", lambda: {"configured_orgs": ["sign-up"]})
     with pytest.raises(errors.BackendUnavailableError) as raised:
-        _pre_check(_auth("*"), {"memory_key": "k"})
+        _pre_check(_org_wide("*"), {"memory_key": "k"})
     assert "not placed yet" in str(raised.value)
     assert rows == [(raised.value.code, "sign-up", True)]
 
@@ -2826,7 +2858,9 @@ async def test_an_org_less_or_org_wide_token_on_the_callers_routes_is_served_in_
 
     monkeypatch.setattr(settings, "cell", "eu-1")
     monkeypatch.setattr(settings, "self_signup_org", "signups")
-    monkeypatch.setattr("server.auth.jwt.verify_token", lambda _t, *, secret=None: _auth(token_org))
+    monkeypatch.setattr(
+        "server.auth.jwt.verify_token", lambda _t, *, secret=None: _org_wide(token_org)
+    )
     seen: list[tuple[str, Any]] = []
 
     async def _held(org: Any, auth: Any) -> None:
@@ -2856,7 +2890,7 @@ async def test_an_org_wide_tokens_sign_up_org_is_recorded_or_refused_never_place
     cell_pg.mode = mode
     calls = _router(monkeypatch, {"cell": "eu-1", "deployment_id": "dep-eu-1"})
     monkeypatch.setattr(settings, "self_signup_org", "signups")
-    monkeypatch.setattr("server.auth.jwt.verify_token", lambda _t, *, secret=None: _auth("*"))
+    monkeypatch.setattr("server.auth.jwt.verify_token", lambda _t, *, secret=None: _org_wide("*"))
     app, send = AsyncMock(), AsyncMock()
     scope = {
         "type": "http",

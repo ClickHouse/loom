@@ -15,6 +15,7 @@ import {
   PLATFORM_GRANT_DAYS,
   PLATFORM_GRANT_ROLES,
   PLATFORM_PREFIX,
+  platformGrantExpiry,
   type PlatformGrantRole,
   type PlatformGrants,
 } from "../../api/platformGrants";
@@ -125,7 +126,7 @@ function GrantForm({ org, onGranted }: { org: string; onGranted: () => void }) {
 
   const grant = async () => {
     setBusy(true);
-    const expiresAt = new Date(Date.now() + Number(days) * 86_400_000).toISOString();
+    const expiresAt = platformGrantExpiry(Number(days));
     try {
       await createGrant({ org, namespace: namespace.trim() }, `${PLATFORM_PREFIX}${subject}`, role, {
         expiresAt,

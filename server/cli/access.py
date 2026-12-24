@@ -176,12 +176,7 @@ def _cmd_mint_token(args: argparse.Namespace) -> int:
                 f"    an agent's token is a service account's: --subject sa:{name}", file=sys.stderr
             )
         return 2
-    if args.platform_admin:
-        refused = _platform_admin_refusal(args)
-    elif "org_admin" in args.roles:
-        refused = None  # `_org_admin_refusal` says why a token of `*` administers no org
-    else:
-        refused = _star_org_refusal(args.org)
+    refused = _platform_admin_refusal(args) if args.platform_admin else _star_org_refusal(args.org)
     if refused:
         print(f"  ✗ {refused}", file=sys.stderr)
         return 2
@@ -427,8 +422,8 @@ _PLATFORM_ADMIN_MAX_DAYS = 90
 
 def _star_org_refusal(org: str) -> str | None:
     """Why a token of `org` with a tenant role cannot be minted, or None: a token's
-    namespaces are those of its own org (`AuthorizationClaims.claims_org`), so a viewer,
-    writer or admin token of `*` would read and write nothing."""
+    namespaces are those of its own org (`AuthorizationClaims.claims_org`), so a token of
+    `*` with any role but platform_admin would read, write and administer nothing."""
     if org != "*":
         return None
     return (

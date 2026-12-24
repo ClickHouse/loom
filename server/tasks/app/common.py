@@ -666,7 +666,7 @@ def owner_subject(inbox: InboxRow) -> str:
     """The subject that registered the inbox, read from ``created_by``
     (``human:<subject>`` / ``process:<subject>``, stamped from the token).
     "" for a row of neither kind: an unattributed one, or a default question inbox."""
-    from server.memory.domain.trust import HUMAN_PREFIX, PROCESS_PREFIX
+    from server.core.principals import HUMAN_PREFIX, PROCESS_PREFIX
 
     created_by = str(inbox.get("created_by") or "")
     for prefix in (HUMAN_PREFIX, PROCESS_PREFIX):

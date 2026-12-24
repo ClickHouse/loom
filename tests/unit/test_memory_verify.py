@@ -21,6 +21,7 @@ from server.auth.jwt import AuthInfo
 from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.errors import AuthInsufficientError, PreconditionFailedError
 from server.core.hashing import sha256_value_json
+from server.core.principals import actor_for
 from server.identity.app import reviewers
 from server.memory.api.models_crud import MemoryVerifyInput, MemoryVerifyOutput
 from server.memory.app import after_write
@@ -159,8 +160,8 @@ def test_state_is_derived_against_the_live_hash() -> None:
 
 
 def test_actor_kind_comes_from_the_token_kind() -> None:
-    assert trust.actor_for("alice", is_service_account=False) == "human:alice"
-    assert trust.actor_for("ci-bot", is_service_account=True) == "process:ci-bot"
+    assert actor_for("alice", is_service_account=False) == "human:alice"
+    assert actor_for("ci-bot", is_service_account=True) == "process:ci-bot"
     assert trust.is_valid_actor("human:x") and trust.is_valid_actor("process:y")
     assert not trust.is_valid_actor("agent/claude") and not trust.is_valid_actor("human:")
 

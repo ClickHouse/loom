@@ -14,7 +14,13 @@ from server.core.ch import CHClient, get_client
 from server.core.ch_params import none_of
 from server.core.cursors import decode_bound_key, encode_bound_key
 from server.core.grant_sql import UNENDED_GRANT, VERIFIED_EMAIL_SQL
-from server.core.principals import EVERYONE, PRINCIPAL_PREFIXES, SERVICE_ACCOUNT
+from server.core.principals import (
+    EVERYONE,
+    HUMAN_PREFIX,
+    PRINCIPAL_PREFIXES,
+    SERVICE_ACCOUNT,
+    actor_for,
+)
 from server.identity.api.models_admin_users import (
     AdminUsersInput,
     AdminUsersOutput,
@@ -237,7 +243,7 @@ async def _last_active(ch: Any, org: str, subjects: list[str]) -> tuple[dict[str
     Also the subjects with a `human:` row: a person's token made it."""
     actors = [
         *subjects,
-        *(trust.actor_for(s, is_service_account=sa) for s in subjects for sa in (False, True)),
+        *(actor_for(s, is_service_account=sa) for s in subjects for sa in (False, True)),
     ]
     rows = await ch.query_all(
         """
@@ -256,7 +262,7 @@ async def _last_active(ch: Any, org: str, subjects: list[str]) -> tuple[dict[str
         subj = actor if actor in known else trust.subject_of(actor)
         if subj and (subj not in last or r["last_active"] > last[subj]):
             last[subj] = r["last_active"]
-        if subj and actor.startswith(trust.HUMAN_PREFIX):
+        if subj and actor.startswith(HUMAN_PREFIX):
             people.add(subj)
     return last, people
 

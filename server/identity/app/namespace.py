@@ -54,7 +54,7 @@ from server.core.naming import (
     reserved_for_sso,
 )
 from server.core.numbers import float32_shown
-from server.core.principals import COLLECTION_PREFIX, acting_actor, is_public
+from server.core.principals import COLLECTION_PREFIX, actor_in, is_public
 from server.core.retention_stamps import EPOCH
 from server.core.ttl_cache import MISS, TtlCache
 from server.identity.api.models import (
@@ -624,7 +624,7 @@ async def admit_restrict(input: NamespaceRegisterInput, existing: dict[str, Any]
     # the registration passed no admin check in `require_admin_of_existing`, so without
     # this note the call's stored answer would record none.
     note_admitted(person, input.org, input.namespace, Role.ADMIN)
-    return acting_actor(person, input.org)
+    return actor_in(person, input.org)
 
 
 class PersonRule(NamedTuple):
@@ -685,7 +685,7 @@ async def admit_person_rule(rule: PersonRule, after: str, ch: CHClient) -> str:
             raise OverloadedError(rule.behind, retry_after_s=30, reason="rollout_incomplete")
     note_budget_shape("review_policy")
     bound = reach.current()
-    return acting_actor(principal, bound.org if bound else principal.org)
+    return actor_in(principal, bound.org if bound else principal.org)
 
 
 def _person_rule(

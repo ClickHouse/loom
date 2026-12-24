@@ -23,7 +23,7 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.listed_names import quoted_name
-from server.core.principals import PUBLIC, acting_subject, is_platform, is_public
+from server.core.principals import PUBLIC, is_platform, is_public, subject_in
 from server.identity.api.models_grants import (
     GrantsApproveInput,
     GrantsApproveOutput,
@@ -218,8 +218,7 @@ def _check_platform_subject(namespace: str, subject: str) -> None:
     from server.auth import sharing
     from server.core.principals import PLATFORM, subject_refusal
 
-    operator = subject[len(PLATFORM) :]
-    if not subject.startswith(PLATFORM) or subject_refusal(operator) or is_platform(operator):
+    if not subject.startswith(PLATFORM) or subject_refusal(subject[len(PLATFORM) :]):
         raise ValidationError(
             f"{quoted_name(subject)} is no platform grant's subject: platform:<the "
             "operator's token subject>, the prefix in lowercase"
@@ -232,24 +231,23 @@ def _check_platform_subject(namespace: str, subject: str) -> None:
 
 async def _check_platform(input: GrantsCreateInput) -> None:
     """A grant to an operator (`platform:<subject>`, a platform grant) is the org's consent to
-    support access, so only an org admin of the org gives it, on its own token
-    (`authz.org_reach`, with org_admin itself among its roles); at viewer or writer; on a
-    standard namespace or a repository, never a restricted one, which the org keeps from
-    support too; with a reason and an expiry at most `PLATFORM_GRANT_DAYS` out."""
+    support access, so only an org admin of the org gives it, on its own token with
+    org_admin itself among its roles (`authz.holds_org_admin`: never a platform admin's
+    token of the org); at viewer or writer; never on a restricted namespace, which the org
+    keeps from support too; with a reason and an expiry at most `PLATFORM_GRANT_DAYS` out.
+    The subject's form and the namespace's kind are the grant target's rule
+    (`enforce_principal_target`)."""
     from server.auth import authz
     from server.auth.directory import ClassificationUnavailable, directory
     from server.core.errors import AuthInsufficientError
     from server.core.grant_sql import PLATFORM_GRANT_DAYS, PLATFORM_GRANT_ROLES
 
     auth = current_auth()
-    if auth is None or not (
-        authz.org_reach(auth, input.org) and Role.ORG_ADMIN in auth.wielded_roles
-    ):
+    if auth is None or not authz.holds_org_admin(auth, input.org):
         raise AuthInsufficientError(
             f"only an org admin of {quoted_name(input.org)} gives a platform grant, on its own "
             "token"
         )
-    _check_platform_subject(input.namespace, input.subject)
     if input.role not in PLATFORM_GRANT_ROLES:
         raise ValidationError("a platform grant gives viewer or writer")
     expiry = _expiry(input.expires_at)
@@ -610,7 +608,7 @@ async def handle_grants_pending_for_me(
         return GrantsPendingForMeOutput(rows=[])
     # In another org a platform admin is `platform:<subject>`, so it never decides the
     # requests a member who shares its name could.
-    subjects = await subject_aliases(input.org, acting_subject(auth, input.org))
+    subjects = await subject_aliases(input.org, subject_in(auth, input.org))
     flat_admin = auth.has_role(Role.ADMIN) and not auth.has_ns_roles()
     claim = _claim_names(auth, input.org) if flat_admin else []
     rows = await _decidable(

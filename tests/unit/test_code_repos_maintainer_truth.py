@@ -863,7 +863,7 @@ async def test_a_platform_admin_reads_the_callers_spellings_in_each_org(monkeypa
     """A platform admin acts in every org, and the directory ties a person's spellings per
     org: the caller's grants are read under each org's own, as the gate reads them in the
     entry's org, so a grant stored under the email tied in one org counts there and not in
-    another. In another org it is `platform:<subject>` (`acting_subject`)."""
+    another. In another org it is `platform:<subject>` (`subject_in`)."""
     import server.code.domain.index.repos as repos
     import server.core.ch as ch_mod
     from server.auth import aliases

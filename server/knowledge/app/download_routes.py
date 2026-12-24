@@ -27,7 +27,7 @@ from server.core import label_scope, per_item_scope, ratelimit, request_work, te
 from server.core.ch import sequential_reads
 from server.core.content_disposition import content_disposition
 from server.core.errors import AudienceRequiredError, AuthInsufficientError
-from server.core.principals import acting_subject
+from server.core.principals import subject_in
 from server.identity.app.per_item_facts import request_facts
 from server.identity.app.restricted_access import note_platform_access, note_restricted_access
 from server.identity.domain.read_scope import pinned_user
@@ -124,7 +124,7 @@ async def knowledge_download(
                 "knowledge.get",
                 namespace,
                 org=token_org or org,
-                actor=acting_subject(auth, org) if auth is not None else None,
+                actor=subject_in(auth, org) if auth is not None else None,
                 label="knowledge.download",
                 traffic_class=cls,
                 org_tier=not ratelimit.org_charged(),

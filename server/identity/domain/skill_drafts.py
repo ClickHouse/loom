@@ -12,8 +12,8 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 
+from server.core.principals import PROCESS_PREFIX
 from server.identity.domain.skill_state import DRAFT, REJECTED, Row, SkillState
-from server.memory.domain.trust import PROCESS_PREFIX
 
 SKILLS_MAX = 200  # not a setting: the per-namespace bound a save's refusal names
 SAVES_MAX = 500  # not a setting: the per-skill bound a save's refusal names

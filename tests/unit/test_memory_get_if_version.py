@@ -162,7 +162,7 @@ async def test_a_get_names_the_rows_user_and_session(env) -> None:
 async def test_a_high_read_is_audited_as_the_tokens_principal(env) -> None:
     from server.auth.context import set_current_auth
     from server.auth.jwt import AuthInfo
-    from server.memory.domain.trust import actor_for
+    from server.core.principals import actor_for
 
     env.row = _row(sensitivity="high")
     set_current_auth(
@@ -185,8 +185,8 @@ async def test_a_high_read_by_id_is_audited_as_the_tokens_principal(
     import server.memory.store as memory_repo
     from server.auth.context import set_current_auth
     from server.auth.jwt import AuthInfo
+    from server.core.principals import actor_for
     from server.memory.api.models_crud import MemoryGetByIdInput
-    from server.memory.domain.trust import actor_for
 
     async def by_id(*_a: Any, **_k: Any) -> Any:
         return _row(sensitivity="high")

@@ -1,5 +1,5 @@
 """In an org other than its own a platform admin is `platform:<subject>`
-(`principals.acting_subject`, `acting_actor`; docs/architecture/security.md, operators and
+(`principals.subject_in`, `actor_in`; docs/architecture/security.md, operators and
 tenant content): its grants and aliases are read under that subject, and the rows it writes
 name it as their actor, so a member of the org who shares the operator's handle lends it
 no grant and never reads as the operator, nor the operator as the member.
@@ -19,7 +19,7 @@ import pytest
 
 from server.auth import aliases, reach, sharing
 from server.auth.jwt import AuthInfo
-from server.core.principals import PLATFORM, acting_actor, acting_subject
+from server.core.principals import PLATFORM, actor_in, subject_in
 from server.memory.app import provenance
 from server.memory.app.search import trace
 from server.operations.base import Role
@@ -77,8 +77,8 @@ OPERATOR = _token(Role.PLATFORM_ADMIN)
     ],
 )
 def test_who_a_token_is_in_an_org(auth: AuthInfo, org: str, subject: str, actor: str) -> None:
-    assert acting_subject(auth, org) == subject
-    assert acting_actor(auth, org) == actor
+    assert subject_in(auth, org) == subject
+    assert actor_in(auth, org) == actor
 
 
 def test_the_rows_an_operator_writes_in_another_org_name_it() -> None:
@@ -133,6 +133,24 @@ async def test_an_operator_reads_and_owns_nothing_as_a_namesake_member(
     named = "kim@example.com"  # a namespace named after its owner
     assert not await own_namespace.caller_owns(ORG, named, named, session)
     assert await own_namespace.caller_owns(OPS, named, named, session)
+
+
+async def test_an_operators_actor_names_no_member_and_is_its_own_author() -> None:
+    """An operator's actor names no member's subject (`subject_of`), so a caller that maps
+    or re-prefixes a subject leaves it whole: `run.retract_credit` matches the operator's
+    own labels. A reviewer's independence reads it whole (`author_of`), so the operator is
+    no independent reviewer of what it wrote."""
+    from server.identity.app.reviewers import independent
+    from server.memory.domain import trust
+    from server.tasks.app import run
+
+    actor = "platform:kim@example.com"
+    assert trust.subject_of(actor) == ""
+    assert trust.author_of(actor) == actor
+    assert trust.author_of("human:kim@example.com") == "kim@example.com"
+    assert not independent({actor}, {trust.author_of(actor)})
+    with acting_as(OPERATOR), reach.bound(reach.for_token(OPERATOR, ORG)):
+        assert await run._caller_actors(ORG) == [actor] == [provenance.label_actor()]
 
 
 # ---- the census -------------------------------------------------------------------------------
@@ -293,8 +311,8 @@ def _census() -> tuple[list[str], dict[str, int]]:
 
 def test_no_grant_read_or_actor_takes_a_tokens_subject_straight() -> None:
     """Fails on `grant_map(org, auth.subject)` and its kin, and `actor_for(auth.subject,
-    ...)` outside principals.py: pass `acting_subject(auth, org)`, or write the actor with
-    `acting_actor(auth, org)`, so an operator in another org is never read as, or written
+    ...)` outside principals.py: pass `subject_in(auth, org)`, or write the actor with
+    `actor_in(auth, org)`, so an operator in another org is never read as, or written
     as, a member who shares its handle."""
     straight, _ = _census()
     assert not straight, f"a token's subject passed straight: {straight}"

@@ -22,6 +22,7 @@ from server.auth.service_accounts import (
 )
 from server.core import pg
 from server.core.errors import BackendUnavailableError
+from server.core.principals import HUMAN_PREFIX, PROCESS_PREFIX, actor_for
 from server.knowledge.domain.session_reach import Reach, reach_from_rows
 from server.knowledge.store import conversations as conversation_repo
 from server.memory.app.provenance import session_owner
@@ -67,13 +68,13 @@ async def my_writer_list(org: str, me: str) -> tuple[str, ...]:
     when the registry cannot be read (fewer rows, never more)."""
     if not me:
         return ()
-    if not me.startswith(trust.HUMAN_PREFIX):
+    if not me.startswith(HUMAN_PREFIX):
         return (me,)
     try:
         subjects = await inheriting_tokens_of(org, trust.subject_of(me))
     except RegistryUnreadable:
         return (me,)
-    tokens = sorted(trust.actor_for(s, is_service_account=True) for s in subjects)
+    tokens = sorted(actor_for(s, is_service_account=True) for s in subjects)
     return (me, *tokens)
 
 
@@ -82,7 +83,7 @@ async def token_creators(org: str, writers: Collection[str]) -> dict[str, str]:
     person it reads as (an inheriting creator): what a hit prints for another person's
     token. A writer left out (a person, no row, revoked, an agent sign-up's account, or an
     unreadable registry) prints its own subject."""
-    tokens = sorted(w for w in set(writers) if w.startswith(trust.PROCESS_PREFIX))
+    tokens = sorted(w for w in set(writers) if w.startswith(PROCESS_PREFIX))
 
     async def creator_of(writer: str) -> str:
         try:

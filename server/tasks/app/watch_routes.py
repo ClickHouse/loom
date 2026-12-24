@@ -39,7 +39,7 @@ from server.auth import agents
 from server.core import ratelimit, request_work, tenant_slots
 from server.core.listed_names import quoted_name
 from server.core.naming import sent_name_refusal
-from server.core.principals import acting_subject
+from server.core.principals import subject_in
 from server.observability import budget
 from server.operations.base import Role
 from server.settings import settings
@@ -195,7 +195,7 @@ async def _resolve_key(
             "task.updates",
             row["owner_namespace"],
             org=token_org or org,
-            actor=acting_subject(auth, org) if auth is not None else None,
+            actor=subject_in(auth, org) if auth is not None else None,
             label="task.watch",
             traffic_class=traffic_class,
             org_tier=not ratelimit.org_charged(),

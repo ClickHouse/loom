@@ -158,20 +158,20 @@ async def _served(input: MemorySearchTraceInput, hits: list[Any]) -> list[Any]:
 
 async def reader_actors(org: str, me: str) -> list[str]:
     """Every actor spelling of the caller's principal in `org`: `me`, plus the same kind
-    over each spelling the directory ties to its subject there (`acting_subject`: login
-    handle and verified email, auth.aliases — the rule grants fold by), so one person
-    reads one history. A platform admin in another org is `platform:<subject>` there
-    alone, which no member's spelling ties to."""
+    over each spelling the directory ties to its subject there (`subject_in`: login handle
+    and verified email, auth.aliases — the rule grants fold by), so one person reads one
+    history. A platform admin in another org is `platform:<subject>` there alone, which no
+    member's spelling ties to."""
     if not me:
         return []
     from server.auth.aliases import subject_aliases
     from server.auth.context import current_auth
-    from server.core.principals import acting_subject, actor_for, is_platform, process_caller
+    from server.core.principals import actor_for, is_platform, process_caller, subject_in
 
     auth = current_auth()
     if auth is None or not auth.subject:
         return [me]
-    subject = acting_subject(auth, org)
+    subject = subject_in(auth, org)
     if is_platform(subject):
         return list(dict.fromkeys([me, subject]))
     sa = process_caller(auth)

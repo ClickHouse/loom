@@ -35,7 +35,7 @@ from server.auth.single_user import bind_http_peer
 from server.core import ratelimit, request_work, tenant_slots
 from server.core.document_formats import format_of
 from server.core.naming import WILDCARD_REFUSED
-from server.core.principals import acting_subject
+from server.core.principals import subject_in
 from server.identity.app.namespace_autoregister import NewNameRefused, maybe_autoregister
 from server.identity.app.restricted_access import note_platform_access, note_restricted_access
 from server.observability import budget
@@ -88,7 +88,7 @@ def _admit(auth: Any, org: str, namespace: str) -> None:
         "knowledge.add",
         namespace,
         org=_bucket_org(auth, org),
-        actor=acting_subject(auth, org) if auth is not None else None,
+        actor=subject_in(auth, org) if auth is not None else None,
         label="knowledge.upload",
         traffic_class=_class(auth),
         org_tier=not ratelimit.org_charged(),

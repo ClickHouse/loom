@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from typing import Any, NamedTuple
 
 from server.core.errors import AuthInsufficientError, OverloadedError
-from server.memory.domain import trust
+from server.core.principals import HUMAN_PREFIX
 from server.memory.domain.proposal_review import (
     permitted,
     row_field,
@@ -94,7 +94,7 @@ def rule_on(raw: Any) -> bool:
 def is_person(actor: str) -> bool:
     """Whether a writer (`server.memory.app.provenance.writer_actor`) is a person. A
     service account, a pipeline, a command and a write with no identity are not."""
-    return actor.startswith(trust.HUMAN_PREFIX)
+    return actor.startswith(HUMAN_PREFIX)
 
 
 def _served(row: Any) -> bool:

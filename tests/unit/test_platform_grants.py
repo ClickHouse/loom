@@ -20,10 +20,11 @@ from typing import Any
 import pytest
 from clickhouse_connect.driver.exceptions import ClickHouseError
 
-from server.auth import authz
+from server.auth import authz, org_host
 from server.auth import directory as directory_module
 from server.auth.directory import ClassificationUnavailable
 from server.auth.jwt import AuthInfo
+from server.code.app import member_writes
 from server.core import grant_cache, request_work
 from server.core.errors import AuthInsufficientError, BackendUnavailableError, ValidationError
 from server.core.grant_cache import GrantMap
@@ -105,17 +106,17 @@ def _grant_operator(held: dict[tuple[str, str], dict[str, str]], role: str = "vi
 # ---- the gate's cross-org branch -----------------------------------------------------------
 
 
-async def test_a_platform_grant_admits_the_operator_at_its_role_and_is_kept_for_the_audit(
+async def test_a_platform_grant_admits_the_operator_at_its_role_writer_at_most(
     held: dict[tuple[str, str], dict[str, str]],
 ) -> None:
-    """Fails when the branch admits above the grant's role, or admits without keeping the
-    (org, namespace) pair the transport writes its `namespace.platform_access` row for."""
+    """Fails when the branch admits above the grant's role, or above writer on a row that
+    names admin (one a namespace admin wrote before the prefix was reserved)."""
     _grant_operator(held, "viewer")
-    request_work.begin()
     assert await authz._platform_grant_admits(_operator(), Role.VIEWER, ORG, NS)
     assert not await authz._platform_grant_admits(_operator(), Role.WRITER, ORG, NS)
-    assert request_work.take_platform_access() == [(ORG, NS)]
-    assert request_work.take_platform_access() == []  # each pair is written once
+    _grant_operator(held, "admin")
+    assert await authz._platform_grant_admits(_operator(), Role.WRITER, ORG, NS)
+    assert not await authz._platform_grant_admits(_operator(), Role.ADMIN, ORG, NS)
 
 
 async def test_a_members_grant_under_the_operators_subject_admits_nothing(
@@ -161,18 +162,61 @@ async def test_an_unreadable_classification_leaves_the_namespace_to_the_restrict
 
 
 async def test_check_authorized_and_the_cached_gate_keep_each_admitted_pair(
-    held: dict[tuple[str, str], dict[str, str]],
+    held: dict[tuple[str, str], dict[str, str]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when either gate admits through a platform grant without keeping the pair, or
-    keeps a pair for a namespace the grant did not admit."""
+    keeps a pair for a namespace the grant did not admit, or the cached gate reads the
+    operator's grant map again although it holds it."""
     _grant_operator(held, "writer")
     request_work.begin()
     await authz.check_authorized(_operator(), Role.WRITER, ORG, NS)
     assert request_work.take_platform_access() == [(ORG, NS)]
     gate = authz.CachedGate(_operator(), ORG)
+    assert (await gate.grants()).rank(NS) == grant_rank("writer")  # the `platform:` map
+    reads: list[tuple[str, str]] = []
+    read = grant_cache.grant_map
+
+    async def counted(org: str, subject: str) -> GrantMap:
+        reads.append((org, subject))
+        return await read(org, subject)
+
+    monkeypatch.setattr(grant_cache, "grant_map", counted)
     assert await gate.admits(NS, Role.VIEWER)
     assert request_work.take_platform_access() == [(ORG, NS)]
-    assert (await gate.grants()).rank(NS) == grant_rank("writer")  # the `platform:` map
+    assert reads == []
+
+
+async def test_a_check_a_later_step_refuses_keeps_no_pair(
+    held: dict[tuple[str, str], dict[str, str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A platform grant admits the operator, and the label step then hides the namespace:
+    fails when the refused check still leaves a `namespace.platform_access` pair."""
+    _grant_operator(held, "writer")
+
+    async def hidden(*_a: Any) -> None:
+        raise PermissionError("hidden by a default label")
+
+    monkeypatch.setattr(authz.namespace_labels, "filter_reach", hidden)
+    request_work.begin()
+    with pytest.raises(PermissionError):
+        await authz.check_authorized(_operator(), Role.VIEWER, ORG, NS)
+    assert not await authz.CachedGate(_operator(), ORG).admits(NS, Role.VIEWER)
+    assert request_work.take_platform_access() == []
+
+
+async def test_an_operators_platform_grant_on_a_repository_is_no_membership(
+    held: dict[tuple[str, str], dict[str, str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A viewer platform grant on a repository reads it: fails when the operator counts as a
+    member, whose write of a team rule the member rule admits."""
+    _grant_operator(held, "viewer")
+
+    async def lookup(_org: str, _ns: str, subject: str) -> Role | None:
+        return Role.VIEWER if subject == PLATFORM_SUBJECT else None
+
+    monkeypatch.setattr(authz, "_is_code_namespace", lambda *_a: True)
+    monkeypatch.setattr(authz, "_lookup_grant", lookup)
+    assert not await member_writes.is_member(_operator(), ORG, NS)
 
 
 # ---- grants.create ----------------------------------------------------------------------------
@@ -241,6 +285,27 @@ async def test_only_an_org_admins_own_token_gives_one(
         await grants._check_platform(_create())
 
 
+async def test_a_platform_admins_token_of_the_org_gives_none_on_its_host(
+    classified: None,
+) -> None:
+    """On the org's host a platform admin's token of the org counts as its org admin
+    (`wielded_roles`): fails when the operator consents to its own access there."""
+    caller = AuthInfo(
+        subject=OPERATOR,
+        org=ORG,
+        namespaces=("*",),
+        roles=(Role.PLATFORM_ADMIN,),
+        is_service_account=True,
+    )
+    bound = org_host.bind(ORG)
+    try:
+        assert Role.ORG_ADMIN in caller.wielded_roles
+        with acting_as(caller), pytest.raises(AuthInsufficientError, match="only an org admin"):
+            await grants._check_platform(_create())
+    finally:
+        org_host.unbind(bound)
+
+
 @pytest.mark.parametrize(
     ("fields", "refusal"),
     [
@@ -252,10 +317,6 @@ async def test_only_an_org_admins_own_token_gives_one(
         ),
         ({"reason": "  "}, "needs a reason"),
         ({"namespace": RESTRICTED}, "never opens a restricted namespace"),
-        ({"namespace": COLLECTION}, "never a collection"),
-        ({"subject": "platform:"}, "no platform grant's subject"),
-        ({"subject": "platform:platform:sa:operator"}, "no platform grant's subject"),
-        ({"subject": "Platform:sa:operator"}, "the prefix in lowercase"),
     ],
 )
 async def test_a_platform_grant_out_of_its_shape_is_refused(
@@ -263,6 +324,24 @@ async def test_a_platform_grant_out_of_its_shape_is_refused(
 ) -> None:
     with acting_as(_org_admin()), pytest.raises(ValidationError, match=refusal):
         await grants._check_platform(_create(**fields))
+
+
+@pytest.mark.parametrize(
+    ("namespace", "subject", "refusal"),
+    [
+        (COLLECTION, PLATFORM_SUBJECT, "never a collection"),
+        (NS, "platform:", "no platform grant's subject"),
+        (NS, "platform:platform:sa:operator", "no platform grant's subject"),
+        (NS, "Platform:sa:operator", "the prefix in lowercase"),
+    ],
+)
+def test_a_platform_grant_names_an_operator_on_no_collection(
+    namespace: str, subject: str, refusal: str
+) -> None:
+    """The grant target's rule, which every grant write passes (`store_grant`)."""
+    grants.enforce_principal_target(NS, PLATFORM_SUBJECT)
+    with pytest.raises(ValidationError, match=refusal):
+        grants.enforce_principal_target(namespace, subject)
 
 
 async def test_an_unreadable_classification_refuses_the_grant(

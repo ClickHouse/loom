@@ -63,7 +63,7 @@ from server.core.diagnostics import codes_only, private_work, public_diagnostics
 from server.core.hashing import as_valid_unicode, hash_text
 from server.core.naming import is_reserved_name, named
 from server.core.past_time import record_bound_ns
-from server.core.principals import acting_subject
+from server.core.principals import subject_in
 from server.core.read_envelope import SERVED_STATES, Coverage, continues, current_budget
 from server.insights.domain.audit_chain import MarkRemoved
 from server.knowledge.app import live_search
@@ -781,10 +781,10 @@ def _reset_for_tests() -> None:
 
 
 def _caller_subject(auth: AuthInfo | None, org: str) -> str:
-    """Who the request's token `auth` is in `org` (`acting_subject`: `platform:<subject>`
-    for an operator in another org), '' with authentication off: the `actor` a receipt
-    names, and the caller a request match (`recorded`) is made for."""
-    return acting_subject(auth, org) if auth is not None else ""
+    """Who the request's token `auth` is in `org` (`subject_in`: `platform:<subject>` for an
+    operator in another org), '' with authentication off: the `actor` a receipt names, and
+    the caller a request match (`recorded`) is made for."""
+    return subject_in(auth, org) if auth is not None else ""
 
 
 async def recorded(

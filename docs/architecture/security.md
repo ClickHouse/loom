@@ -518,9 +518,11 @@ gave it, audited in the org.
   token's org with `*`.
 - **A platform grant** is a namespace grant whose subject is `platform:<subject>`, a
   reserved prefix that no account, sign-up or token takes (`principals.PLATFORM`). Only an
-  org admin of the org gives one, on its own token (`authz.org_reach`), at `viewer` or
-  `writer`, on a namespace that is neither restricted nor a collection, with an expiry at
-  most 30 days out and a reason (`grants._check_platform`). `grants.invite`,
+  org admin of the org gives one, on its own token with org_admin itself among its roles
+  (`authz.holds_org_admin`), at `viewer` or `writer`, on a namespace that is neither
+  restricted nor a collection, with an expiry at most 30 days out and a reason
+  (`grants._check_platform`). On a repository it is `viewer`, and it is no membership
+  (`member_writes.is_member`), so the operator writes no team rule there. `grants.invite`,
   `grants.approve` and `namespace.join` refuse the subject, and the grant store refuses a
   row of any other shape but a revocation or an erasure's rewrite
   (`grant_sql.platform_row_refusal`). The org's admins list the live ones
@@ -529,26 +531,27 @@ gave it, audited in the org.
   them.
 - **The gate's cross-org branch** admits a wielded platform admin in another org first
   through a live platform grant (`authz._platform_grant_admits`) at the role the op needs,
-  read under `platform:<subject>` alone, never a restricted namespace or a collection. With
-  none it falls through to platform reach
+  `writer` at most, read under `platform:<subject>` alone, never a restricted namespace or a
+  collection. With none it falls through to platform reach
   ([who wields platform_admin](#who-wields-platform_admin)).
 - **Each use is audited in the org.** Each namespace a platform grant admits is noted in the
-  request (`request_work.note_platform_access`), from `check_authorized`, `CachedGate` and
-  the namespace fan-out alike, and written as one `namespace.platform_access` audit row per
+  request (`request_work.note_platform_access`) once the whole check admitted it, the
+  audience and label steps included (`check_authorized`, which `CachedGate` and the
+  namespace fan-out ask), and written as one `namespace.platform_access` audit row per
   namespace once the handler returns, naming the op, the transport and the token
   (`restricted_access.note_platform_access`). A stored answer served for an idempotent retry
   writes them again, and the routes outside the op registry write their own
   (`tests/unit/test_raw_route_platform_access.py` holds every such route that calls the gate
   to it).
-- **In another org the operator is `platform:<subject>`** (`principals.acting_subject`,
-  `acting_actor`). Its grants and aliases are read under that subject, so a member of the
-  org who shares the operator's handle lends it no grant, standing or inherited role
+- **In another org the operator is `platform:<subject>`** (`principals.subject_in`,
+  `actor_in`). Its grants and aliases are read under that subject, so a member of the org
+  who shares the operator's handle lends it no grant, standing or inherited role
   (`code.repos`, `grants.pending_for_me`, the collection reads), no verified identity to
   read mirrored lists as (`reader_identity.reader_in`) and no namespace to own
   (`own_namespace.caller_owns`). The rows it writes, the sources it registers, its
   attestations and locks, its read receipts and exposure ledger and its audit rows name it
-  as their actor or person. `tests/unit/test_acting_subject_census.py` fails on a grant
-  read passed a token's subject straight, an `actor_for` call fed one outside
+  as their actor or person. `tests/unit/test_subject_in_census.py` fails on a grant read
+  passed a token's subject straight, an `actor_for` call fed one outside
   `server/core/principals.py`, and an unlisted `getattr(auth, "subject")`.
 
 **Why.** An org admin can see which operator reads which namespace and until when, and end

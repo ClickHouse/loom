@@ -40,6 +40,7 @@ from server.core.errors import (
 )
 from server.core.hashing import sha256_document_text as _content_sha256
 from server.core.pg_lease import PublicationPending
+from server.core.principals import PROCESS_PREFIX
 from server.core.token_counter import TokenCounter
 from server.core.vectors import codes_state
 from server.embedding import get_embedder
@@ -375,7 +376,7 @@ def actor_author_kind(actor: str, *, person: bool = False) -> str:
     identity's subject (`machines.is_machine_subject`) and any token that stands for no
     person (`process:<subject>`); '' for an actor that names no subject (a pipeline's)."""
     subject = trust.subject_of(actor)
-    machine = not person and (is_machine_subject(subject) or actor.startswith(trust.PROCESS_PREFIX))
+    machine = not person and (is_machine_subject(subject) or actor.startswith(PROCESS_PREFIX))
     return provenance.writer_kind(machine_principal=machine, known=bool(subject))
 
 

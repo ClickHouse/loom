@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 
+from server.core.principals import actor_for
 from tests.integration._live_targets import head as _head
 from tests.integration._live_targets import (  # noqa: F401 — fixture reuse
     live_targets,
@@ -36,7 +37,6 @@ async def test_a_good_user_registers_pending_and_is_listed_without_its_credentia
 ) -> None:
     from server.core.secrets_at_rest import unseal
     from server.live.store.sources import CREDENTIAL_PURPOSE
-    from server.memory.domain import trust
 
     org, ns = unique_org("live-add"), "analytics"
     admin, viewer = (
@@ -102,7 +102,7 @@ async def test_a_good_user_registers_pending_and_is_listed_without_its_credentia
         "agent": "-",
         "user_id": "-",
         "session_id": "-",
-        "actor": trust.actor_for(f"admin-{ns}@example.com", is_service_account=True),
+        "actor": actor_for(f"admin-{ns}@example.com", is_service_account=True),
         "source_class": "asserted",
     }
     assert json.loads(row["limits_json"])["max_series"] == 500
