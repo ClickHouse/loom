@@ -95,7 +95,8 @@ export function movedLine(read: readonly string[], before: readonly string[], af
   return did.length ? `Another change had moved the list since it was read: this save ${did.join(", and ")}.` : null;
 }
 
-type Asked = { next: string[]; counts: RepoAudienceCounts; hash: string };
+/** A dry run of adding `public` to `from`, the list stored when it ran. */
+type Asked = { from: readonly string[]; counts: RepoAudienceCounts; hash: string };
 
 /** One entry as a person reads it: a group by name with its spelling in code beside it. */
 function EntryName({ entry }: { entry: string }) {
@@ -216,7 +217,7 @@ export function RepoAudienceGrants({
       const p = answer.audience_preview;
       if (sameGrants(now, base)) {
         if (!p?.preview_sha256) throw new Error("This server answered no dry run; nothing was changed.");
-        return setPreview({ next, counts: p, hash: p.preview_sha256 });
+        return setPreview({ from: base, counts: p, hash: p.preview_sha256 });
       }
       show(now);
       // Another change made it readable outside the org already.
@@ -226,14 +227,14 @@ export function RepoAudienceGrants({
     throw new Error(PUBLIC_CHANGED_LINE);
   };
 
-  /** Confirms the dry run that previewed `next`. The server checks the hash only while the
-   *  change adds `public`, so when another change made it public meanwhile, it stores `next`
-   *  unchecked, and the card names what that undid of the list the change moved. */
-  const confirm = async (next: string[], hash: string) => {
-    const answer = await send(next, { previewSha256: hash });
+  /** Confirms the dry run of adding `public` to `from`. The server checks the hash only
+   *  while the change adds `public`, so when another change made it public meanwhile, it
+   *  stores the list sent unchecked, and the card names what that undid of `from`. */
+  const confirm = async (from: readonly string[], hash: string) => {
+    const answer = await send([...from, PUBLIC_SUBJECT], { previewSha256: hash });
     show(answer.audience_grants);
     setPreview(null);
-    setMoved(movedLine(next, answer.previous_audience_grants, answer.audience_grants));
+    setMoved(movedLine(from, answer.previous_audience_grants, answer.audience_grants));
     toast(answer.audience_applied ? appliedLine(answer.audience_applied) : "Saved the audience grants", "ok");
     reread();
   };
@@ -319,7 +320,7 @@ export function RepoAudienceGrants({
               </ul>
             }
             locked={busy}
-            confirm={(hash) => rereadOnRefusal(() => confirm(preview.next, hash))}
+            confirm={(hash) => rereadOnRefusal(() => confirm(preview.from, hash))}
             rerun={() => rereadOnRefusal(() => dryRun(grants))}
             cancel={() => setPreview(null)}
           />

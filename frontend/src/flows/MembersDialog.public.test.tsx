@@ -280,14 +280,15 @@ describe("publicPreviewLines", () => {
 
   it("splits a place's withheld rows by the rule each was written under", () => {
     const place = { namespace: "team-notes", rows: 5, counted: false, by_rule: { everyone: 3, org_readable: 2 } };
-    const later = { namespace: "ops", rows: 0, counted: false, by_rule: { everyone: 0, default_label: 0 } };
-    const named = { namespace: "eng", rows: 2, counted: true, by_rule: { default_label: 2 } };
+    // A rule a newer server adds is shown by its key.
+    const later = { namespace: "ops", rows: 0, counted: false, by_rule: { everyone: 0, newer_rule: 0 } };
+    const named = { namespace: "eng", rows: 2, counted: true, by_rule: { newer_rule: 2 } };
     const lines = publicPreviewLines({ ...COUNTS, lapsed_withheld: [place, later, named] }, (ns) => ns);
     expect(lines).toContain(
       "At least 5 rows in team-notes stay withheld from readers outside the org: 3 written from places shared with everyone in the org and 2 written from code everyone in the org reads.",
     );
     expect(lines).toContain("Some rows in ops stay withheld from readers outside the org.");
-    expect(lines).toContain("About 2 rows in eng stay withheld from readers outside the org: 2 by rule default label.");
+    expect(lines).toContain("About 2 rows in eng stay withheld from readers outside the org: 2 by rule newer rule.");
   });
 
   it("words a count of one in the singular", () => {

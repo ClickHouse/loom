@@ -103,6 +103,8 @@ test("a maintainer adds a group, then makes the repository readable outside the 
   await step.getByRole("button", { name: "Confirm" }).click();
   await expect(grants.getByText("Public: readable outside the org")).toBeVisible();
   await expect(step).toHaveCount(0);
+  // The list had not moved, so the card names nothing the confirm put back.
+  await expect(grants.getByRole("status")).toHaveCount(0);
   expect(posted[2]).toEqual({
     org: "dev",
     namespace: "code-clickhouse",

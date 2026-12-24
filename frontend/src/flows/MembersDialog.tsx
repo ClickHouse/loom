@@ -259,7 +259,9 @@ function withheldWords(w: Withheld | "unsupported" | null, name: string): string
 
 /** Why a place's rows stay withheld from a public grant, by the removal rule they were
  *  written under: everyone in the org read the namespace they came from, by a grant to
- *  everyone or as org-readable code. */
+ *  everyone or as org-readable code. A public grant lapses no other rule's entries: a
+ *  `default_label` or `public` one holds while the label or the public grant it rests on
+ *  does. */
 const WITHHELD_RULE_WORDS: Readonly<Record<string, string>> = {
   everyone: "written from places shared with everyone in the org",
   org_readable: "written from code everyone in the org reads",

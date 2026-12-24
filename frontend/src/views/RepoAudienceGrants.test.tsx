@@ -323,7 +323,13 @@ describe("RepoAudienceGrants: Public, a dry run and its confirm", () => {
         .mockResolvedValueOnce(
           answer({ audience_grants: ["group:eng"], audience_preview: { ...COUNTS, preview_sha256: "a".repeat(64) } }),
         )
-        .mockResolvedValueOnce(answer({ audience_grants: ["group:eng", "public"], audience_applied: COUNTS }));
+        .mockResolvedValueOnce(
+          answer({
+            audience_grants: ["group:eng", "public"],
+            previous_audience_grants: ["group:eng"],
+            audience_applied: COUNTS,
+          }),
+        );
       render(view({ audience_grants: ["group:eng"] })());
       await user.click(publicButton());
       expect(set).toHaveBeenLastCalledWith(ORG, ROLE_NAMESPACE, ["group:eng", "public"], { dryRun: true });
@@ -339,6 +345,8 @@ describe("RepoAudienceGrants: Public, a dry run and its confirm", () => {
       });
       expect(toast).toHaveBeenCalledWith("Readable outside the org: 1,200 code chunks, 40 files and 7 rows.", "ok");
       expect(screen.queryByRole("region", { name: "Make this readable outside the org?" })).toBeNull();
+      // The list had not moved: the confirm's own public is no entry it put back.
+      expect(screen.queryByRole("status")).toBeNull();
     },
   );
 
@@ -361,7 +369,9 @@ describe("RepoAudienceGrants: Public, a dry run and its confirm", () => {
       .mockResolvedValueOnce(
         answer({ audience_grants: moved, audience_preview: { ...COUNTS, rows: 9, preview_sha256: "c".repeat(64) } }),
       )
-      .mockResolvedValueOnce(answer({ audience_grants: [...moved, "public"], audience_applied: COUNTS }));
+      .mockResolvedValueOnce(
+        answer({ audience_grants: [...moved, "public"], previous_audience_grants: moved, audience_applied: COUNTS }),
+      );
     render(view({ audience_grants: [] })());
     await user.click(publicButton());
     const step = await screen.findByRole("region", { name: "Make this readable outside the org?" });
@@ -382,6 +392,7 @@ describe("RepoAudienceGrants: Public, a dry run and its confirm", () => {
     expect(set).toHaveBeenLastCalledWith(ORG, ROLE_NAMESPACE, ["group:ops", "public"], {
       previewSha256: "c".repeat(64),
     });
+    expect(screen.queryByRole("status")).toBeNull();
   });
 
   it("previews adding public to the list stored now, never restoring a group another change removed", async () => {
