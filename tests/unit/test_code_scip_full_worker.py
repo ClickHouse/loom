@@ -317,6 +317,47 @@ def test_crossref_waits_for_a_backfill_interrupted_in_its_first_batch(
     assert state["crossref_commit"] == state["git_head"] == "f" * 40
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("landed", range(4))
+async def test_crossref_runs_after_a_first_index_interrupted_as_it_ends(
+    tmp_path, landed: int
+) -> None:
+    """The worker stops once `landed` of the first index's closing writes are in. The next
+    pass ends the index when no head is named yet, and crossref records the head."""
+    from server.code.app.index import bootstrap as bs
+
+    cfg = _cfg(tmp_path, "code-a")
+    state, left = {bs.CURSOR_KEY: "1"}, [landed]
+
+    async def set_states(_o: str, _n: str, values: dict[str, str], **_k: Any) -> None:
+        if not left:
+            state.update(values)
+        elif left[0] == 0:
+            raise _Interrupted
+        else:
+            left[0] -= 1
+            state.update(values)
+
+    async def set_state(org: str, ns: str, key: str, value: str, detail: str = "") -> None:
+        await set_states(org, ns, {key: value})
+
+    store = AsyncMock(chunk_embed_coverage=AsyncMock(return_value=(1, 1)))
+    store.set_state.side_effect, store.set_states.side_effect = set_state, set_states
+    store.all_state.return_value = {}
+    with patch("server.code.app.index.producer_inference.commit_producers", return_value=["clang"]):
+        store.get_states.side_effect = lambda _o, _n, keys: {
+            k: state[k] for k in keys if k in state
+        }
+        with pytest.raises(_Interrupted):
+            await bs._finish(cfg, store, B, 1)
+        left.clear()
+        if not state.get("git_head"):
+            await bs._finish(cfg, store, B, 1)
+    _, repo, _ = await _crossref_over(cfg, state)
+    assert repo.write_crossref_links.await_count == 1
+    assert state["crossref_commit"] == B
+
+
 def test_crossref_reads_no_row_of_a_second_label(monkeypatch, tmp_path) -> None:
     """At A t.sql calls abc. B drops t.sql and its f.cpp registers abc. A backfill of B under
     `+ctx2` ends in its first batch, so rows of both commits stand side by side. The pass

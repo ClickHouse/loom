@@ -957,16 +957,16 @@ async def record_backfill_stamps(repo: Any, org: str, ns: str) -> None:
 
 
 async def _finish(cfg: Any, repo: Any, head: str, total: int) -> str:
-    """The last slice: the head's tree, the watermark, stamps, then `ready` when the vector
-    leg already covers the chunks (a slice embedded inline), else `embedding` with the
-    coverage; `maybe_finish_embedding` moves it on later."""
+    """The last slice: the head's tree, the watermark with the cursor cleared, stamps, then
+    `ready` when the vector leg already covers the chunks (a slice embedded inline), else
+    `embedding` with the coverage; `maybe_finish_embedding` moves it on later."""
     from server.code.app.index.producer_inference import publish_tree
 
     org, ns = cfg.org, cfg.namespace
     # The tree before the head: no reader sees the new head without its tree
     await publish_tree(repo, cfg, head)
-    await repo.set_state(org, ns, "git_head", head, detail="bootstrap")
-    await repo.set_state(org, ns, CURSOR_KEY, "")
+    # One write: a cursor left beside the head reads as a backfill that never ends
+    await repo.set_states(org, ns, {"git_head": head, CURSOR_KEY: ""})
     await record_backfill_stamps(repo, org, ns)
     stage = await _write_embed_stage(repo, org, ns, total=total, head=head[:12])
     logger.info(

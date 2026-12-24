@@ -3718,6 +3718,12 @@ class _SliceRepo:
     async def set_state(self, org: str, ns: str, key: str, value: str, **_: Any) -> None:
         self.state[key] = value
 
+    async def get_states(self, org: str, ns: str, keys: list[str]) -> dict[str, str]:
+        return {k: self.state[k] for k in keys if k in self.state}
+
+    async def set_states(self, org: str, ns: str, values: dict[str, str]) -> None:
+        self.state.update(values)
+
     async def chunk_embed_coverage(self, org: str, ns: str) -> tuple[int, int]:
         return (len(self.chunks), len(self.chunks))
 

@@ -155,10 +155,13 @@ class _HeadWatch(_StateRepo):
         self.unknown: list[str] = []
 
     async def set_state(self, org: str, ns: str, key: str, value: str, detail: str = "") -> None:
-        self.state[key] = value
+        await self.set_states(org, ns, {key: value})
+
+    async def set_states(self, org: str, ns: str, values: dict[str, str]) -> None:
+        self.state.update(values)
         rows = {k: {"value": v} for k, v in self.state.items()}
         if self.state.get("git_head") and pi.published_tree(rows, self.cfg) is None:
-            self.unknown.append(key)
+            self.unknown += values
 
     async def all_state(self, org: str, ns: str) -> dict[str, Any]:
         return {k: {"value": v} for k, v in self.state.items()}
