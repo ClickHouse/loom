@@ -17550,7 +17550,7 @@ in ClickHouse as before.
      `tests/unit/test_notion_workspace_turn.py`; the mixed-version gate does not check
      this rule.
 
-748. **A frontmatter is read with its hidden passages blanked** (no migration; the spans
+749. **A frontmatter is read with its hidden passages blanked** (no migration; the spans
      are rule 266's). N's parse reads a document's frontmatter with the passages a
      default read leaves out blanked (every one but a hidden slide or sheet, whatever a
      person shows), and N-1's reads it with them in, so N records no property, link,
