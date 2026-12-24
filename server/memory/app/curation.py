@@ -1352,7 +1352,9 @@ async def _scrub_shared_copies(
     the copy holds no row of is taken as one scrubbed. A copy that `carried` or `bounds`
     (every scrubbed copy of the key the record names, those an earlier call took included)
     names is bounded by the earlier of the store's next version, which a later promotion
-    the copy lacks moved, and the copy's, a promotion since the record was written. `used`
+    the copy lacks moved, and the copy's, a promotion since the record was written. A copy
+    of the text above every copy of its key they name is left: one promoted since the
+    store's redaction, which it did not scrub. `used`
     gets the (key, version) of each copy of `carried` it takes either way. With
     `named_only`, or when `head_now` holds the text, only the copies `carried` names: the
     head stays, and the store's redaction scrubbed those copies whatever a restored copy's
@@ -1368,6 +1370,11 @@ async def _scrub_shared_copies(
     copies = await memory_repo.shared_copies(org, namespace, source)
     bound = {(k, v): after for k, v, after in (*bounds, *carried)}
     named = {(k, v) for k, v, _ in carried}
+    # A copy of the text above every copy of its key the record names is a promotion since
+    # the store's redaction, which left it.
+    newest_named: dict[str, int] = {}
+    for k, v in bound:
+        newest_named[k] = max(newest_named.get(k, 0), v)
     shared = [
         c._replace(
             next_shared_version=earliest_next_shared(
@@ -1375,7 +1382,13 @@ async def _scrub_shared_copies(
             )
         )
         for c in copies
-        if (c.value == REDACTED_VALUE or _content_sha256_of_stored(c.value) == content_sha256)
+        if (
+            c.value == REDACTED_VALUE
+            or (
+                _content_sha256_of_stored(c.value) == content_sha256
+                and c.version <= newest_named.get(c.memory_key, c.version)
+            )
+        )
         and (not named_only or (c.memory_key, c.version) in named)
     ]
     in_copy = {(c.memory_key, c.version) for c in copies}
@@ -1448,15 +1461,16 @@ async def scrub_absent_version(
     version a restored copy does not hold, whose backup may have copied other tables after
     the memory tables. Against the key's live head, read again as the redaction reads it:
     with `derived`, the key's search, chunk and code-link rows that hold text that head does
-    not, or the version's (`key_derivative_scrubs`), a memory.set chunk judged by the
-    copy's heads (`_copy_set_chunks`); with `shared`, the shared copies promoted from the
-    key that hold the version's text, and their search rows, those the store scrubbed
-    (`shared_carried`, those taken put in `shared_used`) included, each under the store's
-    bound (`shared_bounds`), as `_scrub_shared_copies` scrubs them; with `suggestions`, the
-    link and kind suggestions bound to the version's text. Of a text the head holds too,
-    the suggestions stay, and the shared copies but those the record names (`named_only`).
-    Without `apply`, counted and left. Returns whether any held text, and the
-    keys of the shared copies matched, whose cached answers and precedents the caller
+    not, or the version's (`key_derivative_scrubs`), a search row of the head's text that
+    names an entity, tag, file or concept the head does not among them, a memory.set chunk
+    judged by the copy's heads (`_copy_set_chunks`); with `shared`, the shared copies
+    promoted from the key that hold the version's text, and their search rows, those the
+    store scrubbed (`shared_carried`, those taken put in `shared_used`) included, each
+    under the store's bound (`shared_bounds`), as `_scrub_shared_copies` scrubs them; with
+    `suggestions`, the link and kind suggestions bound to the version's text. Of a text
+    the head holds too, the suggestions stay, and the shared copies but those the record
+    names (`named_only`). Without `apply`, counted and left. Returns whether any held
+    text, and the keys of the shared copies matched, whose cached answers and precedents the caller
     deletes with the key's own."""
     import server.memory.store as memory_repo
     from server.code.domain.index.repos import require_registry_read
@@ -1486,6 +1500,9 @@ async def scrub_absent_version(
             through=memory_repo.next_version(),
             redacted_sha=content_sha256,
             live_sha=_live_sha(head),
+            # A backup that copied the search rows after the memory tables holds a later
+            # version's row of the head's text, with what that version named.
+            live_facets=_facets(head),
             set_chunks_kept=await _copy_set_chunks(key, head),
         )
         found = any((await memory_repo.run_scrubs(scrubs, apply=apply)).values())
@@ -1556,6 +1573,18 @@ async def _copy_set_chunks(key: IdentityKey, head: MemoryRow | None) -> list[str
 
 def _live_sha(head: MemoryRow | None) -> str:
     return head.content_sha256 if head is not None else ""
+
+
+def _facets(head: MemoryRow | None) -> dict[str, list[str]] | None:
+    """The head's entities, tags, files and concepts, which its search row holds."""
+    if head is None:
+        return None
+    return {
+        "entities": head.entities,
+        "tags": head.tags,
+        "files": head.files,
+        "concepts": head.concepts,
+    }
 
 
 async def _kept_set_chunks(

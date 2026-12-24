@@ -1059,6 +1059,10 @@ async def profile_versions_built_from(
     return [(str(r["mid"]), int(r["version"])) for r in rows]
 
 
+# The columns of a search row that hold text of their own, beside its excerpt.
+FACET_COLUMNS = ("entities", "tags", "files", "concepts")
+
+
 async def _live_texts(
     ch: _CHClient, org: str, ns: str, agent: str, user_id: str, session_id: str, key: str
 ) -> tuple[list[str], list[str]]:
@@ -1139,6 +1143,7 @@ async def key_derivative_scrubs(
     through: int | None,
     redacted_sha: str = "",
     live_sha: str = "",
+    live_facets: dict[str, list[str]] | None = None,
     set_chunks_kept: Sequence[str] | None,
     ch: _CHClient | None = None,
 ) -> list[Scrub]:
@@ -1150,6 +1155,9 @@ async def key_derivative_scrubs(
     through: the redaction's version stamp; a hashed row stamped after it is a newer
         write's (None: no bound).
     redacted_sha / live_sha: the redacted version's and the live head's content hashes.
+    live_facets: the live head's entities, tags, files and concepts (`FACET_COLUMNS`): a
+        search row of its text that names one the head does not is another version's
+        (None: not judged).
     set_chunks_kept: the chunk hashes the Postgres authority's live heads write; None on
         the ClickHouse authority."""
     ch = ch or _default_client()
@@ -1167,6 +1175,14 @@ async def key_derivative_scrubs(
     if head_live and is_content_hash(live_sha):
         other_text = f"if({hashed}, content_sha256 != {{ls:String}}, {other_text})"
         bound["ls"] = live_sha
+    if head_live and live_facets is not None:
+        # Entities are stored lowercased on a search row.
+        for column in FACET_COLUMNS:
+            other_text += (
+                f" OR NOT hasAll({{lf_{column}:Array(String)}}, "
+                f"arrayMap(x -> lower(toString(x)), {column}))"
+            )
+            bound[f"lf_{column}"] = sorted({str(v).lower() for v in live_facets.get(column, [])})
     # Not a newer write's: a row without a real hash cannot be matched to a write, so it
     # is judged whenever it landed.
     not_newer = "1"

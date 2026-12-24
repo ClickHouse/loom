@@ -2263,6 +2263,7 @@ async def test_a_tombstone_carried_over_a_split_backup_s_head_leaves_none_of_its
     assert not await o.served("u", "k")
 
 
+@pytest.mark.parametrize("fresh", ["the fresh promoted text", "the redacted version's text"])
 @pytest.mark.parametrize("shared", ["copied after the redaction", "copied before the write"])
 async def test_a_redaction_of_a_version_a_split_backup_lacks_clears_its_rows(
     control_plane_url: str,
@@ -2273,6 +2274,7 @@ async def test_a_redaction_of_a_version_a_split_backup_lacks_clears_its_rows(
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
     shared: str,
+    fresh: str,
 ) -> None:
     """The backup copied the memory tables before the first version was written, and the
     search and cache tables once its search row was written, it was promoted to a shared
@@ -2287,8 +2289,9 @@ async def test_a_redaction_of_a_version_a_split_backup_lacks_clears_its_rows(
     left. A record of the applied copy carries the redaction, which the apply keeps in the
     copy's history with the shared copies the record names: an apply of it to another
     restore of the backup scrubs them all again, and a second finds the version
-    redacted. Fresh text promoted at the key after that is a successor of the scrubbed
-    copy, which an apply of a later record of the copy leaves."""
+    redacted. Text promoted at the key after that is a successor of the scrubbed copy,
+    which an apply of a later record of the copy leaves, the redacted version's own text
+    too: the record names the copy the store scrubbed, and a later one is no copy of it."""
     from server.cli import restore_carry
     from server.core import instances
     from server.knowledge.store import connected_accounts
@@ -2418,17 +2421,39 @@ async def test_a_redaction_of_a_version_a_split_backup_lacks_clears_its_rows(
         assert not await traced() and not await traced("shared"), out
     assert statuses[0].startswith(f"issued, {cleared}"), statuses
     assert statuses[1] == "skipped: redacted in the copy", statuses
-    # Fresh text promoted at the key since is a later version of the shared copy's key:
-    # a record of this copy, applied to a backup whose search and shared tables hold both
+    # Text promoted at the key since is a later version of the shared copy's key: a record
+    # of this copy, applied to a backup whose search and shared tables hold both
     # promotions and whose memory tables neither, scrubs the redacted one alone.
-    fresh = "the fresh promoted text"
-    await o.set("u", key, fresh)
+    text = f"the first head: {_HEAD_SECRET}" if fresh == "the redacted version's text" else fresh
+    await o.set("u", key, text)
     await o.call("memory.promote", k)
-    promoted = (
-        "SELECT count() FROM loom.memory_embeddings WHERE org = {o:String} AND scope = 'shared' "
-        "AND memory_key = {k:String} AND position(content_excerpt, {s:String}) > 0"
-    )
-    assert _count(ch_client, promoted, o.org, k=key, s=fresh)
+    (successor,) = ch_client.query(
+        "SELECT max(version) FROM loom.shared WHERE org = {o:String} AND memory_key = {k:String}",
+        settings=_SEQUENTIAL,
+        parameters={"o": o.org, "k": key},
+    ).result_rows[0]
+    # The successor's rows, by the shared version each is of.
+    promoted = {
+        "shared": "position(value, {t:String}) > 0",
+        "shared_versions": "position(value, {t:String}) > 0",
+        "memory_embeddings": "scope = 'shared' AND position(content_excerpt, {t:String}) > 0",
+    }
+
+    def copies() -> dict[str, int]:
+        return {
+            table: _count(
+                ch_client,
+                f"SELECT count() FROM loom.{table} WHERE org = {{o:String}} "
+                f"AND memory_key = {{k:String}} AND {where} AND version >= {{v:UInt64}}",
+                o.org,
+                k=key,
+                t=text,
+                v=successor,
+            )
+            for table, where in promoted.items()
+        }
+
+    assert all(copies().values()), copies()
     third = tmp_path / "third.jsonl"
     assert await restore_carry.export(store, third, orgs={o.org}) == 0
     window = backup | {t: _rows(ch_client, o.org, t) for t in (*late, *promotions)}
@@ -2440,8 +2465,9 @@ async def test_a_redaction_of_a_version_a_split_backup_lacks_clears_its_rows(
         )
     out = capsys.readouterr().out
     assert rc == 0, out
-    assert _count(ch_client, promoted, o.org, k=key, s=fresh), out
-    assert not await traced("shared"), out
+    assert all(copies().values()), (copies(), out)
+    if text == fresh:
+        assert not await traced("shared"), out
 
 
 @pytest.mark.parametrize("case", ["replaced", "rewritten", "an older head's text"])
@@ -2495,9 +2521,11 @@ async def test_a_redaction_of_a_held_version_carries_its_shared_copy_to_another_
     first = await o.call("memory.set", {**k, "value": f"the first head: {_HEAD_SECRET}"})
     backup |= {t: _rows(ch_client, o.org, t) for t in held_late[:2]}  # before the promotion
     older_text = case == "an older head's text"
+    entity = "only-the-redacted-version"
     if older_text:  # the version the store promotes and redacts holds that head's text
         await o.set("u", key, "another text")
-        first = await o.call("memory.set", {**k, "value": f"the first head: {_HEAD_SECRET}"})
+        again = {**k, "value": f"the first head: {_HEAD_SECRET}", "entities": [entity]}
+        first = await o.call("memory.set", again)
 
     def request(text: str, asker: str, at: datetime) -> dict[str, Any]:
         asked = RefusedChange(
@@ -2536,6 +2564,12 @@ async def test_a_redaction_of_a_held_version_carries_its_shared_copy_to_another_
         return _count(ch_client, shared_row, o.org, k=key, s=_HEAD_SECRET)
 
     assert shared_held()
+    entity_row = (
+        "SELECT count() FROM loom.memory_embeddings FINAL WHERE org = {o:String} "
+        "AND scope = 'private' AND memory_key = {k:String} AND tombstoned_at IS NULL "
+        "AND has(entities, {e:String})"
+    )
+    assert bool(_count(ch_client, entity_row, o.org, k=key, e=entity)) is older_text
     backup |= {
         t: _rows(ch_client, o.org, t) for t in ("memory_embeddings", "memory_change_requests")
     }
@@ -2576,6 +2610,7 @@ async def test_a_redaction_of_a_held_version_carries_its_shared_copy_to_another_
         for t, rows in backup.items():
             _put_back(ch_client, o.org, t, rows.result_rows, rows.column_names)
         assert shared_held() and await traced() and asked_held(), n
+        assert bool(_count(ch_client, entity_row, o.org, k=key, e=entity)) is older_text, n
         with pipeline_actor(cli_actor("restore-carry")):
             rc = await restore_carry.apply_record(
                 record, point, apply=True, ch=store, backup_end=ended, orgs={o.org}
@@ -2587,6 +2622,9 @@ async def test_a_redaction_of_a_held_version_carries_its_shared_copy_to_another_
         if older_text:  # the copy's head, which the store never redacted, keeps its text
             got = await o.call("memory.get", k)
             assert _HEAD_SECRET in json.dumps(got["value"]), (n, out)
+            # And no search row of the version, of the same text, holds what the head does
+            # not: the store's redaction removed it.
+            assert not _count(ch_client, entity_row, o.org, k=key, e=entity), (n, out)
         record = tmp_path / f"again-{n}.jsonl"
 
 
