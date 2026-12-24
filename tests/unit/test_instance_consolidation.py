@@ -1729,8 +1729,10 @@ async def test_the_export_refuses_before_it_writes(
         ddl("namespaces"),
         "INSERT INTO loom.namespaces (org, namespace, owner_email) VALUES ('acme', 'team', 'al')",
         ddl("namespace_grants"),
-        ddl("memory"),  # whose derived shadow the export probes, as it does documents
+        # whose derived shadow the export probes, as it does documents and refusals
+        ddl("memory"),
         ddl("documents"),
+        ddl("memory_refusals"),
     ]
 
     class Local:
@@ -1837,6 +1839,9 @@ _LABELLED = {
     "reach_removed": "[]",
     "derived_from_run": "'run-1'",
 }
+# Those of a write whose label names no namespace and drops none, but cites its run: stored
+# in its target (`labels.store_namespace`).
+_CITED_RUN = {"derived_from_run": "'run-1'"}
 
 
 def _insert(table: str, row: dict[str, str]) -> str:
@@ -1844,11 +1849,18 @@ def _insert(table: str, row: dict[str, str]) -> str:
     return f"INSERT INTO loom.{table} ({', '.join(row)}) VALUES ({', '.join(row.values())})"
 
 
-def _memory(ns: str, key: str, *, labelled: bool = False, deleted: bool = False) -> str:
+def _memory(
+    ns: str,
+    key: str,
+    *,
+    org: str = "acme",
+    label: dict[str, str] | None = None,
+    deleted: bool = False,
+) -> str:
     return _insert(
         "memory",
         {
-            "org": "'acme'",
+            "org": f"'{org}'",
             "namespace": f"'{ns}'",
             "agent": "'a'",
             "memory_key": f"'{key}'",
@@ -1858,22 +1870,47 @@ def _memory(ns: str, key: str, *, labelled: bool = False, deleted: bool = False)
             "content_sha256": f"'{'c' * 64}'",
             "version": "1",
             "tombstoned_at": "now()" if deleted else "NULL",
-            **(_LABELLED if labelled else {}),
+            **(label or {}),
         },
     )
 
 
-def _document(ns: str, uri: str, *, labelled: bool = False, deleted: bool = False) -> str:
+def _document(
+    ns: str,
+    uri: str,
+    *,
+    org: str = "acme",
+    label: dict[str, str] | None = None,
+    deleted: bool = False,
+) -> str:
     return _insert(
         "documents",
         {
-            "org": "'acme'",
+            "org": f"'{org}'",
             "namespace": f"'{ns}'",
             "source_uri": f"'{uri}'",
             "content": "'text'",
             "version": "1",
             "superseded_at": "now()" if deleted else "NULL",
-            **(_LABELLED if labelled else {}),
+            **(label or {}),
+        },
+    )
+
+
+def _refusal(ns: str, scope_kind: str = "identity", *, org: str = "acme") -> str:
+    """A deletion refusal of a row of `ns`, under its scope `scope_kind` there: a delete's
+    (`identity`) or a namespace erasure's (`namespace`)."""
+    return _insert(
+        "memory_refusals",
+        {
+            "org": f"'{org}'",
+            "namespace": f"'{ns}'",
+            "scope_kind": f"'{scope_kind}'",
+            "scope_value": f"'{ns}'",
+            "actor": "'user:a'",
+            "kind": "'exact'",
+            "units": "3",
+            "digest": f"'{'d' * 64}'",
         },
     )
 
@@ -1898,6 +1935,7 @@ def _shadow_export(
         ddl("memory_usage_totals"),
         ddl("documents"),
         ddl("knowledge_sources"),
+        ddl("memory_refusals"),
         *rows,
     ]
     sent: list[tuple[str, Any, Any]] = []
@@ -1958,23 +1996,24 @@ async def test_a_namespace_whose_derived_shadow_holds_a_live_row_refuses_the_exp
 ) -> None:
     """A labelled write is stored in its target's derived shadow (`labels.store_namespace`),
     which no registry row names, and the bundle carries no label: an export of a namespace
-    whose shadow holds a live memory or document refuses before it writes anything, naming
-    the namespace and what its shadow holds, rather than leave those rows behind. The
-    namespace selected alone refuses the same way. Each probe reads one row with the
-    condition cache off."""
+    whose shadow holds a live memory or document, or a deletion refusal, refuses before it
+    writes anything, naming the namespace and what its shadow holds, rather than leave
+    those rows behind. The namespace selected alone refuses the same way. Each probe reads
+    one row with the condition cache off."""
     rows = [
         _memory("notes", "plain"),
-        _memory("notes~derived", "summary", labelled=True),
+        _memory("notes~derived", "summary", label=_LABELLED),
         _document("team", "plain.md"),
-        _document("team~derived", "digest.md", labelled=True),
-        _memory("team~derived", "brief", labelled=True),
+        _document("team~derived", "digest.md", label=_LABELLED),
+        _memory("team~derived", "brief", label=_LABELLED, deleted=True),
+        _refusal("team~derived"),  # the deleted brief's
     ]
     client, sent = _shadow_export(monkeypatch, rows)
     out = tmp_path / "bundle"
     held = (
-        r"^the derived shadows of these namespaces hold labelled rows, which a bundle of "
-        r"this release does not carry: acme/notes \(memory\), acme/team \(memory, document\)\. "
-        r"Export on a later release\.$"
+        r"^the derived shadows of these namespaces, where labelled writes are stored, hold "
+        r"rows a bundle of this release does not carry: acme/notes \(memory\), "
+        r"acme/team \(document, deletion refusal\)\. Export on a later release\.$"
     )
     with pytest.raises(TransferRefused, match=held):
         await export(client, orgs=["acme"], namespaces=None, out=out)
@@ -1985,12 +2024,29 @@ async def test_a_namespace_whose_derived_shadow_holds_a_live_row_refuses_the_exp
         for sql, p, s in sent
         if any(str(v).endswith("~derived") for v in (p or {}).values())
     ]
-    assert len(probes) == 4, sent
+    assert len(probes) == 6, sent
     assert all(sql.endswith(" LIMIT 1") for sql, _ in probes), probes
     assert all(s == {"use_query_condition_cache": 0} for _, s in probes), probes
-    alone = r"acme/notes \(memory\)\. Export on a later release\.$"
+    alone = r": acme/notes \(memory\)\. Export on a later release\.$"
     with pytest.raises(TransferRefused, match=alone):
         await export(client, orgs=["acme"], namespaces=["notes"], out=out)
+    assert not out.exists()
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_shadow_an_erasure_emptied_refuses_while_it_holds_the_erasures_refusals(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A namespace erasure deletes its shadow's rows and records their refusals under the
+    shadow's name (`saga_steps.erased_scope`), which refuse the labelled writes stored there
+    again. A bundle would leave them behind, and the target would take such a write back: a
+    shadow holding no row but those refusals refuses the export too."""
+    rows = [_memory("notes", "plain"), _refusal("notes~derived", "namespace")]
+    client, _ = _shadow_export(monkeypatch, rows)
+    out = tmp_path / "bundle"
+    held = r": acme/notes \(deletion refusal\)\. Export on a later release\.$"
+    with pytest.raises(TransferRefused, match=held):
+        await export(client, orgs=["acme"], namespaces=None, out=out)
     assert not out.exists()
 
 
@@ -1998,14 +2054,19 @@ async def test_a_namespace_whose_derived_shadow_holds_a_live_row_refuses_the_exp
 async def test_a_namespace_whose_derived_shadow_holds_no_live_row_exports_as_before(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A shadow whose memory was deleted and whose document was superseded (`notes`), or no
-    shadow at all (`team`), refuses nothing: the bundle carries the namespaces' own rows as
-    before."""
+    """A shadow whose memory was deleted and whose document was superseded with no refusal
+    recorded (`notes`), or no shadow at all (`team`), refuses nothing, and neither do the
+    namespace's own refusals, which the bundle carries, nor another org's shadow of the same
+    name: the bundle carries the namespaces' own rows as before."""
     rows = [
         _memory("notes", "plain"),
-        _memory("notes~derived", "summary", labelled=True, deleted=True),
-        _document("notes~derived", "digest.md", labelled=True, deleted=True),
+        _memory("notes~derived", "summary", label=_LABELLED, deleted=True),
+        _document("notes~derived", "digest.md", label=_LABELLED, deleted=True),
+        _refusal("notes"),
         _document("team", "plain.md"),
+        _memory("notes~derived", "summary", org="other", label=_LABELLED),
+        _document("team~derived", "digest.md", org="other", label=_LABELLED),
+        _refusal("team~derived", org="other"),
     ]
     client, _ = _shadow_export(monkeypatch, rows)
     out = tmp_path / "bundle"
@@ -2022,21 +2083,53 @@ async def test_a_namespace_whose_derived_shadow_holds_no_live_row_exports_as_bef
     ]
 
 
-async def test_under_postgres_the_shadow_probe_reads_the_authoritys_heads(
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize(
+    ("row", "named"),
+    [
+        (_memory("notes", "cited", label=_CITED_RUN), "acme/notes holds a memory"),
+        (_document("team", "cited.md", label=_CITED_RUN), "acme/team holds a document"),
+    ],
+)
+async def test_a_row_of_the_namespace_that_cites_its_run_refuses_the_export(
+    row: str, named: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A write whose label names no namespace and drops none is stored in its target with
+    the run it cites, which the bundle does not carry: the export refuses, naming the run,
+    and removes what it wrote."""
+    client, _ = _shadow_export(monkeypatch, [row])
+    out = tmp_path / "bundle"
+    refused = (
+        f"^{named} with a label, a removal or a cited run, which a bundle of this release "
+        r"does not carry: export on a later release\.$"
+    )
+    with pytest.raises(TransferRefused, match=refused):
+        await export(client, orgs=["acme"], namespaces=None, out=out)
+    assert list(out.iterdir()) == []
+
+
+async def test_under_postgres_the_shadow_probe_reads_the_authoritys_tables(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Under the Postgres authority the probe reads the shadow's heads from Postgres, one row
-    of each table, and no ClickHouse statement: ClickHouse may lag a committed write."""
+    """Under the Postgres authority the probe reads the shadow's heads and refusals from
+    Postgres, one row of each table, and no ClickHouse statement: ClickHouse may lag a
+    committed write."""
     from server.cli import instance_export as exp
     from server.core import pg
 
     sent: list[tuple[str, tuple[Any, ...]]] = []
-    held = {("loom.memory_current", "team~derived"), ("loom.knowledge_heads", "notes~derived")}
+    held = {
+        ("loom.memory_current", "team~derived"),
+        ("loom.knowledge_heads", "notes~derived"),
+        ("loom.memory_refusals", "notes~derived"),
+    }
+
+    def table(sql: str) -> str:
+        return sql.split(" FROM ", 1)[1].split()[0]
 
     async def fetchval(sql: str, *args: Any) -> Any:
         sent.append((sql, args))
-        table = sql.split(" FROM ", 1)[1].split()[0]
-        return 1 if (table, args[1]) in held else None
+        return 1 if (table(sql), args[1]) in held else None
 
     class NoClickHouse:
         async def query_all(self, sql: str, *_: Any, **__: Any) -> Any:
@@ -2044,22 +2137,21 @@ async def test_under_postgres_the_shadow_probe_reads_the_authoritys_heads(
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg, "fetchval", fetchval)
-    match = (
-        r"these namespaces hold labelled rows, which a bundle of this release does not carry: "
-        r"acme/notes \(document\), acme/team \(memory\)\. "
-    )
+    match = r"does not carry: acme/notes \(document, deletion refusal\), acme/team \(memory\)\. "
     with pytest.raises(TransferRefused, match=match):
         await exp.refuse_labelled_shadows(NoClickHouse(), {"acme": ["notes", "team"]})
-    assert sorted((sql.split(" FROM ", 1)[1].split()[0], args) for sql, args in sent) == [
+    assert sorted((table(sql), args) for sql, args in sent) == [
         ("loom.knowledge_heads", ("acme", "notes~derived")),
         ("loom.knowledge_heads", ("acme", "team~derived")),
         ("loom.memory_current", ("acme", "notes~derived")),
         ("loom.memory_current", ("acme", "team~derived")),
+        ("loom.memory_refusals", ("acme", "notes~derived")),
+        ("loom.memory_refusals", ("acme", "team~derived")),
     ]
     assert all(sql.endswith(" LIMIT 1") for sql, _ in sent), sent
     sent.clear()
     await exp.refuse_labelled_shadows(NoClickHouse(), {"acme": ["other"]})
-    assert len(sent) == 2
+    assert len(sent) == 3
 
 
 async def test_an_account_brought_for_its_row_brings_no_settings(

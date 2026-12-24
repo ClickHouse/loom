@@ -16,7 +16,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator, Callable, Collection, Iterable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from server.auth import (
     namespace_labels,
@@ -557,15 +557,16 @@ def _count(counts: Counts, org: str, ns: str, section: str) -> None:
 
 
 def refuse_labelled(row: Mapping[str, Any], org: str, ns: str, kind: str) -> None:
-    """A memory or document that carries a label or a removal refuses the export: the bundle
-    carries neither, so the target would serve the row to readers the source refuses it. A
-    write whose label only removes namespaces is stored in its target with its removals;
-    one whose label names a namespace is stored in the target's derived shadow, which
+    """A memory or document that carries a label, a removal or a cited run refuses the
+    export: the bundle carries none of them, so the target would serve the row to readers
+    the source refuses it, or without the run it was derived in. A write whose label names
+    no namespace is stored in its target, with its removals and the run it cites; one whose
+    label names a namespace is stored in the target's derived shadow, which
     `refuse_labelled_shadows` checks (`labels.store_namespace`)."""
     if label_scope.is_labelled(row):
         raise TransferRefused(
-            f"{org}/{ns} holds a {kind} with a label or a removal, which a bundle of this "
-            "release does not carry: export on a later release."
+            f"{org}/{ns} holds a {kind} with a label, a removal or a cited run, which a "
+            "bundle of this release does not carry: export on a later release."
         )
 
 
@@ -582,66 +583,96 @@ async def refuse_label_settings(selected: Mapping[str, Sequence[str]]) -> None:
             )
 
 
-# The heads a labelled write stores in its target's derived shadow, of each kind the bundle
-# carries: (kind, ClickHouse table, its live rows, Postgres table, its live heads).
-_SHADOW_HEADS = (
-    (
+# The scopes a write into a namespace checks besides its users' org-wide ones
+# (`memory.store.refusals._CH_SCOPE`).
+_NAMESPACE_SCOPES = ("identity", "erased_identity", "namespace")
+
+
+class _ShadowProbe(NamedTuple):
+    """A read of the rows of one kind that a derived shadow holds and the bundle would carry
+    from the namespace itself: those of `table` whose `column` names the shadow and that
+    `live` keeps, and under the Postgres authority those of `pg_table` that `pg_live`
+    keeps."""
+
+    kind: str
+    column: str
+    table: str
+    live: str
+    pg_table: str
+    pg_live: str
+
+
+_IN_NAMESPACE_SCOPES = f"scope_kind IN {_NAMESPACE_SCOPES!r}"
+_SHADOW_PROBES = (
+    _ShadowProbe(
         "memory",
+        "namespace",
         "loom.memory FINAL",
         "tombstoned_at IS NULL",
         "loom.memory_current",
         "row->>'tombstoned_at' IS NULL",
     ),
-    (
+    _ShadowProbe(
         "document",
+        "namespace",
         "loom.documents FINAL",
         "superseded_at IS NULL",
         "loom.knowledge_heads",
         "NOT deleted",
     ),
+    # A deleted labelled row's refusal is recorded under its shadow, and so is a namespace
+    # erasure's of the shadow's rows: it refuses the labelled writes stored there again,
+    # with the scopes `_deletion_refusals` reads for the namespace itself.
+    _ShadowProbe(
+        "deletion refusal",
+        "scope_value",
+        "loom.memory_refusals",
+        _IN_NAMESPACE_SCOPES,
+        "loom.memory_refusals",
+        _IN_NAMESPACE_SCOPES,
+    ),
 )
 
 
 async def refuse_labelled_shadows(ch: Any, content: Mapping[str, Sequence[str]]) -> None:
-    """A namespace whose derived shadow holds a live memory or document refuses the export,
-    naming each such namespace and what its shadow holds. A labelled write is stored in the
-    shadow (`labels.store_namespace`), which no registry row names, so the export, which
-    reads each namespace by name, would leave it behind, and the bundle carries no label to
-    bring it with. One row of each table is read per namespace, from the memory authority:
-    under Postgres its heads, since ClickHouse may lag a committed write."""
+    """A namespace whose derived shadow holds a live memory or document, or a deletion
+    refusal, refuses the export, naming each such namespace and what its shadow holds. A
+    labelled write is stored in the shadow (`labels.store_namespace`), which no registry row
+    names, so the export, which reads each namespace by name, would leave it behind, and the
+    bundle carries no label to bring it with. One row of each table is read per namespace,
+    from the memory authority: under Postgres its own tables, since ClickHouse may lag a
+    committed write."""
     held = []
     for org, names in content.items():
         for ns in names:
             shadow = naming.shadow_of(ns)
-            kinds = [
-                kind for kind, *where in _SHADOW_HEADS if await _holds_live(ch, org, shadow, *where)
-            ]
+            kinds = [p.kind for p in _SHADOW_PROBES if await _holds(ch, org, shadow, p)]
             if kinds:
                 held.append(f"{org}/{ns} ({', '.join(kinds)})")
     if held:
         raise TransferRefused(
-            "the derived shadows of these namespaces hold labelled rows, which a bundle of "
-            f"this release does not carry: {', '.join(held)}. Export on a later release."
+            "the derived shadows of these namespaces, where labelled writes are stored, hold "
+            f"rows a bundle of this release does not carry: {', '.join(held)}. Export on a "
+            "later release."
         )
 
 
-async def _holds_live(
-    ch: Any, org: str, namespace: str, table: str, live: str, pg_table: str, pg_live: str
-) -> bool:
-    """Whether `namespace` holds a live row of `table` (`pg_table` under the Postgres
-    authority). The answer decides whether rows exist, so the condition cache is off."""
+async def _holds(ch: Any, org: str, namespace: str, probe: _ShadowProbe) -> bool:
+    """Whether `namespace` holds a live row `probe` reads. The answer decides whether rows
+    exist, so the condition cache is off."""
     if pg.enabled():
         if pg.unstorable((org, namespace)):
-            return False  # no head holds what Postgres cannot store
+            return False  # no row holds what Postgres cannot store
         found = await pg.fetchval(
-            f"SELECT 1 FROM {pg_table} WHERE org = $1 AND namespace = $2 AND {pg_live} LIMIT 1",
+            f"SELECT 1 FROM {probe.pg_table} WHERE org = $1 AND {probe.column} = $2 "
+            f"AND {probe.pg_live} LIMIT 1",
             org,
             namespace,
         )
         return found is not None
     rows = await ch.query_all(
-        f"SELECT 1 FROM {table} WHERE org = {{org:String}} AND namespace = {{ns:String}} "
-        f"AND {live} LIMIT 1",
+        f"SELECT 1 FROM {probe.table} WHERE org = {{org:String}} "
+        f"AND {probe.column} = {{ns:String}} AND {probe.live} LIMIT 1",
         params={"org": org, "ns": namespace},
         settings=decision_settings(),
     )
@@ -761,9 +792,6 @@ REFUSAL_COLUMNS = (
     "digest",
     "created_at",
 )
-# The scopes a write into a namespace checks besides its users' org-wide ones
-# (`memory.store.refusals._CH_SCOPE`).
-_NAMESPACE_SCOPES = ("identity", "erased_identity", "namespace")
 
 
 async def _deletion_refusals(w: BundleWriter, ch: Any, content: dict[str, list[str]]) -> None:

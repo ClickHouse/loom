@@ -75,14 +75,15 @@ vector search once the worker's walk over every memory reaches them, one slice o
    entries and single sign-on links. Those accounts' own content, their per-type
    settings, policies, guide and identity decisions included, moves with a later export that selects them,
    which the target reads as the same landing. An org or namespace with nothing to
-   export refuses the export. A bundle carries no label or removal
+   export refuses the export. A bundle carries no label, removal or cited run
    ([labels](../architecture/labels.md#every-rewrite-carries-them)), so a namespace whose
    derived shadow (`<namespace>~derived`, where a labelled write is stored) holds a live
-   memory or document refuses it too, before anything is written, and the refusal names
-   each such namespace; so does a memory or a document of the namespace itself that
-   carries a label or a removal. The manifest names the bundle's format version, and an
-   import refuses a bundle of another: export with a build whose bundles the target's
-   build reads, such as the same release.
+   memory or document, or the deletion refusal of one deleted or erased there, refuses it
+   too, before anything is written, and the refusal names each such namespace; so does a
+   memory or a document of the namespace itself that carries a label, a removal or a
+   cited run. The manifest names the bundle's format version, and an import refuses a
+   bundle of another: export with a build whose bundles the target's build reads, such
+   as the same release.
 
    A bundle holds password hashes and `high` memories: it is written readable by its
    owner only, and is copied to the target whole, the way a database dump is. An export
@@ -332,13 +333,14 @@ and a map naming more than 10,000 orgs, counting those prefixes.
   user; a user erasure's apply to the mapped user across the target org. A dropped
   user's do not land. A merge stores only a named user's refusals, not a namespace
   erasure's nor those of rows with no user: the target namespace is not the source's to
-  refuse for. A source row that a later deletion's fingerprint matches lands as the
-  source served it. The receipt counts each source refusal of a namespace the run lands,
-  and each of a user erasure in an org it lands in, as landed (`deletion_refusals`),
-  held by the target already (`deletion_refusals_the_target_holds`) or left out
-  (`deletion_refusals_left_out`). A source memory whose value the target's writers
-  deleted is left out, since the deletion is theirs, and the receipt counts it as
-  `memories_forgotten`.
+  refuse for. A refusal recorded under a namespace's derived shadow refuses the export
+  instead ([procedure](#procedure), step 3). A source row that a later deletion's
+  fingerprint matches lands as the source served it. The receipt counts each source
+  refusal of a namespace the run lands, and each of a user erasure in an org it lands
+  in, as landed (`deletion_refusals`), held by the target already
+  (`deletion_refusals_the_target_holds`) or left out (`deletion_refusals_left_out`). A
+  source memory whose value the target's writers deleted is left out, since the deletion
+  is theirs, and the receipt counts it as `memories_forgotten`.
 - **Documents.** A document whose `source_uri` the target namespace holds or has held is
   left as it is, read just before its write, and of two namespaces merged into one, the
   first in the bundle brings an address both hold. Under the Postgres authority a
