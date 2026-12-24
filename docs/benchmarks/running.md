@@ -1359,11 +1359,12 @@ network round trip in front of it (by default 2 ms a request and 26 ms a new con
 which reproduce the answer times measured against a ClickHouse Cloud service from its
 region), and `measure` sends the same requests to each server as the measurement reader
 `latency-bench`. It prints the build that answered, each stage at p50 and at p99 (the
-maximum below 563 requests), the wall's paired difference from the first server with the 95%
-interval of its median, the hits of each answer and how many answers named a `degraded`
-reason, and the statements a request sent with how many of them ran one after another. With
-the harness ClickHouse on port 18471, start the base build's server on 7872 and the change's
-on 7871, each from its own checkout with its `LOOM_CH_PORT` on the proxy:
+maximum for a row of fewer than 563 values), the wall's paired difference from the first
+server with the 95% interval of its median, the hits of each answer and how many answers
+named a `degraded` reason, and the statements a request sent with how many of them ran one
+after another. With the harness ClickHouse on port 18471, start the base build's server on
+7872 and the change's on 7871, each from its own checkout with its `LOOM_CH_PORT` on the
+proxy:
 
 ```bash
 # migrate, load and measure read the harness ClickHouse; export its user and password too
@@ -1380,7 +1381,7 @@ PYTHONPATH=$PWD .venv/bin/python bench/search_speed.py proxy --listen 18472 \
     --target 127.0.0.1:18471 &
 echo $! >> "$pids"
 serve() {   # serve <checkout> <port>
-    (cd "$1" && LOOM_CH_PORT=18472 LOOM_BUILD_COMMIT=$(git rev-parse --short HEAD) \
+    (cd "$1" && LOOM_CH_PORT=18472 LOOM_BUILD_COMMIT=$(git describe --always --dirty) \
         LOOM_INSTANCE_LABEL="iso:search-speed:$2" LOOM_AUTH_REQUIRED=false \
         LOOM_BACKGROUND_WORKERS=off LOOM_LLM_PROVIDER=fake \
         exec .venv/bin/python -m uvicorn server.main:app --host 127.0.0.1 --port "$2" \

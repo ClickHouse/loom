@@ -37,11 +37,11 @@ carries) with the longest chain of them that ran one after another:
 Export `LOOM_EMBEDDING_MODEL=fake-ngram-3072 LOOM_EMBEDDING_DIM=3072` before migrating the
 harness ClickHouse, so the schema and the servers take the loaded vectors' width. Run each
 server from its own checkout with its `LOOM_CH_PORT` on the proxy, `LOOM_BUILD_COMMIT` set
-to its commit, a `LOOM_INSTANCE_LABEL` of its own and `LOOM_AUTH_REQUIRED=false
-LOOM_BACKGROUND_WORKERS=off LOOM_LLM_PROVIDER=fake`, so the clocks measure Loom's own time
-and no request calls a model. Each value is shown at p50 and at p99, or at its maximum when
-fewer than 563 requests leave the p99's 95% interval unbounded above
-(`scale_load.bounded_samples`).
+to its `git describe --always --dirty`, a `LOOM_INSTANCE_LABEL` of its own and
+`LOOM_AUTH_REQUIRED=false LOOM_BACKGROUND_WORKERS=off LOOM_LLM_PROVIDER=fake`, so the clocks
+measure Loom's own time and no request calls a model. Each value is shown at p50 and at p99,
+or at its maximum when its row holds fewer than 563 values, which leave the p99's 95%
+interval unbounded above (`scale_load.bounded_samples`).
 """
 
 from __future__ import annotations
