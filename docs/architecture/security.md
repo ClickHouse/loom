@@ -3879,16 +3879,14 @@ of a review candidate that only the namespace's administrators read. The curator
 words of its report and passages of a shared document, each inside such a fence, and
 what the model answers there also reaches one place: the proposed text of a correction
 plan, which changes nothing until a person who administers the namespace accepts it. The
-candidate and the plan are the curator's only content writes. Its modules define the
-handlers of `curator.status` and `curator.opinions_request` and name those of
-`namespace.audit` and `namespace.validate`, which a pass runs to count findings and
-which write nothing. They name no other operation's handler, and call the function
-`memory.set`'s handler hands its write to only as a dry run. They call no correction
+candidate and the plan are the curator's only content writes. Its modules name the
+handler of no operation but two reports that write nothing, call the function
+`memory.set`'s handler hands its write to only as a dry run, and call no correction
 function but the open, the stage, the close, the cancel and three reads.
-`tests/unit/test_curator_modules.py` checks each by reading the modules' source, where a
-name built at run time is not seen. A candidate is written only when each quote the
-answer rests on stands in the cited revision of the document, and it becomes a fact only
-when a person who administers the namespace accepts the hash of the text they were
+`tests/unit/test_curator_modules.py` checks each by reading the modules' source
+([what it checks](curator.md#source-entry-points)). A candidate is written only when each quote
+the answer rests on stands in the cited revision of the document, and it becomes a fact
+only when a person who administers the namespace accepts the hash of the text they were
 served. The quote check does not prove that the answer follows from the quotes: a
 document written to mislead can get a false statement drafted beside true quotes, and
 the review is the control for that.
