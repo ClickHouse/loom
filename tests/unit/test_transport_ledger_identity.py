@@ -41,6 +41,11 @@ from tests.unit.principals import acting_as
 TENANT = {"org": "acme", "namespace": "n"}
 DOCUMENT = {**TENANT, "source_uri": "doc://a"}
 MEMORY = {**TENANT, "agent": "planner", "memory_key": "k"}
+# The answer fields a stub sets because its op's serializer reads them.
+_ANSWERS: dict[str, dict[str, Any]] = {
+    # A document answer leaves out its label fields when it found no document.
+    "knowledge.get": {"found": False},
+}
 
 
 @dataclasses.dataclass
@@ -108,7 +113,7 @@ def _serve(monkeypatch: pytest.MonkeyPatch, name: str, **token: Any) -> _Served:
         served.receipt_runs.append(reader.run_id)
         served.receipt_agents.append(reader.agent)
         served.receipt_users.append((reader.user_id, reader.person))
-        return base.output_model.model_construct()
+        return base.output_model.model_construct(**_ANSWERS.get(name, {}))
 
     op = dataclasses.replace(base, handler=handler)
     monkeypatch.setattr(http_mod, "ALL_OPERATIONS", [op])
