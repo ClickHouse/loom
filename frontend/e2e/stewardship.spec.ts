@@ -439,6 +439,38 @@ for (const [kind, width, writer] of [
   });
 }
 
+test("an unnamed writer stays selected from Memories through reload and assignment", async ({ page }) => {
+  await installApi(page);
+  const key = "refund-window";
+  const entries = [
+    { ...MEMORY, memory_type: "semantic", agent: "", value: "The unnamed policy" },
+    { ...MEMORY, memory_type: "semantic", agent: "loom-ui", value: "The dashboard policy" },
+  ];
+  await page.route("**/v1/memory.list", (route) =>
+    route.fulfill({ json: { entries, total: 2, today: 0, namespace_version: "7" } }),
+  );
+  await page.route("**/v1/memory.get", (route) => {
+    const row = entries.find((entry) => entry.agent === route.request().postDataJSON().agent);
+    return route.fulfill({ json: row ?? entries[1] });
+  });
+  await page.route("**/v1/stewardship.get", (route) => route.fulfill({ json: { found: false } }));
+  await page.goto("/memories");
+  const drawer = page.getByRole("dialog", { name: key, exact: true });
+  await expect(page.getByText("The dashboard policy", { exact: true })).toBeVisible();
+  await page.getByText("The unnamed policy", { exact: true }).click();
+  await expect(drawer).toContainText("The unnamed policy");
+  await expect(drawer).not.toContainText("The dashboard policy");
+  await expect(page.locator("[data-card][data-active]")).toHaveCount(1);
+  await page.reload();
+  await expect(drawer).toContainText("The unnamed policy");
+  await expect(page.locator("[data-card][data-active]")).toContainText("The unnamed policy");
+  await drawer.getByRole("button", { name: "More actions" }).click();
+  const read = page.waitForRequest("**/v1/stewardship.get");
+  await page.getByRole("menuitem", { name: "Owners & review dates…" }).click();
+  expect((await read).postDataJSON()).toMatchObject({ target_key: key, target_kind: "memory", agent: "" });
+  await expect(page.getByText("Written by an unnamed writer", { exact: true })).toBeVisible();
+});
+
 test("a page without eligible items still leads to the next shared item", async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 850 });
   await installApi(page);

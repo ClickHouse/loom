@@ -35,6 +35,19 @@ export const OPEN_STATES: readonly ReportState[] = ["open", "taken", "needs_evid
 
 /** Why a control of an opened report is unavailable while a write to the report runs. */
 export const WRITING = "Wait for the change that is being made.";
+
+/** The server can name an empty writer. An omitted identity cannot locate a particular memory. */
+export function hasReportedWriter(report: ReportDetail): boolean {
+  return (
+    report.target_kind === "memory" &&
+    report.target_readable !== false &&
+    typeof report.target_agent === "string" &&
+    report.target_agent !== "*" &&
+    !!report.target_user_id &&
+    !!report.target_session_id
+  );
+}
+
 /** What an opened report says after an update found it at another version. */
 export const CHANGED_ELSEWHERE = "This report changed elsewhere. Check it and try again.";
 
