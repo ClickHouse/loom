@@ -2,9 +2,10 @@
 configuration, or with no router the deployment's (docs/architecture/cells.md).
 
 `loom org admin add --org <org> --subject <subject>` makes an account of the org its org
-admin. With no router under the ClickHouse authority, `--claim` instead reissues the org's
-owner claim and prints it, so a first admin needs no account yet. Both need no platform
-admin and are audited in the org with actor `operator:<os user>`.
+admin. With no router under the ClickHouse authority, `--claim` instead issues the org's
+owner claim and prints it, so a first admin needs no account yet; an org in use with no
+directory row gets one first. Both need no platform admin and are audited in the org with
+actor `operator:<os user>`.
 
 `loom org erase --org <org>`: run a deleted org's deletion again (docs/architecture/
 cells.md, "Deleting an org"). A request admitted before the org's stop that committed after
@@ -14,11 +15,10 @@ again. Refused for an org that is neither deleting nor deleted."""
 from __future__ import annotations
 
 import argparse
-import getpass
 import sys
 from typing import Any
 
-from server.cli._ch import run_connected, writes
+from server.cli._ch import operator_actor, run_connected, writes
 
 
 def register_org_cli(sub: Any) -> None:
@@ -52,19 +52,14 @@ def register_org_cli(sub: Any) -> None:
     p_erase.set_defaults(func=_cmd_erase)
 
 
-def _by() -> str:
-    return f"operator:{getpass.getuser()}"
-
-
 def _admin_add_refusal(claim: bool) -> str:
     """Why this deployment cannot run `loom org admin add` as asked ('' when it can)."""
     from server.core import org_admins
 
     if not org_admins.kept():
         return (
-            "this deployment keeps no org admin rows (Postgres with no router): an org's "
-            "admin there holds a token minted on the host with `loom mint-token --roles "
-            "org_admin`"
+            "this deployment keeps no org admin rows (Postgres with no router): a platform "
+            "admin (LOOM_PLATFORM_ADMINS) is its org-wide authority"
         )
     if claim and not org_admins.local():
         return (
@@ -75,34 +70,43 @@ def _admin_add_refusal(claim: bool) -> str:
 
 
 def _cmd_admin_add(args: argparse.Namespace) -> int:
-    from server.auth import org_claims
     from server.core.errors import LoomServerError
-    from server.identity.app import org_admin_changes
-    from server.identity.app.orgs import claim_url
 
     if reason := _admin_add_refusal(args.claim):
         print(f"loom org admin add: {reason}", file=sys.stderr)
         return 2
-
-    async def _go(_ch: Any) -> str:
-        if not args.claim:
-            changed = await org_admin_changes.add(args.org, args.subject, _by())
-            was = "" if changed else " already"
-            return f"{args.subject} is{was} an org admin of {args.org} from its next sign-in"
-        row = await org_claims.directory_row(args.org)
-        row, claim = await org_claims.reissue(args.org, row["version"], _by(), row=row)
-        return (
-            f"owner claim of org {args.org}: {claim}\n"
-            f"Post it at {claim_url(row)} before {row['owner_claim_expires_at']}: its redeem "
-            "makes whoever posts it an org admin. The org's earlier claim no longer redeems."
-        )
-
     try:
-        print(run_connected(_go, orgs=[args.org]))
+        print(run_connected(lambda _ch: _admin_add(args), orgs=[args.org]))
     except LoomServerError as e:
         print(f"loom org admin add: {e.message}", file=sys.stderr)
         return 1 if e.status_code >= 500 else 2
     return 0
+
+
+async def _admin_add(args: argparse.Namespace) -> str:
+    from server import boot
+    from server.auth import local_orgs, org_claims
+    from server.core import cell
+    from server.identity.app import org_admin_changes
+    from server.identity.app.orgs import claim_url
+
+    org, by = args.org, operator_actor()
+    if not args.claim:
+        if await org_admin_changes.add(org, args.subject, by):
+            return f"{args.subject} is now an org admin of {org} (from their next sign-in)"
+        return f"{args.subject} already is an org admin of {org}"
+    # The orgs of the operator's code and tracker entries count as configured, as at boot.
+    cell.set_operator_orgs(boot.operator_orgs)
+    await local_orgs.register(org, by)
+    row, claim = await org_claims.reissue_random(org, by)
+    url = claim_url(row)
+    if url.startswith("/"):
+        url += " on the server's public URL (LOOM_PUBLIC_BASE_URL is not set in this shell)"
+    return (
+        f"owner claim of org {org}: {claim}\n"
+        f"Post it at {url} before {row['owner_claim_expires_at']}: its redeem makes whoever "
+        "posts it an org admin. Any earlier claim of the org no longer redeems."
+    )
 
 
 def _cmd_erase(args: argparse.Namespace) -> int:

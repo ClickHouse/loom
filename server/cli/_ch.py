@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import getpass
 import logging
 import signal
 import sys
@@ -71,6 +72,12 @@ def writes(reason: str) -> OrgFree:
 
 def revokes(reason: str) -> OrgFree:
     return OrgFree("revocation", reason)
+
+
+def operator_actor() -> str:
+    """The actor of a write a person makes on the host with the deployment's credentials,
+    as its audit rows name it."""
+    return f"operator:{getpass.getuser()}"
 
 
 def _declared(orgs: Iterable[str | None] | None, org_free: OrgFree | None) -> tuple[str, ...]:

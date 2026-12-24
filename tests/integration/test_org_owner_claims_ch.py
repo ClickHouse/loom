@@ -265,16 +265,19 @@ async def test_the_host_makes_the_first_admin_of_a_configured_org_people_already
 
 
 @pytest.mark.usefixtures("ch_target_required")  # the CLI reads LOOM_CH_* itself
+@pytest.mark.parametrize("origin", ["config", "backfill"])
 async def test_the_hosts_claim_makes_a_first_admin_where_no_account_exists_yet(
-    ch: Any,
+    ch: Any, origin: str
 ) -> None:
-    """A configured org whose code registry wrote a row no account owns, with nobody signed
-    in: `loom org admin add --claim` prints an owner claim, and its redeem writes the
-    person's account and org admin row."""
+    """An org whose code registry wrote a row no account owns, with nobody signed in:
+    `loom org admin add --claim` prints an owner claim, and its redeem writes the person's
+    account and org admin row. A configured org has its row from the start; an org in use
+    with none (`backfill`) gets it from the command."""
     from server.code.app.index import registry
 
     org = unique_org("coderows")
-    await local_orgs.configure({org})
+    if origin == "config":
+        await local_orgs.configure({org})
     await registry.insert_first_row(
         ch, org=org, namespace="code-app", description="", restricted=False, join_policy="open"
     )
@@ -285,14 +288,28 @@ async def test_the_hosts_claim_makes_a_first_admin_where_no_account_exists_yet(
     assert await org_admins.is_admin(org, "first")
     with acting_as(ADMIN):
         got = await handlers.handle_get(OrgGetInput(name=org))
-    assert (got.origin, got.owner_claim_version, got.version) == ("config", 1, 3)
+    assert (got.origin, got.owner_claim_version, got.version) == (origin, 1, 3)
     assert got.claimed_at is not None
-    reissue = await ch.query_one(
-        "SELECT actor FROM loom.audit_log WHERE org = {org:String} "
-        "AND event_type = 'org.update' ORDER BY ts DESC LIMIT 1",
+    written = await ch.query_all(
+        "SELECT event_type, actor FROM loom.audit_log WHERE org = {org:String} "
+        "AND event_type IN ('org.create', 'org.update') ORDER BY ts",
         params={"org": org},
     )
-    assert str(reissue["actor"]).startswith("operator:")
+    actors = [(str(r["event_type"]), str(r["actor"]).split(":", 1)[0]) for r in written]
+    creator = "operator" if origin == "backfill" else "-"
+    assert actors[:2] == [("org.create", creator), ("org.update", "operator")]
+
+
+@pytest.mark.usefixtures("ch_target_required")  # the CLI reads LOOM_CH_* itself
+async def test_the_hosts_claim_refuses_an_org_in_no_use(ch: Any) -> None:
+    org = unique_org("typo")
+    printed = _host("org", "admin", "add", "--org", org, "--claim")
+    assert printed.returncode == 2 and "is not in use here" in printed.stderr
+    counted = await ch.query_one(
+        "SELECT count() AS n FROM loom.org_directory WHERE org = {org:String}",
+        params={"org": org},
+    )
+    assert int(counted["n"]) == 0
 
 
 async def test_a_bots_revocations_follow_the_org_of_its_registry_row() -> None:
