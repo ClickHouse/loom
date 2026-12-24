@@ -444,7 +444,12 @@ async def canonical_rows_by_ids(
     skipped rather than bound, and the rest go a form field of ids a statement. A
     canonical outside `scope` or the request's label scope is not returned: to this read
     it is gone. Each namespace is scoped by its target (`naming.target_of`), as a read by
-    id scopes its row."""
+    id scopes its row.
+
+    memory_id is not in the sort key, so a `FINAL` read by it alone merges every row of
+    the namespaces. The read merges only the keys that hold one of the ids in some version,
+    found through the id's bloom-filter index: a superset of the keys whose head holds one,
+    and `FINAL` resolves each key the same whichever other keys it reads."""
     ids = _uuid_strings(memory_ids)
     nss = sorted({target_of(str(n)) for n in namespaces if n})
     if not ids or not nss:
@@ -454,7 +459,7 @@ async def canonical_rows_by_ids(
         return [_canonical_row(h) for h in heads]
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "ids": ids}
-    in_label = await label_scope.where(params, org=org, targets=nss)
+    in_label, in_names = await label_scope.terms(params, org=org, targets=nss)
     in_scope = scope_and(scope, params)
     rows = await query_all_sliced(
         ch,
@@ -464,8 +469,14 @@ async def canonical_rows_by_ids(
                content_sha256, toString(created_at) AS created_at,
                toString(coalesce(valid_at, toDateTime(0))) AS valid_at
         FROM loom.memory FINAL
-        WHERE org = {{org:String}}
-          AND {in_label}
+        PREWHERE org = {{org:String}}
+          AND (namespace, agent, user_id, session_id, memory_key) IN (
+              SELECT namespace, agent, user_id, session_id, memory_key
+              FROM loom.memory
+              PREWHERE org = {{org:String}} AND {in_names}
+              WHERE memory_id IN {{ids:Array(UUID)}}
+          )
+        WHERE {in_label}
           AND memory_id IN {{ids:Array(UUID)}}
           AND tombstoned_at IS NULL
           AND status = 'active'{in_scope}
