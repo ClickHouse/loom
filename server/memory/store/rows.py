@@ -854,6 +854,25 @@ def build_embedding_row(**overrides: Any) -> dict[str, Any]:
 ROW_SIGNALS = ("concepts", "temporal_anchor", "temporal_confidence", "mentioned_at")
 
 
+# The columns of a memory version row that decide its search copy's `verified`.
+ATTESTATION_COLUMNS: Final = ("verified_by", "verified_sha256", "content_sha256")
+
+
+def attested_flag(memory_row: Mapping[str, Any]) -> int:
+    """The search copy's `verified` for `memory_row`: 1 when the row's attestation binds
+    its stored content hash (`sql.attested_sql`), which a search reads from the vector
+    row. The hash is read as text (`hash_text`): a raw ClickHouse read pads it."""
+    from server.memory.domain.trust import attests
+
+    return int(
+        attests(
+            memory_row.get("verified_by"),
+            memory_row.get("verified_sha256"),
+            hash_text(memory_row.get("content_sha256")),
+        )
+    )
+
+
 def search_document_row(
     memory_row: Mapping[str, Any],
     *,
@@ -868,7 +887,6 @@ def search_document_row(
     document. Every persisted column is filled, so a later version cannot resurrect a
     default over a real value, and its version is the memory row's, so a newer write's
     retire or fence outranks it even when it lands late."""
-    from server.memory.domain.trust import attests
 
     dim = len(embedding)
     return build_embedding_row(
@@ -908,13 +926,7 @@ def search_document_row(
         content_sha256=str(memory_row.get("content_sha256") or ""),
         version=int(memory_row["version"]),
         # A revision of unchanged content keeps its attestation; the mirror says so.
-        verified=int(
-            attests(
-                memory_row.get("verified_by"),
-                memory_row.get("verified_sha256"),
-                memory_row.get("content_sha256"),
-            )
-        ),
+        verified=attested_flag(memory_row),
         # The memory row's label set and removals, which a read of the document alone applies.
         **label_scope.carried(memory_row, label_scope.DEPENDENT_COLUMNS),
     )

@@ -106,7 +106,8 @@ async def test_plain_ch_write_emits_one_hash_only_receipt(
             "subject": {
                 "memory_key": w.input.memory_key,
                 "memory_id": w.memory_id,
-                "content_sha256": sha256_value(_SECRET),
+                # A `high` row's receipt keeps no hash: any viewer reads the audit log.
+                **({} if high else {"content_sha256": sha256_value(_SECRET)}),
                 "source_class": "external",
                 "verdict": "",
                 "pinned": True,

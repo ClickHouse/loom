@@ -265,6 +265,11 @@ module ClickHouse
       CODE = "CELL_NOT_READY"
     end
 
+    # `CHANGE_REQUEST_LIMIT`: HTTP 429. 429 — the namespace holds 200 changes that agents asked for and no person decided yet.
+    class ChangeRequestLimit < Error
+      CODE = "CHANGE_REQUEST_LIMIT"
+    end
+
     # `CHAR_LIMIT_EXCEEDED`: Server code
     class CharLimitExceeded < Error
       CODE = "CHAR_LIMIT_EXCEEDED"
@@ -585,7 +590,7 @@ module ClickHouse
       CODE = "IDEMPOTENT_TAKEN_OVER"
     end
 
-    # `IDENTITY_INCOMPLETE`: HTTP 400. A scoped token was presented without org+namespace in the request body, or a call without a token named a namespace but no org on a server that is not single-user.
+    # `IDENTITY_INCOMPLETE`: HTTP 400. A scoped token named no org+namespace, a call with no token named a namespace but no org on a server that is not single-user, or an MCP code read named no namespace and cannot read the default.
     class IdentityIncomplete < Error
       CODE = "IDENTITY_INCOMPLETE"
     end
@@ -713,6 +718,11 @@ module ClickHouse
     # `MAPPING_FAILED`: Server code
     class MappingFailed < Error
       CODE = "MAPPING_FAILED"
+    end
+
+    # `MEMORY_MOVED`: HTTP 409. 409 — the memory changed after the person read the card they decide on (`memory.change_request_decide`).
+    class MemoryMoved < Error
+      CODE = "MEMORY_MOVED"
     end
 
     # `MIRROR_BEHIND`: HTTP 503. 503 — a security mirror in ClickHouse does not yet hold every change its Postgres head committed for an org the read covers, so the read could admit what the change took away.
@@ -863,6 +873,11 @@ module ClickHouse
     # `NOT_IN_LEDGER`: Server code
     class NotInLedger < Error
       CODE = "NOT_IN_LEDGER"
+    end
+
+    # `NOT_PROTECTED`: HTTP 409. 409 — `memory.suggest_change` on a memory that is neither pinned nor protected: an agent changes it itself.
+    class NotProtected < Error
+      CODE = "NOT_PROTECTED"
     end
 
     # `NO_CELL`: Server code
@@ -1654,6 +1669,7 @@ module ClickHouse
       "CATEGORY_NOT_FOUND" => CategoryNotFound,
       "CELL_FULL" => CellFull,
       "CELL_NOT_READY" => CellNotReady,
+      "CHANGE_REQUEST_LIMIT" => ChangeRequestLimit,
       "CHAR_LIMIT_EXCEEDED" => CharLimitExceeded,
       "CHECKSUM_MISMATCH" => ChecksumMismatch,
       "CHECKS_REQUIRED" => ChecksRequired,
@@ -1744,6 +1760,7 @@ module ClickHouse
       "LOCKED" => Locked,
       "MAIL_UNAVAILABLE" => MailUnavailable,
       "MAPPING_FAILED" => MappingFailed,
+      "MEMORY_MOVED" => MemoryMoved,
       "MIRROR_BEHIND" => MirrorBehind,
       "MISDIRECTED_REQUEST" => MisdirectedRequest,
       "MISSING_IDENTITY_FIELD" => MissingIdentityField,
@@ -1774,6 +1791,7 @@ module ClickHouse
       "NOT_A_WORKSTREAM" => NotAWorkstream,
       "NOT_FOUND" => NotFound,
       "NOT_IN_LEDGER" => NotInLedger,
+      "NOT_PROTECTED" => NotProtected,
       "NO_CELL" => NoCell,
       "NO_FIELDS_PROVIDED" => NoFieldsProvided,
       "NO_OPERATOR_CREDENTIAL" => NoOperatorCredential,

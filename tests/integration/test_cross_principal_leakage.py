@@ -61,6 +61,11 @@ from tests.integration._resources import (
     register_rows,
     unique_org,
 )
+from tests.integration.test_private_notes import _Team
+from tests.integration.test_private_notes import team as team  # the fixture
+from tests.integration.test_private_reads import FILE as PRIVATE_NOTE_FILE
+from tests.integration.test_private_reads import READS as PRIVATE_NOTE_READS
+from tests.integration.test_private_reads import unhurried as unhurried  # the fixture
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
@@ -19871,3 +19876,72 @@ def test_an_org_admin_reads_a_widening_to_a_restricted_namespace_without_its_nam
     subjects = [json.loads(row["subject"]) for row in read()]
     counted = {s["kind"]: s["ids"].get(added[s["kind"]][0]) for s in subjects}
     assert counted == {"service_accounts": "1 added", "delegation_consents": "1 added"}
+
+
+@pytest.mark.usefixtures("unhurried")
+@pytest.mark.parametrize("read", list(PRIVATE_NOTE_READS))
+async def test_a_private_note_reaches_no_other_reader_of_the_team_it_is_about(
+    team: _Team, read: str
+) -> None:
+    """Ann's note under the key and file each read asks for, whose text is the canary: the
+    read serves it to Ann, and names neither it nor its being there to the team's admin or
+    to a bot of the organisation that reads every namespace."""
+    op, asked = PRIVATE_NOTE_READS[read]
+    canary = _canary()
+    text = f"{asked.get('query', '')} {canary}".strip()
+    await team.note(
+        memory_key="note/retry-limit", value=text, files=[PRIVATE_NOTE_FILE], agent="helper"
+    )
+    await _in_process.drain()
+    own = await team.ok("ann", op, **asked)
+    assert own.get("private_total") == 1 if read == "count" else canary in json.dumps(own)
+    for who in ("bob", "bot"):
+        seen = json.dumps(await team.ok(who, op, **asked))
+        assert canary not in seen and '"private' not in seen, who
+
+
+def test_a_failing_source_s_unreadable_repositories_reach_only_a_reader_of_the_whole_org(
+    control_plane_url, mint_test_token, ch_client
+) -> None:
+    """`ops.incidents` names the repositories a failing GitHub source could not read
+    (`no_access`) beside the source, and only to a caller that reads the whole org: a
+    token scoped to the source's namespace, whatever its role, and another org's admin are
+    served none of the names."""
+    from tests.integration._source_states import rewrite_detail
+    from tests.integration._sources import seed_source
+
+    org = unique_org("leak-no-access")
+    ns = f"gh-{uuid.uuid4().hex[:8]}"
+    hidden = f"acme/private-{uuid.uuid4().hex[:10]}"
+    seed_source(ch_client, org, ns, "issues")
+    failed = {
+        "status": "failed",
+        "error": f"no_access: {hidden}",
+        "last_synced_at": datetime.now(UTC).isoformat(),
+        "no_access": [hidden],
+    }
+    rewrite_detail(ch_client, org, ns, "issues", lambda detail: {**detail, **failed})
+    human = {"is_service_account": False}
+    lead = mint_test_token(org=org, roles=["org_admin"], subject="lead-gh", **human)
+
+    # Positive control: a reader of the whole org is shown the source and its names.
+    shown = _post(control_plane_url, lead, "ops.incidents", {"org": org})
+    assert shown.status_code == 200, shown.text[:300]
+    sample = shown.json()["sources"]["sample"]
+    assert [s["no_access"] for s in sample if s["name"] == "issues"] == [[hidden]], sample
+
+    principals = {
+        f"namespace_{role}": mint_test_token(
+            org=org, namespaces=[ns], roles=[role], subject=f"{role}-gh", **human
+        )
+        for role in ("viewer", "writer", "admin")
+    }
+    principals["other_org"] = mint_test_token(
+        org=unique_org("leak-no-access-other"), namespaces=["*"], roles=["org_admin"], **human
+    )
+    for who, token in principals.items():
+        r = _post(control_plane_url, token, "ops.incidents", {"org": org})
+        assert r.status_code in (200, 403, 404), f"{who}: {r.status_code} {r.text[:200]}"
+        assert hidden not in r.text, f"{who} was served an unreadable repository's name"
+        if r.status_code == 200:
+            assert r.json()["sources"]["sample"] == [], f"{who}: {r.text[:300]}"

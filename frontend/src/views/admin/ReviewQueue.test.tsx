@@ -88,11 +88,15 @@ vi.mock("../../api/suggestionCount", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/suggestionCount")>()),
   countSuggestions: vi.fn(async () => 0),
 }));
-// The Suggestions tab's list, which no other tab reads: none listed.
+// The Suggestions tab's lists, which no other tab reads: none listed.
 vi.mock("../../api/suggestions", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/suggestions")>()),
   listSuggestions: vi.fn(async () => ({ suggestions: [], next_cursor: "", hidden: 0, paused_reason: "" })),
   decideSuggestions: vi.fn(),
+}));
+vi.mock("../../api/changeRequests", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../api/changeRequests")>()),
+  listChangeRequests: vi.fn(async () => ({ cards: [], total: 0, next_cursor: "" })),
 }));
 // The Upstream changes tab's list, which no other tab reads.
 vi.mock("../../api/upstream", () => ({
@@ -1200,6 +1204,18 @@ describe("ReviewQueue", () => {
     expect(tabNames()).toEqual(["Suggestions2"]);
     expect(screen.queryByText(/Nothing waits for a decision/)).toBeNull();
     await waitFor(() => expect(listSuggestions).toHaveBeenCalled(), WAIT);
+  });
+
+  // Fails if the changes agents ask for do not count on the tab, or do not open it for the
+  // writer who decides them.
+  it("opens on Suggestions for a writer when a change an agent asks for waits", async () => {
+    vi.mocked(readReviewWork).mockResolvedValue(counted({ change_request: 1 }, "writer"));
+    vi.mocked(countSuggestions).mockResolvedValue(2);
+    seed("ns-a", "writer");
+    render(<ReviewQueue />);
+    await waitFor(() => selected(/Suggestions/), WAIT);
+    expect(tabNames()).toEqual(["Suggestions3"]);
+    expect(screen.queryByText(/decides these/)).toBeNull();
   });
 
   // Fails if a link to Suggestions lands elsewhere while none wait.

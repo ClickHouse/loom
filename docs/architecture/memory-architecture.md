@@ -2093,9 +2093,29 @@ were last written at, `''` on a link they are not computed for.
   function or constant that `code_symbol_uses_hub_fan_in` or more definitions outside tests
   use, under all the signatures it had, is not recorded on the memories of its callers; a
   definition that uses several overloads of it counts once for each.
-- **Which definition.** An edge names its callee by symbol id, which holds the name and the
-  signature. Two C or C++ files may each define a static function of one name and
-  signature, under one id: code calls the one in its own file.
+- **Which definition.** An edge names its callee by symbol id, which holds the name and
+  the signature. Two C or C++ files may each define a function of one name and signature
+  (a static function, one in an anonymous namespace, `main`) under one id, whose row in
+  the index names one of the files. Go qualifies a name by its package, not its file, so
+  two files of a package that build for two platforms by their names (`open_linux.go` and
+  `open_windows.go`), with no `//go:build` line or the same one, share the id of a
+  function both define with one signature, as do two `init` functions on the same line of
+  two files (`init@L<n>`). Code calls the one in its own file: a Go file that defines it
+  builds only where the other does not, and nothing calls `init`. A link to either takes
+  the ids of its definition and what is declared inside it from the text of its own file.
+  The pass computes links in batches of up to 100 and the rest of the links on its last
+  path. For each id the index has at the places of a batch's links, it reads up to 200
+  call sites, those in the batch's linked files first, so the linked files that share the
+  id share those 200. An id that only a link's own text gives, because no link of the
+  batch is on the definition its row names or one that holds it, is read once for the
+  links of that file, with 200 sites of its own: a class and its methods read the call
+  sites of each method once. A range reads up to 200 callers of each id that changed,
+  those in the changed C, C++ and Go files first, so other files' callers of an id they
+  share do not push out the changed file's own. Code in a third file that calls one of two
+  Go build variants, or a C++ method defined in two platform `.cpp` files, is marked by a
+  range when either variant changes, while a link to it computed whole follows only the
+  variant the row names: the pass reads that definition by its name, and the merged row
+  names one file.
 - **A range.** The pass compares the two ends of each file changed since the head in
   `memory_deps_checked`, finds the callers of what differs through the edges, and compares
   each callee with its text at the commit the link was written against
@@ -2127,9 +2147,10 @@ were last written at, `''` on a link they are not computed for.
   names them in the order of the members. None is shown while one of those links is stale.
   `dependencies_changed_more` adds up the links' `deps_more`, which hold no names, so a
   callee past the fifth on two links counts twice. `memory.bulk_get`, `memory.get_by_id`,
-  `memory.list`, search and recall do not show it: a changed callee often leaves the memory
-  true, and `bench/dependency_marks.py` measures how often on a repository's history. It
-  moves no rank and hides nothing: under a token cap the lessons are fitted without it, and
+  `memory.list`, `memory.for_file`, search and recall do not show it: a changed callee
+  mostly leaves the memory true. Of 50 marks drawn from two repositories' history,
+  [3 were worth a second look](../benchmarks/results.md#changed-dependencies-of-linked-notes).
+  It moves no rank and hides nothing: under a token cap the lessons are fitted without it, and
   it takes the room they leave.
 - **Bounds.** The step reads file versions out of the 256 a pass may read of one
   repository to date changes, after the links' own. A pass that may read no more, or found
@@ -3636,6 +3657,41 @@ capture: it notes `user_corrections_record_failed`.
   replica runs the table's migration (`instances.every_live_replica_at`): an older
   replica's erasure has no step for it ([rolling upgrades](rolling-upgrades.md#the-rules)).
 
+## Change requests
+
+What an agent [asks a person to change](../features/memory/conflicts-and-refusal.md#asking-for-a-change)
+on a pinned or protected memory is held in `loom.memory_change_requests`, apart from the
+memory: no read of the memory serves it, and only `memory.change_request_decide`, on a
+person's own call, writes the memory from it.
+
+- **The offer.** The commit's refusal asks `change_requests.explain` for its `next`
+  (`protection_gate.use_next`, set in `server/wiring.py`, since the store imports no
+  handler), and the pin guard asks `change_requests.offer`. A failed read of the requests
+  leaves the refusal as it is. The refused change carries the users of the memory and of
+  the write, and whether either is labelled `high`, so a restore or a copy refused beside a
+  pin never hands back a text its user deleted or one whose reads are audited.
+- **What is stored.** Every row goes through `refusals.publication`, as a
+  [user correction](#user-corrections) does: a text that was deleted is refused, and no row
+  lands after an erasure of the memory's user, the asker, either session or the namespace.
+  A text for a `high` memory, or one that reads as a secret, is refused before that.
+- **One row a session.** The key is the memory, the change (`fingerprint`: a hash of the
+  action and the text with its spacing normalized) and the asker (`requester`: a hash of the
+  actor and the session, run or request). Two agents that ask at once insert two rows, so no
+  count is read and written back. The decision is a row of the same change with no
+  requester.
+- **Open or settled.** A change is open when its last ask is later than its decision, and a
+  rejected one never is. A read compares each open change with the memory's head and leaves
+  out one the memory already shows (`is_settled`), then closes it after the response with a
+  row dated as the last ask: two readers write the same row, a person's decision stands over
+  it, and a later ask opens the change again. The close reads the head again with
+  sequential consistency, since the replica that served the list may hold the ask and not
+  yet the version it was refused on.
+- **The accept** writes through the revision of the row it read, inside the person's own
+  call, so the pin guard, a lock and the refusal list judge it as that person's edit. The
+  decision row follows it: when that insert fails, the memory's own text settles the change.
+- **The fleet.** No row is written until every live replica runs the table's migration
+  ([rolling upgrades](rolling-upgrades.md#the-rules)).
+
 ## Link suggestions
 
 A coding capture's rows get kind and link suggestions that a person accepts or rejects
@@ -3745,7 +3801,8 @@ pass's own share.
 
 Every write that creates or changes memory leaves one hash-only row in `loom.audit_log`
 (`server/observability/audit.py`): no value, only identity, actor, key, id, content
-hash, source class and verdict. The row hash and the checkpoint chain are described in
+hash (none for a `high` row, `sensitivity.receipt_hash`), source class and verdict. The
+row hash and the checkpoint chain are described in
 [audit](../features/observability/audit.md).
 
 A successful ClickHouse `memory.set` insert requires an acknowledged receipt. Receipt storage

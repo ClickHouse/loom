@@ -19,6 +19,7 @@ import {
   loadRecallKey,
   MEMORY_SECTIONS,
   neutraliseTagName,
+  pendingTasks,
   recalledDataBlock,
   replaceBadKey,
   recallBody,
@@ -416,7 +417,7 @@ test("a record linked to a file of the checkout is one line at the prompt: its k
   assert.doesNotMatch(text, /dropped the last row/);
   // The key is in the session: a later prompt does not get the line again.
   assert.deepEqual(seen, ["memory:ns/fix"]);
-  assert.deepEqual(renderRecall(pack, seen, { defer }), { text: "", seen, whole: [] });
+  assert.deepEqual(renderRecall(pack, seen, { defer }), { text: "", seen, whole: [], printed: [] });
   // Without the hook's answer (no checkout, the file hook off, a prompt that asks memory) it is delivered whole.
   const whole = renderRecall(pack, []).text;
   assert.match(whole, /dropped the last row/);
@@ -455,6 +456,31 @@ test("renderRecall names the records it gave with all of their text, which the f
   assert.match(renderRecall(cut, []).text, /cut here/);
   assert.deepEqual(renderRecall(cut, []).whole, []);
   assert.deepEqual(renderRecall(pack, seen, { maxChars: 4000 }).whole, []);
+});
+
+test("renderRecall answers the lines it printed of each record's own words", () => {
+  const rule = "- [memory:ns/rule] Start it with `make ch-up`.";
+  const { pack, defer } = linked(
+    [
+      ["memory:ns/fix", LINKED],
+      ["memory:ns/rule", rule],
+    ],
+    PLACES,
+    "why does the nightly import lose a row?",
+  );
+  const row = (cite, text) => ({ cite, text, section: "memories" });
+  // The line of a record left to the file hook holds none of them.
+  assert.deepEqual(renderRecall(pack, [], { defer }).printed, [row("memory:ns/rule", rule)]);
+  assert.deepEqual(renderRecall(pack, ["memory:ns/rule"]).printed, [row("memory:ns/fix", LINKED)]);
+  assert.deepEqual(
+    asPointers(pack).printed.map((record) => record.cite),
+    ["memory:ns/fix", "memory:ns/rule"],
+  );
+  // The first record, cut to the cap when none fits.
+  const long = renderRecall(memories([["memory:ns/long", `- [memory:ns/long] ${"make ch-up. ".repeat(300)}`]]), []);
+  const [cut] = long.printed;
+  assert.deepEqual([long.printed.length, cut.cite, cut.section], [1, "memory:ns/long", "memories"]);
+  assert.ok(cut.text.endsWith(CUT_MARK("memory:ns/long")) && long.text.includes(cut.text), cut.text);
 });
 
 test("a prompt that names a record's file or definition gets the record", () => {
@@ -549,7 +575,12 @@ test("a fix record the checkout already holds stays the one line that names its 
   ]);
   // A cause the checkout's commit removed is left out, with no line to its file.
   pack.section_meta.memories.session_changes["memory:ns/fix"] = { commit };
-  assert.deepEqual(renderRecall(pack, [], { defer, holds: () => true }), { text: "", seen: [], whole: [] });
+  assert.deepEqual(renderRecall(pack, [], { defer, holds: () => true }), {
+    text: "",
+    seen: [],
+    whole: [],
+    printed: [],
+  });
 });
 
 test("the records beside one left to the file hook are recalled under the header", () => {
@@ -589,7 +620,7 @@ test("a record longer than the cap is cut to it when no record fits whole", () =
   // The model was given the citation: the record is not offered again.
   assert.deepEqual(seen, ["memory:ns/long"]);
   // A cap with no room for the record's labels: a citation cut short names no record.
-  assert.deepEqual(renderRecall(long, [], { maxChars: 330 }), { text: "", seen: [], whole: [] });
+  assert.deepEqual(renderRecall(long, [], { maxChars: 330 }), { text: "", seen: [], whole: [], printed: [] });
   // Prose is cut at the end of the last sentence that fits, a text without one at a word.
   const sentence = "The loader reads rows in batches of 512, and src/a.py holds the bound.";
   const prose = memories([["memory:ns/prose", `- [memory:ns/prose] ${`${sentence} `.repeat(40).trim()}`]]);
@@ -748,7 +779,7 @@ test("a block's only record that the server cut is recalled as a cut record", ()
   assert.ok(short.length <= 700 && short.includes(`promote it.${CUT_MARK("decision:ns/d1")}`), short);
   // A cut that fell inside the labels leaves no record to name.
   const labels = { ...decision, blocks: [{ ...decision.blocks[0], rendered: "- [ns/d1 by=al\n...[truncated]" }] };
-  assert.deepEqual(renderRecall(labels, []), { text: "", seen: [], whole: [] });
+  assert.deepEqual(renderRecall(labels, []), { text: "", seen: [], whole: [], printed: [] });
   // Citations that do not line up with the items: the mark names the key the line's label holds.
   const unlined = { ...decision, blocks: [{ ...decision.blocks[0], citations: [] }] };
   assert.ok(renderRecall(unlined, []).text.includes(CUT_MARK("ns/d1")));
@@ -1840,7 +1871,7 @@ test("a line the server cut inside its brackets has no pointer", () => {
     citations: ["decision:acme/store"],
     truncated: true,
   };
-  assert.deepEqual(asPointers({ blocks: [block] }), { text: "", seen: [], whole: [] });
+  assert.deepEqual(asPointers({ blocks: [block] }), { text: "", seen: [], whole: [], printed: [] });
 });
 
 test("a label is never dropped", () => {
@@ -1935,7 +1966,12 @@ test("seven hundred characters in all", () => {
   const labels = (chars) => `- [memory:ns/k by=${"w".repeat(chars - "- [memory:ns/k by=]".length)}]`;
   const most = 700 - READ_ONE.length - 1;
   assert.deepEqual(asPointers(memories([["memory:ns/k", labels(most)]])).seen, ["memory:ns/k"]);
-  assert.deepEqual(asPointers(memories([["memory:ns/k", labels(most + 1)]])), { text: "", seen: [], whole: [] });
+  assert.deepEqual(asPointers(memories([["memory:ns/k", labels(most + 1)]])), {
+    text: "",
+    seen: [],
+    whole: [],
+    printed: [],
+  });
   // A lower cap on the whole text still holds.
   const capped = asPointers(memories(rows), [], { maxChars: 600 }).text;
   assert.ok(capped.length <= 600 && capped.endsWith(READ_ONE), capped);
@@ -1947,7 +1983,7 @@ test("a pointer is seen, not whole", () => {
   const { text, seen, whole } = asPointers(pack, [], { defer });
   assert.deepEqual(pointersOf(text).lines, ["- [memory:ns/fix by=ann] Short and whole."]);
   assert.deepEqual({ seen, whole }, { seen: ["memory:ns/fix"], whole: [] });
-  assert.deepEqual(asPointers(pack, seen), { text: "", seen, whole: [] });
+  assert.deepEqual(asPointers(pack, seen), { text: "", seen, whole: [], printed: [] });
 });
 
 test("past-session turns are pointers under the header that names the call that reads one", () => {
@@ -1965,6 +2001,16 @@ test("past-session turns are pointers under the header that names the call that 
     after: "",
   });
   assert.deepEqual(alone.seen, block.citations);
+  // Nor does that line take room from them: four full lines are 643 of the 700 characters.
+  const many = turns(
+    [1, 2, 3, 4, 5].map((n) => [`session:s3#${n}`, `- [session:s3#${n} 2026-11-02] ${"x".repeat(200)}`]),
+  );
+  const turnsAlone = (options) =>
+    asPointers(withTurns(PACK, many), [], { accepted: new Set(["conversations"]), ...options });
+  const four = turnsAlone();
+  assert.deepEqual(four.seen, many.citations.slice(0, 4));
+  assert.equal(turnsAlone({ maxChars: four.text.length }).text, four.text);
+  assert.equal(turnsAlone({ maxChars: four.text.length - 1 }).seen.length, 3);
   const both = pointersOf(
     asPointers(withTurns(memories([["memory:ns/k", "- [memory:ns/k by=ann] Use it."]]), block)).text,
   );
@@ -1986,13 +2032,14 @@ test("subagentQuery: the pending calls of the subagent's type, sharing 2000 char
     call("a4", "Agent", "review the diff", "loom-reviewer"),
     call("a5", "Read", "not a subagent"),
   ];
-  assert.equal(subagentQuery(objs, "general-purpose"), `${"x".repeat(999)}\n${"y".repeat(999)}`);
-  assert.equal(subagentQuery(objs, "loom-reviewer"), "review the diff");
-  assert.equal(subagentQuery(objs, "Explore"), "");
-  assert.equal(subagentQuery([null, { message: { content: "text" } }], "general-purpose"), "");
+  const queryOf = (lines, type) => subagentQuery(pendingTasks(lines, type));
+  assert.equal(queryOf(objs, "general-purpose"), `${"x".repeat(999)}\n${"y".repeat(999)}`);
+  assert.equal(queryOf(objs, "loom-reviewer"), "review the diff");
+  assert.equal(queryOf(objs, "Explore"), "");
+  assert.equal(queryOf([null, { message: { content: "text" } }], "general-purpose"), "");
   // A secret the cut would split is redacted whole first.
   const secret = `ghp_${"a".repeat(36)}`;
-  const query = subagentQuery([call("a6", "Agent", `${"x".repeat(1990)} ${secret}`)], "general-purpose");
+  const query = queryOf([call("a6", "Agent", `${"x".repeat(1990)} ${secret}`)], "general-purpose");
   assert.equal(query.length, 2000);
   assert.doesNotMatch(query, /ghp_/);
 });

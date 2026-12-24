@@ -372,6 +372,7 @@ describe("store words", () => {
     expect(noRetentionLabel("gdrive", true)).toBe("No retention: kept while Drive has them");
     expect(storeAlwaysLine("recording")).toBe("");
     expect(storeAlwaysLine("notion")).toBe("Documents deleted at the store are removed from Loom. Always on.");
+    expect(storeAlwaysLine("github")).toBe("Documents deleted at the store are removed from Loom. Always on.");
     expect(storeCheckIntro(null, 0).at(-1)).toMatch(/^Loom first asks Zoom about each transcript it holds\./);
   });
 });

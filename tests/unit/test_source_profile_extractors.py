@@ -489,7 +489,7 @@ async def test_a_check_and_a_dry_run_compile_their_rules_off_the_loop(
     _sampling(monkeypatch, [_ticket("https://tracker.example.com/acme/41", "ENG-12")])
     p = _profile(extractors=[BARE, TICKET], container=CONTAINER)
 
-    async def unchecked(*_: Any) -> None:
+    async def unchecked(*_: Any, **__: Any) -> None:
         return None
 
     for step in ("check", "dry run"):
@@ -953,7 +953,8 @@ async def test_extractors_run_off_the_loop_and_keep_it_responsive(
 
     monkeypatch.setattr(item_links_write, "contribute", beating)
     await item_links_write.on_wave([stored(r) for r in rows])
-    assert len(ran_on) == 3 * items and loop_thread not in ran_on
+    assert len(ran_on) == len(item_links_write._CONTRIBUTORS) * items
+    assert loop_thread not in ran_on
     assert compiled_on and loop_thread not in compiled_on
     assert cache_reads_off_loop == []
     assert lags and max(lags) < 0.05
@@ -1370,9 +1371,7 @@ async def test_the_list_names_each_sources_extractors_with_their_counts(
         )
     }
     entries = [KnowledgeSourceEntry(name="tickets", kind="linear", credential_mode="shared")]
-    await sources._fill_extractors(
-        "acme", "eng", [SOURCE], entries, {"tickets": state}, {"tickets"}
-    )
+    await sources._fill_profiles("acme", "eng", [SOURCE], entries, {"tickets": state}, {"tickets"})
     shipped = reference_rules.default_rule("url_references")
     assert [e.model_dump() for e in entries[0].extractors] == [
         {
@@ -1395,7 +1394,7 @@ async def test_the_list_names_each_sources_extractors_with_their_counts(
         },
     ]
     hidden = [KnowledgeSourceEntry(name="tickets", kind="linear", credential_mode="shared")]
-    await sources._fill_extractors("acme", "eng", [SOURCE], hidden, {"tickets": state}, set())
+    await sources._fill_profiles("acme", "eng", [SOURCE], hidden, {"tickets": state}, set())
     assert [e.matched for e in hidden[0].extractors] == [0, 0]
 
 
@@ -1409,6 +1408,6 @@ async def test_a_list_whose_profile_does_not_decode_notes_it_and_names_none(
     profile_world.store(_profile(extractors=[TICKET]), 1)
     profile_world.rows[0]["value"] = "[]"
     entries = [KnowledgeSourceEntry(name="tickets", kind="linear", credential_mode="shared")]
-    await sources._fill_extractors("acme", "eng", [SOURCE], entries, {}, {"tickets"})
+    await sources._fill_profiles("acme", "eng", [SOURCE], entries, {}, {"tickets"})
     assert entries[0].extractors == []
     assert noted == [("knowledge.source.list", "profile_unread")]

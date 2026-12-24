@@ -223,14 +223,14 @@ loom call collection.settings_set org=acme namespace=col-research \
 ```
 
 then the same call with `preview_sha256=<hash>` in place of `dry_run:=true`. The list
-holds a keyed hash of each email and display name, never the address: `namespace.get` and
-`collection.list` read it back to an administrator as a masked hint (`a•••@example.com`)
-and when each person was added, and as null to anyone else. Only an administrator changes
-it too: the owner completing a first write's registration
-([registering a namespace](#registering-a-namespace)), who sets the namespace's other
-settings, is refused 403 `AUTH_INSUFFICIENT` on a call that sends either field, its dry
-run included, before anything is counted. Removing a person does not
-bring their name back to maps already rewritten. MCP refuses both fields (`OP_NOT_ON_MCP`),
+holds a SHA-256 of each email and display name salted by the org, with no secret in it,
+never the address: `namespace.get` and `collection.list` read it back to an administrator
+as a masked hint (`a•••@example.com`) and when each person was added, and as null to
+anyone else. Only an administrator changes it too: the owner completing a first write's
+registration ([registering a namespace](#registering-a-namespace)), who sets the
+namespace's other settings, is refused 403 `AUTH_INSUFFICIENT` on a call that sends either
+field, its dry run included, before anything is counted. Removing a person does not bring
+their name back to maps already rewritten. MCP refuses both fields (`OP_NOT_ON_MCP`),
 since the list is a person's decision about people. A change answers 503 `OVERLOADED`
 (`retry_after_s` 30) until every live replica runs the migration that adds the list.
 
@@ -412,7 +412,7 @@ async with Agent(org="acme", namespace="support", agent="triage-bot") as agent:
 
 The copy keeps the source key unless `target_key` names another, and it is namespace-owned in the target
 (`target_agent="-"`) unless you name an agent. `from_agent="*"` (the default) copies the row a read of the key under
-any agent serves: a live `active` or `conflicted` row before a retired one, the newest first. The rationale is not stored as text: the audit row keeps its SHA-256 and length.
+any agent serves: a live `active` or `conflicted` row before a retired one, the newest first. The rationale is not stored as text: the audit row keeps its length alone.
 
 Copies are not atomic across namespaces: a copy that fails
 halfway leaves the source intact and the target without the row. The learnings queue
@@ -1176,7 +1176,9 @@ a person that wait for the answer ([below](#questions-in-the-worklist)), and the
 for review ([below](#corrections-in-the-worklist)). The `link_suggestion` kind is the
 pending [link and kind suggestions](memory/link-suggestions.md) that a writer accepts or
 rejects with `memory.suggestion_decide`
-([below](#link-suggestions-in-the-worklist)). The order of kinds is fixed and
+([below](#link-suggestions-in-the-worklist)). The `change_request` kind is the memories
+that agents [ask a person to change](memory/conflicts-and-refusal.md#asking-for-a-change)
+([below](#change-requests-in-the-worklist)). The order of kinds is fixed and
 every answer keeps it: conflicts, disputed definitions, memories contradicted by users,
 changed evidence, changed upstreams, stale document sections, possibly stale terms,
 reports, stale
@@ -1241,9 +1243,9 @@ ClickHouse to catch up
 A call that asks while that read runs is answered by the read after it,
 together with every other call that asked meanwhile, whoever made it: forty such calls
 at once, from one member of the namespace or from forty, cost two reads of each kind.
-The `upstream_changed`, `link_suggestion`, `learning`, `question` and `correction` kinds
-are the exception: their answers depend on the caller, so each one's read is shared only
-by the calls of one caller under one principal.
+The `upstream_changed`, `link_suggestion`, `change_request`, `learning`, `question` and
+`correction` kinds are the exception: their answers depend on the caller, so each one's
+read is shared only by the calls of one caller under one principal.
 That read starts after the call asked, so the answer holds what the caller wrote before
 the call. Its statements run under the request of the call that asked first, which is
 the caller whose ClickHouse quota they count against. A read that fails is `unavailable`
@@ -1642,6 +1644,22 @@ share of the namespace's daily cost cap, the cap's last share spent by other wor
 with no cap, the fallback cap); it is null when they are, and on every other kind. `loom
 worklist` prints it as a sentence under the kind.
 
+#### Change requests in the worklist
+
+The `change_request` kind is the pinned or protected memories that agents
+[ask a person to change](memory/conflicts-and-refusal.md#asking-for-a-change), one entry a
+memory, however many changes are asked of it. It is listed to every viewer; a person with
+the writer role decides on their own call (`settle_op: memory.change_request_decide`,
+`settle_role: writer`). `total` is the `total` of `memory.change_requests`: a memory the
+caller may not read is not counted.
+
+The memory asked about last comes first. `target_kind` is `memory`, `target_key` its key,
+`ref` its id, `agent` its agent, `state` `open` and `revision` null. `label` names the
+newest change asked for (`An agent asks to change the text`), and `waiting_since` when it
+was asked. No entry carries the text now, the text asked for or the reason: `loom call
+memory.change_requests limit:=100` lists them, with the `fingerprint` and `version_text` a
+decision takes.
+
 #### Learnings in the worklist
 
 The `learning` kind lists the
@@ -1908,6 +1926,7 @@ loom worklist --namespace <ns> --kind suite_draft          # the suites whose dr
 loom worklist --namespace <ns> --kind channel_pending_notice  # the followed channels waiting for their notice, for an admin
 loom worklist --namespace <ns> --kind channel_proposed     # the channels a propose item offered, for an admin
 loom worklist --namespace <ns> --kind link_suggestion      # the pending link and kind suggestions
+loom worklist --namespace <ns> --kind change_request       # the memories agents ask a person to change
 loom call namespace.worklist namespace=<ns> kinds:='["report"]'  # the open reports, for an admin
 loom call namespace.worklist namespace=<ns> kinds:='["correction"]'  # the corrections that wait, for a writer
 ```

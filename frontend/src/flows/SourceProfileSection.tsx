@@ -51,6 +51,8 @@ const SWITCHES = [
 
 /** "Previewed 1 item", "Previewed 200 items". */
 export const previewedLine = (n: number) => `Previewed ${fmtInt(n)} ${n === 1 ? "item" : "items"}`;
+/** How many stored items the apply's backfill would re-derive. */
+export const backfillLine = (n: number) => `${fmtInt(n)} ${n === 1 ? "item" : "items"} will be re-derived`;
 
 const counted = (counts: Readonly<Record<string, number>> | undefined) =>
   Object.entries(counts ?? {})
@@ -125,9 +127,42 @@ function Keys({ item }: { item: PreviewItem }) {
   );
 }
 
-/** A dry run's answer: how many items it read, the rule changes, the totals and each
- *  listed item's extractor matches, keys and links, added (+), rewritten (~) and
- *  removed (-). */
+/** The prefix of a facet rule's drop in a previewed item's `dropped`. */
+const FACET_DROP = "facet:";
+const FACET_SIGN = { added: "+", removed: "-", unchanged: " " } as const;
+
+/** An item's facet values under the change, added (+), removed (-) and kept, then what each
+ *  facet rule dropped, by reason; nothing when no facet rule ran. */
+function Facets({ item }: { item: PreviewItem }) {
+  const facets = item.facets ?? [];
+  const drops = Object.entries(item.dropped ?? {}).filter(([k]) => k.startsWith(FACET_DROP));
+  if (facets.length === 0 && drops.length === 0) return null;
+  return (
+    <ul aria-label={`Facets of ${item.source_uri}`}>
+      {facets.map((f) => (
+        <li key={`${f.change}:${f.field}:${f.value}`} className="break-all font-mono whitespace-pre-wrap">
+          {`${FACET_SIGN[f.change]} facet ${f.field}=${f.value}  (${f.rule_id})`}
+        </li>
+      ))}
+      {drops.map(([key, n]) => {
+        const [rule, reason] = key.slice(FACET_DROP.length).split(":");
+        return (
+          <li key={key} className="text-text-muted">
+            dropped {rule}: {(reason ?? "").replaceAll("_", " ")} {fmtInt(n)}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+/** An item's drops past its facet rules', which `Facets` lists. */
+const linkDrops = (dropped: Readonly<Record<string, number>> | undefined) =>
+  Object.fromEntries(Object.entries(dropped ?? {}).filter(([k]) => !k.startsWith(FACET_DROP)));
+
+/** A dry run's answer: how many items it read, how many the apply would re-derive, the
+ *  rule changes, the totals and each listed item's extractor matches, keys, links, added
+ *  (+), rewritten (~) and removed (-), and facet values. */
 function Preview({ preview }: { preview: ProfilePreview }) {
   const rules = Object.entries(preview.rules ?? {}).flatMap(([key, changes]) =>
     (["added", "removed", "changed"] as const)
@@ -138,6 +173,7 @@ function Preview({ preview }: { preview: ProfilePreview }) {
   return (
     <div className="space-y-1 text-xs">
       <p className="text-sm font-semibold">{previewedLine(preview.sampled)}</p>
+      {!!preview.backfill?.items && <p>{backfillLine(preview.backfill.items)}</p>}
       {rules.length > 0 && (
         <ul aria-label="Rule changes">
           {rules.map((line) => (
@@ -168,19 +204,26 @@ function Preview({ preview }: { preview: ProfilePreview }) {
                 )),
               )}
               <div className="text-text-muted">{fmtInt(item.unchanged)} unchanged</div>
-              {(["refused", "invalid", "dropped"] as const).map(
-                (word) =>
-                  Object.keys(item[word] ?? {}).length > 0 && (
+              {(
+                [
+                  ["refused", item.refused],
+                  ["invalid", item.invalid],
+                  ["dropped", linkDrops(item.dropped)],
+                ] as const
+              ).map(
+                ([word, counts]) =>
+                  Object.keys(counts ?? {}).length > 0 && (
                     <div key={word} className="text-text-muted">
-                      {word}: {counted(item[word])}
+                      {word}: {counted(counts)}
                     </div>
                   ),
               )}
+              <Facets item={item} />
             </li>
           ))}
         </ul>
       )}
-      {preview.truncated && <p className="text-text-muted">More items, links or keys than listed.</p>}
+      {preview.truncated && <p className="text-text-muted">More items, links, facets or keys than listed.</p>}
     </div>
   );
 }
@@ -332,8 +375,7 @@ export function SourceProfileSection({
       <SectionHeading id={headingId} label="Link profile" level={4} />
       <p className="text-sm text-text-muted">
         How this source's items link to each other and to people. A dry run previews a change on a sample of the items;
-        an apply writes it. Each item takes it when it is derived again: at its next write or, for a source whose sync
-        compares its stored copies, at the sync turns that follow, up to 2,000 items a turn.
+        an apply writes it and starts a backfill that derives the stored items again, which Jobs shows and cancels.
       </p>
       {SWITCHES.map((s) =>
         s.key in loaded ? (

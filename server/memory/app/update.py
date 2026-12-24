@@ -82,6 +82,7 @@ from server.memory.domain.grounding import CITED
 from server.memory.domain.memory_types import is_embedded
 from server.memory.domain.record_kinds import carry_state
 from server.memory.domain.resolved_head import stale_hash_refusal
+from server.memory.domain.sensitivity import receipt_hash
 from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.memory.domain.trust import attests, row_content_sha256
 from server.memory.store import key_write_lock, pg_memory, protection_gate
@@ -272,7 +273,7 @@ async def revise_fetched_row(
     authorized and decided the revision on: the whole revision path (lock, expiry,
     `if_match_sha256`, conflict check, blacklist, review commit check, audit), refused
     (409 PRECONDITION_FAILED) when the head read under the key's lock is another version.
-    `input` carries no value."""
+    The request itself carried no value: one that `input` holds came from the store."""
     from server.memory.app.id_namespace import refuse_wildcard_row
 
     refuse_wildcard_row(existing.namespace)
@@ -403,10 +404,15 @@ def ambiguous_key(
     namespace: str,
     candidates: Sequence[dict[str, Any]],
     *,
+    narrow: str = (
+        "pass a named agent/user_id/session_id to narrow it "
+        '("-" does not narrow, nor "*" for agent)'
+    ),
     other: str = ", or memory.update_by_id with one of the ids",
 ) -> HTTPException:
     """409 AMBIGUOUS_KEY for a key live under several identity tuples, listing them.
-    `other`: the message's way out by id, "" for an op that has none."""
+    `narrow`: the message's way out by key; `other`: its way out by id, "" for an op that has
+    none."""
     rows = [
         MemoryUpdateCandidate(
             memory_id=str(r["memory_id"]),
@@ -425,8 +431,7 @@ def ambiguous_key(
             "message": (
                 f"memory_key {memory_key!r} is live under "
                 f"{len(rows)} identity tuples in namespace "
-                f"{namespace!r}; pass a named agent/user_id/session_id "
-                f'to narrow it ("-" does not narrow, nor "*" for agent){other}'
+                f"{namespace!r}; {narrow}{other}"
             ),
             "memory_key": memory_key,
             "candidates": [c.model_dump() for c in rows],
@@ -703,6 +708,14 @@ def _revised_fields(input: Any, existing: MemoryRow) -> tuple[Any, str, str, lis
         else [str(c).strip() for c in input.concepts if str(c).strip()]
     )
     return new_value, serialized_value, new_sha, new_tags, new_concepts
+
+
+def _said_of_old_value(input: Any) -> dict[str, Any]:
+    """The columns a new value clears: it is not the redacted one, nor the one a
+    rejection's reason was about."""
+    if input.value is None:
+        return {}
+    return {"redacted_at": None, "redaction_reason": "", "rejection_reason": ""}
 
 
 def enforce_char_limit(char_limit: int | None, serialized_value: str) -> None:
@@ -1085,11 +1098,12 @@ async def _record_revision(
         namespace=memory_row["namespace"],
         # The caller, as memory.set's row names it; never the earlier writer.
         actor=app_provenance.writer_actor() or "-",
-        # Hashes and ids, never the value; the verdict the write was checked with.
+        # Ids, the hash unless the row is `high`, never the value; the verdict the write
+        # was checked with.
         subject={
             "memory_key": memory_row["memory_key"],
             "memory_id": str(memory_row["memory_id"]),
-            "content_sha256": memory_row["content_sha256"],
+            **receipt_hash(memory_row),
             "source_class": memory_row["source_class"],
             "version": memory_row["version"],
             "verdict": verdict,
@@ -1456,7 +1470,9 @@ async def _write_revision(
     # Refuse a blacklisted value as memory.set does, so an edit cannot smuggle one in.
     policy = await refuse_blacklisted(input.org, existing.namespace, serialized_value)
     behind = await _standing_behind(existing, new_sha, pipeline=pipeline)
-    pin_asked = await pin_guard.refuse_new_text(existing, new_sha, new_tags, behind.columns, ch=ch)
+    pin_asked = await pin_guard.refuse_new_text(
+        existing, new_value, new_sha, new_tags, behind.columns, ch=ch
+    )
 
     # The new value meets memory.set's conflict check BEFORE the version is written, so a pinned
     # contradiction never lands; a non-searchable type meets none. It is labelled as memory.set
@@ -1517,12 +1533,7 @@ async def _write_revision(
         **({"expires_at": None} if input.revive else {}),
         **({} if files is None else {"files": list(files)}),
         **({"confidence": float(new_confidence)} if new_confidence is not None else {}),
-        # A new value is not the redacted one, nor the one a rejection's reason was about.
-        **(
-            {"redacted_at": None, "redaction_reason": "", "rejection_reason": ""}
-            if input.value is not None
-            else {}
-        ),
+        **_said_of_old_value(input),
         **status_cols,
         **behind.columns,
     )

@@ -157,7 +157,8 @@ settings:
 
   # Longest wait, ms, of the usage-event flusher's ticks and shutdown drain, the
   # write-mark timer's flush and the read-receipt sender's inserts, which no request
-  # waits on, except run.retract_credit while a tick is already sending. [live]
+  # waits on, except run.retract_credit, and a run.complete that waits for its labels,
+  # while a tick is already sending. [live]
   # ch_batched_insert_background_wait_max_ms: 200
 
   # Max wait, ms, for a pool slot before failing fast with 503 OVERLOADED. 0 = no slot
@@ -846,7 +847,9 @@ settings:
   # the server (`server.auth.single_user`); under another, it names its org. Under
   # either, a code call that names no org takes code_org, or over MCP, when it names no
   # namespace either, its connection's code scope (X-Loom-Code-Scope); never the
-  # install's org. identity_provider=single-user forces auth off regardless. [restart]
+  # install's org. With neither, a read of one repository over MCP on a single-user
+  # server takes the org that holds every configured repository.
+  # identity_provider=single-user forces auth off regardless. [restart]
   # auth_required: true
 
   # Where a call without a token that names no namespace lands on a single-user server,
@@ -1552,7 +1555,8 @@ settings:
   # namespace without a git_head watermark or pending work.
 
   # The scalar repository entry's loom org; empty is never a default for a code.*
-  # request, which then must name its own. [restart]
+  # request, which then must name its own, but for a read of one repository over MCP
+  # with no token on a single-user server (`auth_required`). [restart]
   # code_org: ""
 
   # The scalar entry's code namespace, used by a code.* request or `loom code` command
@@ -4693,6 +4697,18 @@ settings:
   # item and extractor (`capped`), and those with a key output share another, the rest
   # giving no key and counted in a dry run's totals (`key_capped`). [live]
   # knowledge_extractor_matches_per_item_max: 500
+
+  # The facet values one item holds over all its profile's facet rules, 8 to 1,024; the
+  # rest are dropped and counted under their rule (`cap`). [live]
+  # knowledge_facets_per_item_max: 64
+
+  # The facet rules one source profile declares, 1 to 2,048; a profile past it is
+  # refused with 422 `facet_rules_max`. [live]
+  # knowledge_facet_rules_per_source_max: 256
+
+  # The frontmatter properties a document's `properties` hold, 1 to 256; the rest are
+  # listed in its skipped properties. [live]
+  # knowledge_frontmatter_properties_max: 32
 
   # ===== The live broker: legs read from upstreams at request time =====
 

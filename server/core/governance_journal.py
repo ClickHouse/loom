@@ -38,7 +38,7 @@ from collections import Counter
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping, Sequence
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from itertools import chain
 from typing import Any, Final, Literal
 
@@ -146,9 +146,15 @@ SEALED_KEYS: Final = frozenset(
 PLAIN_ADDRESS_KEYS: Final = frozenset(
     {"retitled_sha256", "kept_titles", "added_sha256", "unit_sha256"}
 )
-# The namespace of the deterministic record ids: a widening change's, a removal's that may
-# be recorded again, and an evidence record's (`stable_record_id`).
+# The namespace of the deterministic record ids: a removal's that may be recorded again
+# and an evidence record's (`stable_record_id`), and the genesis, coverage and rotation
+# records' (`governance_journal_store.genesis_id`, `coverage_id`, `rotation_id`).
 OUTBOX_NS: Final = uuid.UUID("5f0c2e3a-6d4b-5e7f-9a1b-2c3d4e5f6a7b")
+# The body key of a governed write's records that names the write: one id each
+# `governed_write` call draws, which its restrictive and widening records share. The
+# request id cannot tell two writes apart: a caller may send one `X-Request-Id` on every
+# call.
+WRITE_ID: Final = "write_id"
 # The records that change nothing and are kept as evidence: a sealed audit checkpoint, an
 # evidence pack's manifest, an erasure's completion and an applied `loom reconcile`.
 # `evidence_change` builds each one `restrictive`, since it widens nothing, under a
@@ -176,7 +182,7 @@ class Change:
     agent: str = "-"
     user_id: str = "-"
     session_id: str = "-"
-    record_id: str = ""  # '' -> a fresh uuid4 (restrictive) or a uuid5 of the change (widening)
+    record_id: str = field(default_factory=lambda: str(uuid.uuid4()))
 
 
 @dataclass(frozen=True)
@@ -292,7 +298,7 @@ _PATHS: dict[str, PathRule] = {
     "memory.demote": _removal(_SHARED),
     # The version's text and every row derived from it: search documents, excerpts, kind
     # records and the decision proposals built on them, cached answers and precedents that
-    # quote the key, and link suggestions.
+    # quote the key, link suggestions, and what agents asked to change on the memory.
     "memory.redact": _removal(
         frozenset(
             {
@@ -305,6 +311,7 @@ _PATHS: dict[str, PathRule] = {
                 "loom.memory_record_conflicts",
                 "loom.decision_proposals",
                 "loom.memory_suggestions",
+                "loom.memory_change_requests",
                 "loom.code_answers",
                 "loom.llm_response_cache",
                 "loom.memory_ask_precedents",
@@ -874,6 +881,7 @@ _PATHS: dict[str, PathRule] = {
             "loom.memory_user_corrections",
             "loom.memory_suggestions",
             "loom.memory_suggestion_rejections",
+            "loom.memory_change_requests",
             "loom.procedure_runs",
             "loom.learnings_queue",
             "pg:loom.records",
@@ -1197,15 +1205,10 @@ def configuration(actor: str, generation: int) -> Iterator[None]:
         _configured.reset(token)
 
 
-def _row(change: Change, n: int) -> dict[str, Any]:
+def _row(change: Change) -> dict[str, Any]:
     change_id = change.change_id or request_id_var.get() or uuid.uuid4().hex
-    record_id = change.record_id or (
-        str(uuid.uuid5(OUTBOX_NS, f"{change_id}:{change.kind}:{n}"))
-        if change.effect == "widening"
-        else str(uuid.uuid4())
-    )
     return {
-        "record_id": record_id,
+        "record_id": change.record_id,
         "org": change.org,
         "namespace": change.namespace,
         "kind": change.kind,
@@ -1232,7 +1235,7 @@ async def record(changes: Change | Sequence[Change], *, pg_conn: Any = None) -> 
     batch = [changes] if isinstance(changes, Change) else list(changes)
     if replayed := _replaying.get():
         return [replayed] * len(batch)
-    rows = [_row(c, n) for n, c in enumerate(batch)]
+    rows = [_row(c) for c in batch]
     if not rows or _drilling.get():
         return [r["record_id"] for r in rows]
     try:
@@ -1266,8 +1269,9 @@ def removal_change(
     filed_on: FiledOn = "namespace",
     record_id: str = "",
 ) -> Change:
-    """The restrictive record of a removal on `path`."""
-    return Change(
+    """The restrictive record of a removal on `path`, under `record_id` when the removal may
+    be recorded again (`stable_record_id`)."""
+    change = Change(
         _rule(path, recording=True).kind,
         "restrictive",
         org,
@@ -1278,8 +1282,8 @@ def removal_change(
         agent=agent,
         user_id=user_id,
         session_id=session_id,
-        record_id=record_id or str(uuid.uuid4()),
     )
+    return replace(change, record_id=record_id) if record_id else change
 
 
 def evidence_change(
@@ -1576,10 +1580,13 @@ def _storable(value: Any) -> bool:
     return True
 
 
-def _entries(key: Mapping[str, Any], fields: Mapping[str, Any]) -> list[dict[str, Any]]:
+def _entries(
+    key: Mapping[str, Any], fields: Mapping[str, Any], rest: Mapping[str, Any]
+) -> list[dict[str, Any]]:
     """One row's change as the entries of its records: whole when it fits one body, else
     each set difference's member list (the only list a field's fragment holds) in pages
-    of entries of their own, each naming the key, after an entry of its other fields."""
+    of entries of their own, each naming the key, after an entry of its other fields. A
+    body holds `rest` beside its entries."""
     fields = {name: _fitted(fragment) for name, fragment in fields.items()}
     whole = {"key": key, "fields": fields}
     lists = [
@@ -1589,14 +1596,14 @@ def _entries(key: Mapping[str, Any], fields: Mapping[str, Any]) -> list[dict[str
         for side, members in fragment.items()
         if side in ("added", "removed")
     ]
-    fits = len(dumps({"rows": [whole]}).encode()) <= BODY_MAX_BYTES
+    fits = len(dumps({**rest, "rows": [whole]}).encode()) <= BODY_MAX_BYTES
     if fits and all(len(members) <= BODY_PAGE_IDS for *_, members in lists):
         return [whole]
     paged_names = {name for name, *_ in lists}
-    rest = {name: f for name, f in fields.items() if name not in paged_names}
-    out = [{"key": key, "fields": rest}] if rest else []
+    unpaged = {name: f for name, f in fields.items() if name not in paged_names}
+    out = [{"key": key, "fields": unpaged}] if unpaged else []
     for name, side, members in lists:
-        shell = {"rows": [{"key": key, "fields": {name: {side: []}}}]}
+        shell = {**rest, "rows": [{"key": key, "fields": {name: {side: []}}}]}
         out += [{"key": key, "fields": {name: {side: page}}} for page in _pages(members, shell)]
     return out
 
@@ -1610,7 +1617,8 @@ def _changes(
 ) -> tuple[list[Change], list[Change]]:
     """The restrictive and the widening records of a write: one per effect and filing
     place, each naming the keys it changed and every changed field of each, paged to fit
-    a record body."""
+    a record body, and the write's id (`WRITE_ID`)."""
+    write = {WRITE_ID: str(uuid.uuid4())}
     by: dict[tuple[Effect, FiledOn, str, str], list[dict[str, Any]]] = {}
     for old, new in pairs:
         found = classify(table, old, new, default=default)
@@ -1623,14 +1631,12 @@ def _changes(
             if fields:
                 filed = found.filed_on[effect]  # type: ignore[index]
                 place = (effect, filed, *record_place(table, row, filed))
-                by.setdefault(place, []).extend(_entries(record_key(table, row), fields))  # type: ignore[arg-type]
+                by.setdefault(place, []).extend(_entries(record_key(table, row), fields, write))  # type: ignore[arg-type]
     out: dict[Effect, list[Change]] = {"restrictive": [], "widening": []}
     change_id = request_id_var.get() or uuid.uuid4().hex
     recorded_actor, generation = _configured.get() or (actor, "")
     for (effect, filed, org, namespace), entries in by.items():
-        for body in paged("rows", entries):
-            digest = hashlib.sha256(dumps(body).encode()).hexdigest()
-            widening_id = f"{change_id}:{_kind(table)}:widening:{digest}"
+        for body in paged("rows", entries, **write):
             out[effect].append(
                 Change(
                     _kind(table),
@@ -1642,9 +1648,6 @@ def _changes(
                     change_id=change_id,
                     actor=recorded_actor,
                     config_generation=generation,
-                    record_id=str(uuid.uuid5(OUTBOX_NS, widening_id))
-                    if effect == "widening"
-                    else "",
                 )
             )
     return out["restrictive"], out["widening"]
@@ -1704,13 +1707,13 @@ async def governed_write[T](
     none to change: one that did not records no widening.
     Each key's stored row is compared with its committed one (`governance_fields.classify`):
     `stored` when the caller holds the rows a sequential read just returned, or the reader
-    `stored` names for a table whose Postgres head keys its rows otherwise, else read from
-    the table's store; and only when a journal store is configured, since nothing else
-    reads them. A restrictive record is written before the write, as quorum writes (a
-    refused one is GovernanceOutboxUnavailable, and nothing changed); a widening one after
-    it returns, or inside `pg_conn`'s transaction under a savepoint. A failed widening
-    record leaves the change in place: the record it misses is a restore's audit event of
-    a widening. The records name the writing principal (`install`).
+    `stored` names for a table whose Postgres head keys its rows apart from its ClickHouse
+    table, else read from the table's store; and only when a journal store is configured,
+    since nothing else reads them. A restrictive record is written before the write, as
+    quorum writes (a refused one is GovernanceOutboxUnavailable, and nothing changed); a
+    widening one after it returns, or inside `pg_conn`'s transaction under a savepoint. A
+    failed widening record leaves the change in place: the record it misses is a restore's
+    audit event of a widening. The records name the writing principal (`install`).
 
     A field the inventory does not classify, or a value its `per_value` rule does not list
     (which records nothing), is counted with the guard's bypasses; under STRICT it raises

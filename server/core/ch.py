@@ -1010,6 +1010,11 @@ def _short_of_memory(op_name: str, e: BaseException) -> OverloadedError:
     return OverloadedError("ClickHouse is short of memory; retry shortly", retry_after_s=5)
 
 
+class NoRoom(Exception):
+    """Optional work beside a request's own reads was not sent: the pool had no free slot for
+    it (`pool_has_room`)."""
+
+
 def pool_has_room(slots: int) -> bool:
     """Whether `slots` more statements would each take a pool slot at once: that many are
     free and no statement waits for one, or the gate is off. For optional work beside a
@@ -2028,7 +2033,7 @@ class CHClient:
                     log.warning(
                         "ch %s: replica-bound server error (%s), retry %d/%d on a new connection",
                         op_name,
-                        str(last)[:80],
+                        error_line(last, 80),  # the statement may set a password
                         attempt,
                         settings.ch_replica_bound_retries,
                     )

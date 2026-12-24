@@ -559,6 +559,17 @@ def not_current_sql(alias: str = "") -> str:
 NOT_CURRENT_SQL: Final = not_current_sql()
 
 
+def private_where(asked: str | None, params: dict[str, Any], column: str = "tags") -> list[str]:
+    """What a statement asks of a row's private-note tag (`PRIVATE_TO`): nothing for None,
+    that it holds none for "", and else that it holds the tag `asked`, which it binds."""
+    if asked is None:
+        return []
+    if not asked:
+        return [f"NOT arrayExists(t -> startsWith(t, '{PRIVATE_TO}'), {column})"]
+    params["private_tag"] = asked
+    return [f"has({column}, {{private_tag:String}})"]
+
+
 def reserved_sql(alias: str = "") -> str:
     """A stored row that holds a reserved tag: the SQL twin of `holds_reserved`."""
     held = " OR ".join(f"startsWith(t, '{p}')" for p in RESERVED)

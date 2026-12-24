@@ -42,7 +42,7 @@ and a slow store drops receipts instead of refusing reads. A missing receipt rea
 recorded". A read `audit_reads_required` covers is the exception: it commits its rows
 before the reply and is refused when it cannot, whatever `read_receipts_enabled` says
 (`receipt_commit`). A write's answer, and an op an older live process serves with no
-receipt, queue theirs (`_covered_at_start`).
+receipt, queue theirs (`_required_at_start`).
 """
 
 from __future__ import annotations
@@ -68,7 +68,7 @@ from server.core.read_envelope import SERVED_STATES, Coverage, continues, curren
 from server.insights.domain.audit_chain import MarkRemoved
 from server.knowledge.app import live_search
 from server.memory.app import read_batch, recall_credit, receipt_commit
-from server.memory.app.served_reads import reader, stack_keys
+from server.memory.app.served_reads import reader, served_hits, stack_keys
 from server.memory.domain.read_receipts import (
     CATALOG_CARD,
     CODE_CATCH_UP,
@@ -171,7 +171,7 @@ class _Answer:
     # a receipt committed as the answer is made does.
     private: bool
     # Whether its caller and the fleet call for its receipts before the reply
-    # (`_covered_at_start`), asked as the call starts, before its write test (`wrote`).
+    # (`_required_at_start`), asked as the call starts, before its write test (`wrote`).
     required: bool
     # The test of an answer whose call writes only sometimes (`writes` on
     # `records_receipts`), asked when the answer is committed: a write the call leaves
@@ -581,14 +581,14 @@ def records_receipts(
     whose call changes state only sometimes) queues its receipts after the answer
     whatever `audit_reads_required` says, since refusing the reply would not undo the
     change; a dry run (`dry_run`) writes nothing and is a read like any other
-    (`_covered_at_start`). The test is asked when the receipts are committed: a write the
+    (`_required_at_start`). The test is asked when the receipts are committed: a write the
     call leaves until its reply may leave (`once_served`) runs after the receipts a held
     call commits on release, and before those a reply budget holds to the flush."""
 
     def wrap[I, O](handler: Callable[[I], Awaitable[O]]) -> Callable[[I], Awaitable[O]]:
         @functools.wraps(handler)
         async def handle(input: I) -> O:
-            required = _covered_at_start(input, required_from, writes=writes is True)
+            required = _required_at_start(input, required_from, writes=writes is True)
             # Through `__wrapped__` (the handler, set by functools.wraps), so a test can
             # stand in the answer of a registered op and check what the op records.
             if _notes.get() is not None or not (settings.read_receipts_enabled or required):
@@ -638,8 +638,8 @@ def records_receipts(
     return wrap
 
 
-def _covered_at_start(input: Any, required_from: int | None, *, writes: bool) -> bool:
-    """Whether a call is to commit its receipts before its reply (`receipt_commit`), as
+def _required_at_start(input: Any, required_from: int | None, *, writes: bool) -> bool:
+    """Whether a call's receipts are required before its reply (`receipt_commit`), as
     known when it starts: its caller is one `audit_reads_required` covers, the call reads
     (a write's answer queues its receipts, a dry run's commits them), and no live process
     is known to run a release older than `required_from`, which would serve the op with
@@ -983,9 +983,13 @@ async def note_catch_up(
         reader = dataclasses.replace(receipt_reader(input), org=org, run_id="", as_of_ns=0)
         item = Item(CODE_CATCH_UP, namespace, item_key)
         await store.insert_cursor(store.build_rows(reader, [(item, Noted(version=watermark))]))
-    except Exception as e:  # noqa: BLE001 — the list was served; the position stays where it was
+    except Exception as e:  # noqa: BLE001 — the list is served; an insert whose acknowledgement was lost may still have kept the position
         degradations.partial("code_catch_up", "cursor_write_failed", e)
-        log.warning("catch-up position of %s not kept (non-fatal): %s", namespace, e)
+        log.warning(
+            "catch-up position of %s not confirmed, it may have been kept (non-fatal): %s",
+            namespace,
+            e,
+        )
         return False, "write_failed"
     return True, ""
 
@@ -1221,9 +1225,9 @@ def _documents_and_copies(hits: Iterable[Any], namespace: str) -> list[Item]:
 
 
 def search_items(input: Any, out: Any) -> list[Item]:
-    """memory.search: the hits the answer returns, its taken-up hits with them, each
-    under the namespace that holds it."""
-    return _hit_items([*out.results, *getattr(out, "taken_up_results", ())], input.namespace)
+    """memory.search: the hits the answer returns, its taken-up hits and the caller's
+    private notes with them, each under the namespace that holds it."""
+    return _hit_items(served_hits(out), input.namespace)
 
 
 def ask_items(input: Any, out: Any) -> list[Item]:
@@ -1243,15 +1247,16 @@ def brief_items(input: Any, out: Any) -> list[Item]:
 
 
 def search_query_items(input: Any, out: Any) -> list[Item]:
-    """search.query: the hits its memory and knowledge sections kept, and the copies the
-    document hits list. The memory hits are the search's models (`_memory_hits`, one per
-    row of the section in its order), not the section's dumped rows, as many as the
-    section holds: a reply cut to its budget holds fewer (`_kept_view`)."""
-    rows = (out.memory or {}).get("results") or []
+    """search.query: the hits its memory and knowledge sections kept, the caller's private
+    notes beside the memory hits, and the copies the document hits list. The memory hits
+    are the search's models (`_memory_hits`, one per row of the section in its order), not
+    the section's dumped rows, as many as the section holds: a reply cut to its budget
+    holds fewer (`_kept_view`). So are the notes (`_private_hits`)."""
+    memory = out.memory or {}
+    rows, notes = memory.get("results") or [], memory.get("private_results") or []
     knowledge = [h for h in (out.knowledge or {}).get("results") or [] if isinstance(h, dict)]
-    return _hit_items(out._memory_hits[: len(rows)], input.namespace) + _documents_and_copies(
-        knowledge, input.namespace
-    )
+    hits = [*out._memory_hits[: len(rows)], *out._private_hits[: len(notes)]]
+    return _hit_items(hits, input.namespace) + _documents_and_copies(knowledge, input.namespace)
 
 
 def pack_items(input: Any, out: Any) -> list[Item]:
@@ -1310,9 +1315,11 @@ def knowledge_list_items(input: Any, out: Any) -> list[Item]:
 
 
 def memory_list_items(input: Any, out: Any) -> list[Item]:
-    """memory.list: each entry listed, at its version. A count or an unchanged poll lists
-    none."""
-    return [Item(LIST_ENTRY, input.namespace, e.memory_key, e.version) for e in out.entries]
+    """memory.list: each entry listed, at its version, a private note under the namespace
+    that holds it. A count or an unchanged poll lists none of the namespace's own."""
+    listed = [(input.namespace, e) for e in out.entries]
+    listed += [(out.private_namespace, e) for e in out.private_entries]
+    return [Item(LIST_ENTRY, ns, e.memory_key, e.version) for ns, e in listed]
 
 
 def memory_rows(keys_of: Callable[[Any, Any], Iterable[tuple[str, str]]]) -> ItemsOf:

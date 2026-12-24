@@ -349,7 +349,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "`namespace_scope: taken_up` leaves `results` as they are for the "
         "addressed namespace and answers up to three hits of the "
         "namespaces the caller took up in `taken_up_results`, each with "
-        "its `author`.\n\n"
+        "its `author`. `private_results` are the user's own private notes "
+        "about the namespace: never repeat them where others read.\n\n"
         "Results are point-in-time. RE-CALL on repeat questions — the "
         "user may have updated memories in the dashboard or another agent "
         "between turns. Don't reuse a previous answer.\n\n"
@@ -413,7 +414,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "entry to those fields."
     ),
     "memory.delete": (
-        "WHAT: Tombstone a memory by key (14-day recovery in the dashboard). The row is "
+        "WHAT: Tombstone a memory by key (no undo: its value stays refused). The row is "
         "found across every agent and session in the namespace; "
         "`found: false` = no live row — `tombstoned: false` is never success.\n"
         "WHEN: Explicit user request — 'forget that I…', 'delete X in Loom'.\n"
@@ -811,10 +812,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     # ---- Memory: advanced surface ----
     "memory.clear": (
         'Bulk-tombstone every memory for an agent or a user (agent="*": the user\'s rows '
-        "under every agent). "
+        "under every agent), with no undo: each value stays refused. "
         "DESTRUCTIVE — only call when the user clearly wants to wipe an "
-        "agent's or a user's memories (\"forget everything for X\", \"reset the bot's "
-        'memory"). For one-off forgetting, prefer memory.delete.'
+        "agent's or a user's memories for good (\"forget everything for X\"). "
+        "For one-off forgetting, prefer memory.delete."
     ),
     "memory.related": (
         "Find memories semantically similar to a known memory_key. Use "
@@ -903,7 +904,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "memory.apply": (
         "WHAT: One change over many EXISTING memories; it never creates one "
-        "(save facts with memory.set). A filter or search needs limit; every "
+        "(save facts with memory.set); a delete has no undo: each value stays "
+        "refused. A filter or search needs limit; every "
         "action but delete needs its block. dry_run defaults to TRUE and lists "
         "every row it would touch; to write, send dry_run=false with "
         "target.rows: the previewed rows to change, each {memory_key, version}. "
@@ -2272,8 +2274,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "function — `paths_seen` lists every touched path as test | doc | "
         "config | unindexed | src; all-test = a test-only change, exact), "
         "'no_seeds_in_hunks' (source files, every hunk outside every "
-        "function), 'no_static_callers' (nothing calls the touched "
-        "functions) are answers; 'not_covered' / 'no_match' abstain. An "
+        "function), 'no_static_callers' (no static call reaches the touched "
+        "functions) are answers; 'not_covered' / 'no_match' abstain. Before calling a "
+        "function unused, read `registrations` on code.callers: a table, an event or a "
+        "list can still call it. An "
         "impacted row with `via: 'registration'` is the registration function "
         "that hands the touched class to a factory — a factory-registered "
         "function's one static caller, not a call site."
@@ -2716,8 +2720,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "task.get": "One task by `task_id`: its state, lease, poster, result and history.",
     "memory.restore": (
-        "Undo a delete (within 14 days) or an automatic retirement; `if_superseded_by` "
-        "restores only a row still retired behind that memory."
+        "Bring back a memory removed with no refusal (an expiry, a conflict drop, a "
+        "duplicate resolve) within 14 days, or one retired automatically. A delete or a "
+        "clear is not undone: its value stays refused. `if_superseded_by` restores only "
+        "a row still retired behind that memory."
     ),
     "memory.search_trace_log": (
         "Recall telemetry of a namespace: past queries with the keys and "
@@ -2995,7 +3001,7 @@ ATOMIC_TOOL_DESCRIPTIONS: dict[str, str] = {
         "WHEN NOT: Natural-language recall — that is loom_search / memory.ask."
     ),
     "memory.delete": (
-        "WHAT: DELETE a memory by memory_key (tombstone; undo exists).\n"
+        "WHAT: DELETE a memory by memory_key; its value stays refused.\n"
         "WHEN: A fact is wrong and has no correct replacement. If a replacement "
         "exists, follow the revision policy: UPDATE with memory.set under "
         "the same key instead."

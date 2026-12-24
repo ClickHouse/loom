@@ -26,6 +26,7 @@ A run row lives in `loom.agent_runs`. Most of what `run.get` shows is derived at
 | `memories_used`                    | stored            | `run.complete`: the agent's own statement of what it relied on                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `used_versions`                    | stored            | `run.complete`: the version the client named beside each key of `memories_used`, as decimal text; empty when it named none                                                                                                                                                                                                                                                                                                                                                   |
 | `misled`, `likely_used`            | stored            | `run.complete`: the keys `memories_misled` and `memories_likely_used` named that hold a live memory ([recalled is not relied on](#recalled-is-not-relied-on))                                                                                                                                                                                                                                                                                                                |
+| `private_signals`                  | derived           | what you reported of your own private notes on the run, from the usage events of your own namespace; only on your own reads ([recalled is not relied on](#recalled-is-not-relied-on))                                                                                                                                                                                                                                                                                        |
 | `grade`, `grade_source`, …         | stored            | `run.grade`, after the run closed                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `memories_written`                 | derived           | rows in `loom.memory` carrying the run's `run_id`, read live by `run.get`; a `run.list` row holds the keys the run's close counted, none while the run is active                                                                                                                                                                                                                                                                                                             |
 | `recalled`, `recalled_keys`        | derived           | the search trace log under the `run_id`, unioned with `run.complete(recalled_keys)`                                                                                                                                                                                                                                                                                                                                                                                          |
@@ -103,7 +104,8 @@ keeps `implicit` and `subject`, `retain` when it holds a mode, `session_run` whe
 the session-run form, `begun_over_mcp`, the two lists, cut the same way,
 and a coding-agent plugin's off-the-record mark: `off_record` when it is `true` and
 `off_record_spans` when it is an integer from 0 to 1,000. A key cut from a list keeps its
-usage events, so a report sent again does not count it twice. The marker also keeps what a
+usage events, so a report sent again does not count it twice once those events have
+landed. The marker also keeps what a
 coding client says of its own recall: `plugin_version`, `recall_mode` and `recall_arm`
 when each holds a value
 [`cost.record_turns`](observability/cost-and-usage.md#the-coding-agents-own-spend) takes,
@@ -1145,7 +1147,9 @@ These lists travel on `run.complete`:
   not say which memory was wrong.
 - **`memories_likely_used`** — at most 100 keys the session's client judges were used, from
   what it saw of the session. Each gets a `likely_used` event, which ranks no memory. The
-  field is not listed over MCP: an agent knows what it used.
+  field is not listed over MCP: an agent knows what it used. The Claude Code and Codex
+  plugins send it at session end
+  ([how they judge it](integrations/claude-code.md#what-the-hooks-do)).
 - **`memories_delivered`** — optional: the keys the client put in front of the model.
   When it is set, a `memories_used` key outside it earns nothing and `undelivered` in
   the response counts those keys, except one the run already holds as used or misleading:
@@ -1156,6 +1160,26 @@ These lists travel on `run.complete`:
 - **`recalled_keys`** — the keys Loom's tools served during the run (the Claude Code
   and Codex plugins stash them from `loom_search` and `memory.get` results and send them
   at session end). They are recorded for `run.get` and never credited.
+
+**Your private notes.** A run's row names the memories of its namespace alone. A key of your
+own [private notes](../architecture/security.md#private-notes) is taken out of every list
+above, of `metadata.recalled_keys` and of `reflection.evidence`, and so is a key neither the
+namespace nor your notes hold. A note you reported as used, misleading or likely used gets the
+same events in your own namespace, `run.complete` counts the used ones in `private_used`, and
+your own `run.get` and `run.list` show them in `private_signals` (`memory_key`, `signal`,
+`at`), up to 500 for a page of runs. Nobody else is shown any of it. `run.complete` waits
+until these events are stored, so a report sent again counts none of them twice. When it
+cannot, `degraded` says which of two things happened:
+
+- `private_notes_unread`: your notes could not be read or credited in time, and were left out
+  of the report. Send it again.
+- `private_labels_pending`: the events are recorded but not stored yet. The server holds them
+  in memory and sends them again itself. Do not send the report again: one that arrives
+  before they are stored counts a note twice.
+
+When `degraded` names both, the server cannot tell whether your notes' events were recorded.
+Do not send the report again: a note may be left without its credit, but none is counted
+twice.
 
 A run counts a key once in each list, however many calls name it, and a key that one call
 puts in several lists goes to the first of misled, used and likely used. A key used in one
@@ -2127,6 +2151,12 @@ decay a boost fades by does not restart.
   labels on a run a client named so. When the server cannot read the caller's grants to
   tell whether it is an admin, it answers `503 BACKEND_UNAVAILABLE`, writes nothing, and
   is safe to resend.
+- With `run_id`, the call also cancels what you reported on the run of your own
+  [private notes](#recalled-is-not-relied-on), in your own namespace, and counts those notes
+  in `private_retracted`, which only you are shown; `more` covers them too. The other counts
+  are the namespace's. When they cannot be cancelled within 5 seconds, the rest stands and
+  `degraded` says `private_notes_unread`: send the call again. The window form does not reach
+  them: send it with your own namespace as `namespace`.
 - `since` and `until`, instead of `run_id`, address a window of at most 30 days, in any
   run or none. They cancel only the caller's own labels, admin or not. `until` defaults to
   now, and `since` is no earlier than 1970-01-02. A window may run a minute past 30 days,

@@ -562,6 +562,26 @@ def backfill_state_at(src: KnowledgeSource) -> tuple[str, str]:
     return namespace, BACKFILL_KEY_PREFIX + who
 
 
+# The re-derivation's state of a source, which its turn lease holder writes, and the
+# cancel or resume a namespace admin writes beside it (`item_derive_keys`).
+DERIVE_KEY_PREFIX = "item_derive:"
+DERIVE_CONTROL_PREFIX = "item_derive_control:"
+# The key of the alias catch-up's row of a namespace, and of its org row (namespace '').
+DERIVE_ALIASES_KEY = "item_derive_aliases"
+# The key of the alias repair's row of the namespace a check cut short stopped in: the
+# last address it reached there, under that namespace, so the namespace's erasure
+# deletes it.
+DERIVE_ALIAS_REPAIR_KEY = "item_derive_alias_repair"
+
+
+def item_derive_keys(src: KnowledgeSource) -> tuple[str, str]:
+    """The `loom.code_index_state` keys of the re-derivation's state and control rows for
+    `src`, which live where its copies do (`home`): by name, or for a mirrored source,
+    whose addresses are its mirror's, by id, as its turn backfill's."""
+    who = src.source_id if src.access == MIRRORED_ACCESS else src.name
+    return DERIVE_KEY_PREFIX + who, DERIVE_CONTROL_PREFIX + who
+
+
 def source_tags(tags: list[str]) -> set[str]:
     """The `source:*` tags among `tags`."""
     return {t for t in tags if t.startswith(SOURCE_TAG_PREFIX)}
@@ -1806,6 +1826,11 @@ SYNC_FIELDS: dict[str, type] = {
     "links_invalid": int,
     "links_capped": int,
     "links_refused": dict,
+    # The facet rows the last turn's writes stored, the facet values its rules dropped,
+    # and each facet rule's counts.
+    "facets_written": int,
+    "facets_dropped": int,
+    "facet_rules": dict,
     # A rolling source's: the copies derived again since it began rolling, and when its
     # window began to apply ('' while it is not rolling); the age of its oldest live copy
     # and the copies the governance pass removed at their window's end, none derived again.
@@ -1935,8 +1960,9 @@ def disabled_record(state: Mapping[str, Any]) -> dict[str, str] | None:
 
 
 # A github repository's status in its source's sync state: read, not readable (a refusal,
-# a private repository with no attestation), or paused by a rate limit.
-REPOSITORY_STATUSES = ("ok", "no_access", "rate_limited")
+# a private repository with no attestation, a rename), paused by a rate limit, or left out
+# of the installation (its issues are retired after the second complete list that lacks it).
+REPOSITORY_STATUSES = ("ok", "no_access", "rate_limited", "withdrawn_pending")
 
 
 def repositories_shown(state: Mapping[str, Any]) -> list[dict[str, Any]]:
@@ -2123,6 +2149,10 @@ __all__ = [
     "CUT_REASONS",
     "CUT_TIME",
     "DEFAULT_BACKFILL_DAYS",
+    "DERIVE_ALIASES_KEY",
+    "DERIVE_ALIAS_REPAIR_KEY",
+    "DERIVE_CONTROL_PREFIX",
+    "DERIVE_KEY_PREFIX",
     "DISABLED_ACTION",
     "DISCOVER_ORG_WIDE",
     "DOCUMENTS_BEFORE_GATE",
@@ -2233,6 +2263,7 @@ __all__ = [
     "is_worker_source",
     "item_bounds",
     "item_data_sets",
+    "item_derive_keys",
     "item_ids",
     "item_key",
     "items_from_config",

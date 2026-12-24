@@ -247,13 +247,13 @@ async def _chunk_ivf_recentre(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The vector copy step of a user's or a namespace's erasure, and its re-verify
     (`before`, the rows written before the census): the (namespace, model) pairs that
     hold an erased row; for a user's erasure, the delete of the document centroids the
-    copy back-fill trained; a namespace's clusters that hold an erased row and the mean
-    of each cluster's rows left; the centroid generation reads and the delete of every
-    other generation; for a user's erasure, in a namespace whose clusters a purge
-    recorded and that holds no erased row, the mean of each recorded cluster's live rows
-    and the delete of the generation that re-centre replaced; then the delete of the
-    rows a namespace and model at a time, and for a user the namespaces where they wrote
-    a document. A namespace's step with no legal-hold filter deletes its rows whole
+    copy back-fill trained and the namespaces where the user wrote a document; a
+    namespace's clusters that hold an erased row and the mean of each cluster's rows
+    left; the centroid generation reads and the delete of every other generation; for a
+    user's erasure, in a namespace whose clusters a purge recorded and that holds no
+    erased row, the mean of each recorded cluster's live rows and the delete of the
+    generation that re-centre replaced; then the delete of the rows a namespace and
+    model at a time. A namespace's step with no legal-hold filter deletes its rows whole
     (`delete_chunk_ivf_by_namespace`)."""
     from server.erasure.store import mutations as erasure_mutations
     from server.erasure.store import steps_memory as memory
@@ -278,10 +278,12 @@ async def _chunk_ivf_recentre(ch: RecordingCH, c: dict[str, Any]) -> None:
         await vector_copy.erased_namespaces(ORG, where=where, params=params, ch=ch)
         if user and before is None:
             # A user's erasure first deletes the document centroids the copy back-fill
-            # trained, under no legal hold's filter (`saga_steps._forget_centroids`); a
-            # re-verify does not.
+            # trained, under no legal hold's filter (`saga_steps._forget_centroids`), then
+            # reads the namespaces where the user wrote a document
+            # (`saga_steps._clustered_of`); a re-verify does neither.
             with erasure_mutations.doc_filter_scope(None):
                 await memory.delete_document_centroids(ORG, ["n", "n2"], ch=ch)
+            await memory.with_documents_of(ORG, "alice", ["n", "n2"], ch=ch)
         # The generation statements take no erasure condition: one form each. The stub
         # answers a width, so the generation's rows (a `raw_bytes` read) are read.
         await vector_centroids.read_generation(
@@ -297,10 +299,11 @@ async def _chunk_ivf_recentre(ch: RecordingCH, c: dict[str, Any]) -> None:
             ORG, "n", "documents", "", generation=2, ch=ch
         )
         if user and before is None:
-            # A namespace whose clusters a purge recorded and that holds no erased row is
-            # re-centred only by a user's erasure: each recorded cluster moves to the mean
-            # of its live rows, and only the generation the re-centre replaced is deleted
-            # (`vector_ivf_maintenance._recentre_recorded`).
+            # In a namespace whose clusters a purge recorded and that holds no erased row,
+            # a user's erasure moves each recorded cluster to the mean of its live rows and
+            # deletes only the generation that re-centre replaced
+            # (`vector_ivf_maintenance._recentre_recorded`). A namespace's erasure reads
+            # the record only of the namespaces it erases, and a re-verify reads none.
             await vector_copy.survivor_means(
                 ORG,
                 "n",
@@ -313,8 +316,6 @@ async def _chunk_ivf_recentre(ch: RecordingCH, c: dict[str, Any]) -> None:
             )
             await vector_centroids.delete_generation(ORG, "n", "documents", "", generation=1, ch=ch)
         await memory.delete_chunk_ivf(ORG, "n", "m", scope, ch=ch)
-    if user:
-        await memory.with_documents_of(ORG, "alice", ["n", "n2"], ch=ch)
 
 
 async def _lineage_steps(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -563,6 +564,10 @@ def _held_rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
     if head.startswith("SELECT DISTINCT namespace, sha FROM"):
         # the held originals, then (bound with `uid`) the erasable originals
         return [{"namespace": "n", "sha": ("b" if "uid" in params else "a") * 64}]
+    if head.startswith("SELECT DISTINCT namespace, toString(sha256) AS sha FROM loom.blob_uploads"):
+        # the user's upload record of the held document's original, so the read of the
+        # held documents that name it renders
+        return [{"namespace": "n", "sha": "a" * 64}]
     if "LIMIT {page:UInt32}" in head and "UNION DISTINCT" in head:
         return [_FREE_DOC]
     if head.startswith("SELECT cityHash64(p.1, p.2)"):
@@ -691,8 +696,9 @@ async def _decision_scrub(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _legal_hold_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     """A scope with a held namespace: its held namespaces, whether it skips a held
-    document, the held scope's four reads, the census's held addresses, for a user
-    their rows at given addresses, a page of
+    document, the held scope's four reads and for a user those of the user's upload
+    records and of the held documents that name their originals, the census's held
+    addresses, for a user their rows at given addresses, a page of
     erasable documents, a release runner's keys, and for a namespace the originals the
     held heads name among a catalog page's hashes; then the document steps under the
     `mode` filter (one run excluding the held documents, the run outside the held

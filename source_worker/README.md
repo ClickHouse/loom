@@ -1242,6 +1242,11 @@ cannot qualify. `--offline --mapping FILE` qualifies a read mapping's block the
 same way, and exits 0 with the digest of a mapping that loads and holds no block.
 A turn runs the same harness when the server asks it to
 ([qualify a profile](../docs/guides/document-worker-as-a-service.md#qualify-a-profile)).
+`--mcp-conformance DIR --url URL [--credential-file FILE]` runs the read-only
+scenarios of the MCP conformance suite installed in DIR, which needs node 22, against
+an MCP server, through a loopback relay that holds its token; it exits 0 when the
+check passed, 1 when it failed and 2 for a usage error or a suite that could not run
+([the same guide](../docs/guides/document-worker-as-a-service.md#qualify-a-profile)).
 
 `loom-source-sync spec-check [MAPPING] [--profile FILE]` checks a read mapping, a
 profile or both offline, before anything is recorded: the format, the complexity

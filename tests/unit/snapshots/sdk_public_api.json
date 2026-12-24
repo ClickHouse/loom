@@ -1772,6 +1772,14 @@
               "body",
               "options"
             ],
+            "change_request_decide": [
+              "body",
+              "options"
+            ],
+            "change_requests": [
+              "body",
+              "options"
+            ],
             "changes": [
               "body",
               "options"
@@ -2061,6 +2069,10 @@
               "options"
             ],
             "statuses": [
+              "body",
+              "options"
+            ],
+            "suggest_change": [
               "body",
               "options"
             ],
@@ -3974,7 +3986,8 @@
           "machine_authored",
           "fields",
           "fresh",
-          "links"
+          "links",
+          "explain"
         ],
         "get_many": [
           "items",
@@ -4403,7 +4416,8 @@
           "known_as_of",
           "stated_dates_only",
           "cursor",
-          "include_per_item"
+          "include_per_item",
+          "private_to"
         ],
         "lock": [
           "memory_key",

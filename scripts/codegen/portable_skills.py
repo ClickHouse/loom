@@ -132,6 +132,11 @@ EDITS: dict[str, tuple[Edit, ...]] = {
             "## Review: memories waiting for review\n",
             until="Relay what they print. Let a Loom line the user ignores pass.\n\n",
         ),
+        # Without the plugin no hook opens the run.
+        Edit(
+            "`run_id` is left out in Claude Code; in Codex it is that of the session's start line.",
+            "`run_id` is that of a run your `run.begin` returned.",
+        ),
         Edit(
             "The plugin's Stop hook (`loom-validate-gate`) runs that call",
             "Nothing runs that call for you here. Fix the key a finding names (same key,\n"

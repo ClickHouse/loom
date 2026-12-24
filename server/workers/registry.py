@@ -957,6 +957,18 @@ _WORKERS: tuple[_Worker, ...] = (
         "knowledge_source_sync_enabled",
         600,
     ),
+    # Derives a source's stored items again from their stored rows after a profile apply,
+    # a build that applies a new rule class, or a derive a failed wave left pending: a
+    # page a source a round, under the source's turn lease; a settled source reads no
+    # item text. Then gives the items stored before the link writers ran their alias.
+    _Worker(
+        "knowledge_item_derive",
+        "server.knowledge.workers.item_derive",
+        "knowledge_source_sync_enabled",
+        60,
+        # the pass stops starting pages at four fifths of it
+        max_pass_setting="knowledge_source_sync_max_pass_seconds",
+    ),
     # Asks Zoom about the stored transcripts of a recording source whose store check runs
     # or which follows the store; spends the store's quota for an org. A pass that left
     # checking to do is followed by the next one after the behind interval.
@@ -1697,6 +1709,7 @@ ORG_PICKS: dict[str, OrgPicks] = {
         )
     ),
     "discussion_turn_backfill": _picks("server.knowledge.app.turn_backfill.run_backfill"),
+    "knowledge_item_derive": _picks("server.knowledge.app.item_derive.run_pass"),
     # spends an org's store quota: the pick read takes `refused`, each source's slice is
     # checked with org_registry.takes_work
     "knowledge_store_check": _picks(

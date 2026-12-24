@@ -20,6 +20,8 @@ SWEEP_REASON_PREFIX = "blacklist.sweep:"
 # The `redaction_reason` prefix the expiry sweep stamps on the shell an `anonymize` expiry
 # leaves; a new value clears it.
 ANONYMIZED_REASON = "expired:anonymize"
+# The `expire_reason` of a private note retired behind the team's memory, its `duplicate_of`.
+MOVED_TO_TEAM = "moved_to_team"
 # The value an `anonymize` expiry writes in place of the row's text, and its content hash.
 ANONYMIZED_VALUE = "[EXPIRED]"
 ANONYMIZED_SHA = sha256_value(ANONYMIZED_VALUE)

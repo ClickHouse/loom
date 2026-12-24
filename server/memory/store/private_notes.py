@@ -1,5 +1,5 @@
-"""The reads behind a person's private notes: the namespaces a person owns, and the heads a
-namespace holds under a note's key."""
+"""The reads behind a person's private notes: the namespaces a person owns, whether one holds
+a note about a team, the heads it holds under a note's key, and which keys a namespace holds."""
 
 from __future__ import annotations
 
@@ -10,11 +10,14 @@ from server.core import label_scope, pg, pg_registry
 from server.core.ch import get_client, query_step_tag, sequential_reads
 from server.core.datetimes import naive_utc_now
 from server.core.naming import SENTINEL
+from server.core.repo_base import query_all_sliced
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.store import pg_memory
 
-# not a setting: a person owns few namespaces of their own form, so this bounds
-# one person's list rather than paging it
+# not a setting: rows come oldest first and the home is the first own one
+# (`server.memory.app.private_notes.home_of`), so the bound drops only namespaces newer
+# than the home, unless this many older names have one of the prefixes but not the
+# person's own form
 _OWNED_MAX = 20
 
 _OWNED_SQL = f"""
@@ -46,6 +49,28 @@ ORDER BY version DESC
 LIMIT 20 BY memory_key
 SETTINGS use_skip_indexes_if_final = 1, use_skip_indexes_if_final_exact_mode = 1
 """
+
+# Any version of a note answers, a deleted one too: its list of deleted memories names it.
+_TAGGED_SQL = """
+SELECT 1 AS held FROM loom.memory
+WHERE org = {org:String} AND /*label*/ AND has(tags, {tag:String})
+LIMIT 1
+"""
+
+# Any version of any identity answers: a deleted memory's key is still its namespace's.
+_KEYS_SQL = """
+SELECT memory_key FROM loom.memory
+WHERE org = {org:String} AND /*label*/ AND memory_key IN {keys:Array(String)}
+LIMIT 1 BY memory_key
+"""
+
+
+async def tagged(org: str, namespace: str, tag: str) -> bool:
+    """Whether `namespace` ever held a memory with `tag`, as ClickHouse has it."""
+    params = {"org": org, "tag": tag}
+    sql = label_scope.fill(_TAGGED_SQL, label_scope.every_row(namespace), params)
+    with query_step_tag("private_tagged"):
+        return bool(await get_client().query_all(sql, params=params))
 
 
 async def owned_namespaces(org: str, person: str, own: Sequence[str]) -> list[dict[str, Any]]:
@@ -93,3 +118,18 @@ async def heads(
         key=lambda r: int(r["version"]),
         reverse=True,
     )
+
+
+async def keys_held(org: str, namespace: str, keys: Sequence[str]) -> set[str]:
+    """The keys among `keys` a memory of `namespace` has, any user's and any session's,
+    deleted ones too, current at the last commit."""
+    if pg.enabled():
+        found = await pg_memory.live_key_heads(
+            org, namespace, keys, scope=WHOLE_NAMESPACE, deleted=True
+        )
+        return {str(r["memory_key"]) for r in found}
+    params = {"org": org, "keys": list(keys)}
+    sql = label_scope.fill(_KEYS_SQL, label_scope.every_row(namespace), params)
+    with query_step_tag("private_keys"), sequential_reads():
+        rows = await query_all_sliced(get_client(), sql, params, "keys")
+    return {str(r["memory_key"]) for r in rows}

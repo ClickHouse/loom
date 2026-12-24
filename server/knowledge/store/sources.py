@@ -2150,6 +2150,7 @@ SELECT
     namespace,
     substring(state_key, {{start:UInt64}}) AS source_name,
     JSONExtractString(detail, 'status') AS status,
+    JSONExtract(detail, 'no_access', 'Array(String)') AS no_access,
     count() OVER () AS failing
 FROM {STATE_TABLE} FINAL
 WHERE org = {{org:String}}
@@ -2192,9 +2193,11 @@ async def failing_sources(
     scope: str,
     scope_params: dict[str, Any],
     ch: _CHClient | None = None,
-) -> tuple[int, list[dict[str, str]]]:
+) -> tuple[int, list[dict[str, Any]]]:
     """How many of the org's sources shown to their namespace's readers ended their last
-    turn failing, and `sample` of them ({namespace, name, status}), the latest first.
+    turn failing, and `sample` of them ({namespace, name, status, no_access}), the latest
+    first; `no_access` is the items the turns could not read, as the sync state names them
+    (`source_sync_github.NO_ACCESS`).
     `scope` is a WHERE fragment on `namespace` with its `scope_params`: the collections
     the caller cannot read (`collection_clause`), `""` only for a caller that reads
     every one. In Postgres mode one statement joins the registry to the namespace heads
@@ -2218,6 +2221,7 @@ async def failing_sources(
             "namespace": str(r["namespace"]),
             "name": str(r["source_name"]),
             "status": str(r["status"]),
+            "no_access": [str(n) for n in r["no_access"]],
         }
         for r in rows
     ]
@@ -2225,7 +2229,7 @@ async def failing_sources(
 
 async def _pg_failing_sources(
     org: str, sample: int, scope: str, scope_params: dict[str, Any]
-) -> tuple[int, list[dict[str, str]]]:
+) -> tuple[int, list[dict[str, Any]]]:
     await pg_cursors.require_done(SYNC_STATE_COPY)
     return await pg_sources.failing_sources(
         org,
@@ -2463,10 +2467,14 @@ async def write_backfill_state(
     org: str, namespace: str, key: str, detail: dict[str, Any], *, ch: _CHClient | None = None
 ) -> None:
     """A new full version of a keyed state row: a source's turn backfill state, whose one
-    writer holds the source's turn lease, or a card owner's catalogue state
+    writer holds the source's turn lease; a card owner's catalogue state
     (`catalog_tags:<source id>` or `catalog_tags:repo:<repository>`, through
     `catalog.write_owner_state`), whose one writer holds the owner's lease
-    (`catalog_tags.Owner.lease`)."""
+    (`catalog_tags.Owner.lease`); or a re-derivation row
+    (`server.knowledge.app.item_derive`): a source's lap state, whose one writer holds
+    the source's turn lease, a namespace admin's cancel or resume, which
+    `knowledge.source.update` writes with no lease into a row of its own, and an org's
+    alias catch-up rows, which the pass writes."""
     await (ch or _default_client()).insert(
         STATE_TABLE,
         [

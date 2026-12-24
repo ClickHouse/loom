@@ -355,7 +355,7 @@ public sealed class LoomClient : IDisposable
         return SearchResult.From(await PostAsync("memory.search", body, cancellationToken).ConfigureAwait(false));
     }
 
-    /// <summary>Tombstone a memory by key (recoverable from the dashboard for 14 days).</summary>
+    /// <summary>Tombstone a memory by key; its value stays refused, so it is not restored or saved again.</summary>
     public async Task<DeleteResult> DeleteAsync(
         string memoryKey,
         IReadOnlyDictionary<string, object?>? extra = null,

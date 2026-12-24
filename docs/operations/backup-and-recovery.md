@@ -1607,7 +1607,7 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   session's that the store completed and whose request is older than the ledger it
   reads, with its scope and its latest completion, by its
   `erasure.completed` receipt, which a saga writes before its completed row (a build
-  before migration 375 wrote it best effort after), or by its ledger row in the day before
+  before migration 377 wrote it best effort after), or by its ledger row in the day before
   the ledger's TTL drops it. A delete is told by the hash of the value its refusal holds,
   and a refusal names no key: an expiry or a supersession of a key keeps a value its
   identity deleted under another key, and no time tells them apart (a `memory.clear`
@@ -2195,7 +2195,11 @@ Before anything is applied the reconcile:
 2. reads the outbox, whether or not its store was restored, for the records the journal
    does not hold: in a restored outbox, a change committed before the point that the
    drainer had not appended yet; in one that was not, a change it had not appended when the
-   workers stopped. A row of a kind this build does not know, restrictive or widening,
+   workers stopped. It takes each record once, from its first row: a ClickHouse outbox
+   keeps a row for each attempt at a record whose id every attempt shares, such as an
+   erasure's record written again or a checkpoint handed again. A record the run read from
+   the store the journal followed is read from there alone, and neither appended nor counted
+   again. A row of a kind this build does not know, restrictive or widening,
    stops the run before any is appended (exit 2). With `--apply` it appends them under the
    drainer's lease and verifies them; with `--journal-read-only`, as a restore drill runs,
    it appends nothing, and no step of the run leaves an outbox row, its
@@ -2297,7 +2301,7 @@ file readable by its owner alone; the reconcile refuses, before it connects, whe
 exists or the directory is missing or not writable. Without it the text prints at the end.
 It holds each group's point and replay start, the journal's coverage start and last record,
 the range verified (and that of the store the journal followed, when the run read it), the
-outbox rows the journal lacked and whether they were appended
+outbox records the journal lacked, one per record id, and whether they were appended
 (`appended`; `append interrupted` when the journal store failed during the append, which
 may have left some of them in the journal; `to append` in a dry run; or `not appended` with
 `--journal-read-only` or a journal with no genesis yet), how many evidence records of each
@@ -2393,28 +2397,32 @@ writes one `governance.restore_not_reapplied` audit event for each row of it (wi
   key and the change for the operator. A sign-in link's event is filed on its org and names
   its account's namespace, as the link's own `auth.sso_linked` event does.
 - Its subject names ids: the row's key without the org and namespace it is filed on, the
-  record and its change, the parent a collection was moved under, which the collection's
-  readers saw as its parent once it was moved, and the set members the change added or
-  removed to widen access, never a value. Members are named only where every reader of the
-  org sees them: a directory group's members, a directory user's subjects and a service
-  account's roles. A list of them longer than 300 characters names its first members and
-  counts the rest. Any other set's members are counted (`2 removed`): a bot's, service
-  account's or consent's namespaces, a hold's targets, a repository's audience grants, a
-  repository group's members, a source group's members, keys and URIs. The report names
-  every member an event counts under `members` for the operator to put back, except keys,
-  URIs, label mappings and document digests, which are values. It names the change in
-  plain words (`label`), the dashboard control that makes it again (`control`, `—` where
-  none does) and how (`redo`). Audit log → Events prints it as "Not re-applied after a
-  restore", with how to redo it. A change whose restored row cannot be read by its key (a
-  Postgres head keyed apart from its record) has `checked` false, and both say "not
-  checked: confirm before redoing": the restored store may hold it.
-- The widening part of a change that also restricted is `widening part`: a bot whose
-  ceiling lost one namespace and gained another has its loss made again and its gain
-  listed, and a collection moved to a parent some subjects reach less and others more is
-  detached, with its attach under the new parent listed. A change that releases an earlier
-  restriction of the same row and field names it in `reverses`. A change a later
-  restriction of the same row and field overrides names it in `superseded_by`, and the
-  report marks it `do not redo`.
+  record, the request id the change was made under (`change_id`), the parent a collection
+  was moved under, which the collection's readers saw as its parent once it was moved, and
+  the set members the change added or removed to widen access, never a value. Members are
+  named only where every reader of the org sees them: a directory group's members, a
+  directory user's subjects and a service account's roles. A list of them longer than 300
+  characters names its first members and counts the rest. Any other set's members are
+  counted (`2 removed`): a bot's, service account's or consent's namespaces, a bot's
+  audience groups and companion writer, a consent's audiences, a hold's targets, a
+  repository's audience grants, a repository group's members, a source group's members, a
+  namespace's released aliases, a bot's keys, return URIs and label mappings, a source's
+  label mappings and a keep-out entry's document digests. The report names every member an
+  event counts under `members` for the operator to put back, except keys, URIs, label
+  mappings and document digests, which are values. It names the change in plain words
+  (`label`), the dashboard control that makes it again (`control`, `—` where none does) and
+  how (`redo`). Audit log → Events prints it as "Not re-applied after a restore", with how
+  to redo it. A change whose restored row cannot be read by its key (a Postgres head keyed
+  apart from its record) has `checked` false, and both say "not checked: confirm before
+  redoing": the restored store may hold it.
+- A change is one write: its records share the write's id (`write_id` in each body). The
+  widening part of a change that also restricted is `widening part`: a bot whose ceiling
+  lost one namespace and gained another has its loss made again and its gain listed, and a
+  collection moved to a parent some subjects reach less and others more is detached, with
+  its attach under the new parent listed. A change that releases an earlier restriction of
+  the same row and field names it in `reverses`. A change a later restriction of the same
+  row and field overrides names it in `superseded_by`, and the report marks it
+  `do not redo`.
 - A change the deployment's configuration made, such as a repository's audience grants an
   operator entry sets, is journalled with the configuration generation that made it. It
   gets no event: the configuration writes it again at the next start, while

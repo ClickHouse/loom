@@ -31,10 +31,12 @@ from server.memory.api.models_common import (
     AS_OF_HELP,
     KNOWN_AS_OF_HELP,
     FileRefs,
+    HoldsPrivateNotes,
     IdentityName,
     MemorySetPeer,
     MemoryType,
     PastTimeItem,
+    PrivateNoteOptional,
     _Identity,
     version_number,
     without_past_time_fields,
@@ -69,7 +71,7 @@ from server.memory.domain.search_text import canonicalize_verb
 from server.memory.domain.sensitivity import Sensitivity
 from server.memory.domain.use_guidance import UseGuidance
 from server.operations.arguments import PerItemInput
-from server.operations.base import MCP_HIDDEN
+from server.operations.base import LEDGER_WITHHELD, MCP_HIDDEN
 from server.operations.read_projection import ProjectedRow
 from server.operations.read_projection import project as _project_fields
 from server.operations.reply_shape import ReplyResume
@@ -112,8 +114,8 @@ class MemoryGetInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
     stated_dates_only: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
     # A whitelist of output field names (`value`, `tags`,
     # `status`, `memory_type`, `recall_count`, `created_at`, …). The response
-    # carries only those plus `found` / `unchanged` (and `resolved_from` and `next` when set);
-    # an unknown name is a 422.
+    # carries only those plus `found` / `unchanged` (and `resolved_from`, `next`,
+    # `searched` and what marks a private note when set); an unknown name is a 422.
     # Empty (the default) = every field.
     fields: list[str] = Field(default_factory=list, max_length=64)
     # Serve the live canonical a `status='duplicate'` row
@@ -226,6 +228,7 @@ class MemoryGetOutput(
     DependenciesOptional,
     DecisionTrustOptional,
     KindStateOptional,
+    PrivateNoteOptional,
     AudienceEcho,
 ):
     # `_projection` (a ProjectedRow) is the requested field
@@ -284,8 +287,9 @@ class MemoryGetOutput(
         return _project_fields(data, self._projection)
 
     @model_validator(mode="after")
-    def _version_text(self) -> MemoryGetOutput:
+    def _derived(self) -> MemoryGetOutput:
         self.version_text = None if self.version is None else str(self.version)
+        self.mark_private(self.tags)
         return self
 
     # False when no live, unexpired row of this user holds the key. With a time field:
@@ -294,6 +298,12 @@ class MemoryGetOutput(
     # On a miss of a get that named no user, the user_id the key is live under and how to
     # read it; left out of the response when empty.
     next: str = ""
+    # On `found: false`, one sentence that says where the read looked: the namespace asked
+    # and, for a caller who can have any, their private notes. Left out of any other answer.
+    searched: str = Field(default="", exclude_if=operator.not_)
+    # The caller's own namespace, on a private note of theirs that answers for a key the
+    # namespace asked holds no row of; left out of any other answer.
+    namespace: str = Field(default="", exclude_if=operator.not_)
     # What an answer for another time covers and what it may leave out; only on an
     # answer to a request that sent a time field.
     coverage: Coverage | None = None
@@ -596,8 +606,10 @@ class MemorySetInput(_Identity, PerItemInput, AudienceInput):
     # Coarse classification axis (drives procedural memory + tag_registry
     # policy lookups). Prefer `tags` for finer-grained discrimination.
     memory_type: MemoryType = "semantic"
-    # The fact itself: plain text, or a JSON object, list or scalar.
-    value: dict[str, Any] | list[Any] | str | int | float | bool
+    # The fact itself: plain text, or a JSON object, list or scalar. The ledger row keeps
+    # only its length: the row's tier can carry over from a held row the write restates
+    # (`write.py`), which the call alone does not tell.
+    value: Annotated[dict[str, Any] | list[Any] | str | int | float | bool, LEDGER_WITHHELD]
     # Flexible classification, filterable at recall via MemorySearchInput.tags;
     # per-tag retention/dedup/conflict policy via NamespaceRegisterInput.tag_registry.
     tags: list[str] = Field(default_factory=list, fail_fast=True)
@@ -633,7 +645,7 @@ class MemorySetInput(_Identity, PerItemInput, AudienceInput):
     # behind it. A revision that names a fact keeps it however it is worded; one naming
     # none keeps a fact only while it repeats the old words. A 'high' row's facts, and a
     # proposal's, are not graphed. Not in the MCP listing.
-    relations: list[Fact] = Field(
+    relations: Annotated[list[Fact], LEDGER_WITHHELD] = Field(
         default_factory=list, max_length=MAX_TRIPLES_PER_ROW, json_schema_extra=MCP_HIDDEN
     )
     # The repo files this memory is about (repo-relative path
@@ -671,8 +683,8 @@ class MemorySetInput(_Identity, PerItemInput, AudienceInput):
     # and drops the embeddings, keeping the shell row. Applied by the sweep.
     on_expire: Literal["", "tombstone", "demote", "anonymize"] = ""
     # Why the expiry is set (at most 512 chars, not starting with `blacklist.sweep:`); ''
-    # keeps the row's current reason.
-    expire_reason: str = Field(default="", max_length=512)
+    # keeps the row's current reason. The ledger row keeps only its length.
+    expire_reason: Annotated[str, LEDGER_WITHHELD] = Field(default="", max_length=512)
     # Real-world time the fact became true (distinct from created_at and from
     # temporal_anchor). NULL = unknown; as-of reads fall through to temporal_anchor,
     # then created_at, each only when it is before `valid_to`.
@@ -721,8 +733,9 @@ class MemorySetInput(_Identity, PerItemInput, AudienceInput):
         "accepts it; default false.",
     )
     # The quotes a proposal rests on, checked as `knowledge.citations.check` checks them;
-    # the row keeps a reference to each cited document revision and no quoted text.
-    citations: list[Citation] = Field(
+    # the row keeps a reference to each cited document revision and no quoted text. A
+    # quote is a document's text, so the ledger row keeps only their length.
+    citations: Annotated[list[Citation], LEDGER_WITHHELD] = Field(
         default_factory=list,
         max_length=MAX_PROPOSAL_CITATIONS,
         description=(
@@ -933,8 +946,9 @@ class MemoryUnpinOutput(BaseModel):
 class MemoryDeleteOutput(BaseModel):
     """Soft-deleted via tombstone (new row with `tombstoned_at = now()`).
 
-    The 14-day grace period during which the tombstone can be reversed is
-    enforced by retention TTL, not by application code.
+    The delete records a permanent refusal of the removed value: memory.restore does
+    not reverse this tombstone, and a later write for the same user in the namespace
+    whose value is or contains it is refused.
     """
 
     # True when a live row was found and a tombstone version written over it.
@@ -1009,8 +1023,10 @@ class MemoryRestoreOutput(BaseModel):
     expired: bool = False
     # True when the deleted row's text was redacted: there is nothing to bring back.
     redacted: bool = False
-    # What the row was restored FROM: "tombstoned" (a delete undone) or
-    # "superseded" (an automatic retirement reversed). Empty on a no-op.
+    # What the row was restored FROM: "tombstoned" (a tombstone with no refusal, such as an
+    # expiry, a decision retired with its document, a conflict drop, a duplicate resolve
+    # or a withdrawal) or "superseded" (an automatic retirement reversed). Empty on a
+    # no-op.
     from_status: str = ""
 
 
@@ -1122,8 +1138,9 @@ class MemoryClearInput(BaseModel):
 
 class MemoryClearOutput(BaseModel):
     """Tombstone (not hard-delete) across loom.memory + loom.memory_embeddings.
-    Same 14-day grace window as memory.delete; cleared keys revive by re-writing
-    the same key within the window."""
+    Cleared values get the permanent refusal a memory.delete records: memory.restore
+    brings none back, and a later write for the same user in the namespace whose value
+    is or contains one is refused."""
 
     # UTC time the clear ran.
     cleared_at: datetime
@@ -1161,7 +1178,7 @@ class MemoryTouchInput(_Identity):
     on_expire: Literal["", "tombstone", "demote", "anonymize"] = ""
     # Why the new expiry is set (at most 512 chars, not starting with `blacklist.sweep:`);
     # '' keeps the row's reason.
-    expire_reason: str = Field(default="", max_length=512)
+    expire_reason: Annotated[str, LEDGER_WITHHELD] = Field(default="", max_length=512)
 
     @field_validator("expire_reason")
     @classmethod
@@ -1242,7 +1259,8 @@ class MemoryListInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
     # With `sort_by: score`, the most entries per memory type (`{"principle": 5}`);
     # a type not named, or at 0, is uncapped. Ignored for `recency`.
     quotas: dict[str, int] | None = Field(default=None, fail_fast=True)
-    # Also return tombstoned rows (within the 14d grace window) for recovery views.
+    # Also return tombstoned rows; memory.restore brings one back within 14 days unless
+    # its value is refused.
     include_tombstoned: bool = False
     # `status='duplicate'` rows are skipped (their canonical is
     # in the same scan) unless asked for.
@@ -1272,6 +1290,10 @@ class MemoryListInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
     # Require every one of `tags` instead of any one; default off. Not in the MCP listing:
     # the dashboard's stacked tag chips set it.
     tags_every: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
+    # Only the private notes about this team's namespace. Send it with your own namespace,
+    # which `private_namespace` names, to read past the 50 a team's list shows. '' = no
+    # filter. Hidden from the MCP listing.
+    private_to: str = Field(default="", json_schema_extra=MCP_HIDDEN)
     # Only rows whose value or key holds this text, any case (a high row by its key
     # only) — the keyword filter of a browse page's search box, which must find every
     # row that names a word (a ranked search returns its top k and misses the rest).
@@ -1316,15 +1338,24 @@ class MemoryListInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
     # The `namespace_version` a previous answer
     # carried. When the namespace's newest version is still that one the
     # answer is `unchanged: true` with no rows, no total and no today-count
-    # — a poll that learns "nothing moved" costs one small read. Omit it
-    # (agents, first loads) for the full answer.
+    # — a poll that learns "nothing moved" costs one small read. A first page
+    # still carries the caller's private notes, which the version leaves out.
+    # Omit it (agents, first loads) for the full answer.
     # A decimal STRING on the wire: the version is a nanosecond timestamp
     # above 2^53, which a JavaScript client rounds when it is a number.
     known_version: int | str | None = None
+    # Not on the wire. False skips the count behind `today`: the list of the private notes
+    # beside a team's page has no use for it.
+    _count_today: bool = True
 
 
 class _MemoryListEntry(
-    ProjectedRow, PastTimeItem, CodeStateOptional, DecisionTrustOptional, KindStateOptional
+    ProjectedRow,
+    PastTimeItem,
+    CodeStateOptional,
+    DecisionTrustOptional,
+    KindStateOptional,
+    PrivateNoteOptional,
 ):
     # See MemoryGetOutput._projection; `memory_key` always rides.
     @model_serializer(mode="wrap")
@@ -1432,10 +1463,11 @@ class _MemoryListEntry(
             pinned=self.pinned,
         )
         self.fact_scope, self.fact_branch = wire_of(self.tags)
+        self.mark_private(self.tags)
         return self
 
 
-class MemoryListOutput(AudienceEcho):
+class MemoryListOutput(AudienceEcho, HoldsPrivateNotes):
     @model_serializer(mode="wrap")
     def _omit_past_time_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         # `coverage` and `next_cursor` only on a list at another time.
@@ -1468,7 +1500,9 @@ class MemoryListOutput(AudienceEcho):
     # rows were read.
     namespace_version: str = ""
     # True when `known_version` matched: entries, total and today were not
-    # read and are their defaults.
+    # read and are their defaults, but a first page still carries the private
+    # notes below. A client reads those on every poll: a saved note does not
+    # move `namespace_version`.
     unchanged: bool = False
     # When a `prefix` listing is empty, how many rows under
     # the prefix it left out as `duplicate`/`superseded`, and the flag that
@@ -1485,9 +1519,21 @@ class MemoryListOutput(AudienceEcho):
     # the same time fields and filters. Set exactly when `truncated` is true.
     next_cursor: str | None = None
     # The parts of the answer that could not be read, as "<op>: <what is missing>":
-    # `memory.list: code_links_dropped` when no entry could carry its `code_state`. Left
-    # out when the answer is whole.
+    # `memory.list: code_links_dropped` when no entry could carry its `code_state`,
+    # `memory.list: private_notes_unread` when some private notes are missing. Those are the
+    # caller's own notes below, not read in time or with no room in the reply. Left out when
+    # the answer is whole.
     degraded: list[str] = Field(default_factory=list)
+    # On a first page, an `unchanged` one included, the caller's own private notes about
+    # this namespace that pass the list's filters (its `agent` aside), in the list's own
+    # order and at most 50, each with `private: true`. They are in no count above. Left out,
+    # as the two fields below are, for a caller who has none.
+    private_entries: list[_MemoryListEntry] = Field(default_factory=list, exclude_if=operator.not_)
+    # How many of those notes there are; the one private field of a `count_only` answer.
+    private_total: int = Field(default=0, exclude_if=operator.not_)
+    # The caller's own namespace, which holds them. Past 50, list it with `private_to` set
+    # to this namespace.
+    private_namespace: str = Field(default="", exclude_if=operator.not_)
 
 
 # ============================================================
@@ -1675,8 +1721,11 @@ class MemoryUpdateByIdInput(BaseModel):
     org: str
     # The row's stable id (from `memory.set` or a read), org-wide.
     memory_id: str
-    # None = keep the current value (a tags/concepts-only rewrite).
-    value: dict[str, Any] | list[Any] | str | int | float | bool | None = None
+    # None = keep the current value (a tags/concepts-only rewrite). A revision is labelled
+    # no lower than the row it revises, so the ledger row keeps only the value's length.
+    value: Annotated[
+        dict[str, Any] | list[Any] | str | int | float | bool | None, LEDGER_WITHHELD
+    ] = None
     # Replace the row's tags / concept keys (None = keep). The whole row is
     # re-emitted either way (ReplacingMergeTree) and its embedding is
     # recomputed.
@@ -1696,7 +1745,7 @@ class MemoryUpdateByIdInput(BaseModel):
     # new value still names.
     entities: list[str] | None = Field(default=None, fail_fast=True)
     # The facts the new value states, as MemorySetInput.relations; [] states none.
-    relations: list[Fact] = Field(
+    relations: Annotated[list[Fact], LEDGER_WITHHELD] = Field(
         default_factory=list, max_length=MAX_TRIPLES_PER_ROW, json_schema_extra=MCP_HIDDEN
     )
     # How the writer knows the new value, as MemorySetInput.evidence_class; None keeps the
@@ -1819,8 +1868,11 @@ class MemoryUpdateInput(BaseModel):
     # The key to update, resolved across the namespace unless an identity field
     # below narrows it.
     memory_key: str
-    # None = keep the current value (a tags/concepts-only rewrite).
-    value: dict[str, Any] | list[Any] | str | int | float | bool | None = None
+    # None = keep the current value (a tags/concepts-only rewrite). A revision is labelled
+    # no lower than the row it revises, so the ledger row keeps only the value's length.
+    value: Annotated[
+        dict[str, Any] | list[Any] | str | int | float | bool | None, LEDGER_WITHHELD
+    ] = None
     # Narrows the key to rows written by this agent; "", "-" or "*" = any agent.
     agent: str = ""
     # Narrows the key to this user's rows; "" or "-" = any user.
@@ -1839,8 +1891,8 @@ class MemoryUpdateInput(BaseModel):
     concepts: list[str] | None = Field(default=None, fail_fast=True)
     # New confidence for the written version (None = keep the row's).
     confidence: float | None = Field(default=None, ge=0.0, le=1.0)
-    # Why the fact changed — lands in the audit row (audit=True), not on the memory.
-    reason: str = Field(default="", max_length=500)
+    # Why the fact changed. Nothing stores it: the call's ledger row keeps its length.
+    reason: Annotated[str, LEDGER_WITHHELD] = Field(default="", max_length=500)
     # Content hash the live row must still carry, else 409 PRECONDITION_FAILED;
     # '' skips the check.
     if_match_sha256: str = ""
@@ -1853,7 +1905,7 @@ class MemoryUpdateInput(BaseModel):
     # new value still names.
     entities: list[str] | None = Field(default=None, fail_fast=True)
     # The facts the new value states, as MemorySetInput.relations; [] states none.
-    relations: list[Fact] = Field(
+    relations: Annotated[list[Fact], LEDGER_WITHHELD] = Field(
         default_factory=list, max_length=MAX_TRIPLES_PER_ROW, json_schema_extra=MCP_HIDDEN
     )
 
@@ -1918,8 +1970,9 @@ class MemoryAmendInput(BaseModel):
     # The key to correct, resolved across the namespace unless an identity field below
     # narrows it.
     memory_key: str
-    # The corrected text for the period.
-    value: dict[str, Any] | list[Any] | str | int | float | bool
+    # The corrected text for the period. A correction is labelled no lower than the row it
+    # corrects, so the ledger row keeps only its length.
+    value: Annotated[dict[str, Any] | list[Any] | str | int | float | bool, LEDGER_WITHHELD]
     # Start of the period, inclusive; a time without an offset is UTC, cut to the second.
     valid_from: datetime
     # End of the period, exclusive: after `valid_from`, not in the future and not after

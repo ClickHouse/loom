@@ -639,6 +639,12 @@ the other rows are served either way. The coding plugins send the flag with ever
 lookup; from a shell it is
 `loom call memory.for_file path=src/payments/charge.py include_taken_up:=true`.
 
+With or without the flag, up to two of the caller's own
+[private notes](../architecture/security.md#private-notes) about the namespace that name the
+file follow the other rows, on lines of the same form that say `(private)`. When their read
+fails or passes its bound, `degraded` names `private_notes_unread` and the other rows are
+served.
+
 A [fix record](../features/memory/extraction.md#the-fix-record) states its cause first,
 in the present tense, and what was changed after it, in its "Fixed in" clause. When the
 cut at 220 characters falls before the end of that clause, the line opens with a lead and
@@ -880,8 +886,9 @@ changed](../architecture/memory-architecture.md#called-code-that-changed)), and
 `deps_cleared` those taken off again, as by a revert. `deps_hubs` counts the ones that
 changed since the head of the pass before and were left out because
 `code_symbol_uses_hub_fan_in` or more definitions outside tests use them, `deps_cut` the
-symbols with more call sites than the pass reads (200), and `deps_unparsed` the file
-versions that did not parse.
+symbols with more call sites than the pass reads (200), once a pass in each direction
+(their callers and their callees), and `deps_unparsed` the file versions that did not
+parse.
 
 A `missing` link comes back only when its own name does. A definition moved to another
 file under its own name with an edit is followed there when its text is close to the one
@@ -1112,6 +1119,13 @@ The links are read where the code is:
   with no free slot, past that wait, or when the read fails, the rows are served without a
   state and `degraded` names `code_links_dropped`. A read at another time, a `count_only`
   list, an `unchanged` answer and `procedure.list` read no link.
+- The first page of a `memory.list` also carries the caller's own
+  [private notes](../architecture/security.md#private-notes) about the namespace, in
+  `private_entries` apart from `entries`. An `unchanged` answer carries them too: it says
+  only that the namespace's own memories did not change, and a saved note does not move
+  `namespace_version`, so a client that polls with `known_version` reads `private_entries`,
+  `private_total` and `private_namespace` on every answer. When the notes could not be read
+  in time, or the reply has no room for them, `degraded` names `private_notes_unread`.
 - A link compares a memory with the repository as indexed. What a coding session wrote
   of code as it was before a change the session then made (the cause of a bug it fixed,
   its fix record) is marked for a second comparison, which only the caller can make: a

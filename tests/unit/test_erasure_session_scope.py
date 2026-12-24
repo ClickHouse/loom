@@ -1284,6 +1284,7 @@ async def test_failed_step_resumes(monkeypatch: pytest.MonkeyPatch) -> None:
     assert ran == [
         "raw_evidence.delete",
         "link_suggestions.delete",
+        "change_requests.delete",
         "run_ledger.delete",
         "run_reads.delete",
         "instance_transfers.drop",
