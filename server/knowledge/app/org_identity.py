@@ -49,7 +49,7 @@ from server.auth.oauth_store import token_id
 from server.code.app.index.pass_budget import PassBudget
 from server.core import leases
 from server.core.ch import get_client, query_tag, set_query_tag
-from server.core.datetimes import as_aware_utc, to_millis, to_naive_utc, utc_now
+from server.core.datetimes import as_aware_utc, to_naive_utc, to_whole_ms, utc_now
 from server.core.errors import ClaimLostError, OverloadedError, ValidationError
 from server.identity.domain import widening
 from server.knowledge.api.models_source_worker import IDENTITY_MEMBERS_MAX
@@ -176,7 +176,7 @@ async def _retire_all(org: str, *, spent: Callable[[], bool] = identity_stream.n
     """Retire every org identity group, directory alias and people row as of now: what a
     clear does, and the retirement of a removed designated source. False when `spent`
     stopped it after a page, so a later call finishes it."""
-    before = to_millis(utc_now())
+    before = to_whole_ms(utc_now())
     for key in (direct_key(org), org_key(org)):
         await identity_stream.retire_keyed(key, before=before, spent=spent)
         if spent():
@@ -880,7 +880,7 @@ async def write_erased(org: str, addresses: Collection[str]) -> int:
             hashes.add(address_hash(org, address))
         except ValueError:
             continue  # a blank spelling names no address
-    at = to_millis(utc_now())
+    at = to_whole_ms(utc_now())
     await store.insert_people(
         [
             {

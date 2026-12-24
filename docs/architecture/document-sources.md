@@ -3387,8 +3387,10 @@ a mapped email, or a mapped group whose members row of the source is current and
 deleted, whoever its members are: the mapping says the bot reads as the group, and the
 row says the group still exists upstream. A source assigned to a worker subject has its
 memberships read only while its identity stream is on, each row current within the
-source's own bound, so its mapped groups admit nobody while the stream is off. The bot
-is never admitted as a list's
+source's own bound, so its mapped groups admit nobody while the stream is off. A source
+that declares `group_evidence: org` reads its mapped groups from the org identity source's
+rows, matched as its group entries are ([org identity evidence](#org-identity-evidence)),
+and reads no over-cap row for a bot. The bot is never admitted as a list's
 owner or through a domain; an `anyone` list admits it as it admits every reader. A
 delegation token of the bot, its agents' tokens and a bot acting for a person read no
 mapping and cost no row read. A token alone cannot tell a bot from another service

@@ -13936,6 +13936,8 @@ export interface KnowledgeSourceInspectOutput {
   reads_as?: Record<string, string[]> | null;
   reads_as_person?: string[] | null;
   reads_as_unchecked?: string[] | null;
+  /** Where the source's group entries find their members, with the org's identity source and its freshness when they read its; null for a source whose copies carry n */
+  group_evidence?: KnowledgeSourceGroupEvidenceShown | null;
   identity_stream?: boolean;
   identity_kind?: string;
   repo?: string;
@@ -14803,9 +14805,11 @@ export interface KnowledgeSourceUpdateInput {
   profile?: SourceProfile | null;
   /** Namespace admins only, on a mirrored source shared or assigned to a worker subject: bot identity labels, each mapped to the principals its documents' lists name */
   reads_as?: Record<string, string[]> | null;
-  /** With reads_as: answer reads_as_preview and the preview_sha256 that confirms the mapping; with profile: preview the change over up to 200 stored items. Either wr */
+  /** With reads_as: answer reads_as_preview and the preview_sha256 that confirms the mapping; with group_evidence: answer what the change admits and its preview_sha2 */
   dry_run?: boolean;
-  /** With reads_as: the preview_sha256 of the dry run of this mapping, required when it adds a target; it holds while the source and the mapping sent are unchanged. */
+  /** Namespace admins only, and on a crawl source one who also holds org_admin or platform_admin, and on a source assigned to a worker the subject that assigned it;  */
+  group_evidence?: KnowledgeSourceGroupEvidence | null;
+  /** With reads_as: the preview_sha256 of the dry run of this mapping, required when it adds a target; it holds while the source and the mapping sent are unchanged.  */
   preview_sha256?: string;
   /** Namespace admins only, sent with no other change, on a shared or connected source whose copies are read per item: seconds after a copy's access list was read pa */
   recheck_after_s?: number | null;
@@ -30684,6 +30688,7 @@ export const MCP_TOOL_OPS: Readonly<Record<string, OpName>> = {
   "loom_observe_record": "observe.record",
   "loom_ops_capabilities": "ops.capabilities",
   "loom_ops_incidents": "ops.incidents",
+  "loom_org_identity_source": "org.identity_source",
   "loom_org_model_calls": "org.model_calls",
   "loom_org_retention": "org.retention",
   "loom_policy_check": "policy.check",

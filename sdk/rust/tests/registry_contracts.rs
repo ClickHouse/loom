@@ -6914,6 +6914,11 @@ fn knowledge_source_inspect() {
         "knowledge.source.inspect:reads_as_unchecked"
     );
     assert_eq!(
+        encoded["group_evidence"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.inspect:group_evidence"
+    );
+    assert_eq!(
         encoded["identity_stream"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "knowledge.source.inspect:identity_stream"

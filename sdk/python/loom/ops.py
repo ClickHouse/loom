@@ -9737,6 +9737,7 @@ MCP_TOOL_OPS: dict[str, str] = {
     "loom_observe_record": "observe.record",
     "loom_ops_capabilities": "ops.capabilities",
     "loom_ops_incidents": "ops.incidents",
+    "loom_org_identity_source": "org.identity_source",
     "loom_org_model_calls": "org.model_calls",
     "loom_org_retention": "org.retention",
     "loom_policy_check": "policy.check",
@@ -27985,6 +27986,7 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     reads_as: NotRequired[Optional[dict[str, list[str]]]]
     reads_as_person: NotRequired[Optional[list[str]]]
     reads_as_unchecked: NotRequired[Optional[list[str]]]
+    group_evidence: NotRequired[Optional["KnowledgeSourceGroupEvidenceShown"]]
     identity_stream: NotRequired[bool]
     identity_kind: NotRequired[str]
     repo: NotRequired[str]
@@ -29180,6 +29182,7 @@ class KnowledgeSourceUpdateInput(TypedDict, total=False):
     profile: NotRequired[Optional["SourceProfile"]]
     reads_as: NotRequired[Optional[dict[str, list[str]]]]
     dry_run: NotRequired[bool]
+    group_evidence: NotRequired[Optional["KnowledgeSourceGroupEvidence"]]
     preview_sha256: NotRequired[str]
     recheck_after_s: NotRequired[Optional[int]]
     derivation: NotRequired[Optional[Literal["cancel", "resume"]]]
@@ -29266,6 +29269,7 @@ class KnowledgeSourceUpdateBody(TypedDict, total=False):
     profile: NotRequired[Optional["SourceProfile"]]
     reads_as: NotRequired[Optional[dict[str, list[str]]]]
     dry_run: NotRequired[bool]
+    group_evidence: NotRequired[Optional["KnowledgeSourceGroupEvidence"]]
     preview_sha256: NotRequired[str]
     recheck_after_s: NotRequired[Optional[int]]
     derivation: NotRequired[Optional[Literal["cancel", "resume"]]]

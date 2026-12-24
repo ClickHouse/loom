@@ -744,6 +744,28 @@ async def test_a_group_entry_reads_the_org_evidence_only_as_its_source_declares(
     assert await _admitted(entry, evidence) == admitted
 
 
+async def test_a_bots_read_finds_the_org_group_under_its_source_and_asks_no_cap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a bot's read of a source declaring `group_evidence: org` does not find
+    the directory's group under the source's key, or asks an over-cap row, which names no
+    bot."""
+    asked: list[Any] = []
+    row = _row(ORG_NAMESPACE, ORG_SOURCE_ID, "g-eng", BOB)
+
+    async def group_members(org: str, groups: Any, emails: frozenset[str]) -> Any:
+        asked.append(groups)
+        return answered([row], emails)
+
+    monkeypatch.setattr(source_access.store, "group_members", group_members)
+    key = (MIRROR, "s9")
+    rows, _asked = await source_access.org_groups(
+        ORG, [(*key, "g-eng")], {key: GroupEvidence("org")}, frozenset(), capped=False
+    )
+    assert asked == [[(ORG_NAMESPACE, ORG_SOURCE_ID, "g-eng")]]
+    assert [(r["namespace"], r["source_id"], r["group"]) for r in rows] == [(*key, "g-eng")]
+
+
 # -- a user erasure -----------------------------------------------------------------------
 
 

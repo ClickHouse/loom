@@ -4452,6 +4452,7 @@ pub(crate) const NAMESPACE_HINT_EXCLUSIONS: &[&str] = &[
     "grants.accept_invite",
     "memory.apply_everywhere",
     "memory.verify",
+    "org.set_identity_source",
     "session.list",
     "tracker.source.set_audience",
 ];
@@ -74728,6 +74729,8 @@ pub struct KnowledgeSourceInspectOutput {
     pub reads_as_person: Option<Vec<String>>,
     #[serde(default = "default_knowledge_source_inspect_output_reads_as_unchecked")]
     pub reads_as_unchecked: Option<Vec<String>>,
+    #[serde(default = "default_knowledge_source_inspect_output_group_evidence")]
+    pub group_evidence: Option<KnowledgeSourceGroupEvidenceShown>,
     #[serde(default = "default_knowledge_source_inspect_output_identity_stream")]
     pub identity_stream: bool,
     #[serde(default = "default_knowledge_source_inspect_output_identity_kind")]
@@ -78280,18 +78283,6 @@ pub struct KnowledgeSourceUpdateInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_value"
-    )]
-    pub preview_sha256: Option<String>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_nullable"
-    )]
-    pub recheck_after_s: Option<Option<Integer>>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub group_evidence: Option<Option<KnowledgeSourceGroupEvidence>>,
@@ -78301,6 +78292,12 @@ pub struct KnowledgeSourceUpdateInput {
         deserialize_with = "present_value"
     )]
     pub preview_sha256: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub recheck_after_s: Option<Option<Integer>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -78360,6 +78357,7 @@ impl KnowledgeSourceUpdateInput {
             profile: None,
             reads_as: None,
             dry_run: None,
+            group_evidence: None,
             preview_sha256: None,
             recheck_after_s: None,
             derivation: None,
@@ -78687,6 +78685,14 @@ impl KnowledgeSourceUpdateInput {
     }
     pub fn dry_run(mut self, dry_run: bool) -> Self {
         self.dry_run = Some(dry_run);
+        self
+    }
+    pub fn group_evidence(mut self, group_evidence: KnowledgeSourceGroupEvidence) -> Self {
+        self.group_evidence = Some(Some(group_evidence));
+        self
+    }
+    pub fn group_evidence_null(mut self) -> Self {
+        self.group_evidence = Some(None);
         self
     }
     pub fn preview_sha256(mut self, preview_sha256: impl Into<String>) -> Self {
@@ -164216,6 +164222,19 @@ fn default_knowledge_source_inspect_output_reads_as_person() -> Option<Vec<Strin
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_inspect_output_reads_as_unchecked() -> Option<Vec<String>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_group_evidence_shown_authoritative_directory() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_knowledge_source_group_evidence_shown_identity_source() -> Option<Vec<String>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_group_evidence_shown_identity_read_at() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_group_evidence(
+) -> Option<KnowledgeSourceGroupEvidenceShown> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_inspect_output_identity_stream() -> bool {

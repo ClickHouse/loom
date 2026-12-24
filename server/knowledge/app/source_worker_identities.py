@@ -23,7 +23,7 @@ from datetime import datetime
 from typing import Any
 
 from server.core.ch import set_query_tag
-from server.core.datetimes import to_millis, utc_now
+from server.core.datetimes import to_whole_ms, utc_now
 from server.core.errors import ValidationError
 from server.core.shielded import shielded
 from server.knowledge.api.models_source_worker import (
@@ -97,7 +97,7 @@ async def handle_knowledge_source_worker_put_identities(
     if same and input.seq <= state.seq:
         # A page that landed writes nothing again.
         return KnowledgeSourceWorkerPutIdentitiesOutput(budget=share)
-    claimed_at = to_millis(turn.claimed_at)
+    claimed_at = to_whole_ms(turn.claimed_at)
     written = identity_stream.Written()
     set_query_tag("knowledge.identity.users")
     refused = await identity_stream.write_users(turn.src, input.users, written)

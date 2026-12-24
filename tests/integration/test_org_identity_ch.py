@@ -445,7 +445,7 @@ async def test_a_page_writes_nothing_for_an_erased_person(ch: Any) -> None:
     row, or misses them in its count."""
     from types import SimpleNamespace
 
-    from server.core.datetimes import to_millis, utc_now
+    from server.core.datetimes import to_whole_ms, utc_now
     from server.knowledge.app import identity_stream, org_identity
     from server.knowledge.domain.org_identity import address_hash
     from server.knowledge.store import org_identity as store
@@ -466,7 +466,7 @@ async def test_a_page_writes_nothing_for_an_erased_person(ch: Any) -> None:
         id="g-eng", members=[ANN, BOB], complete=True, display_name="", emails=[], member_groups=[]
     )
     written = identity_stream.Written()
-    at = to_millis(utc_now())
+    at = to_whole_ms(utc_now())
     page = await org_identity.write_page(
         src, [user(ANN), user(BOB)], [group], at, written, room=10, prove=prove
     )
@@ -485,7 +485,7 @@ async def test_a_page_of_thousands_of_addresses_loads_whole(ch: Any) -> None:
     which ClickHouse refuses past its field limit: the write would insert nothing, and no
     turn of a large directory would end complete."""
     from server.core.ch import get_client, sequential_reads
-    from server.core.datetimes import to_millis, utc_now
+    from server.core.datetimes import to_whole_ms, utc_now
     from server.knowledge.app import identity_stream, org_identity
     from server.knowledge.domain.org_identity import ORG_NAMESPACE, ORG_SOURCE_ID
     from server.knowledge.store import org_identity as store
@@ -498,7 +498,7 @@ async def test_a_page_of_thousands_of_addresses_loads_whole(ch: Any) -> None:
     async def prove() -> Any:
         return src
 
-    at = to_millis(utc_now())
+    at = to_whole_ms(utc_now())
     written = identity_stream.Written()
     page = await org_identity.write_page(
         src, [], [_group("g-all", *members)], at, written, room=10, prove=prove
@@ -521,7 +521,7 @@ async def test_a_page_and_a_turns_end_after_a_clear_are_refused_by_their_proof(
     """Fails when a write of the designated source's turn that proves itself after a clear
     inserts a membership, a person or a directory alias: the clear writes the option off
     under the sources lease each write proves the turn under."""
-    from server.core.datetimes import to_millis, utc_now
+    from server.core.datetimes import to_whole_ms, utc_now
     from server.core.errors import ClaimLostError
     from server.knowledge.app import identity_stream, org_identity
     from server.knowledge.store import org_identity as store
@@ -532,7 +532,7 @@ async def test_a_page_and_a_turns_end_after_a_clear_are_refused_by_their_proof(
     await source_store.insert_assigned_source(src)
     await _accounts(ch, org, "bob")
     prove = _prover(org)
-    at = to_millis(utc_now())
+    at = to_whole_ms(utc_now())
     written = identity_stream.Written()
     await org_identity.write_page(
         src, [_user(BOB, BOB2)], [_group("g-eng", BOB)], at, written, room=10, prove=prove
@@ -559,7 +559,7 @@ async def test_a_replace_keeps_the_old_directory_until_the_new_sources_first_com
     before the new source's first complete turn, lets a page of the old source's turn
     write after it, or when that complete turn leaves a group, a person or a directory
     alias the new directory lacks."""
-    from server.core.datetimes import to_millis, utc_now
+    from server.core.datetimes import to_whole_ms, utc_now
     from server.core.errors import ClaimLostError
     from server.knowledge.app import identity_stream, org_identity
     from server.knowledge.domain.org_identity import DIRECT_SOURCE_ID, ORG_SOURCE_ID
@@ -572,7 +572,7 @@ async def test_a_replace_keeps_the_old_directory_until_the_new_sources_first_com
     for src in (old, new):
         await source_store.insert_assigned_source(src)
     await _accounts(ch, org, "ann", "bob")
-    first = to_millis(utc_now() - timedelta(minutes=5))
+    first = to_whole_ms(utc_now() - timedelta(minutes=5))
     await _whole_turn(
         old, first, [_user(ANN), _user(BOB, BOB2)], [_group("g-eng", ANN), _group("g-old", BOB)]
     )
@@ -589,14 +589,14 @@ async def test_a_replace_keeps_the_old_directory_until_the_new_sources_first_com
             old,
             [_user(BOB, BOB2)],
             [_group("g-old", ANN, BOB)],
-            to_millis(utc_now()),
+            to_whole_ms(utc_now()),
             identity_stream.Written(),
             room=10,
             prove=_prover(org, "people"),
         )
     assert await _live(org) == before
 
-    await _whole_turn(designated, to_millis(utc_now()), [_user(ANN)], [_group("g-eng", ANN)])
+    await _whole_turn(designated, to_whole_ms(utc_now()), [_user(ANN)], [_group("g-eng", ANN)])
     assert await _live(org) == {
         "memberships": sorted([(DIRECT_SOURCE_ID, "g-eng"), (ORG_SOURCE_ID, "g-eng")]),
         "people": ["active", "removed"],
@@ -613,7 +613,7 @@ async def test_a_page_claims_its_aliases_under_two_leases_in_one_check(
     either person, gives a person more directory aliases than the limit, or keeps a person
     at the limit from swapping one address for another in one page."""
     from server.auth import alias_rows
-    from server.core.datetimes import to_millis, utc_now
+    from server.core.datetimes import to_whole_ms, utc_now
     from server.knowledge.app import identity_stream, org_identity
     from server.knowledge.store import sources as source_store
 
@@ -667,7 +667,7 @@ async def test_a_page_claims_its_aliases_under_two_leases_in_one_check(
     cal = [f"cal.{n:02}@example.com" for n in range(1, 12)]
     written = identity_stream.Written()
     users = [_user(ANN, shared), _user(BOB, shared), _user("cal@example.com", *cal)]
-    first = to_millis(utc_now())
+    first = to_whole_ms(utc_now())
     await org_identity.write_page(src, users, [], first, written, room=10, prove=_prover(org))
     assert (leases["order"], leases["most"], checks) == (["alias", "sources"], 2, [2])
     # Both records lose the address they share, and Cal's eleventh is past the limit.
@@ -678,7 +678,7 @@ async def test_a_page_claims_its_aliases_under_two_leases_in_one_check(
     # Cal, at the limit, swaps the tenth address for another in one page.
     swapped = [*cal[:9], "cal.new@example.com"]
     written = identity_stream.Written()
-    again = to_millis(utc_now())
+    again = to_whole_ms(utc_now())
     await org_identity.write_page(
         src, [_user("cal@example.com", *swapped)], [], again, written, room=10, prove=_prover(org)
     )
@@ -698,7 +698,7 @@ async def test_an_address_another_record_lists_now_leaves_its_old_holder(
     alone, so only a page's proof of the (person, address) pair keeps the alias. The
     other record's claim, refused while the alias stood, passes at the next turn."""
     from server.auth import alias_rows
-    from server.core.datetimes import to_millis, utc_now
+    from server.core.datetimes import to_whole_ms, utc_now
     from server.knowledge.store import sources as source_store
 
     org = worker_source_org(unique_org("org-identity-moved"))
@@ -707,16 +707,16 @@ async def test_an_address_another_record_lists_now_leaves_its_old_holder(
     await _accounts(ch, org, "ann", "bob")
     moved = "team@example.com"
     now = utc_now()
-    await _whole_turn(src, to_millis(now - timedelta(minutes=10)), [_user(ANN, moved)], [])
+    await _whole_turn(src, to_whole_ms(now - timedelta(minutes=10)), [_user(ANN, moved)], [])
     assert (await _alias_states(org))[("ann", moved)] == (alias_rows.DIRECTORY, alias_rows.VERIFIED)
 
     # Ann leaves the directory, her account still active, and Bob's record lists the address.
-    await _whole_turn(src, to_millis(now - timedelta(minutes=5)), [_user(BOB, moved)], [])
+    await _whole_turn(src, to_whole_ms(now - timedelta(minutes=5)), [_user(BOB, moved)], [])
     states = await _alias_states(org)
     assert states[("ann", moved)] == (alias_rows.DIRECTORY, alias_rows.REMOVED)
     assert ("bob", moved) not in states
 
-    await _whole_turn(src, to_millis(now), [_user(BOB, moved)], [])
+    await _whole_turn(src, to_whole_ms(now), [_user(BOB, moved)], [])
     assert (await _alias_states(org))[("bob", moved)] == (alias_rows.DIRECTORY, alias_rows.VERIFIED)
 
 
@@ -835,7 +835,7 @@ async def test_under_the_postgres_authority_a_turn_and_a_removal_run_on_its_rows
 
     pg.enabled() or pytest.skip("the Postgres authority's source, account and alias rows")
     from server.code.app.index.pass_budget import PassBudget
-    from server.core.datetimes import to_millis, utc_now
+    from server.core.datetimes import to_whole_ms, utc_now
     from server.knowledge.app import org_identity
     from server.knowledge.domain.sources import (
         MIRRORED_ACCESS,
@@ -862,7 +862,7 @@ async def test_under_the_postgres_authority_a_turn_and_a_removal_run_on_its_rows
         designated = await org_identity.source_of(org)
         assert designated is not None and designated.name == "directory"
 
-        first = to_millis(utc_now() - timedelta(minutes=5))
+        first = to_whole_ms(utc_now() - timedelta(minutes=5))
         await _whole_turn(
             designated,
             first,
@@ -872,7 +872,7 @@ async def test_under_the_postgres_authority_a_turn_and_a_removal_run_on_its_rows
         assert (await _live(org))["aliases"] == [BOB2]
         # Bob leaves the directory: the next whole turn retires his directory alias through
         # the authority's page of them and its locked re-read.
-        await _whole_turn(designated, to_millis(utc_now()), [_user(ANN)], [_group("g-eng", ANN)])
+        await _whole_turn(designated, to_whole_ms(utc_now()), [_user(ANN)], [_group("g-eng", ANN)])
         assert (await _live(org))["aliases"] == []
         # Every org's designated sources share the count: here only its statement is read.
         assert await org_identity.stale_sources() >= 0

@@ -1811,6 +1811,10 @@ PERSON_ID_TABLES: Mapping[str, str] = {
     "loom.namespaces": _PRINCIPALS,
     "loom.oauth_state": _PRINCIPALS,
     "loom.operator_edges": _PRINCIPALS,
+    "loom.org_identity_groups": (
+        "none: the org directory's groups by id, display name and the group's own "
+        "addresses, no person's; their members are rows of loom.knowledge_group_members"
+    ),
     # A Loom user's extra sign-in addresses, which `person_aliases.delete` deletes.
     "loom.person_aliases": _PRINCIPALS,
     "loom.principal_groups": _PRINCIPALS,

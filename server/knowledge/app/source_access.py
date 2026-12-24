@@ -766,9 +766,9 @@ class ReadPlan:
         upstream. Only a read within its source's bound counts, or under `keeps_stale` any
         read, and never a deleted row. An assigned source's are read only while its
         identity stream is on (`identity_streams`), and a source that declares
-        `group_evidence: org` reads the org identity source's instead (`org_groups`). One
-        statement reads them with each source's over-cap row, which for a person ages them
-        when it is older, and a source whose over-cap row names the person, or every
+        `group_evidence: org` reads the org identity source's instead (`org_groups`). A
+        person's are read in one statement with each source's over-cap row, which ages them
+        when it is older, and a source whose over-cap row names the reader, or every
         reader, admits them by none of its groups."""
         reader = self.reader
         wanted = [
@@ -785,7 +785,9 @@ class ReadPlan:
         if not wanted:
             return {}
         emails = reader.emails if reader else frozenset()
-        rows, asked = await org_groups(self.org, wanted, self.org_evidence, emails)
+        rows, asked = await org_groups(
+            self.org, wanted, self.org_evidence, emails, capped=reader is not None
+        )
         # A group read past the bound, or judged with an over-cap row read past it, is
         # kept with that time under `keeps_stale`: `current` leaves it out and
         # `stale_counted` counts it.
@@ -842,24 +844,31 @@ async def org_groups(
     wanted: Sequence[tuple[str, str, str]],
     declared: dict[tuple[str, str], GroupEvidence],
     emails: frozenset[str],
+    *,
+    capped: bool = True,
 ) -> tuple[list[dict[str, Any]], list[tuple[str, str, str]]]:
     """The membership rows of the `wanted` (mirror, source id, group) triples, read in one
-    statement with each source's over-cap row, and the rows `group_cap.admission` judges
-    them as. A source that `declared` holds as declaring `group_evidence: org` reads the
-    org identity source's rows instead of its own (`as_declared`): a group entry matches
-    the directory group of its stable id, or, where the directory is declared
-    authoritative, one of the groups it is an address of (one more statement). A group
-    the directory knows only by its display name matches nothing."""
+    statement with each source's over-cap row unless not `capped` (a bot's read, which no
+    cap names), and the rows `group_cap.admission` judges them as. A source that
+    `declared` holds as declaring `group_evidence: org` reads the org identity source's
+    rows instead of its own (`as_declared`): a group entry matches the directory group of
+    its stable id, or, where the directory is declared authoritative, one of the groups it
+    is an address of (one more statement). A group the directory knows only by its
+    display name matches nothing."""
+
+    def rows_of(triples: Iterable[tuple[str, str, str]]) -> list[tuple[str, str, str]]:
+        return group_rows(triples) if capped else sorted(set(triples))
+
     own = [t for t in wanted if (t[0], t[1]) not in declared]
     by_org = [t for t in wanted if (t[0], t[1]) in declared]
-    asked = group_rows(own)
+    asked = rows_of(own)
     routes: dict[str, set[tuple[str, str, str]]] = {}
     if by_org:
         authoritative = {k for k, e in declared.items() if e.authoritative_directory}
         addresses = {t[2] for t in by_org if (t[0], t[1]) in authoritative and "@" in t[2]}
         by_email = await org_store.groups_by_email(org, addresses) if addresses else {}
         routes = evidence_routes(by_org, authoritative, by_email)
-        asked = sorted({*asked, *group_rows((ORG_NAMESPACE, ORG_SOURCE_ID, g) for g in routes)})
+        asked = sorted({*asked, *rows_of((ORG_NAMESPACE, ORG_SOURCE_ID, g) for g in routes)})
     rows = await store.group_members(org, asked, emails)
     declaring = {(t[0], t[1]) for t in by_org}
     return as_declared(rows, routes, declaring), group_rows(wanted)
@@ -966,7 +975,11 @@ async def _bot_admits(
     named = mapped.emails.intersection(access.emails)
     emails = named - await persons_among(org, named)
     wanted = {(*key, g) for g in access.groups if g in mapped.groups and bound_s > 0}
-    rows = (await org_groups(org, sorted(wanted), declared, frozenset()))[0] if wanted else []
+    rows = (
+        (await org_groups(org, sorted(wanted), declared, frozenset(), capped=False))[0]
+        if wanted
+        else []
+    )
     at = now()
     groups = frozenset(
         row["group"] for row in rows if group_current(row, wanted, at, bound_s=bound_s)

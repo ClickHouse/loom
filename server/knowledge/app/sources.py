@@ -3688,14 +3688,8 @@ async def _update(
     # any other change is.
     if catalog_admin.card_fields_sent(input):
         return await catalog_admin.update_card(src, input)
-    if input.reads_as is not None:
-        return await _set_reads_as(src, input, input.reads_as)
-    if input.discover_org_wide is not None:
-        return await _set_discovery(src, input, input.discover_org_wide)
-    if input.recheck_after_s is not None:
-        return await _set_recheck_age(src, input, input.recheck_after_s)
-    if input.group_evidence is not None:
-        return await _set_group_evidence(src, input)
+    if (alone := await _set_alone(src, input)) is not None:
+        return alone
     # Before `paused`, which a source assigned to a worker takes beside it.
     if (budget := _sent_rate_budget(input.rate_budget)) is not None:
         return await _set_rate_budget(src, input, budget)
@@ -3794,6 +3788,23 @@ async def _update(
         notice=config.notice if config is not None else "",
         **_registration_answer(updated, links.value),
     )
+
+
+async def _set_alone(
+    src: KnowledgeSource, input: KnowledgeSourceUpdateInput
+) -> KnowledgeSourceUpdateOutput | None:
+    """The answer of a change set in a call of its own, beside only its dry run and its
+    confirm: the `reads_as` mapping, the discovery switch, the recheck age or the group
+    evidence. None when the call sends none of them."""
+    if input.reads_as is not None:
+        return await _set_reads_as(src, input, input.reads_as)
+    if input.discover_org_wide is not None:
+        return await _set_discovery(src, input, input.discover_org_wide)
+    if input.recheck_after_s is not None:
+        return await _set_recheck_age(src, input, input.recheck_after_s)
+    if input.group_evidence is not None:
+        return await _set_group_evidence(src, input)
+    return None
 
 
 class _ConfigChange(NamedTuple):

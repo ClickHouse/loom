@@ -2388,6 +2388,7 @@ Then:
 - With `served_unknown`, the server log names the answer whose items could not be read.
 - With `fleet_unread`, read the heartbeat errors in the server log: the process reads the
   live replicas, and whether the record has begun, from the same store.
+
 ## LoomOrgIdentityStale
 
 For 15 minutes, a source designated its org's identity source had no complete identity
