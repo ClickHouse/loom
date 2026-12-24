@@ -9875,8 +9875,9 @@ closed, and links to the report. It takes the writer role on the namespace that 
 item ([how the dashboard files a report](../architecture/knowledge-reports.md#dashboard)).
 
 A search on the dashboard's Recall page that abstained or found nothing offers **Report
-missing knowledge…**, which files a report with no target that names the search, and an
-answered search of the Documents page's **Find a passage** offers it too.
+missing knowledge…**, unless your private notes are its only rows. The button files a report
+with no target that names the search. An answered search of the Documents page's **Find a
+passage** offers it too.
 
 In the dashboard, the Review queue's [Reports tab](dashboard.md#the-review-queue) opens a
 report with the acts its state allows. An admin takes or releases it, asks its reporter
