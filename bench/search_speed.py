@@ -116,9 +116,11 @@ def keys_sql(namespace: str, start: int, count: int) -> str:
 KEY_VECTOR = random_vector("key")
 
 
-def load(args: argparse.Namespace, ch: Any = None) -> None:
-    """Load the namespaces of `args.sizes`. `ch`: the client of a ClickHouse the caller
-    started, in place of the one the env file names."""
+def load(args: argparse.Namespace, ch: Any = None, sleep: Any = time.sleep) -> None:
+    """Load the namespaces of `args.sizes`, then wait until no merge runs on the `loom`
+    tables: every namespace's keys share the same monthly partitions, so a measurement taken
+    while the load's parts merge finds fewer parts at each request. `ch`: the client of a
+    ClickHouse the caller started, in place of the one the env file names."""
     ch = ch or ch_client(harness_env(args.env))
     own_stores(ch)
     for size in (int(s) for s in args.sizes.split(",")):
@@ -130,6 +132,17 @@ def load(args: argparse.Namespace, ch: Any = None) -> None:
                 key_vector=KEY_VECTOR,
             )
         print(f"loaded {namespace}", flush=True)
+    while _merges(ch):
+        sleep(2.0)
+    print("merges done", flush=True)
+
+
+def _merges(ch: Any) -> int:
+    """The merges running on the `loom` tables now."""
+    rows = ch.query(
+        "SELECT count() FROM system.merges WHERE database = 'loom' AND NOT is_mutation"
+    ).result_rows
+    return int(rows[0][0])
 
 
 # --- proxy --------------------------------------------------------------------------

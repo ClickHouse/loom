@@ -118,6 +118,29 @@ def test_load_refuses_a_store_that_holds_another_org_s_memory(tmp_path: Path) ->
     assert int(written["n"]) == 0
 
 
+class _Merging(KeptLocalCH):
+    """Reports two running merges, then one, then none."""
+
+    def __init__(self, path: Path) -> None:
+        super().__init__(path)
+        self.running = [2, 1, 0]
+
+    def query(self, sql: str, parameters: dict[str, Any] | None = None) -> Any:
+        if "system.merges" in sql:
+            return SimpleNamespace(result_rows=[[self.running.pop(0)]])
+        return super().query(sql, parameters)
+
+
+@needs_local
+def test_load_returns_once_no_merge_runs(tmp_path: Path) -> None:
+    ch = _Merging(tmp_path / "ch")
+    slept: list[float] = []
+
+    load(argparse.Namespace(sizes="4", batch=4), ch=ch, sleep=slept.append)
+
+    assert slept == [2.0, 2.0] and ch.running == []
+
+
 class _QueryLog(KeptLocalCH):
     """Reads the table `qlog` as `system.query_log` and takes the log flush as done."""
 

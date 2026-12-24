@@ -1362,20 +1362,26 @@ region), and `measure` sends the same requests to each server as the measurement
 maximum for a row of fewer than 563 values), the wall's paired difference from the first
 server with the 95% interval of its median, the hits of each answer and how many answers
 named a `degraded` reason, and the statements a request sent with how many of them ran one
-after another. With the harness ClickHouse on port 18471, start the base build's server on
-7872 and the change's on 7871, each from its own checkout with its `LOOM_CH_PORT` on the
-proxy:
+after another. With the harness ClickHouse on port 18471, load it once:
 
 ```bash
-# migrate, load and measure read the harness ClickHouse; export its user and password too
-# where a checkout's .env names another ClickHouse's
-export LOOM_CH_HOST=127.0.0.1 LOOM_CH_PORT=18471
+# migrate, load and measure read the harness ClickHouse; where a checkout's .env names
+# another ClickHouse, export its user and password too, and leave LOOM_CH_DATABASE unset:
+# load writes to the loom database
+export LOOM_CH_HOST=127.0.0.1 LOOM_CH_PORT=18471 LOOM_CH_SECURE=false
 # both servers read this checkout's .env, so they run on the same settings
 export LOOM_ENV_FILE="$PWD/.env"
 # the schema and both servers take the loaded vectors' width
 export LOOM_EMBEDDING_MODEL=fake-ngram-3072 LOOM_EMBEDDING_DIM=3072
 make migrate
+# load returns once no merge runs on the loom tables
 PYTHONPATH=$PWD .venv/bin/python bench/search_speed.py load
+```
+
+Then, in the same shell, for each pair of builds, start the base build's server on 7872 and
+the change's on 7871, each from its own checkout with its `LOOM_CH_PORT` on the proxy:
+
+```bash
 pids=$(mktemp)
 PYTHONPATH=$PWD .venv/bin/python bench/search_speed.py proxy --listen 18472 \
     --target 127.0.0.1:18471 &
