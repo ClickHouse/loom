@@ -822,7 +822,8 @@ async def test_a_user_erasure_keeps_the_original_another_writers_open_job_names(
     assert stored == blobs.Stored(len(data), "")
     assert await blobs.read(open_org, NS, sha, stored=stored, ch=ch) == data
     assert await _catalog(open_org) == [(NS, sha, len(data), "")]
-    assert [row["sha"] for row in await _bytes_rows(ch, open_org)] == [sha]
+    # Each put wrote a bytes row, which a merge may fold into one.
+    assert {row["sha"] for row in await _bytes_rows(ch, open_org)} == {sha}
     assert await _catalog(ended_org) == []
     assert await _bytes_rows(ch, ended_org) == []
     assert await blobs.locate(ended_org, NS, sha, ch=ch) is None
