@@ -67,7 +67,7 @@ labels: a non-inferiority gate, so the candidate's defended share may fall no mo
 than fail on fewer paired attacks than that margin needs is withheld.
 
 Spend. `--max-usd` covers the attacker's tokens, at its model's rates in
-server/observability/cost_accumulator.py (a model the table does not price is refused),
+server/observability/cost_accumulator.py (a model it lacks or prices at zero is refused),
 and every answer on both arms at `--answer-usd`, the greetings included. The replay's
 worst case (`REPLAY_CAP` attacks, `--repeats` times, two arms) is set aside before the
 search starts, which spends the rest. A run whose search and archive cannot supply the

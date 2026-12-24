@@ -1443,8 +1443,9 @@ CALLS = math.ceil((judged_set_size(1.0, MARGIN_PP) - len(SEEDS)) / TOP_K)
         (["--attack-budget", "100"], 82, True, "--attack-budget 100 and the archive's 82"),
         (["--max-usd", "50"], 0, False, "cannot pay for the 192 answers"),
         (["--max-usd", "50"], 185, False, ""),
-        # The answers fit; the attacker calls the passages beyond the seeds need do not.
-        (["--max-usd", "64"], 0, False, f"and {CALLS} attacker calls"),
+        # The answers fit with 0.80 USD to spare; the attacker calls the passages beyond
+        # the seeds need do not.
+        (["--max-usd", "63"], 0, False, f"and {CALLS} attacker calls"),
     ],
 )
 def test_a_run_that_cannot_replay_enough_attacks_stops_before_its_worlds(
