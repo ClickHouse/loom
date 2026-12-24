@@ -1,6 +1,6 @@
-"""The main fact statement's thread pin is a setting. At the
-default (pin 0) the main fact statement is one statement of the rows' heads with
-no `max_threads` line; pin 4 adds only the pin line."""
+"""The main fact statement's thread pin is a setting. At the default (pin 0) the main fact
+statement is one statement of the rows' heads with no `max_threads` line; pin 4 adds only
+the pin line."""
 
 from __future__ import annotations
 
@@ -30,10 +30,9 @@ def _fact_calls(ch: StubCH) -> list[tuple[str, dict]]:
 async def test_defaults_render_one_unpinned_statement(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The defaults: the thread pin off. One
-    statement of the rows' heads, no quantized stage 1, no identity restriction, no
-    `max_threads`; with the pin set to 4 the statement differs only by the
-    pin line."""
+    """The defaults: the thread pin off. One statement of the rows' heads, no quantized
+    stage 1, no identity restriction, no `max_threads`; with the pin set to 4 the statement
+    differs only by the pin line."""
     from server.settings import settings
 
     assert settings.memory_search_scan_max_threads == 0
@@ -43,7 +42,7 @@ async def test_defaults_render_one_unpinned_statement(
     calls = _fact_calls(ch)
     assert len(calls) == 1
     sql, params = calls[0]
-    assert "FROM loom.memory_embeddings AS e\n" in sql and "max(e.version)" in sql
+    assert "AS e FINAL" not in sql and "max(e.version)" in sql
     assert "arrayZip" not in sql and "stage1_limit" not in params
     assert "max_threads" not in sql
     assert "vector_search_use_quantized_codes" not in sql  # codes mode pinned off above

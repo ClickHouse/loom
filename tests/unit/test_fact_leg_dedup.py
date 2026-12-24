@@ -7,11 +7,13 @@ from typing import Any
 
 import pytest
 
-from server.memory.app.retrieval import vector_search
+from server.memory.app.retrieval import fact_sql, vector_search
 from server.memory.domain.search_types import SearchQuery
-from tests.unit.clickhouse_local import CLICKHOUSE, EMBEDDINGS, LocalCH
+from tests.unit.clickhouse_local import CLICKHOUSE, EMBEDDINGS, LocalCH, ddl
 
-_FACT = "{internal_limit:UInt32}"  # the fact read's LIMIT: no other statement binds it
+# The fact read's LIMIT. The gap leg binds it too, under an overlay, which these searches
+# do not carry.
+_FACT = "{internal_limit:UInt32}"
 
 
 class _CH:
@@ -71,9 +73,39 @@ async def test_the_fact_read_names_the_head_set_not_final() -> None:
     assert sql.count("max(e.version)") == 1
 
 
-def _version(key: str, version: int, *, text: str = "t", tombstoned: bool = False) -> str:
+@pytest.mark.asyncio
+async def test_a_narrowed_read_builds_the_head_set_of_its_own_rows() -> None:
+    """The set tests the read's agent, user, session and model, the same for every version
+    of a row, so a read narrowed to them groups its own rows, not the namespace's."""
+    ch = _CH()
+    await vector_search(_q(user_id="u", session_id="s"), ch=ch)  # type: ignore[arg-type]
+    sql = _fact_leg(ch)
+    head_set = sql[sql.index("max(e.version)") : sql.index("GROUP BY identity_hash")]
+    for test in (
+        "e.agent = {agent:String}",
+        "e.user_id = {user_id:String}",
+        "e.session_id = {session_id:String}",
+        "e.embedding_model = {model:String}",
+    ):
+        assert test in head_set
+
+
+def test_the_row_identity_is_the_table_s_sort_key_after_the_org() -> None:
+    """The set keeps one version of each identity: a coarser one would drop rows."""
+    order_by = ddl("memory_embeddings").split("ORDER BY (", 1)[1].split(")", 1)[0]
+    assert order_by == "org, " + fact_sql._ROW_IDENTITY.replace("e.", "")
+
+
+def _version(
+    key: str,
+    version: int,
+    *,
+    text: str = "t",
+    tombstoned: bool = False,
+    created_at: str = "toDateTime(0)",
+) -> str:
     """One version of `key`, in an insert, so a part, of its own; its vector is the
-    query's."""
+    query's. `created_at` decides its month's partition."""
     return (
         "INSERT INTO loom.memory_embeddings (org, namespace, agent, user_id, session_id,"
         " memory_key, memory_type, scope, content_excerpt, embedding, memory_key_embedding,"
@@ -82,7 +114,7 @@ def _version(key: str, version: int, *, text: str = "t", tombstoned: bool = Fals
         f" SELECT 'o', 'n', 'a', '-', '-', '{key}', 'semantic', 'private', '{text}',"
         " arrayWithConstant(3072, toFloat32(0.1)), arrayWithConstant(3072, toFloat32(0.1)),"
         " 'fake', 3072, "
-        f"{version}, toDateTime(0), toDateTime(0), toDateTime(0),"
+        f"{version}, toDateTime(0), {created_at}, toDateTime(0),"
         f" {'toDateTime(1)' if tombstoned else 'NULL'}"
     )
 
@@ -90,12 +122,14 @@ def _version(key: str, version: int, *, text: str = "t", tombstoned: bool = Fals
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 @pytest.mark.asyncio
 async def test_a_search_serves_each_row_s_head_whatever_parts_hold_its_versions() -> None:
-    """A revised row serves its newest version alone, a row whose newest version is a
-    tombstone serves nothing, and a version written twice is read twice and served once."""
+    """A revised row serves its newest version alone, whichever month's partition holds the
+    older one, a row whose newest version is a tombstone serves nothing, and a version
+    written twice is read twice and served once."""
     ch = _Recorded(
         # no merge collapses the versions before the read
         "SYSTEM STOP MERGES loom.memory_embeddings",
-        _version("revised", 1, text="old"),
+        # a month later than the others
+        _version("revised", 1, text="old", created_at="toDateTime(2678400)"),
         _version("revised", 2, text="new"),
         _version("deleted", 1),
         _version("deleted", 2, tombstoned=True),
@@ -106,8 +140,10 @@ async def test_a_search_serves_each_row_s_head_whatever_parts_hold_its_versions(
 
     hits = await vector_search(_q(query_vec=[0.1] * 3072), ch=ch)  # type: ignore[arg-type]
 
-    parts = await ch.query_all("SELECT count() AS n FROM system.parts WHERE active")
-    assert parts == [{"n": 7}]
+    parts = await ch.query_all(
+        "SELECT count() AS n, uniqExact(partition) AS months FROM system.parts WHERE active"
+    )
+    assert parts == [{"n": 7, "months": 2}]
     read = next(rows for sql, rows in ch.answers if _FACT in sql)
     assert sorted((r["memory_key"], r["version"]) for r in read) == [
         ("kept", 1),

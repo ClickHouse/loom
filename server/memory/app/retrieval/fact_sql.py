@@ -64,10 +64,22 @@ def _neighbours_from_codes(q: SearchQuery, codes: bool, settings_obj: Any) -> bo
     )
 
 
-# A row's identity in `loom.memory_embeddings`: its sort key after `org`, of which the
-# table keeps the highest version.
+# A row's identity in `loom.memory_embeddings`: its sort key after `org`, of which the table
+# keeps the highest version.
 _ROW_IDENTITY = (
     "e.namespace, e.agent, e.user_id, e.session_id, e.scope, e.embedding_model, e.memory_key"
+)
+# The read's tests of its identity columns past the org, the names and the scope
+# (`search_sql._build_where`). They are the same for every version, so the head set tests
+# them too, and a read narrowed to an agent, a user or a session groups only its own rows.
+_NARROWING = frozenset(
+    {
+        "e.agent = {agent:String}",
+        "e.user_id = {user_id:String}",
+        "e.session_id = {session_id:String}",
+        "e.session_id IN {session_ids:Array(String)}",
+        "e.embedding_model = {model:String}",
+    }
 )
 
 
@@ -78,12 +90,19 @@ def head_rows_sql(prewhere: list[str]) -> str:
 
     FINAL merges every part the PREWHERE leaves in sort-key order, and on a namespace whose
     versions spread over many parts that merge costs more than the distances. The set holds
-    each identity's hash with the highest version of the rows of that hash, built before the
-    outer read: a version written after the set is built is not in it, so the read serves
-    each row as it was then. Grouped by the hash, two identities whose hashes are equal
-    count as one: only the newer of their heads is read, and no superseded version passes.
-    Rows that tie on the highest version all pass, and the hits of a row with one excerpt
-    collapse to one (`search._merge_leg_hits`)."""
+    each identity's hash with the highest version of the rows of that hash. The set and the
+    outer read each take the table's parts as the statement is planned, so a revision
+    written between the two is in one of them alone: the read serves the version it
+    replaced, as a read planned a moment earlier would, or leaves the key out of that one
+    search. A row passes only as its identity's newest version in the set's parts. Grouped
+    by the hash, two identities whose hashes are equal count as one: only the newer of
+    their heads is read.
+
+    Rows that tie on the highest version all pass until a merge folds them, where FINAL
+    keeps the later insert. Two metadata copies of one read row written at once tie
+    (`rows.reemit_version`); the WHERE tests each copy, and the leg keeps the better
+    ranked hit of the row (`search._merge_leg_hits`). A retire or a status mirror never
+    ties: it is written above any such copy."""
     return f"""(cityHash64({_ROW_IDENTITY}), e.version) IN (
             SELECT cityHash64({_ROW_IDENTITY}) AS identity_hash, max(e.version)
             FROM loom.memory_embeddings AS e
@@ -94,9 +113,9 @@ def head_rows_sql(prewhere: list[str]) -> str:
 def _nearest_within_sql(prewhere: list[str], where: list[str]) -> str:
     """bm25_hybrid's neighbour test, asked of the nearest rows: the row is within 0.6 of
     the query and among the `internal_limit` rows of the scope nearest to it. `prewhere`
-    and `where` are the fact read's own, without the predicate, its head test
-    (`head_rows_sql`) included; they fix the org, the namespace, the scope and the model,
-    so the four columns name one row.
+    and `where` are the fact read's own, with its head test (`head_rows_sql`), without the
+    predicate; they fix the org, the namespace, the scope and the model, so the four columns
+    name one row.
 
     It keeps the rows the read returns. A row within 0.6 is among the read's LIMIT rows
     only when fewer than LIMIT rows that pass the predicate are nearer; every row nearer
@@ -205,14 +224,14 @@ async def _fact_leg_sql(
     order_clause = fact_order(q)
 
     # PREWHERE only the identity columns (the same for every version) and the namespace
-    # names: the head test's set is read over them. A test of the row's state
-    # (tombstoned_at, status, the label scope's removals) goes in the WHERE, after the
-    # head test, so a tombstone that is the head drops its row and an older version of
-    # the row is not the head.
+    # names: the head test's set is read over them and the read's other identity tests
+    # (`_NARROWING`). A test of the row's state (tombstoned_at, status, the label scope's
+    # removals) goes in the WHERE, after the head test, so a tombstone that is the head
+    # drops its row and an older version of the row is not the head.
     prewhere_keys = {"e.org = {org:String}", "e.scope = {scope:String}"}
     prewhere_clauses = [w for w in where if w in prewhere_keys]
     prewhere_clauses.insert(1, names_key_sql(q, params))
-    rest_clauses = [head_rows_sql(prewhere_clauses)]
+    rest_clauses = [head_rows_sql(prewhere_clauses + [w for w in where if w in _NARROWING])]
     rest_clauses += [w for w in where if w not in prewhere_keys]
 
     from server.settings import settings as _vs_settings
@@ -266,8 +285,8 @@ async def _fact_leg_sql(
             {main_threads_sql}-- A text index on content_excerpt_lc, if one is declared, fires on
             -- hasAnyTokens with no per-query setting. Its DIRECT-READ
             -- shortcut (the __text_index_*_hasAnyTokens virtual columns) hands
-            -- back an empty block without the PREWHERE columns under FINAL for
-            -- some token sets — code 10, deterministic on 26.6. The shortcut stays off.
+            -- back an empty block without the PREWHERE columns for some token
+            -- sets — code 10, deterministic on 26.6. The shortcut stays off.
             query_plan_direct_read_from_text_index = 0,
             use_statistics_cache = 1,
             allow_statistics_optimize = 1,

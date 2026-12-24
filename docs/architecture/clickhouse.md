@@ -957,14 +957,19 @@ placeholder cost 44.9 ms of CPU and two cost 48.4 ms.
 The fact leg reads each row's newest version without `FINAL`. `FINAL` merges the namespace's
 parts in sort-key order, and where a namespace's versions spread over many parts that merge
 costs more than the distances. The leg tests each row against a set of every identity's hash
-with the highest version of its rows, read over the identity columns alone and built before
-the outer read (`fact_sql.head_rows_sql`); the codes plan stays as it is, under a step that
-builds the set. A version written after the set is built is not in it, so the read serves
-each row as it was then. Two identities whose hashes are equal count as one, so only the
-newer of their heads is read, and no superseded version passes. Rows that tie on the newest
-version are all read, and their hits collapse to one. On 340k keys of 3,072-dim vectors, the
-read took 279 ms where `FINAL` took 860 ms with a fifth of the rows superseded in 360 parts,
-and 165 ms against 167 ms once each partition was merged; the rows were the same.
+with the highest version of its rows, read over the identity columns the read tests
+(`fact_sql.head_rows_sql`); the codes plan stays as it is, under a step that builds the set.
+The set and the outer read each take the table's parts as the statement is planned, so a
+revision written between the two is in one of them alone: the read serves the version it
+replaced, as a read planned a moment earlier would, or leaves the key out of that one
+search. A row passes only as its identity's newest version in the set's parts. Two
+identities whose hashes are equal count as one, so only the newer of their heads is read.
+Rows that tie on the newest version, two metadata copies of one read row written at once,
+all pass until a merge folds them, where `FINAL` keeps the later insert: the `WHERE` tests
+each copy and the leg keeps the better ranked hit. A retire or a status mirror is written
+above any such copy, so it never ties. On 340k keys of 3,072-dim vectors, the read took 279
+ms where `FINAL` took 860 ms with a fifth of the rows superseded in 360 parts, and 165 ms
+against 167 ms once each partition was merged; the rows were the same.
 `tests/unit/test_fact_leg_dedup.py` runs the statement on clickhouse-local over versions in
 parts of their own.
 
