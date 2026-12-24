@@ -144,7 +144,9 @@ def test_last_commit_names_the_newest_commit_at_a_commit(wt: Path) -> None:
     assert asyncio.run(gitrepo.last_commit(str(wt / ".git"), head, "none.py")) is None
 
 
-@pytest.mark.parametrize("when", ["\u00b2", "9" * 13, pytest.param("9" * 5000, id="5000 digits")])
+@pytest.mark.parametrize(
+    "when", ["\u00b2", "9" * 12, "9" * 13, pytest.param("9" * 5000, id="5000 digits")]
+)
 def test_a_block_whose_time_is_no_unix_time_is_no_commit(when: str) -> None:
     """Fails when a commit line's time is read with `str.isdigit` alone, which passes
     digits `int` refuses and sets no length. A file name may hold the record separator and
@@ -166,6 +168,30 @@ def test_commit_meta_reads_each_line_as_git_wrote_it() -> None:
     log = (
         f"{one}\x1fFix x\u2028again\x1f1700000001\n"
         f"{two}\x1fa\u2028x\x1fy\x1f\u00b2\u2028z\x1f1700000002\n"
-        f"{three}\x1fplain\x1f{'9' * 13}\n"
+        f"{three}\x1fplain\x1f{'9' * 12}\n"
     )
     assert gitrepo._commit_meta(log) == {one: ("Fix x\u2028again", 1700000001)}
+
+
+def test_a_committer_time_no_datetime_holds_is_a_git_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a committer time is any run of digits: a time of twelve digits is past
+    the last year a `datetime` holds, so a caller that turns it into a date raised an error
+    that is not git's, which is the one the callers handle."""
+    sha, parent = "a" * 40, "b" * 40
+    replies = {"-1": "1700000000\n", "--first-parent": f"{sha} 1700000000\n{parent} 1699999999\n"}
+
+    async def git(_dir: str, *args: str, **_kw: object) -> str:
+        return replies[args[1]]
+
+    monkeypatch.setattr(gitrepo, "_git", git)
+    assert asyncio.run(gitrepo.commit_time("/mirror", sha)) == 1700000000
+    assert asyncio.run(gitrepo.first_parent_times("/mirror", sha, 5)) == [
+        (sha, 1700000000),
+        (parent, 1699999999),
+    ]
+    replies["-1"] = "9" * 12 + "\n"
+    replies["--first-parent"] = f"{sha} 1700000000\n{parent} {'9' * 12}\n"
+    with pytest.raises(gitrepo.GitError, match="Unix time"):
+        asyncio.run(gitrepo.commit_time("/mirror", sha))
+    with pytest.raises(gitrepo.GitError, match="Unix time"):
+        asyncio.run(gitrepo.first_parent_times("/mirror", sha, 5))

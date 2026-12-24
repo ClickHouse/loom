@@ -1675,8 +1675,12 @@ async def commit_subject(git_dir: str, sha: str) -> str:
 
 
 async def commit_time(git_dir: str, sha: str) -> int:
-    """Committer time as unix seconds."""
-    return int((await _git(git_dir, "log", "-1", "--format=%ct", _rev(sha))).strip())
+    """Committer time as unix seconds; a GitError for a commit whose time is no Unix
+    time a `datetime` holds."""
+    when = unix_time(await _git(git_dir, "log", "-1", "--format=%ct", _rev(sha)))
+    if when is None:
+        raise GitError(f"commit {sha[:12]} has no committer time that is a Unix time")
+    return when
 
 
 @dataclass(frozen=True)
@@ -1828,7 +1832,12 @@ async def first_parent_times(git_dir: str, sha: str, limit: int) -> list[tuple[s
         _object_id(sha),
         "--",
     )
-    return [(h, int(t)) for h, t in (line.split() for line in out.splitlines() if line.strip())]
+    chain = [
+        (h, unix_time(t)) for h, t in (line.split() for line in out.splitlines() if line.strip())
+    ]
+    if any(when is None for _, when in chain):
+        raise GitError(f"a commit before {sha[:12]} has no committer time that is a Unix time")
+    return [(h, when) for h, when in chain if when is not None]
 
 
 def _commit_meta(log: str) -> dict[str, tuple[str, int]]:

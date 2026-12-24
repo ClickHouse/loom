@@ -72,6 +72,17 @@ def _page(ids: list[str], total_pages: int) -> _Resp:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("total", ["many", [2], float("inf")], ids=["text", "list", "infinite"])
+async def test_a_page_count_that_is_no_number_refuses_a_truncated_set(backend, total) -> None:
+    """Fails when a `meta.totalPages` that is no number raises an error that is not the
+    backend's: the lookup cannot tell whether more pages exist, which it refuses with its
+    own error, as for a page with no count."""
+    c = _Client([_page(["a", "b"], total)])
+    with pytest.raises(eb.ErasureBackendError, match="totalPages"):
+        await backend._find_trace_ids_v3(c, tags=["org:o"], user_id="", first=0)
+
+
+@pytest.mark.asyncio
 async def test_lookup_asks_for_core_fields_and_follows_pages(backend) -> None:
     c = _Client([_page(["a", "b"], 2), _page(["c"], 2)])
     ids = await backend._find_trace_ids_v3(c, tags=["namespace:x", "org:o"], user_id="", first=0)

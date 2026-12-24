@@ -93,7 +93,7 @@ async def _backfill_relations(
         start, end = candidate.find("{"), candidate.rfind("}")
         payload = json.loads(candidate[start : end + 1]) if start != -1 and end != -1 else {}
         raw = payload.get("relations", []) if isinstance(payload, dict) else []
-    except (json.JSONDecodeError, ValueError):
+    except (ValueError, RecursionError):
         raw = []
     if not isinstance(raw, list):
         raw = []

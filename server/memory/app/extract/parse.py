@@ -126,7 +126,7 @@ def _parse_fact_list(
             for idx_raw in raw_sources[:3]:
                 try:
                     idx = int(idx_raw)
-                except (TypeError, ValueError):
+                except (TypeError, ValueError, OverflowError):
                     continue
                 if idx < 0 or idx in seen_source_indices:
                     continue
@@ -198,7 +198,7 @@ def _parse_fact_list(
                 nv = d.get("numeric_value")
                 try:
                     nv = float(nv) if nv is not None and str(nv).strip() != "" else None
-                except (TypeError, ValueError):
+                except (TypeError, ValueError, OverflowError):
                     nv = None
                 occ = str(d.get("occurred_at", "")).strip() or (temporal_anchor or "")
                 derived.append(
@@ -359,7 +359,7 @@ def _salvage_fact_objects(text: str) -> list[dict[str, object]] | None:
             break
         try:
             obj, end = decoder.raw_decode(candidate, i)
-        except json.JSONDecodeError:
+        except (ValueError, RecursionError):  # as `reply_payload` reads a reply
             break
         if isinstance(obj, dict):
             objs.append(obj)

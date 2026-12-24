@@ -71,6 +71,27 @@ def test_parse_ref_refuses_a_turn_no_window_read_can_name(turn: str) -> None:
     assert parse_ref("session:t-1#999999999").turn == 999_999_999
 
 
+def test_the_wire_refuses_a_ref_whose_turn_no_window_read_can_name() -> None:
+    """Fails when `conversation.get` or `conversation.delete` takes a ref whose turn has
+    more digits than a turn: the model's check is the parser, so the call is refused as a
+    malformed ref before a statement reads the turn."""
+    from pydantic import ValidationError
+
+    from server.knowledge.api.models_conversations import (
+        ConversationDeleteInput,
+        ConversationGetInput,
+    )
+
+    who = {"org": "o", "namespace": "n", "agent": "*"}
+    for model, more in (
+        (ConversationGetInput, {}),
+        (ConversationDeleteInput, {"confirm_thread_id": "t-1"}),
+    ):
+        assert model(**who, ref="session:t-1#999999999", **more).ref == "session:t-1#999999999"
+        with pytest.raises(ValidationError):
+            model(**who, ref="session:t-1#1000000000", **more)
+
+
 def test_parse_ref_refuses_a_turn_that_is_not_ascii_digits() -> None:
     """Fails when the turn is read with `str.isdigit` alone, which passes digits `int`
     refuses: the error would be `int`'s own, not the parser's."""

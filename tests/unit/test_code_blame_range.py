@@ -101,7 +101,7 @@ def test_a_tag_name_holding_a_line_separator_is_one_tag() -> None:
     assert points == [("26.3", 1771937490, "3" * 40)]
 
 
-@pytest.mark.parametrize("when", ["\u00b2", "9" * 13])
+@pytest.mark.parametrize("when", ["\u00b2", "9" * 12, "9" * 13])
 def test_a_release_cut_is_dated_by_the_ascii_digits_of_a_unix_time(when: str) -> None:
     """Fails when a tag's date is read with `str.isdigit` alone, which passes digits `int`
     refuses and sets no length: the tag list would raise, or date a cut past any Unix
@@ -179,7 +179,7 @@ def test_a_subject_holding_a_line_separator_is_one_subject() -> None:
     assert (g.parents, g.times, g.subjects) == ({TO: [M1]}, {TO: 1771000000}, {TO: subject})
 
 
-@pytest.mark.parametrize("when", ["\u00b2", "9" * 13])
+@pytest.mark.parametrize("when", ["\u00b2", "9" * 12, "9" * 13])
 def test_a_commit_time_is_read_from_the_ascii_digits_of_a_unix_time(when: str) -> None:
     """Fails when a commit time is read with `str.isdigit` alone, which passes digits `int`
     refuses and sets no length: the graph would raise, or date a commit past any Unix
@@ -205,7 +205,7 @@ def test_a_blamed_line_holding_a_line_separator_is_one_line() -> None:
     )
 
 
-@pytest.mark.parametrize("when", ["\u00b2", "9" * 13, "soon"])
+@pytest.mark.parametrize("when", ["\u00b2", "9" * 12, "9" * 13, "soon"])
 def test_an_author_time_that_is_no_unix_time_reads_as_none(when: str) -> None:
     """Fails when the author time is converted unchecked: digits `int` refuses or a word
     would raise out of the blame, and a run past any Unix time would date the line, where
@@ -213,6 +213,19 @@ def test_an_author_time_that_is_no_unix_time_reads_as_none(when: str) -> None:
     text = f"{C1} 10 10 1\nauthor X\nauthor-time {when}\nsummary Fix x\n\tint x = 1;\n"
     [line] = br.parse_porcelain(text)
     assert (line.author_time, line.summary, line.content) == (0, "Fix x", "int x = 1;")
+
+
+def test_a_pr_number_in_a_subject_has_at_most_nine_digits() -> None:
+    """Fails when a subject's `#N` is any run of digits: `int` refuses a run past 4300,
+    which raised out of the attribution, and a run longer than a PR number names none."""
+    run = "9" * 5000
+    assert br.pr_number_of(f"Fix #{run}") == 0
+    assert br.pr_number_of(f"Fix #{run} (#300)") == 300
+    assert br.pr_number_of("Fix #999999999 now") == 999_999_999
+    assert br.pr_number_of("Fix #1234567890 and #45") == 45
+    assert br.landed_pr_of(f"Merge pull request #{run} from a/b") == 0
+    assert br.landed_pr_of(f"Fix x (#{run})") == 0
+    assert br.landed_pr_of("Fix x (#300)") == 300
 
 
 def test_attribution_applies_the_deleted_line_rules() -> None:

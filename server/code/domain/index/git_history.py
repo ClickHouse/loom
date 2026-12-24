@@ -28,8 +28,9 @@ NUMSTAT_FORMAT = "%x1e%H"
 TITLE_CHARS = 500
 # not a setting: what GitHub's client keeps of a PR's files (`github.pr_files`)
 FILES_CAP = 600
-# not a setting: the digits of a Unix time, twelve of which reach past the year 30000
-_UNIX_TIME_DIGITS = 12
+# not a setting: the digits of a Unix time a `datetime` holds: eleven reach the year 5138,
+# and a time of twelve is past the year 9999
+_UNIX_TIME_DIGITS = 11
 
 # GitHub and GitHub Enterprise: the title is the body's first line.
 _N = r"([1-9]\d{0,8})"  # a PR number; 0 names none
@@ -52,8 +53,8 @@ def git_lines(text: str) -> list[str]:
 
 
 def unix_time(text: str) -> int | None:
-    """`text` as a Unix time, None when it is not one: `str.isdigit` passes digits `int`
-    refuses and sets no length."""
+    """`text` as a Unix time, None when it is not one a `datetime` holds: `str.isdigit`
+    passes digits `int` refuses and sets no length."""
     digits = text.strip()
     if digits.isascii() and digits.isdigit() and len(digits) <= _UNIX_TIME_DIGITS:
         return int(digits)
@@ -89,14 +90,15 @@ def parse_list(text: str) -> list[FirstParentCommit]:
     out: list[FirstParentCommit] = []
     for record in text.split("\x00"):
         parts = record.split("\x1f", 5)
-        if len(parts) != 6 or not parts[2].strip().isdigit():
+        when = unix_time(parts[2]) if len(parts) == 6 else None
+        if when is None:
             continue
-        sha, parents, at, author, subject, body = parts
+        sha, parents, _, author, subject, body = parts
         out.append(
             FirstParentCommit(
                 sha=sha.strip(),
                 parents=tuple(parents.split()),
-                at=int(at),
+                at=when,
                 author=author,
                 subject=subject.strip(),
                 body=body.strip(),

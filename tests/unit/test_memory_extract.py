@@ -120,6 +120,31 @@ def test_parse_fact_list_raises_its_own_error_for_json_the_reader_refuses(reply:
         _parse_fact_list(reply)
 
 
+def test_parse_fact_list_drops_a_number_too_large_to_convert() -> None:
+    """Fails when a source index that is an infinite float, or a numeric value past a
+    float, raises `OverflowError` out of the parser, which no caller handles: each is
+    dropped as a value that is no number is."""
+    raw = (
+        '{"facts": [{"key": "k1", "value": "v1", "source_message_indices": [1e999, 2], '
+        '"derived": [{"predicate": "raise", "object": "bake sale", "numeric_value": 1'
+        + "0" * 400
+        + "}]}]}"
+    )
+    [fact] = _parse_fact_list(raw)
+    assert fact.source_message_indices == [2]
+    assert [d["numeric_value"] for d in fact.derived] == [None]
+
+
+def test_the_typed_reader_reads_a_reply_the_json_reader_refuses_as_unreadable() -> None:
+    """Fails when the typed extraction's reader lets out an error of `json.loads` that is
+    no JSON error: the field detection then raises where an unreadable reply is None."""
+    for reply in (
+        '{"fields": ' + "9" * 5000 + "}",
+        '{"fields": ' + "[" * 100_000 + "]" * 100_000 + "}",
+    ):
+        assert _parse_detected_fields(reply, {"name": "string"}) is None
+
+
 def test_parse_fact_list_raises_on_non_list_facts() -> None:
     with pytest.raises(ExtractionError):
         _parse_fact_list('{"facts": "not a list"}')

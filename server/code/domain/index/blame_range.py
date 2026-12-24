@@ -50,9 +50,11 @@ _SHA_RE = re.compile(r"^[0-9a-f]{7,40}$")
 _MINOR_RE = re.compile(r"^v?(\d{2})\.(\d{1,2})$")
 _FULL_RE = re.compile(r"^v?(\d{2}\.\d{1,2}\.\d+\.\d+)(?:-[a-z]+)?$")
 _PORCELAIN_HEAD_RE = re.compile(r"^([0-9a-f]{40}) (\d+) (\d+)(?: (\d+))?$")
-_MERGE_PR_RE = re.compile(r"Merge pull request #(\d+)")
-_SQUASH_PR_RE = re.compile(r"\(#(\d+)\)\s*$")
-_ANY_PR_RE = re.compile(r"#(\d+)")
+# A PR number has at most nine digits, as `git_history` reads one: a longer run of digits
+# in a subject names none, and `int` refuses a run past 4300.
+_MERGE_PR_RE = re.compile(r"Merge pull request #(\d{1,9})(?!\d)")
+_SQUASH_PR_RE = re.compile(r"\(#(\d{1,9})\)\s*$")
+_ANY_PR_RE = re.compile(r"#(\d{1,9})(?!\d)")
 _BACKPORT_RE = re.compile(r"(?i)^\s*backport\s+#\d+\s+to\s+(\d{2}\.\d{1,2})\b")
 _NEW_TAG_RE = re.compile(r"^v(\d{2}\.\d{1,2})\.1\.1-new$")
 

@@ -167,7 +167,7 @@ def _json_object_from_text(text: str) -> dict[str, object]:
         raise ExtractionError(f"no JSON object in LLM response: {text[:200]!r}")
     try:
         obj = json.loads(candidate[start : end + 1])
-    except json.JSONDecodeError as e:
+    except (ValueError, RecursionError) as e:  # as `parse.reply_payload` reads a reply
         raise ExtractionError(f"invalid JSON object in LLM response: {e}") from e
     if not isinstance(obj, dict):
         raise ExtractionError("LLM response JSON was not an object")

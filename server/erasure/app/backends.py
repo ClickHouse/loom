@@ -338,7 +338,14 @@ class LangfuseBackend:
                     f"langfuse trace lookup {params} matched more than "
                     f"{self._MAX_TRACES} traces; refusing to return a truncated set"
                 )
-            if page >= int(total_pages):
+            try:
+                last = int(total_pages)
+            except (TypeError, ValueError, OverflowError) as e:
+                raise ErasureBackendError(
+                    f"langfuse trace lookup {params} returned a meta.totalPages that is no "
+                    "number; cannot tell whether more exist; refusing to return a truncated set"
+                ) from e
+            if page >= last:
                 break
             page += 1
         return ids
