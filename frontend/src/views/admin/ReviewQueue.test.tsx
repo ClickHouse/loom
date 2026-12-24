@@ -979,7 +979,7 @@ describe("ReviewQueue", () => {
       onTestFinished(() => localStorage.removeItem("loom_token_v1"));
     }
     render(<ReviewQueue />);
-    await waitFor(() => expect(tabNames()).toHaveLength(14), WAIT);
+    await waitFor(() => expect(tabNames()).toHaveLength(15), WAIT);
     expect(tabNames().join()).not.toMatch(/\d/);
     expect(readReviewWork).not.toHaveBeenCalled();
     expect(countSuggestions).not.toHaveBeenCalled();
@@ -1159,7 +1159,7 @@ describe("ReviewQueue", () => {
     vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
     seed("ns-a", "admin");
     const first = render(<ReviewQueue />);
-    await waitFor(() => expect(tabNames()).toHaveLength(14), WAIT);
+    await waitFor(() => expect(tabNames()).toHaveLength(15), WAIT);
     expect(tabNames().join()).not.toMatch(/\d/);
     first.unmount();
     invalidateShared();

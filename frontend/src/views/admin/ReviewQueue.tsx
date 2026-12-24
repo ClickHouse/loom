@@ -868,6 +868,7 @@ export function ReviewQueue() {
                 <LinkAuditsPanel key={scopeKey} />
               </Suspense>
             )}
+          </Tabs.Content>
           <Tabs.Content value="entity_suggestions" aria-describedby={describedBy}>
             {/* Keyed by namespace: another namespace's pairs are a new panel. The panel lists
                 for a namespace admin, and tells any other role what it needs. */}
