@@ -4,8 +4,8 @@
 A record schema may declare `link`: each active record of it reads as one lead link from
 the item its address field names to the record itself, `record:<namespace>/<schema>/<key>`.
 This module holds what that needs without I/O: the declaration's checks and its stored
-form, the record's address, the title its node shows and the endpoint tokens a relation
-check reads.
+form, the record's address and the title its node shows. The endpoint token a relation
+check reads for an end is `addresses.endpoint_token`.
 
 Pure: no I/O.
 """
@@ -16,11 +16,16 @@ import json
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final, NamedTuple
-from urllib.parse import quote, unquote
 
 from server.identity.domain import relations
 from server.identity.domain.relations import RelationIndex
-from server.knowledge.domain.addresses import parse_entity
+from server.knowledge.domain.addresses import (
+    RECORD_END,
+    RECORD_SCHEME,
+    endpoint_token,
+    scheme_address,
+    scheme_parts,
+)
 from server.knowledge.domain.item_links import (
     INVALIDS,
     REFUSALS,
@@ -33,9 +38,6 @@ from server.knowledge.domain.item_links import (
 # (schemas/migrations/389_memory_schema_link.sql): a link is declared once every live
 # replica stores it.
 FINDINGS_MIGRATION: Final = 389
-RECORD_SCHEME: Final = "record:"
-# A finding's endpoint token, as a relation's endpoint types name a record.
-RECORD_END: Final = "item:record"
 # not a setting: the bound of a link node's title
 TITLE_CHARS: Final = 200
 _PROBE: Final = ("probe:a", "probe:b")
@@ -46,6 +48,10 @@ RELATION_SENTENCES: Final[Mapping[str, str]] = {
     "relation_retired": "this namespace retired it",
     "endpoint_type": "it does not link an item to a record",
     "derived_relation": "it is derived; a finding asserts a relation, it does not derive one",
+    "relation_reserved": (
+        "Loom writes it from decision lineage, so a finding cannot assert it; use another "
+        "relation, registered under a name of your own"
+    ),
     "self_link": "it would link the record to itself",
     "attribute_missing": "it requires an attribute, which a finding does not carry",
 }
@@ -222,32 +228,16 @@ def finding_title(
 
 
 def finding_address(namespace: str, schema: str, memory_key: str) -> str:
-    """`record:<namespace>/<schema>/<key>`, each part percent-encoded, so an address has
-    one spelling whatever its key holds."""
-    return RECORD_SCHEME + "/".join(quote(p, safe="") for p in (namespace, schema, memory_key))
+    """`record:<namespace>/<schema>/<key>`, each part percent-encoded
+    (`addresses.scheme_address`), so an address has one spelling whatever its key holds."""
+    return scheme_address(RECORD_SCHEME, (namespace, schema, memory_key))
 
 
 def parse_finding_address(address: str) -> FindingRef | None:
     """The record a finding address names; None for any other address and for a spelling
     `finding_address` would not write (an empty part, a lower-case escape)."""
-    if not address.startswith(RECORD_SCHEME):
-        return None
-    parts = address[len(RECORD_SCHEME) :].split("/")
-    if len(parts) != 3:
-        return None
-    try:
-        ref = FindingRef(*(unquote(p, errors="strict") for p in parts))
-    except UnicodeDecodeError:
-        return None
-    return ref if all(ref) and finding_address(*ref) == address else None
-
-
-def endpoint_token(address: str) -> str:
-    """An end's endpoint token for a relation check: `entity:<kind>` for an entity,
-    RECORD_END for a finding, `item` for an item of unknown kind."""
-    if (ref := parse_entity(address)) is not None:
-        return f"entity:{ref.kind}"
-    return RECORD_END if address.startswith(RECORD_SCHEME) else "item"
+    parts = scheme_parts(address, RECORD_SCHEME, (3,))
+    return None if parts is None else FindingRef(*parts)
 
 
 def same_triple(row: LiveRow, a: LinkAssertion) -> bool:
