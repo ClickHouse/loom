@@ -10,7 +10,7 @@ import type { CatalogCard, KnowledgeCatalogOutput } from "../api/catalog";
 import fixture from "../api/catalog.fixture.json";
 import { axeViolations } from "../test/axe";
 import { cleanup, render, screen, within } from "../test/rtl";
-import { Catalogue, CATALOGUE_CUT, CATALOGUE_EMPTY_TITLE, LINT_ABSENT, type SourceAdding } from "./Catalogue";
+import { Catalogue, CATALOGUE_CUT, LINT_ABSENT, type SourceAdding } from "./Catalogue";
 
 // The dialog has its own tests: here it only has to open and close.
 vi.mock("../flows/SourceCardDialog", () => ({
@@ -62,6 +62,7 @@ const show = (admin: boolean, adding: SourceAdding = null) =>
         org="acme"
         namespace="eng"
         admin={admin}
+        noun="namespace"
         adding={adding}
         onShowSources={onShowSources}
         onApplied={onApplied}
@@ -120,7 +121,7 @@ describe("the Catalogue tab", () => {
   ] as const)("says how a source is added when there is none (adding %s)", async (adding, line, offered) => {
     answers = [page(EMPTY)];
     const { baseElement } = show(false, adding);
-    expect(await screen.findByText(CATALOGUE_EMPTY_TITLE, {}, WAIT)).toBeInTheDocument();
+    expect(await screen.findByText("No source in this namespace yet", {}, WAIT)).toBeInTheDocument();
     if (line) expect(screen.getByText(line)).toBeVisible();
     for (const other of ["Add a source from the Sources tab.", "The namespace's writers and admins add them."])
       if (other !== line) expect(screen.queryByText(other)).toBeNull();
@@ -179,7 +180,7 @@ describe("the Catalogue tab", () => {
     answers = [() => Response.json({ detail: "boom" }, { status: 500, headers: { "X-Request-Id": "req-123" } })];
     show(true);
     expect(await screen.findByText(/req-123/, {}, WAIT)).toBeInTheDocument();
-    expect(screen.queryByText(CATALOGUE_EMPTY_TITLE)).toBeNull();
+    expect(screen.queryByText("No source in this namespace yet")).toBeNull();
     expect(onAbsent).not.toHaveBeenCalled();
   });
 
@@ -224,7 +225,7 @@ describe("the Catalogue tab", () => {
   it("shows the empty line when the only card is a composite read", async () => {
     answers = [page({ ...EMPTY, sources: [COMPOSITE] })];
     show(true);
-    expect(await screen.findByText(CATALOGUE_EMPTY_TITLE, {}, WAIT)).toBeInTheDocument();
+    expect(await screen.findByText("No source in this namespace yet", {}, WAIT)).toBeInTheDocument();
     expect(screen.queryByRole("region", { name: COMPOSITE.name })).toBeNull();
     expect(screen.getByRole("region", { name: "Composite reads" })).toBeInTheDocument();
   });

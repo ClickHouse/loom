@@ -6,19 +6,19 @@ import { ListState } from "../components/ui/ListState";
 import { mergeCatalog } from "../lib/catalogCard";
 import { fmtInt } from "../lib/format";
 import { useAbortableEffect } from "../lib/hooks";
+import type { PlaceNoun } from "../lib/knowledgeSources";
 import { isOpAbsent } from "../lib/opAbsent";
 import { CatalogueCard } from "./CatalogueCard";
 import { CatalogueComposites } from "./CatalogueComposites";
 
 const SourceCardDialog = lazy(() => import("../flows/SourceCardDialog").then((m) => ({ default: m.SourceCardDialog })));
 
-export const CATALOGUE_EMPTY_TITLE = "No source in this namespace yet";
 export const CATALOGUE_CUT = "More cards than this view reads. List them all with";
 export const LINT_ABSENT = "Lint findings are not available from this server.";
 
 /** What the Sources tab answers about adding a source here: `offered` when it offers this
- *  reader Add a source, `others` when only the namespace's writers and admins can, and null
- *  when adding is turned off on the deployment, the namespace takes no new sources, or the
+ *  reader Add a source, `others` when only writers and admins can, and null
+ *  when adding is turned off on the deployment, this place takes no new sources, or the
  *  list is not read yet. */
 export type SourceAdding = "offered" | "others" | null;
 
@@ -41,6 +41,7 @@ export function Catalogue({
   org,
   namespace,
   admin,
+  noun,
   adding,
   onShowSources,
   onApplied,
@@ -49,6 +50,7 @@ export function Catalogue({
   org: string;
   namespace: string;
   admin: boolean;
+  noun: PlaceNoun;
   /** What the empty tab says about adding a source, as the Sources tab answers it. */
   adding: SourceAdding;
   /** Opens the Sources tab, where Add a source is: the empty tab's action. */
@@ -123,12 +125,12 @@ export function Catalogue({
         <ListState
           kind="empty"
           icon="cards"
-          title={CATALOGUE_EMPTY_TITLE}
+          title={`No source in this ${noun} yet`}
           description={
             adding === "offered"
               ? "Add a source from the Sources tab."
               : adding === "others"
-                ? "The namespace's writers and admins add them."
+                ? `The ${noun}'s writers and admins add them.`
                 : undefined
           }
           action={adding === "offered" ? { label: "Show Sources", onClick: onShowSources } : undefined}

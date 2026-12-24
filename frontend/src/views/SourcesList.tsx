@@ -1512,6 +1512,7 @@ function ScopedSourcesList({
               org={org}
               namespace={namespace}
               admin={manageable}
+              noun={place.noun}
               adding={sourceAdding}
               onTabChange={tabMoved}
               onChanged={reload}

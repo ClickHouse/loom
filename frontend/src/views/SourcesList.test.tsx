@@ -3758,6 +3758,31 @@ describe("the empty Catalogue's words for adding a source", () => {
   const OFFERED = "Add a source from the Sources tab.";
   const OTHERS = "The namespace's writers and admins add them.";
 
+  it("names the collection's writers and admins when a viewer opens its Catalogue", async () => {
+    sources.listKnowledgeSources.mockResolvedValue({ enabled: true, sources: [] });
+    history.replaceState(null, "", "/library?collection=c1&sources=open&sources_tab=catalogue");
+    const panel = document.createElement("div");
+    document.body.append(panel);
+    try {
+      render(
+        <SourcesList
+          org="acme"
+          namespace="col-research"
+          place={{ label: "Research", noun: "collection" }}
+          manageable={false}
+          section="Sources"
+          panel={panel}
+        />,
+      );
+      expect(await within(panel).findByText("No source in this collection yet")).toBeInTheDocument();
+      expect(await within(panel).findByText("The collection's writers and admins add them.")).toBeInTheDocument();
+      expect(within(panel).queryByText(/namespace/i)).toBeNull();
+      expect(within(panel).queryByRole("button", { name: "Show Sources" })).toBeNull();
+    } finally {
+      panel.remove();
+    }
+  });
+
   // Fails when the empty Catalogue tells a reader something the Sources tab does not offer
   // them: a writer, whom the Sources tab offers Add a source, told to ask someone else, or a
   // viewer offered it, or an instruction while adding is turned off or the namespace takes
@@ -3777,7 +3802,7 @@ describe("the empty Catalogue's words for adding a source", () => {
       <SourcesList
         org="acme"
         namespace="docs"
-        place={place}
+        place={{ label: "docs", noun: "namespace" }}
         manageable={manageable}
         connectedManageable={connected}
         section="Sources"

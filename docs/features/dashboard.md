@@ -2265,11 +2265,10 @@ two entries is the page shown. The panel has three tabs, for every reader, the o
   repository document sets and the pushed sets follow. A namespace admin's cards add
   the spend over 30 days, the upstream rate and the card's lint findings, and **Edit
   card…** on a source's card; the tab shows only what the answer carries, so a reader
-  sees what the API answers them. With no source, repository document set or pushed set
-  it says what the Sources tab offers the reader: "Add a source from the Sources tab." and
-  **Show Sources**, which opens that tab, where the tab offers them **Add a source**;
-  "The namespace's writers and admins add them." where it does not; and no instruction
-  while adding is turned off on the deployment or the namespace takes no new sources.
+  sees what the API answers them. When the Catalogue is empty, readers who can add a
+  source see **Show Sources**. It opens the Sources tab and moves focus there. Other
+  readers see who can add sources to the current namespace or collection. The tab
+  omits these instructions when adding sources is off or the list is still loading.
   Past 20 pages of cards it says more exist and names `loom sources catalog`; a failed
   read shows the error with its request id, and a server without the catalogue has no
   Catalogue tab. A card with

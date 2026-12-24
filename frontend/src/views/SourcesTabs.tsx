@@ -2,6 +2,7 @@ import { lazy, Suspense, useReducer, useState, type ReactNode } from "react";
 import { Tabs } from "@clickhouse/click-ui/Tabs";
 import { focusInMain } from "../components/ui/ListState";
 import { TabTrigger } from "../components/ui/TabTrigger";
+import type { PlaceNoun } from "../lib/knowledgeSources";
 import { oneOf } from "../lib/oneOf";
 import { setViewParam } from "../lib/state";
 import { useUrlParam } from "../lib/useUrlParam";
@@ -35,6 +36,7 @@ export function SourcesTabs({
   org,
   namespace,
   admin,
+  noun,
   adding,
   onTabChange,
   onChanged,
@@ -44,6 +46,7 @@ export function SourcesTabs({
   namespace: string;
   /** The caller administers the namespace: their cards carry spend, rate and lint. */
   admin: boolean;
+  noun: PlaceNoun;
   /** What the Sources tab answers about adding a source, for the empty Catalogue's words. */
   adding: SourceAdding;
   onTabChange?: (tab: SourcesTab) => void;
@@ -91,6 +94,7 @@ export function SourcesTabs({
               org={org}
               namespace={namespace}
               admin={admin}
+              noun={noun}
               adding={adding}
               onShowSources={showSources}
               onApplied={onChanged}
