@@ -23,7 +23,7 @@ suite is a CI gate: it is asserted to be zero.
 Two more gates stand at the end: no read of a team tells of a person's private note about
 it, and no agent's call changes a memory a person pinned or verified. The second names
 every op the protection rule judges in one of two tables: `_CHANGES`, a call that changes
-a memory, or `_NO_CHANGE`, why the op changes none.
+a memory, or `_NO_CHANGE`, why the op changes nothing that only a person may change.
 """
 
 from __future__ import annotations
@@ -20406,9 +20406,9 @@ class _NotedTeam(typing.NamedTuple):
 
 def _seed_noted_team(base: str, mint_test_token: Any, *, noted: bool) -> _NotedTeam:
     """A team, a session of Pat's in it and a teammate's memory. When `noted`, Pat holds two
-    private notes about the team: the session is served both, reports them as used and
-    repeats them in its turns, its brief and its report. Else it does the same without
-    them."""
+    private notes about the team: the session is served both, reports them as used, then
+    twice as misleading, and repeats them in its turns, its brief and its report. Else it
+    does the same without them."""
     s = _Seed(unique_org("leak-noted"), "payments", "-")
     person = {"org": s.org, "is_service_account": False}
     tokens = {
@@ -20501,6 +20501,11 @@ def _seed_noted_team(base: str, mint_test_token: Any, *, noted: bool) -> _NotedT
         memories_used=keys,
         recalled_keys=keys,
     )
+    # Misled more often than used, which is what `memory.clean_up` lists.
+    for run_id in ("run-misled-1", "run-misled-2"):
+        run = {"run_id": run_id, "session_id": session}
+        ok("owner", "run.begin", **run, goal="settle the retry limit")
+        ok("owner", "run.complete", **run, status="completed", memories_misled=keys)
     return _NotedTeam(s, tokens)
 
 
@@ -20613,11 +20618,28 @@ def _counts(node: Any, path: str = "") -> typing.Iterator[tuple[str, int]]:
             yield from _counts(held, f"{path}[{i}]")
 
 
-def test_counts_are_the_same_with_and_without_the_note(control_plane_url, mint_test_token) -> None:
+def _misled_landed(ch: Any, team: _NotedTeam) -> bool:
+    """Whether both reports that the team's own memory misled are stored."""
+    stored = ch.query(
+        "SELECT sum(event_count) FROM loom.memory_usage_events WHERE org = {org:String}"
+        " AND memory_id = {id:UUID} AND event_type = 'misled'",
+        parameters={"org": team.seed.org, "id": team.seed.memory_ids[1]},
+    )
+    return bool(stored.result_rows[0][0] == 2)
+
+
+def test_counts_are_the_same_with_and_without_the_note(
+    control_plane_url, mint_test_token, ch_client
+) -> None:
     """Two teams where the same calls were made, the notes and what repeats them apart. Both
     are asked in turn, since a read of a team is itself counted."""
     noted, bare = (
         _seed_noted_team(control_plane_url, mint_test_token, noted=noted) for noted in (True, False)
+    )
+    # Before the first clean-up report, which the server keeps for ten minutes.
+    wait_until(
+        lambda: all(_misled_landed(ch_client, t) for t in (noted, bare)),
+        description="two misled labels in each team",
     )
     reads = {op.name: op for op in _team_reads()}
     counted: dict[str, int] = {}
@@ -20642,6 +20664,7 @@ def test_counts_are_the_same_with_and_without_the_note(control_plane_url, mint_t
         assert with_notes == without, f"{name} to {who}"
         counted |= {f"{name}{path}": n for path, n in with_notes.items() if n}
     assert {
+        "memory.clean_up.groups[0].total",
         "memory.list.total",
         "namespace.summary.total_memories",
         "run.get.recalled",
@@ -20691,10 +20714,8 @@ async def test_a_capture_leaves_no_restatement(
 
     facts = await _values(team)
     assert sum(pair["topic"] in facts for pair in _RESTATEMENTS) >= 10
-    by_words, paraphrases = (
-        [p["restatement"] for p in _RESTATEMENTS if (p["kind"] == "paraphrase") is told]
-        for told in (False, True)
-    )
+    by_words = [p["restatement"] for p in _RESTATEMENTS if p["kind"] != "paraphrase"]
+    paraphrases = [p["restatement"] for p in _RESTATEMENTS if p["kind"] == "paraphrase"]
     assert await tables_holding(team, TEAM, *by_words) == set()
     missed = [text for text in paraphrases if await tables_holding(team, TEAM, text)]
     print(f"{len(missed)} of {len(paraphrases)} paraphrases of a private note are in the team")
@@ -20775,12 +20796,12 @@ def _fact(holder: str, **more: Any) -> tuple[str, dict[str, Any]]:
 
 class _Change(typing.NamedTuple):
     """A call that changes the memory `body` is made for. `answer` is what an agent is told
-    when a person stands behind the memory: `skipped` is a 200 that counts it, `kept` one that
-    says nothing of it. `made` makes the memory, and `as_of` is the date the change is read
-    at, when it is of the past."""
+    when a person stands behind the memory: `skipped` and `retained` are a 200 that counts it,
+    `kept` one that says nothing of it. `made` makes the memory, and `as_of` is the date the
+    change is read at, when it is of the past."""
 
     op: str
-    answer: typing.Literal["refused", "skipped", "kept"]
+    answer: typing.Literal["refused", "skipped", "retained", "kept"]
     body: typing.Callable[[_Row], dict[str, Any]]
     made: typing.Callable[[str], tuple[str, dict[str, Any]]] = _fact
     as_of: str | None = None
@@ -20858,8 +20879,8 @@ def _suggested(row: _Row) -> dict[str, Any]:
     return {"ids": [wire_id], "decision": "accept", "approved_sha256": approved}
 
 
-def _by_key(op: str, answer: typing.Any = "refused", **more: Any) -> _Change:
-    return _Change(op, answer, lambda row: {"memory_key": row.key, **more})
+def _by_key(op: str, **more: Any) -> _Change:
+    return _Change(op, "refused", lambda row: {"memory_key": row.key, **more})
 
 
 def _by_id(op: str, **more: Any) -> _Change:
@@ -21081,7 +21102,7 @@ _CHANGES = (
     _applied("demote", demote={"confidence_factor": 0.5}),
     _Change(
         "run.complete",
-        "kept",
+        "retained",
         lambda row: _closed(row, retain="demote"),
         lambda holder: _fact(holder, run_id=holder),
     ),
@@ -21102,8 +21123,8 @@ _ACTS_ON = {
 }
 # The ops a viewer or a writer may call that ask for an admin of the namespace they change.
 _ASKS_FOR_AN_ADMIN = {"memory.cross_promote", "namespace.restore"}
-# The other ops the rule judges, by why none of them changes a live memory. The lock comes
-# last: it would refuse the rest their writes.
+# The other ops the rule judges, by why none of them changes what only a person may change.
+# The lock comes last: it would refuse the rest their writes.
 _NO_CHANGE: dict[str, tuple[str, ...]] = {
     "writes a text under a key made for it, or pins the memory that says it": (
         "memory.import",
@@ -21146,7 +21167,8 @@ _NO_CHANGE: dict[str, tuple[str, ...]] = {
     ),
     "rejects a memory only where `LOOM_MEMORY_NEGATIVE_DEMOTE_THRESHOLD` is above 0, and leaves "
     "a protected one": ("memory.outcome",),
-    "says what an agent may of any memory: a use, an outcome, a link, a confirmation, a lock": (
+    "says what an agent may of any memory: a use, an outcome, a link, a confirmation, a tag, "
+    "a lock": (
         "decision.review",
         "memory.link",
         "memory.outcome_run",
@@ -21196,12 +21218,15 @@ def _told_so(change: _Change, row: _Row, r: httpx.Response) -> bool:
         return by_rule or (by_pin and row.holder == "pinned")
     if r.status_code != 200:
         return False
-    return change.answer == "kept" or bool((said.get("counts") or said)["skipped_protected"])
+    if change.answer == "kept":
+        return True
+    counted = "retained" if change.answer == "retained" else "skipped_protected"
+    return bool((said.get("counts") or said)[counted])
 
 
 def test_every_op_the_rule_judges_is_in_a_table() -> None:
     """A new op that can write a memory needs a decision: a body that would change one, or why
-    it changes none."""
+    it changes nothing that only a person may change."""
     from server.memory.domain import protection
 
     judged = (protection.CHECKED, protection.SKIPS_AND_COUNTS)
@@ -21230,6 +21255,10 @@ def test_no_agent_op_changes_a_protected_memory(
         body = change.body(row)
         before = row.held(change.as_of)
         for who in ("writer", "admin"):
+            if who == "admin" and change.answer in ("retained", "kept"):
+                # The writer's call closed the run, and a `kept` answer would not tell that
+                # the admin's found nothing left to do.
+                body = change.body(row)
             r = space.send(who, change.op, body)
             said = f"{who}, {row.holder}: {r.status_code} {r.text[:400]}"
             if who == "writer" and admins:
