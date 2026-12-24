@@ -48,7 +48,6 @@ const sources = vi.hoisted(() => ({
   // Unanswered, as on a deployment with no source worker: the Worker accounts entry is hidden.
   listWorkerAccounts: vi.fn(),
   listWorkerProfiles: vi.fn(),
-  approveWorkerProfile: vi.fn(),
   workerCapabilities: vi.fn(),
 }));
 vi.mock("../api/knowledgeSources", async (importOriginal) => ({
@@ -1675,7 +1674,6 @@ describe("SourcesList", () => {
     afterEach(() => {
       sources.listWorkerAccounts.mockReset();
       sources.listWorkerProfiles.mockReset();
-      sources.approveWorkerProfile.mockReset();
     });
 
     // Fails when a deployment with no source worker, a caller the server refuses or a
@@ -1763,48 +1761,6 @@ describe("SourcesList", () => {
       );
       expect(sources.listWorkerProfiles).toHaveBeenCalledTimes(1);
       expect(sources.listWorkerAccounts).toHaveBeenCalledTimes(1);
-      panel.remove();
-    });
-
-    // Fails when the section keeps showing, as they were, the sources that a change of an
-    // approval ended.
-    it("a change of an approval reads the sources again", async () => {
-      sources.listKnowledgeSources.mockResolvedValue(LISTED);
-      sources.listWorkerAccounts.mockResolvedValue({ status: "ok", profiles: [] });
-      sources.listWorkerProfiles.mockResolvedValue({
-        status: "ok",
-        profiles: [
-          {
-            worker_id: "6f1c9a52-3d0e-4c1b-9a7e-2b8f4d5e6a10",
-            profile_digest: "a1".repeat(32),
-            provisioned_modes: ["live"],
-            approved_modes: ["live"],
-            provisioned_team_access: false,
-            approved_team_access: false,
-            enrollment_configured: true,
-            approval_active: true,
-            approval_generation: "4",
-          },
-        ],
-      });
-      sources.approveWorkerProfile.mockResolvedValue({ status: "ok", approval_generation: "5" });
-      history.replaceState(null, "", "/documents?namespace=docs&sources=open");
-      const panel = document.createElement("div");
-      document.body.append(panel);
-      render(
-        <>
-          <SourcesList org="acme" namespace="docs" place={place} manageable section="Sources" panel={panel} />
-          <ConfirmViewport />
-        </>,
-      );
-      await userEvent.click(await within(panel).findByRole("button", { name: "Worker profiles" }));
-      const dialog = await screen.findByRole("dialog", { name: "Worker profiles" });
-      await userEvent.click(await within(dialog).findByRole("button", { name: "Revoke approval" }));
-      const confirm = await screen.findByRole("dialog", { name: "Revoke this approval?" });
-      expect(sources.listKnowledgeSources).toHaveBeenCalledTimes(1);
-      await userEvent.click(within(confirm).getByRole("button", { name: "Revoke approval" }));
-      await waitFor(() => expect(sources.approveWorkerProfile).toHaveBeenCalledTimes(1));
-      await waitFor(() => expect(sources.listKnowledgeSources).toHaveBeenCalledTimes(2));
       panel.remove();
     });
 

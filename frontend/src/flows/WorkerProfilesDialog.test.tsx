@@ -76,14 +76,11 @@ const row = (pair: string): Promise<HTMLElement> =>
 const box = async (pair: string, name: string) => within(await row(pair)).getByRole("checkbox", { name });
 const button = async (pair: string, name: string) => within(await row(pair)).getByRole("button", { name });
 
-/** What the dialog tells the list it was opened from. */
-const onChanged = vi.fn();
-
 function open() {
   const onClose = vi.fn();
   render(
     <>
-      <WorkerProfilesDialog org="org-a" namespace="docs" onChanged={onChanged} onClose={onClose} />
+      <WorkerProfilesDialog org="org-a" namespace="docs" onClose={onClose} />
       <ConfirmViewport />
     </>,
   );
@@ -257,30 +254,6 @@ describe("the Worker profiles dialog", () => {
     });
     expect(await within(await row("a1")).findByText("Not approved")).toBeInTheDocument();
     expect(within(await row("a1")).queryByRole("button", { name: "Revoke approval" })).toBeNull();
-  });
-
-  // Fails when the list the dialog was opened from keeps showing sources a change ended:
-  // a saved change ends them, `stale` says another change did, and a lost answer may be a
-  // change that landed. A cancelled change was never sent.
-  it("every sent change tells the list it was opened from, and a cancelled one does not", async () => {
-    api.listWorkerProfiles.mockResolvedValue(page([approved("a1", "4")]));
-    api.approveWorkerProfile
-      .mockResolvedValueOnce({ status: "ok", approval_generation: "5" })
-      .mockResolvedValueOnce({ status: "stale" })
-      .mockRejectedValueOnce(failure());
-    open();
-    await userEvent.click(await button("a1", "Revoke approval"));
-    const confirm = await screen.findByRole("dialog", { name: "Revoke this approval?" });
-    await userEvent.click(within(confirm).getByRole("button", { name: "Cancel" }));
-    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Revoke this approval?" })).toBeNull());
-    expect(onChanged).not.toHaveBeenCalled();
-    for (const sent of [1, 2, 3]) {
-      await waitFor(async () => expect(await button("a1", "Revoke approval")).toBeEnabled());
-      await revoke("a1");
-      await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(sent));
-      await waitFor(() => expect(api.listWorkerProfiles).toHaveBeenCalledTimes(sent + 1));
-    }
-    expect(api.approveWorkerProfile).toHaveBeenCalledTimes(3);
   });
 
   // Fails when team reads is offered on a profile whose operator does not allow it, is
@@ -476,14 +449,20 @@ describe("the Worker profiles dialog", () => {
   });
 
   // Fails when the revoke of a page's only row leaves the dialog on a page with nothing
-  // on it, or reads that page from the start of the list.
+  // on it, reads that page from the start of the list, or says that no profile is
+  // provisioned while the page before it is read.
   it("a later page that reads empty after a change goes back one page", async () => {
+    let answer: (out: WorkerProfilesPage) => void = () => {};
     api.listWorkerProfiles
       .mockResolvedValueOnce(page(twenty, cursor))
       .mockResolvedValueOnce(page([dropped("ff", "6")]))
       // The list no longer answers a dropped profile whose approval is revoked.
       .mockResolvedValueOnce(page([]))
-      .mockResolvedValue(page(twenty));
+      .mockReturnValue(
+        new Promise<WorkerProfilesPage>((resolve) => {
+          answer = resolve;
+        }),
+      );
     api.approveWorkerProfile.mockResolvedValue({ status: "ok", approval_generation: "7" });
     open();
     await row("10");
@@ -491,6 +470,10 @@ describe("the Worker profiles dialog", () => {
     await row("ff");
     await revoke("ff");
     expect(await screen.findByText("Approval revoked.")).toBeInTheDocument();
+    // The first page is asked for and unanswered: the empty answer was the second page's.
+    await waitFor(() => expect(api.listWorkerProfiles).toHaveBeenCalledTimes(4));
+    expect(screen.queryByText(NONE)).toBeNull();
+    answer(page(twenty));
     expect(await row("10")).toBeInTheDocument();
     expect(api.listWorkerProfiles.mock.calls.map((call) => call[2])).toEqual([
       { limit: 20, after: null },

@@ -1188,13 +1188,7 @@ function ScopedSourcesList({
       )}
       {profilesOpen && (
         <Suspense fallback={null}>
-          <WorkerProfilesDialog
-            org={org}
-            namespace={namespace}
-            // A change of an approval ends the sources registered on its profile.
-            onChanged={reload}
-            onClose={() => setProfilesOpen(false)}
-          />
+          <WorkerProfilesDialog org={org} namespace={namespace} onClose={() => setProfilesOpen(false)} />
         </Suspense>
       )}
       {supports && (
