@@ -225,9 +225,7 @@ async def test_a_label_posted_under_one_case_is_the_callers_own_in_another(monke
     from server.tasks.app import run as h
     from tests.unit.principals import acting_as, principal
 
-    async def directory(
-        org, subject, ch, *, verified=True, conn=None, with_aliases=False, active_only=True
-    ):
+    async def directory(org, subject, ch, **_):
         return [{"owner_email": "Alice", "contact_email": "Alice@Example.test"}]
 
     monkeypatch.setattr(aliases, "_rows", directory)
@@ -254,9 +252,7 @@ async def test_the_callers_directory_read_takes_the_tokens_own_spelling(monkeypa
     def ascii_lower(s: str) -> str:
         return "".join(c.lower() if c.isascii() else c for c in s)
 
-    async def directory(
-        org, subject, ch, *, verified=True, conn=None, with_aliases=False, active_only=True
-    ):
+    async def directory(org, subject, ch, **_):
         spellings = {ascii_lower(stored["owner_email"]), ascii_lower(stored["contact_email"])}
         return [stored] if ascii_lower(subject) in spellings else []
 
@@ -286,9 +282,7 @@ async def test_a_label_is_among_the_principals_its_users_erasure_and_retraction_
     from server.tasks.app import run as h
     from tests.unit.principals import acting_as, principal
 
-    async def directory(
-        org, subject, ch, *, verified=True, conn=None, with_aliases=False, active_only=True
-    ):
+    async def directory(org, subject, ch, **_):
         return []
 
     monkeypatch.setattr(aliases, "_rows", directory)
@@ -315,9 +309,7 @@ async def test_a_label_a_trusted_caller_posts_for_a_person_is_the_persons_to_era
     from server.tasks.app import run as h
     from tests.unit.principals import acting_as, principal
 
-    async def directory(
-        org, subject, ch, *, verified=True, conn=None, with_aliases=False, active_only=True
-    ):
+    async def directory(org, subject, ch, **_):
         return []
 
     monkeypatch.setattr(aliases, "_rows", directory)
