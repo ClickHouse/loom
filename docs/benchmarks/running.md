@@ -1369,6 +1369,8 @@ proxy:
 # migrate, load and measure read the harness ClickHouse; export its user and password too
 # where a checkout's .env names another ClickHouse's
 export LOOM_CH_HOST=127.0.0.1 LOOM_CH_PORT=18471
+# both servers read this checkout's .env, so they run on the same settings
+export LOOM_ENV_FILE="$PWD/.env"
 # the schema and both servers take the loaded vectors' width
 export LOOM_EMBEDDING_MODEL=fake-ngram-3072 LOOM_EMBEDDING_DIM=3072
 make migrate
@@ -1386,8 +1388,8 @@ serve() {   # serve <checkout> <port>
 }
 serve ../loom-base 7872   # a checkout of the base commit
 serve . 7871
-# two minutes for each server; one that did not start fails measure, and the last line
-# still stops the rest
+# two minutes for each server; a server that did not start fails measure, and the last line
+# still stops the others
 for port in 7871 7872; do
     for _ in $(seq 120); do
         curl -sf -o /dev/null "http://127.0.0.1:$port/v1/health" && break

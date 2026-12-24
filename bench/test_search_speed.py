@@ -82,6 +82,7 @@ def test_load_writes_each_namespace_s_keys_with_vectors_of_their_own(tmp_path: P
     vectors = _rows(
         ch,
         "SELECT e.version AS version, arrayUniq(e.embedding) AS distinct_values, "
+        "arrayUniq(e.memory_key_embedding) AS distinct_key_values, "
         "e.embedding = e.memory_key_embedding AS same, "
         "length(e.memory_key_embedding) AS key_width, v.head AS head "
         "FROM loom.memory_embeddings AS e JOIN (SELECT namespace, memory_key, max(version) "
@@ -93,9 +94,13 @@ def test_load_writes_each_namespace_s_keys_with_vectors_of_their_own(tmp_path: P
         # vector of its own.
         assert int(v["version"]) == int(v["head"])
         assert int(v["distinct_values"]) > 1000 and not int(v["same"])
-        assert int(v["key_width"]) == 3072
-    (distinct,) = _rows(ch, "SELECT uniqExact(embedding) AS n FROM loom.memory_embeddings")
-    assert int(distinct["n"]) == 10
+        assert int(v["distinct_key_values"]) > 1000 and int(v["key_width"]) == 3072
+    (distinct,) = _rows(
+        ch,
+        "SELECT uniqExact(embedding) AS n, uniqExact(memory_key_embedding) AS keys "
+        "FROM loom.memory_embeddings",
+    )
+    assert (int(distinct["n"]), int(distinct["keys"])) == (10, 10)
 
 
 @needs_local

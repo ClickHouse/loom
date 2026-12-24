@@ -164,9 +164,9 @@ async def _pipe(
 
 
 async def _serve_proxy(listen: int, target: str, rtt_ms: float, connect_ms: float) -> None:
-    """The whole round trip is spent before the request goes on: an answer starts as late
-    as with half of it each way, and a whole number of milliseconds stays whole. Stopping
-    it closes the open connections, which a server's keep-alive pool would hold open."""
+    """The whole round trip is spent before the request goes on: an answer starts as late as
+    with half of it each way, and a whole number of milliseconds stays whole. Stopping it
+    closes the open connections, which a server's keep-alive pool would hold open."""
     host, port = target.rsplit(":", 1)
     clients: set[asyncio.StreamWriter] = set()
 
@@ -298,16 +298,16 @@ def _measure(args: argparse.Namespace) -> dict[str, Timings]:
 
 
 def _high(values: list[float]) -> float:
-    """The quantile a row shows beside its median: the p99 once `values` bound its
-    interval above (`bounded_samples`), else the maximum."""
+    """The quantile a row shows beside its median: the p99 once `values` bound its interval
+    above (`bounded_samples`), else the maximum."""
     return 0.99 if len(values) >= bounded_samples(0.99) else 1.0
 
 
 def report(op: str, results: dict[str, Timings]) -> str:
     """A markdown table per server: its build, wall, the wall's paired difference from the
     first server, statements, serial depth and each stage. A row shows its p99, or its
-    maximum when it holds too few values to bound the p99 (`_high`); a stage that only
-    some answers report names how many."""
+    maximum when it holds too few values to bound the p99 (`_high`); a stage that only some
+    answers report names how many."""
     lines: list[str] = []
     first = next(iter(results.values()), None)
     for url, t in results.items():

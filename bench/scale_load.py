@@ -155,8 +155,8 @@ def _key_cte(
     namespace: str = "",
 ) -> str:
     """The keys' columns as a CTE. `created_at` is SQL for every key's creation time, in
-    place of the spread over `months` months. `namespace` names the keys' namespace in
-    place of the shape's, and their memory ids then differ by namespace too."""
+    place of the spread over `months` months. `namespace` names the keys' namespace in place
+    of the shape's, and their memory ids then differ by namespace too."""
     org, ns = tenant_sql(shape, tenants, orgs)
     created = created_at or f"toDateTime({BASE_TS} - (n * 7919) % ({months} * {MONTH_S}))"
     id_of = "toString(n)"
@@ -223,9 +223,9 @@ async def own_pg_stores(pg: Any) -> None:
 # per element. Two columns drawn by the same expression are drawn once, so a second random
 # vector of the key needs an expression of its own.
 RANDOM_VECTOR = f"arrayMap(j -> toBFloat16(randNormal(0, 1, (n, j))), range({EMBED_DIM}))"
-# Rows per block of the vectors' insert: each block's vectors are drawn whole in memory. With
-# 8,192 rows, the insert of a 20,000-key batch with two random vectors a key (the default of
-# `search_speed.py load`) peaks under 1 GiB.
+# Rows per block of the vectors' insert: each block's vectors are drawn whole in memory.
+# With 8,192 rows, the insert of a 20,000-key batch with two random vectors a key (the
+# default of `search_speed.py load`) peaks under 1 GiB.
 _VECTOR_BLOCK_ROWS = 8192
 CONSTANT_KEY_VECTOR = f"arrayWithConstant({EMBED_DIM}, toBFloat16(0.01))"
 

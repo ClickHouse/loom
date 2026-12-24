@@ -1,6 +1,6 @@
-"""A ClickHouse client over clickhouse-local for the harness tests that run the scale
-load's SQL: the memory tables, their versions view, the audit log and the embeddings, as
-schema.sql has them. The tests that use it skip without the `clickhouse` binary."""
+"""A ClickHouse client over clickhouse-local for the harness tests that run the scale load's
+SQL: the memory tables, their versions view, the audit log and the embeddings, as schema.sql
+has them. The tests that use it skip without the `clickhouse` binary."""
 
 from __future__ import annotations
 
