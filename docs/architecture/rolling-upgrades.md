@@ -17652,8 +17652,9 @@ in ClickHouse as before.
      values from the text a read serves of it, without the hidden passages a read leaves
      out (`item_links_write.served_text`), and its key outputs read that text with no
      passage shown (`key_outputs.key_text`); N-1 reads the stored text, passages in.
-     Both builds own the same asserters, and both store a facet value's span and key a
-     chunk at offsets into the stored text. While N-1 serves, a derive it runs can link,
+     Both read machine blocks over the stored text, a block written as an HTML comment
+     included. Both builds own the same asserters, and both store a facet value's span
+     and key a chunk at offsets into the stored text. While N-1 serves, a derive it runs can link,
      mention or give a facet value from what a passage states, or from a match that
      reads into one, and N's next derive of the item retracts it. N stamps the `text`
      part on every derivation record it writes (`text=served`), whatever its gate reads,
@@ -17682,8 +17683,8 @@ in ClickHouse as before.
      item again. A record from before that bound, such as one of an item a lap gave up
      on, is not read again. The check's time and read bound are state fields N-1 drops
      when it writes the state, and the check then reads from the lap's end; a check that
-     fails waits its hour. No wire field changes, and a dry run on N lists what N's
-     write gives. `tests/unit/test_source_profile_extractors.py`,
+     fails waits its hour. No wire field changes, and a dry run on N lists the links,
+     keys and facet values N's write gives. `tests/unit/test_source_profile_extractors.py`,
      `tests/unit/test_source_profile_facets.py`,
      `tests/unit/test_knowledge_writes_keys.py`, `tests/unit/test_item_derive_pass.py`,
      `tests/unit/test_item_derive_domain.py` and
