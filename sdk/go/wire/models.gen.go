@@ -8551,8 +8551,9 @@ type DiscussionHit struct {
 
 // DiscussionParticipant is a model used by Loom operations.
 type DiscussionParticipant struct {
-	Name  string           `json:"name"`
-	Email Optional[string] `json:"email,omitempty"`
+	Name   string           `json:"name"`
+	Email  Optional[string] `json:"email,omitempty"`
+	Person Optional[string] `json:"person,omitempty"`
 }
 
 // DocSetCut is a model used by Loom operations.
@@ -27440,14 +27441,12 @@ type SkillOrigin struct {
 
 // SkillReviewInput is the request to skill.review.
 type SkillReviewInput struct {
-	Audience       Optional[string] `json:"audience,omitempty"`
-	Org            string           `json:"org"`
-	Namespace      string           `json:"namespace"`
-	Name           string           `json:"name"`
-	Revision       int64            `json:"revision"`
-	ApprovedSHA256 string           `json:"approved_sha256"`
-	Action         string           `json:"action"`
-	IncludePerItem json.RawMessage  `json:"include_per_item,omitempty"`
+	Org            string `json:"org"`
+	Namespace      string `json:"namespace"`
+	Name           string `json:"name"`
+	Revision       int64  `json:"revision"`
+	ApprovedSHA256 string `json:"approved_sha256"`
+	Action         string `json:"action"`
 }
 
 // SkillReviewOutput is the response from skill.review.
@@ -27456,7 +27455,6 @@ type SkillReviewOutput struct {
 	DidYouMean    *map[string]string `json:"did_you_mean,omitempty"`
 	Mirrored      *bool              `json:"mirrored,omitempty"`
 	Degraded      *[]string          `json:"degraded,omitempty"`
-	Audience      Optional[string]   `json:"audience,omitempty"`
 	Revision      int64              `json:"revision"`
 	AdminApproved bool               `json:"admin_approved"`
 	Published     bool               `json:"published"`
@@ -28176,6 +28174,15 @@ type StoreCheck struct {
 	FinishedAt     Optional[string] `json:"finished_at,omitempty"`
 	UsableUntil    Optional[string] `json:"usable_until,omitempty"`
 	Error          *string          `json:"error,omitempty"`
+}
+
+// StoreHealth is a model used by Loom operations.
+type StoreHealth struct {
+	Items                Optional[map[string]int64]   `json:"items,omitempty"`
+	IdsFollowAddresses   Optional[int64]              `json:"ids_follow_addresses,omitempty"`
+	Columns              Optional[map[string]float64] `json:"columns,omitempty"`
+	Links                Optional[map[string]int64]   `json:"links,omitempty"`
+	UnreadableNamespaces *int64                       `json:"unreadable_namespaces,omitempty"`
 }
 
 // StoreSpec is a model used by Loom operations.
@@ -29362,6 +29369,7 @@ type TrackerLinksOutput struct {
 	Record             *map[string]json.RawMessage   `json:"record,omitempty"`
 	ComputedAt         *string                       `json:"computed_at,omitempty"`
 	TrackerUnavailable *bool                         `json:"tracker_unavailable,omitempty"`
+	Edges              Optional[[]GraphEdge]         `json:"edges,omitempty"`
 }
 
 // TrackerReleaseInput is the request to tracker.release.
@@ -29489,6 +29497,7 @@ type TrackerSourceCheckOutput struct {
 	IDNote        *string                     `json:"id_note,omitempty"`
 	DanglingEdges Optional[DanglingEdges]     `json:"dangling_edges,omitempty"`
 	Store         *string                     `json:"store,omitempty"`
+	Health        Optional[StoreHealth]       `json:"health,omitempty"`
 }
 
 // TrackerSourceInspectInput is the request to tracker.source.inspect.

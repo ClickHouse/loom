@@ -2,8 +2,10 @@
 `loom.item_derivations` (docs/architecture/links.md#tables-and-keys), the reads of a
 links read (docs/architecture/links.md#reading-links) and the candidate read of a
 search's `not_linked` filter (docs/architecture/links.md#filters). `loom.item_link_ends`
-and `loom.address_alias_owners` are written by their materialized views only. The table
-names are `server.knowledge.domain.item_links`', which the erasure shares.
+and `loom.address_alias_owners` get their rows from their materialized views only;
+`delete_owned_keys`, a decision's lineage erase, deletes rows of `loom.item_link_ends`
+and `loom.item_links` (docs/architecture/links.md#decision-addresses-and-lineage-links).
+The table names are `server.knowledge.domain.item_links`', which the erasure shares.
 
 A builder takes the owner (`ItemRef`) and the writer's identity (`Writer`) apart, and
 every version from its caller in nanoseconds: no builder reads the clock. The write

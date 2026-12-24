@@ -1311,10 +1311,12 @@ def reemit_version(row: dict[str, Any]) -> int:
 # A version row carries any column of the live table these builders do not
 # write (server/core/rmt_carry.py). Keys are the tables' ORDER BY.
 _KEY_PREFIX = ("org", "namespace", "agent", "user_id")
+# Also the key the embedding stub read groups and binds by.
+EMBEDDING_KEY_COLUMNS = (*_KEY_PREFIX, "session_id", "scope", "embedding_model", "memory_key")
 register("loom.memory", key=IDENTITY_COLUMNS, columns=MEMORY_PERSISTED_COLS)
 register(
     "loom.memory_embeddings",
-    key=(*_KEY_PREFIX, "session_id", "scope", "embedding_model", "memory_key"),
+    key=EMBEDDING_KEY_COLUMNS,
     columns=EMBEDDING_PERSISTED_COLS,
 )
 register(

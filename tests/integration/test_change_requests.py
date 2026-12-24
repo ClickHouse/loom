@@ -39,8 +39,6 @@ from tests.integration.test_memory_protection import (
     _Team,
 )
 
-pytestmark = pytest.mark.lite_zero_server_uuid  # the module starts a second Loom server
-
 THIRD = "Refunds take a fortnight."
 STEP = "change_requests.delete"
 

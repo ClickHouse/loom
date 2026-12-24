@@ -70,6 +70,109 @@ def test_only_moved_tips_are_fetched_and_the_configured_branch_is_skipped() -> N
     assert gitrepo.branches_to_fetch(remote, remote, ("2[5-9].*",)) == []
 
 
+def test_a_branch_name_that_holds_a_line_separator_stays_one_name(monkeypatch) -> None:
+    """Fails when a branch list is split on more than the newline git ends a line with and
+    the tab or space it puts between a name and a tip: the remote's list and the clone's
+    would name other branches than git did, and disagree on the ones to fetch."""
+    tips = {"master": SHA_A, "26.3\u2028x": SHA_B, "26.3\u2028": "1" * 40}
+    remote = gitrepo.parse_ls_remote_heads(
+        "".join(f"{sha}\trefs/heads/{name}\n" for name, sha in tips.items())
+    )
+    assert remote == tips
+
+    async def _git(_dir: str, *args: str, **_kw: Any) -> str:
+        assert args[0] == "for-each-ref"
+        return "".join(f"{name} {sha}\n" for name, sha in tips.items())
+
+    monkeypatch.setattr(gitrepo, "_git", _git)
+    local = asyncio.run(gitrepo.local_branch_shas("/x.git"))
+    assert local == tips
+    assert gitrepo.branches_to_fetch(remote, local, ("*",)) == []
+
+
+_SEPARATED = "a\u2028b"  # one name: git ends a line with a newline alone
+
+
+@pytest.mark.parametrize(
+    ("text", "read", "expected"),
+    [
+        pytest.param(
+            f"{_SEPARATED}\n",
+            lambda: gitrepo.branches_containing("/g", SHA_A),
+            [_SEPARATED],
+            id="branches_containing",
+        ),
+        pytest.param(
+            f"refs/heads/a/b\u2028refs/heads/a {SHA_A}\n",
+            lambda: gitrepo.ref_tips("/g", "refs/heads/a"),
+            {},
+            id="ref_tips-a-ref-inside-another-name",
+        ),
+        pytest.param(
+            f"refs/heads/{_SEPARATED} {SHA_A}\n",
+            lambda: gitrepo.ref_tips("/g", f"refs/heads/{_SEPARATED}"),
+            {f"refs/heads/{_SEPARATED}": SHA_A},
+            id="ref_tips-a-name-that-holds-a-separator",
+        ),
+        pytest.param(
+            f"{SHA_A} refs/pull/5/head\u2028x\n{SHA_B} refs/pull/6/head\n",
+            lambda: gitrepo.local_pull_heads("/g"),
+            {6: SHA_B},
+            id="local_pull_heads",
+        ),
+        pytest.param(
+            # A directory whose name holds a separator, then text that reads as a blob's line.
+            f"040000 tree {SHA_A}\td\u2028100644 blob x\n",
+            lambda: gitrepo.file_at("/g", SHA_A, "d"),
+            None,
+            id="file_at",
+        ),
+    ],
+)
+def test_a_ref_reader_takes_a_line_and_a_ref_as_git_wrote_them(
+    monkeypatch, text: str, read: Any, expected: Any
+) -> None:
+    """Fails when a ref reader splits git's output on more than the newline that ends a
+    line, splits a line on more than the space or tab git puts in it, or strips a ref
+    before it matches it: a name that holds a separator would be read as two lines or
+    two fields, one of them a ref or a file git never listed."""
+
+    async def _git(_dir: str, *_args: str, **_kw: Any) -> str:
+        return text
+
+    async def _no_file(*_a: Any, **_kw: Any) -> None:
+        return None
+
+    monkeypatch.setattr(gitrepo, "_git", _git)
+    monkeypatch.setattr(gitrepo, "show_file", _no_file)
+    assert asyncio.run(read()) == expected
+
+
+@pytest.mark.parametrize(
+    "ref",
+    [
+        pytest.param("refs/pull/5/head\u00a0", id="space-after"),
+        pytest.param("refs/pull/\uff13/head", id="fullwidth-digit"),
+        pytest.param("refs/pull/" + "9" * 10 + "/head", id="ten-digits"),
+        pytest.param("refs/pull/" + "9" * 5000 + "/head", id="5000-digits"),
+        pytest.param("refs/pull/0/head", id="zero"),
+        pytest.param("refs/pull/007/head", id="leading-zeros"),
+    ],
+)
+def test_a_pull_head_is_a_number_a_subject_can_be(monkeypatch, ref: str) -> None:
+    """Fails when a pull head's number is matched with `\\d`, with no length, with a
+    leading zero or on a stripped ref: a number in other digits, one `int` refuses or one
+    past a pull request number would be read, and `007` as pull request 7's head."""
+    listed = f"{SHA_A}\t{ref}\n{SHA_B}\trefs/pull/7/head\n"
+    assert gitrepo.parse_ls_remote_pull_heads(listed) == {7: SHA_B}
+
+    async def _git(_dir: str, *_args: str, **_kw: Any) -> str:
+        return f"{SHA_A} {ref}\n{SHA_B} refs/pull/7/head\n"
+
+    monkeypatch.setattr(gitrepo, "_git", _git)
+    assert asyncio.run(gitrepo.local_pull_heads("/g")) == {7: SHA_B}
+
+
 def test_fetch_branches_sends_refspecs_on_stdin_without_prune(monkeypatch) -> None:
     seen: dict[str, Any] = {}
 

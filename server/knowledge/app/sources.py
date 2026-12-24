@@ -2507,9 +2507,9 @@ async def _fill_rate(
 async def _archive_imports(
     src: KnowledgeSource, viewer: _WorkerViewer
 ) -> list[KnowledgeSourceArchiveImport]:
-    """A chat source's newest archive import jobs, for its namespace's admins alone; []
-    for anyone else and for another kind. A failed read raises, as inspect's other reads
-    of the source do."""
+    """A chat source's archive import jobs, its open one, a preview waiting for its confirm
+    and those that moved last, for its namespace's admins alone; [] for anyone else and for
+    another kind. A failed read raises, as inspect's other reads of the source do."""
     if src.kind not in ARCHIVE_KINDS or not await viewer.admin(src):
         return []
     from server.knowledge.app import archive_import  # it imports this module
@@ -3179,12 +3179,8 @@ async def sources_lease(
     past `wait_s`: OVERLOADED, retry; a lease store that cannot answer refuses
     (LeaseUnavailable), and a Postgres outage taking the source lock answers 503,
     never writing unlocked."""
-    end = time.monotonic() + wait_s
-    async with sources_queue.queued(org, namespace, wait_s) as admitted:
-        if not admitted:
-            raise _busy(namespace)
-        async with _held_sources_lease(org, namespace, end, ch):
-            yield
+    async with sources_leases(org, namespace, wait_s=wait_s, ch=ch):
+        yield
 
 
 # The sources lease's TTL: it outlives the few reads and inserts of one write with room to
@@ -3193,23 +3189,38 @@ SOURCES_LEASE_TTL_S = 60.0  # not a setting: a bound on one write, not a knob
 
 
 @contextlib.asynccontextmanager
-async def _held_sources_lease(org: str, namespace: str, end: float, ch: Any) -> AsyncIterator[None]:
-    async with leases.holding(
-        _sources_lease_name(org, namespace),
-        ttl_s=SOURCES_LEASE_TTL_S,
-        wait_s=max(0.0, end - time.monotonic()),
-        ch=ch,
-        settle_writes=True,
-    ) as held:
-        if not held:
-            raise _busy(namespace)
+async def sources_leases(
+    org: str,
+    *namespaces: str,
+    wait_s: float = SOURCES_LEASE_WAIT_S,
+    ch: Any = None,
+) -> AsyncIterator[None]:
+    """`sources_lease` of each of `namespaces`, taken in name order so two writes that
+    cross never each hold one and wait for the other. Under Postgres their source locks
+    share one lock session: a write holds one short session however many namespaces it
+    locks. Their queue, lease and lock waits share the one `wait_s`."""
+    end = time.monotonic() + wait_s
+    names = sorted(set(namespaces))
+    async with contextlib.AsyncExitStack() as held:
+        for namespace in names:
+            queue = sources_queue.queued(org, namespace, max(0.0, end - time.monotonic()))
+            if not await held.enter_async_context(queue):
+                raise _busy(namespace)
+            lease = leases.holding(
+                _sources_lease_name(org, namespace),
+                ttl_s=SOURCES_LEASE_TTL_S,
+                wait_s=max(0.0, end - time.monotonic()),
+                ch=ch,
+                settle_writes=True,
+            )
+            if not await held.enter_async_context(lease):
+                raise _busy(namespace)
         if not pg.enabled():
             yield
             return
         # Live source frames hold this lock shared while they hand off a source's bytes.
-        # The lease wait and the lock wait share one wait_s (see pg_source_lock).
         remaining = max(0.0, end - time.monotonic())
-        async with pg_source_lock.exclusive(org, namespace, wait_s=remaining) as lock:
+        async with pg_source_lock.exclusive(org, *names, wait_s=remaining) as lock:
             try:
                 yield
             finally:
@@ -4647,14 +4658,17 @@ async def _set_paused(
     src: KnowledgeSource, input: KnowledgeSourceUpdateInput, paused: bool
 ) -> KnowledgeSourceUpdateOutput:
     """Pause or resume a source. A native source: `_set_native_paused`. A worker source:
-    the one change `update` makes to one beside the declared rate of a source assigned to
-    a worker subject (`_set_assigned_rate_budget`, which calls this first). A source
-    worker's registration: by its owner or a namespace administrator, as its removal; one
-    new version of the row holds the flag, written under the sources lease, and a value it
-    already holds writes nothing. No account fence is taken: the write changes no
-    authority, generation or selection. A source assigned to a worker subject: by the
-    subject that assigned it (`assigned_sources.set_paused`). The answer's `copies` says
-    what the call does to the stored copies."""
+    beside this, `update` changes only its card (`catalog_admin.update_card`) and its
+    secret policy and allow patterns (`_set_screening`), and of one assigned to a worker
+    subject also its declared rate (`_set_assigned_rate_budget`, which calls this first
+    for a `paused` sent beside it), `discover_org_wide` (`_set_discovery`),
+    `group_evidence` (`_set_group_evidence`) and, where it is mirrored, `reads_as`
+    (`_set_reads_as`). A source worker's registration: by its owner or a namespace
+    administrator, as its removal; one new version of the row holds the flag, written
+    under the sources lease, and a value it already holds writes nothing. No account fence
+    is taken: the write changes no authority, generation or selection. A source assigned
+    to a worker subject: by the subject that assigned it (`assigned_sources.set_paused`).
+    The answer's `copies` says what the call does to the stored copies."""
     if not domain.is_worker_source(src):
         return await _set_native_paused(src, input, paused)
     other = (input.crawl_options, input.mine_decisions, input.repo, input.recording_links)

@@ -370,8 +370,9 @@ settings:
 
   # Model to answer with when a client's provider is still unavailable after its retries
   # (429 / 5xx / transport / timeout) or rejected the request (400 / 413 / 422). Counted
-  # in `loom.llm.fallback`. 401 / 403 / 404 are configuration and never fall back. "" =
-  # fail the op. [restart]
+  # in `loom.llm.fallback`. 401 / 403 / 404 are configuration and never fall back. A
+  # model that has its key gets no fallback whose provider has no key, or a fake one. ""
+  # = fail the op. [restart]
   # llm_fallback_model: ""
 
   # Embeddings for memories, queries and code chunks. fake-ngram-3072 needs no network
@@ -8359,7 +8360,8 @@ settings:
   # never a guess). [restart]
   # tracker_sources_json: ""
 
-  # Seconds tracker.source_check waits for a source's contract check. [live]
+  # Seconds tracker.source_check waits for a source's contract check, and on a binding
+  # over Loom's store for each of its health statements. [live]
   # tracker_source_check_timeout_s: 8.0
 
   # Seconds Loom waits to connect to a tracker source's ClickHouse. Read when a source's

@@ -32,18 +32,27 @@ from typing import Any
 
 import numpy as np
 import pytest
+from fastapi import HTTPException
 
 from server.auth import (
+    agents,
     alias_rows,
     aliases,
     authz,
     ceiling_access,
     consent,
+    identity_index,
+    jit,
+    local_orgs,
     namespace_labels,
+    namespace_rows,
+    org_claims,
+    personal_namespace,
     reader_identity,
     revocation,
     scim,
     scim_people,
+    self_signup,
 )
 from server.auth.alias_rows import AliasClaim
 
@@ -67,6 +76,7 @@ from server.core import (
     grant_cache,
     idempotency,
     lease_writes,
+    org_admins,
 )
 from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now
@@ -113,7 +123,7 @@ from server.identity.domain import relations
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.identity.domain.relations import RelationDef
 from server.identity.store import grants as grants_store
-from server.identity.store import instance_transfers
+from server.identity.store import instance_transfers, namespace_census
 from server.identity.store import namespaces as namespaces_repo
 from server.insights.store import sql_access as sql_access_store
 from server.knowledge.api.models_access_explain import KnowledgeAccessExplainInput
@@ -214,6 +224,8 @@ from server.memory.store import (
 )
 from server.memory.store import decision_purge as decision_purge_store
 from server.memory.store import shared as shared_repo
+from server.tracker.app import loom_gate
+from server.tracker.domain.scope import ReadScope
 from tests.unit import speaker_world as sw
 
 OFF = {"use_query_condition_cache": 0}
@@ -313,6 +325,22 @@ async def _label_sets_read() -> None:
     """The loader's read of a shadow's label sets, past this process's copy."""
     namespace_labels._shadow_sets.clear()
     await namespace_labels.shadow_sets("acme", ["c~derived"])
+
+
+async def _through(module: Any, read: Awaitable[Any], client: _SettingsRecorder) -> None:
+    """`read`, with `module`'s own binding of `get_client` answering `client`."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(module, "get_client", lambda: client)
+        await read
+
+
+async def _held_name(client: _SettingsRecorder) -> None:
+    """A claim's read of what holds a name, its live org admin branch included. The
+    recorder's row holds the name, so the claim is refused."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(org_admins, "local", lambda: True)
+        with pytest.raises(HTTPException):
+            await self_signup.refuse_empowered(client, "acme", "team")
 
 
 async def _mirror_check(client: _SettingsRecorder) -> None:
@@ -1723,6 +1751,56 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ["team"],
         ch=c,  # type: ignore[arg-type]
     ),
+    # Whether a name or an org holds rows decides whether a new owner may claim it.
+    "name in use": lambda c: namespace_census.in_use(
+        "acme",
+        "team",
+        ["loom.memory"],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "org in use": lambda c: namespace_census.org_in_use("acme", ch=c),  # type: ignore[arg-type]
+    # Whether a name is registered and who owns it, which a claim reads before the in-use
+    # check: a sign-up's and a first write's, an auto-claim's, JIT's, a workload trust's,
+    # the directory row the other paths read, and the org admin row JIT reads.
+    "namespace registry row check": lambda c: namespace_rows.registered("acme", "team", ch=c),
+    "JIT registry row": lambda c: _through(jit, jit.registry_row("acme", "team"), c),
+    "JIT org admin row": lambda c: _through(org_admins, jit.admin_row_live("acme", "team"), c),
+    "workload trust registry row": lambda c: _through(
+        agents, agents._registry_row("acme", "bot-team"), c
+    ),
+    "org claim account check": lambda c: _through(
+        namespace_rows, org_claims._account_exists("acme", "team"), c
+    ),
+    # What else a claim reads before it provisions: what holds the name, whether the email
+    # has an account, JIT's accounts of the email, and whether the org has any row.
+    "name held": _held_name,
+    "sign-up email in use": lambda c: self_signup.email_in_use(c, "acme", "ada@example.com"),
+    "JIT accounts of an email": lambda c: _through(
+        jit, jit.accounts_naming("acme", "ada@example.com"), c
+    ),
+    "org registry rows": lambda c: identity_index.holds_registry_rows("acme"),
+    # Whether an owner grant was ever written, which decides whether one is written over a
+    # revoked one: a workload trust's and JIT's.
+    "workload trust owner grant": lambda c: _through(
+        agents, agents._granted("acme", "bot-team", "ada"), c
+    ),
+    "JIT owner grant": lambda c: _through(
+        jit, jit._ever_granted("acme", {"namespace": "team", "owner": "ada"}), c
+    ),
+    # An org's own row, which decides its create, update, delete, claim and in-use check.
+    "org row": lambda c: _through(local_orgs, local_orgs._read("acme"), c),
+    "personal namespace owner": lambda c: personal_namespace.namespace_owner(c, "acme", "team"),
+    "namespace directory row": lambda c: namespaces_repo.fetch_row(
+        "acme",
+        "team",
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # The bench names the collector erases with no recheck.
+    "bench gc candidates": lambda c: namespace_census.bench_gc_candidates(
+        idle_hours=24,
+        limit=10,
+        ch=c,  # type: ignore[arg-type]
+    ),
     # The spellings naming a person, verified aliases too, whether one admits them, and the
     # check an alias write runs.
     "verified aliases": lambda c: aliases.verified_tie("acme", "ada", ch=c),
@@ -1855,6 +1933,16 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ["kb/notes.md"],
         ch=c,
     ),
+    # A tracker binding's statement over Loom's store while a native withhold applies in a
+    # read namespace (`ReadScope.decides`): what it leaves out decides what the caller reads.
+    "tracker statement under a native withhold": lambda c: loom_gate.query_rows(
+        "SELECT 1",
+        {},
+        scope=ReadScope("d", ("team",), decides=True),
+        tag="items",
+        max_execution_s=1.0,
+        query_settings=None,
+    ),
     "revocation entries": lambda c: revocation_queue.of_sources(
         "acme",
         "docs",
@@ -1931,7 +2019,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ch=c,  # type: ignore[arg-type]
     ),
     # The purged records that decide which restored heads a reconcile deletes or leaves
-    # unpublished.
+    # unpublished, and which claimed deliveries a publication sends.
     "purged removal records": lambda c: document_removals.purged_at(
         [("acme", "docs", "a" * 64)],
         ch=c,  # type: ignore[arg-type]

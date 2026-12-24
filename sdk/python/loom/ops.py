@@ -24149,6 +24149,7 @@ class DiscussionParticipant(TypedDict, total=False):
 
     name: Required[str]
     email: NotRequired[Optional[str]]
+    person: NotRequired[Optional[str]]
 
 
 class KnowledgeFacetExplain(TypedDict, total=False):
@@ -46020,31 +46021,26 @@ class SkillRow(TypedDict, total=False):
 class SkillReviewInput(TypedDict, total=False):
     "Approve another person's draft or publish your draft after an administrator approved it."
 
-    audience: NotRequired[Optional[str]]
     org: Required[str]
     namespace: Required[str]
     name: Required[str]
     revision: Required[int]
     approved_sha256: Required[str]
     action: Required[Literal["approve", "publish"]]
-    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class SkillReviewBody(TypedDict, total=False):
     "Approve another person's draft or publish your draft after an administrator approved it."
 
-    audience: NotRequired[Optional[str]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     name: Required[str]
     revision: Required[int]
     approved_sha256: Required[str]
     action: Required[Literal["approve", "publish"]]
-    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class SkillReviewOutput(TypedDict, total=False):
-    audience: NotRequired[Optional[str]]
     revision: Required[int]
     admin_approved: Required[bool]
     published: Required[bool]
@@ -47542,6 +47538,7 @@ class TrackerLinksOutput(TypedDict, total=False):
     record: NotRequired[dict[str, Any]]
     computed_at: NotRequired[str]
     tracker_unavailable: NotRequired[bool]
+    edges: NotRequired[Optional[list["GraphEdge"]]]
 
 
 class TrackerReleaseInput(TypedDict, total=False):
@@ -47770,6 +47767,7 @@ class TrackerSourceCheckOutput(TypedDict, total=False):
     id_note: NotRequired[str]
     dangling_edges: NotRequired[Optional["DanglingEdges"]]
     store: NotRequired[Literal["external", "loom"]]
+    health: NotRequired[Optional["StoreHealth"]]
 
 
 class DanglingEdges(TypedDict, total=False):
@@ -47779,6 +47777,16 @@ class DanglingEdges(TypedDict, total=False):
     dangling: NotRequired[int]
     by_reason: NotRequired[dict[str, int]]
     note: NotRequired[str]
+
+
+class StoreHealth(TypedDict, total=False):
+    "A binding on Loom's store, counted in the read namespaces the caller reads."
+
+    items: NotRequired[Optional[dict[str, int]]]
+    ids_follow_addresses: NotRequired[Optional[int]]
+    columns: NotRequired[Optional[dict[str, float]]]
+    links: NotRequired[Optional[dict[str, int]]]
+    unreadable_namespaces: NotRequired[int]
 
 
 class TrackerSourceInspectInput(TypedDict, total=False):

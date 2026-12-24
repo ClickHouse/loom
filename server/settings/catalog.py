@@ -6252,7 +6252,8 @@ class ModelSettings(BaseModel):
     # Model to answer with when a client's provider is still unavailable after
     # its retries (429 / 5xx / transport / timeout) or rejected the request
     # (400 / 413 / 422). Counted in `loom.llm.fallback`. 401 / 403 / 404 are
-    # configuration and never fall back. "" = fail the op.
+    # configuration and never fall back. A model that has its key gets no fallback whose
+    # provider has no key, or a fake one. "" = fail the op.
     llm_fallback_model: str = ""
     # Embeddings for memories, queries and code chunks. fake-ngram-3072 needs no
     # network or key and ranks by character overlap; the stack's env files name local
@@ -9130,7 +9131,8 @@ class TrackerSettings(BaseModel):
     # source, and a source named by namespaces of two orgs, do not serve (one error line,
     # never a guess).
     tracker_sources_json: Annotated[str, JsonObject] = ""
-    # Seconds tracker.source_check waits for a source's contract check.
+    # Seconds tracker.source_check waits for a source's contract check, and on a binding
+    # over Loom's store for each of its health statements.
     tracker_source_check_timeout_s: Annotated[float, LIVE] = Field(default=8.0, gt=0)
     # Seconds Loom waits to connect to a tracker source's ClickHouse. Read when a source's
     # client is built, which is kept per credential.
@@ -10996,14 +10998,40 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # served beside the text. Fifteen such runs measured p99 30-39 ms, the map read's own
     # p99 6-8 ms; a replicated store adds the same round trip. Any other document's read
     # keeps the op's budget, `include_turns` or not.
+    # "persons": either read without `fresh` of a map whose participants hold person keys,
+    # when `fields` keep the discussion, which adds their person lookup
+    # (`person_identity.addresses`) after the map's read: the holders of their keys, then
+    # the holders of the keys one hop on, then the decisions between those holders, one
+    # statement after another for each 500 participants. Priced at one lookup's 500. Three
+    # runs of 300 warm calls in process, on a loaded shared machine, of a 600-turn meeting
+    # in an org of 1,000,000 person records in five namespaces (64-hex keys, 5,000
+    # `different` decisions) measured p99 471-649 ms for 500 keyed participants
+    # (statements' p99 in system.query_log: 144, 150 and 17 ms) and 180-252 ms for 8 (41,
+    # 60 and 10 ms), against 56-85 ms for the same 8 without keys. Keys are hashes spread
+    # over the sort key, so each holders statement of hundreds of keys reads every person
+    # record the reader can read, about 170 ms a million: the price holds to about
+    # 1,000,000 such records, and past that a read of hundreds of keyed participants
+    # overruns it by about 350 ms for each further million. Only a read of the records by
+    # person key (a table of each key's holders, ordered by key) would bound it by the
+    # participants alone. A read with `links` too is held to the larger budget
+    # (`note_costlier_budget_shape`): "persons" over "links", and "links_walk" or
+    # "derived" over "persons".
     # "items": a call of several documents (`items`) without `fresh`: a viewer check of
     # each item's namespace past the call's, then the documents, each read as a read of
     # one is, both 8 at a time. At the setting's highest 200 items that is 25 rounds of
     # reads at up to 60 ms each, after the checks. Not measured.
+    # "items_persons": the same call when an item's read looked up its participants'
+    # persons, as a read of one such document is priced as "persons": each item looks up
+    # its own, since its answer is fitted to the reply budget with them, but the call
+    # reads each key's holders once (`person_identity.HoldersMemo`): an item whose keys
+    # earlier items read makes only its decisions read. Priced for items whose
+    # participants share no key: at 200 items, 25 rounds of reads at up to 700 ms each,
+    # after the checks. Not measured.
     # "fresh": a read with `fresh`, of one document or of several, that re-read each
     # document it served from its source: the reads, then one upstream read of each
     # document served, side by side, each stopped at the default
-    # `knowledge_live_search_timeout_s` (5 s). Not measured.
+    # `knowledge_live_search_timeout_s` (5 s). A read with `links` too is held to "fresh",
+    # larger than every links shape. Not measured.
     # "links": a read of one document with `links` at depth 1: the reader's scope (its
     # fan-out, its mirror plan and its label scope), the relation index and the item's own
     # aliases, then for each page of its links one end read per 128 address keys, one
@@ -11025,7 +11053,9 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     "knowledge.get": {
         "discussion": 50,
         "turns": 60,
+        "persons": 700,
         "items": 1600,
+        "items_persons": 17600,
         "fresh": 5100,
         "links": 300,
         "links_walk": 1000,

@@ -47,10 +47,16 @@ from typing import Any, Protocol
 from server.auth import alias_rows, machines
 from server.auth.oauth_store import token_id
 from server.code.app.index.pass_budget import PassBudget
-from server.core import leases
+from server.core import leases, request_work
 from server.core.ch import get_client, query_tag, set_query_tag
 from server.core.datetimes import as_aware_utc, to_naive_utc, to_whole_ms, utc_now
-from server.core.errors import ClaimLostError, OverloadedError, ValidationError
+from server.core.diagnostics import private_work
+from server.core.errors import (
+    BackendUnavailableError,
+    ClaimLostError,
+    OverloadedError,
+    ValidationError,
+)
 from server.identity.domain import widening
 from server.knowledge.api.models_source_worker import IDENTITY_MEMBERS_MAX
 from server.knowledge.app import identity_stream, mirrors, suppression
@@ -1072,20 +1078,28 @@ async def evidence_preview(
     authoritative directory, by one of its addresses, with how many copies name the entry,
     how many members the directory holds and how many of those the source's own evidence
     does not; at most `limit`, the most named first, and how many matches there are, each
-    of which a confirm admits."""
+    of which a confirm admits. The dry run of `org` is marked as a request that touches a
+    mirror (503 when it cannot be, which no op call meets), whether or not the namespace has
+    a mirror yet, so the mark tells nothing of what the namespace holds; its two statements
+    over the mirror run as private work."""
     designated = await source_of(src.org)
     digest = evidence_hash(src, evidence, designated)
+    if not evidence.org:
+        return EvidencePreview([], 0, designated, digest)
+    if not request_work.mark_mirrored():
+        raise BackendUnavailableError("the source's copies cannot be read here")
     mirror = (
         await mirrors.live_mirror(src.org, src.namespace) if src.access == MIRRORED_ACCESS else ""
     )
-    if not (evidence.org and mirror):
+    if not mirror:
         return EvidencePreview([], 0, designated, digest)
-    matches, matched = await store.evidence_matches(
-        src.org, mirror, src.source_id, by_email=evidence.authoritative_directory, limit=limit
-    )
-    counts = await store.evidence_counts(
-        src.org, mirror, src.source_id, [(entry, gid) for entry, gid, _how, _items in matches]
-    )
+    with private_work():
+        matches, matched = await store.evidence_matches(
+            src.org, mirror, src.source_id, by_email=evidence.authoritative_directory, limit=limit
+        )
+        counts = await store.evidence_counts(
+            src.org, mirror, src.source_id, [(entry, gid) for entry, gid, _how, _items in matches]
+        )
     # A directory group retired between the two reads is left out.
     groups = [
         EvidenceGroup(entry, gid, how, items, *counts[entry, gid])

@@ -141,6 +141,9 @@ async def test_metadata_copy_checks_the_head_under_shared_writer_fence(
                 )
             },
         )
+        if operation == "verify":
+            assert reader.head["verified_at"] is not None
+            expected["confirmed_at"] = reader.head["verified_at"]
         assert reader.head == expected
     assert not fenced_store
 

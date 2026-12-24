@@ -2997,6 +2997,13 @@ ClickHouse under either authority; then:
    after `LOOM_PG_DELIVERY_MAX_ATTEMPTS` refusals
    (`postgres.parked_knowledge_deliveries` in `GET /v1/health?include=postgres`);
    ClickHouse unavailable counts no attempt.
+   Before its first send a pass reads the privacy removal records in state `purged` at
+   the addresses it claimed. A delivery whose row carries the document id such a record
+   names, or a version older than the moment the record entered `purged`, is not sent:
+   the worker parks it with the `last_error`
+   `not published: a purged privacy removal at its address`.
+   A pass that cannot read the records sends nothing, releases its claims and fails;
+   the next pass claims them again.
    A second copy collapses into the first (`ReplacingMergeTree(version)`), and a
    repeated retirement retires nothing more.
 
@@ -3046,7 +3053,13 @@ refused as a write is, and the erasure's census counts that row. After a Postgre
 `loom reconcile --restored postgres --point <time> --apply` deletes the head, live or
 deleted, of each document whose privacy removal record reads `purged`, with the
 deliveries of its address and its source's content key, and the reconcile of a
-ClickHouse restore does not publish such a head. A head is such a document's when it
+ClickHouse restore does not publish such a head.
+No publication sends a delivery of such a document: the delivery worker and the
+publication of that reconcile park it (item 3 above). The read of the records is
+sequentially consistent, which on a self-hosted replicated ClickHouse holds only while
+every Loom process reads one replica
+([read-your-writes](clickhouse.md#read-your-writes)).
+A head is such a document's when it
 carries the document id the record names, or when it was committed before the record
 entered `purged` and ClickHouse holds no row of the address at or above its version:
 the record names the id of the text it removed, and a restore can bring back the head
@@ -3428,7 +3441,7 @@ such table and runs no statement on it.
 | A row ClickHouse keeps refusing                      | parked after `LOOM_PG_DELIVERY_MAX_ATTEMPTS` failed publishes; the namespace's other revisions publish, and while the parked revision is its key's live head a `memory.search` of the namespace scores it from Postgres, or, when it cannot (no staged vectors, vectors of another model, or past `LOOM_PG_SEARCH_OVERLAY_ROWS`), answers with `memory.search: writes_parked` in `degraded`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | A write built from an erased memory                  | 404 `RESOURCE_NOT_FOUND`, nothing committed: the erasure's deletion evidence refuses it at the commit                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | A string holding a NUL character or a lone surrogate | 422 `VALIDATION_FAILED` before the commit: Postgres text and jsonb cannot store it (a knowledge document keeps such text in base64, and refuses it only in a source URI or a writer's id)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| A recheck time during a rolling upgrade              | a commit of a row with a recheck time answers 503 `OVERLOADED` (`reason: "rollout_incomplete"`) with a 30-second retry, nothing committed, while a live process of a build without the recheck columns serves, or when no live process was read (the read failed with no code of its own, or no server runs), or while a process of such a build beat within the live window and the shutdown drain budget; once a process has seen every live process keep the columns and no such beat within that margin, it checks no more. When that read meets a Postgres outage or a full connection pool, the commit answers as any write does: 503 `POSTGRES_UNAVAILABLE` or 503 `OVERLOADED` ([rolling upgrades](rolling-upgrades.md#the-rules), rule 792)                                                                                                                                                                                                                                             |
+| A recheck time during a rolling upgrade              | a commit of a row with a recheck time answers 503 `OVERLOADED` (`reason: "rollout_incomplete"`) with a 30-second retry, nothing committed, while a live process of a build without the recheck columns serves, or when no live process was read (the read failed with no code of its own, or no server runs), or while a process of such a build beat within the live window and the shutdown drain budget; once a process has seen every live process keep the columns and no such beat within that margin, it checks no more. When that read meets a Postgres outage or a full connection pool, the commit answers as any write does: 503 `POSTGRES_UNAVAILABLE` or 503 `OVERLOADED` ([rolling upgrades](rolling-upgrades.md#the-rules), rule 796)                                                                                                                                                                                                                                             |
 | An erasure's idempotency fence                       | a request with an `Idempotency-Key` in that org answers 503 `IDEMPOTENT_IN_PROGRESS` while the fence's two statements run, and retries                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 
 ### A write sent alone
@@ -3573,9 +3586,11 @@ A ClickHouse-authority server opens no Postgres connection. Two tests hold this:
   Under the ClickHouse authority `memory.set` must show its insert fences, which shows
   the flags see a KeeperMap statement; CI's ClickHouse server has no `LOOM_PG_DSN`, so a
   Postgres statement on one of these paths fails its request.
-- `tests/unit/test_pg_down_no_fallback.py` refuses every Postgres connection: each op it
-  sends answers 503 `POSTGRES_UNAVAILABLE` and writes ClickHouse nothing but a lease.
-  Every other memory and knowledge op is exempt with its reason.
+- `tests/unit/test_pg_down_no_fallback.py` refuses every Postgres connection: each op of
+  its `BODIES` answers 503 `POSTGRES_UNAVAILABLE` and writes ClickHouse nothing but a
+  lease. Every other memory and knowledge op is exempt with its reason. The four ops of a
+  source worker's turn that refuse a caller that is no worker are sent as that caller,
+  which each refuses before any row, and as a worker, where each answers 503 the same way.
 
 Code reads the mode one way: a decision calls `pg.enabled()` on the module, never a by-name
 import of it, and code that shows or compares the mode's name calls `pg.authority()`, which

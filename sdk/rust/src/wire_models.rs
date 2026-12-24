@@ -7860,6 +7860,8 @@ pub struct DiscussionParticipant {
     pub name: String,
     #[serde(default = "default_discussion_participant_email")]
     pub email: Option<String>,
+    #[serde(default = "default_discussion_participant_person")]
+    pub person: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -142656,8 +142658,6 @@ impl SkillListInput {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct SkillReviewOutput {
-    #[serde(default = "default_skill_review_output_audience")]
-    pub audience: Option<String>,
     pub revision: Integer,
     pub admin_approved: bool,
     pub published: bool,
@@ -142678,12 +142678,6 @@ pub struct SkillReviewInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_nullable"
-    )]
-    pub audience: Option<Option<String>>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub org: Option<String>,
@@ -142697,12 +142691,6 @@ pub struct SkillReviewInput {
     pub revision: Integer,
     pub approved_sha256: String,
     pub action: SkillReviewInputAction,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_nullable"
-    )]
-    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl SkillReviewInput {
     pub fn new(
@@ -142712,23 +142700,13 @@ impl SkillReviewInput {
         action: SkillReviewInputAction,
     ) -> Self {
         Self {
-            audience: None,
             org: None,
             namespace: None,
             name: name.into(),
             revision: revision.into(),
             approved_sha256: approved_sha256.into(),
             action,
-            include_per_item: None,
         }
-    }
-    pub fn audience(mut self, audience: impl Into<String>) -> Self {
-        self.audience = Some(Some(audience.into()));
-        self
-    }
-    pub fn audience_null(mut self) -> Self {
-        self.audience = Some(None);
-        self
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
         self.org = Some(org.into());
@@ -142736,14 +142714,6 @@ impl SkillReviewInput {
     }
     pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
         self.namespace = Some(namespace.into());
-        self
-    }
-    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
-        self.include_per_item = Some(Some(include_per_item));
-        self
-    }
-    pub fn include_per_item_null(mut self) -> Self {
-        self.include_per_item = Some(None);
         self
     }
     pub async fn send(
@@ -148669,6 +148639,8 @@ pub struct TrackerLinksOutput {
     pub computed_at: String,
     #[serde(default = "default_tracker_links_output_tracker_unavailable")]
     pub tracker_unavailable: bool,
+    #[serde(default = "default_tracker_links_output_edges")]
+    pub edges: Option<Vec<GraphEdge>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -149761,6 +149733,21 @@ pub enum TrackerSourceCheckOutputStore {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct StoreHealth {
+    #[serde(default = "default_store_health_items")]
+    pub items: Option<std::collections::HashMap<String, Integer>>,
+    #[serde(default = "default_store_health_ids_follow_addresses")]
+    pub ids_follow_addresses: Option<Integer>,
+    #[serde(default = "default_store_health_columns")]
+    pub columns: Option<std::collections::HashMap<String, f64>>,
+    #[serde(default = "default_store_health_links")]
+    pub links: Option<std::collections::HashMap<String, Integer>>,
+    #[serde(default = "default_store_health_unreadable_namespaces")]
+    pub unreadable_namespaces: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct TrackerSourceCheckOutput {
     pub name: String,
     #[serde(default = "default_tracker_source_check_output_database")]
@@ -149783,6 +149770,8 @@ pub struct TrackerSourceCheckOutput {
     pub dangling_edges: Option<DanglingEdges>,
     #[serde(default = "default_tracker_source_check_output_store")]
     pub store: TrackerSourceCheckOutputStore,
+    #[serde(default = "default_tracker_source_check_output_health")]
+    pub health: Option<StoreHealth>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -153561,6 +153550,9 @@ fn default_discussion_document_transcribed_by() -> Option<TranscribedByOut> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_discussion_participant_email() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_discussion_participant_person() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_discussion_document_participants() -> Vec<DiscussionParticipant> {
@@ -174281,9 +174273,6 @@ fn default_skill_list_output_coverage() -> Option<Coverage> {
 fn default_skill_list_output_namespaces_not_listed() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_skill_review_output_audience() -> Option<String> {
-    serde_json::from_str("null").expect("schema default")
-}
 fn default_skill_save_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -174803,6 +174792,9 @@ fn default_tracker_links_output_computed_at() -> String {
 fn default_tracker_links_output_tracker_unavailable() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
+fn default_tracker_links_output_edges() -> Option<Vec<GraphEdge>> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_tracker_release_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -174947,6 +174939,24 @@ fn default_tracker_source_check_output_dangling_edges() -> Option<DanglingEdges>
 }
 fn default_tracker_source_check_output_store() -> TrackerSourceCheckOutputStore {
     serde_json::from_str("\"external\"").expect("schema default")
+}
+fn default_store_health_items() -> Option<std::collections::HashMap<String, Integer>> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_store_health_ids_follow_addresses() -> Option<Integer> {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_store_health_columns() -> Option<std::collections::HashMap<String, f64>> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_store_health_links() -> Option<std::collections::HashMap<String, Integer>> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_store_health_unreadable_namespaces() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_tracker_source_check_output_health() -> Option<StoreHealth> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_tracker_source_inspect_output_tables() -> Vec<std::collections::HashMap<String, Value>> {
     serde_json::from_str("[]").expect("schema default")

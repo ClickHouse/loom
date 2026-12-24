@@ -1414,12 +1414,21 @@ async def test_a_cancelled_renewal_check_cancels_every_renewal(named, monkeypatc
 
 
 async def test_a_renewal_that_raises_cancels_the_rest_of_its_source(named, monkeypatch):
+    """Fails when a renewal that raises leaves the source's other renewals running, or
+    leaves the source anything but unavailable with no hits. The one that raises waits
+    until the other two are in their calls, since a renewal that has not started when
+    one raises is never started (`bounded_gather`)."""
     named.add("wide", hits=3)
-    cancelled = []
+    calling, cancelled = [], []
+    others_calling = asyncio.Event()
 
     async def revalidate(selected, access, hit, *, deadline):
         if hit.id == "wide-0":
+            await others_calling.wait()
             raise RuntimeError("provider detail")
+        calling.append(hit.id)
+        if len(calling) == 2:
+            others_calling.set()
         try:
             await asyncio.Event().wait()
         except asyncio.CancelledError:

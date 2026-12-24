@@ -1580,7 +1580,7 @@ async def test_a_history_page_notes_each_listed_versions_label_columns(
 
     def version(v: int, namespace: str, set_id: int, removed: list[str]) -> Any:
         row = {"memory_id": "m1", "version": v, "value": "v", "agent": "a", "confidence": 1.0}
-        row |= {"source_trace": "", "created_at": datetime(2026, 1, 2)}
+        row |= {"source_trace": "", "source_class": "", "created_at": datetime(2026, 1, 2)}
         row |= {"namespace": namespace, "label_set_id": set_id, "reach_removed": removed}
         return history.HistoryVersion.from_row(row)
 

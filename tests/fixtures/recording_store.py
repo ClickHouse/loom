@@ -16,11 +16,14 @@ user's meeting to their trash, which the recordings listing answers with `trash=
 
 A test makes the store refuse: `gone` users answer 404 on their listing, `expire` counts
 the page tokens a user's listing refuses with 400, `rate_limited` names the (user,
-first day) listings that answer 429 with `Retry-After`, and `broken` the meetings whose
-transcript download answers 500. `participants` are every meeting's, paged as listings
-are. The users listing answers `total_records` unless `answers_total` is off. `listings`
-reads the request log back as (user, from, to, page token) tuples, `trash_listings` those
-of the trash, and `user_listings` as the page token of each users listing request."""
+first day) listings that answer 429 with `Retry-After`, `failing` the users whose every
+listing answers 503, `broken` the meetings whose transcript download answers 500,
+`participants_status` the status each named meeting's participants report answers, and
+`token_status` the token exchange's. `participants` are every meeting's, paged as
+listings are. The users listing answers `total_records` unless `answers_total` is off.
+`listings` reads the request log back as (user, from, to, page token) tuples,
+`trash_listings` those of the trash, and `user_listings` as the page token of each users
+listing request."""
 
 from __future__ import annotations
 
@@ -69,7 +72,10 @@ class RecordingStore:
     gone: set[str] = field(default_factory=set)
     expire: dict[str, int] = field(default_factory=dict)
     rate_limited: set[tuple[str, str]] = field(default_factory=set)
+    failing: set[str] = field(default_factory=set)
     broken: set[str] = field(default_factory=set)
+    participants_status: dict[str, int] = field(default_factory=dict)
+    token_status: int = 200
     # A download's text by the last segment of its path; any other answers `vtt`.
     texts: dict[str, str] = field(default_factory=dict)
     # Every meeting's participants (`name`, `user_email`, `id`).
@@ -243,6 +249,8 @@ class RecordingStore:
         self.requests.append(request)
         host, path = request.url.host, request.url.path
         if host == "zoom.us" and path.endswith("/token"):
+            if self.token_status != 200:
+                return httpx.Response(self.token_status, json={"reason": "refused"})
             return httpx.Response(200, json={"access_token": "account-token", "scope": self.scopes})
         if host == "files.zoom.us":
             last = path.rsplit("/", 1)[-1]
@@ -295,6 +303,8 @@ class RecordingStore:
         return httpx.Response(200, json=body)
 
     def _participants(self, uuid: str, request: httpx.Request) -> httpx.Response:
+        if uuid in self.participants_status:
+            return httpx.Response(self.participants_status[uuid], json={})
         token = request.url.params.get("next_page_token", "")
         if token and token not in self._pages:
             return httpx.Response(400, json={"code": 300, "message": "invalid token"})
@@ -312,6 +322,8 @@ class RecordingStore:
         token = params.get("next_page_token", "")
         if (user, start) in self.rate_limited:
             return httpx.Response(429, headers={"Retry-After": str(self.retry_after_s)})
+        if user in self.failing:
+            return httpx.Response(503, json={})
         if token:
             if self.expire.get(user, 0) > 0:
                 self.expire[user] -= 1

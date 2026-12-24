@@ -19,7 +19,8 @@ thread as its channel-day, gathered from every day file holding them, so an expo
 at another midnight than UTC's gives the channel-days live sync writes. Every planned
 document goes through the floor rule (the floor's whole UTC day is live sync's), the
 held-address rule (any stored copy wins) and the turn's judge, which applies live sync's
-rules with no side effect.
+rules with no side effect and counts the messages the namespace's keep-out entries remove
+from the write.
 
 The walk checkpoints on the job row: its counts and position at most every
 `CHECKPOINT_S`, after each day file an import wrote a document from, and at every stop,
@@ -81,6 +82,7 @@ from server.knowledge.domain.archive_jobs import (
     ARCHIVE_PREVIEW_TTL,
     ENDED,
     KNOWN,
+    LEG_FAILURES_MAX,
     UNDOING,
     JobView,
     UndoCounts,
@@ -142,7 +144,6 @@ CANCEL_CHECK_S: Final = 5.0  # not a setting: how stale a cancel may be when the
 # times its bytes, about what its parse tree takes (archive_parts).
 REPLY_CACHE_BYTES: Final = 64 * 2**20
 PARSED_FACTOR: Final = 8
-LEG_FAILURES_MAX: Final = 5  # not a setting: failing turns in a row before a job ends failed
 # not a setting: the documents one turn's leg may try to write, its own allowance beside
 # the leg time. The leg never charges the pass's document bound, which the live legs and
 # the prompt turns share.
@@ -217,7 +218,8 @@ class ArchiveTurn(Protocol):
     ) -> WriteOutcome:
         """The item's `judged.kept` messages written at its address as live sync writes
         them, marked with `job_id`; `written` too for a copy this job already wrote there.
-        Spends one of the leg's writes on each write it tries."""
+        Spends one of the leg's writes on each write it tries; ArchivePaused, writing
+        nothing, when it cannot be written as judged yet."""
         ...
 
     async def request_turn(self) -> None: ...
@@ -958,7 +960,10 @@ class _Walk:
 
     async def _item(self, cid: str, item: ArchiveItem, reason: SkipReason | None) -> None:
         """One planned document: skipped for `reason`, held by a stored copy (live wins),
-        kept out by the judge, past the source's room, or planned; an import writes it."""
+        kept out by the judge, past the source's room, or planned; an import writes it. The
+        messages the judge finds a keep-out entry removes count `excluded: person` however
+        the document then ends (refused, past the source's room, held or written), and the
+        rest under that outcome, so each message is counted once."""
         n = len(item.messages)
         if reason:
             self._add(cid, reason, n)
@@ -973,23 +978,25 @@ class _Walk:
         judged = await self.turn.judge(cid, item)
         for why, dropped in judged.dropped.items():
             self._add(cid, why, dropped)
+        # The write stores a kept-out person's messages as the placeholder: never written.
+        self._add(cid, "excluded: person", judged.kept_out)
         if judged.reason:
-            self._add(cid, judged.reason, n - sum(judged.dropped.values()))
+            self._add(cid, judged.reason, n - sum(judged.dropped.values()) - judged.kept_out)
             return
         # An import's writes take the source's room as they go; a preview counts its plan.
         if not await self.turn.room(self.counts.documents if self.mode == "preview" else 0):
-            self._add(cid, "source_full", len(judged.kept))
+            self._add(cid, "source_full", judged.written)
             return
         if self.mode == "write":
             outcome = await self.turn.write(cid, item, judged, job_id=self.job.row.job_id)
             if outcome == "exists_live":  # a live write landed since the turn started
-                self._held_live(cid, len(judged.kept))
+                self._held_live(cid, judged.written)
                 return
             if outcome != "written":
-                self._add(cid, outcome, len(judged.kept))
+                self._add(cid, outcome, judged.written)
                 return
             self.wrote += 1
-        self.counts.add(cid, None, len(judged.kept), documents=1)
+        self.counts.add(cid, None, judged.written, documents=1)
         for m in (judged.kept[0], judged.kept[-1]):
             if (at := parse_ts(str(m.get("ts") or ""))) is not None:
                 self.counts.seen(at)

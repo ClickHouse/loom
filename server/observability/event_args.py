@@ -57,7 +57,7 @@ from server.core.fresh import outcome as fresh_outcome
 from server.core.listed_names import LINE_PLACE_CHARS, line_place
 from server.core.operation_privacy import PRIVATE_STATUSES
 from server.observability.audit import is_vocabulary, marks_credential, names_a_hash
-from server.operations.arguments import IDENTITY_KEYS, TRANSPORT_KEYS, known_fields
+from server.operations.arguments import CARRIED_KEYS, IDENTITY_KEYS, known_fields
 from server.operations.base import LEDGER_HIDDEN, WITHHELD_READ_CHARS, LedgerWithheld
 from server.operations.toolsets import ASSISTANT_FOUND_FIELD, named_toolset
 from server.settings.catalog import DOC_SETS_CEILING
@@ -756,7 +756,7 @@ def redact_args(raw_args: dict[str, Any] | None, org: str, namespace: str) -> di
 
 # The keys a call carries whatever its op declares: its identity, the keys the transports
 # read, and the mark `redact_args` adds.
-_ANY_OP_KEYS = IDENTITY_KEYS | TRANSPORT_KEYS | {_RESTRICTED}
+_ANY_OP_KEYS = CARRIED_KEYS | {_RESTRICTED}
 
 
 def _read_of_any_op(key: Any, value: Any) -> bool:

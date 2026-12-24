@@ -6,7 +6,9 @@ form shows, the deployments and credentials that cannot serve it, and what a nam
 reader sees of its walk. Its turns: an ids scope listing from its last stamp, a turn an
 unread opt-out list blocks and a readable one read once, a covered participant kept on
 the list, a document rule set after the add, and a removal that retires its own copies
-alone."""
+alone. Its listing row: recorded by a turn a waiting meeting, a failed user listing, the
+store's rate limit or the pass bound cut short, and held back by a refusal that stops the
+source, a list left unwritten or a publication owed."""
 
 from __future__ import annotations
 
@@ -26,6 +28,7 @@ import pytest
 from server.auth.authz import Role
 from server.clients import recording
 from server.code.app.index.pass_budget import PassBudget
+from server.core.ch import sequential_reads_active
 from server.core.errors import BadConfigError
 from server.knowledge.api.models_sources import (
     KnowledgeSourceInspectInput,
@@ -82,6 +85,7 @@ from tests.unit.test_recording_discovery import (
     ORDER,
     SOURCE_ID,
     USERS,
+    _cut_after,
     _days_ago,
     _scoped,
 )
@@ -786,6 +790,334 @@ def test_an_ids_scope_lists_from_its_last_complete_listing(
     assert not any("rec1" in r.url.path for r in stores.requests)
     assert world.states[listed.source_id]["state_value"] == own["state_value"]
     assert [ns for ns, *_ in listings.rows] == [MIRROR, MIRROR]
+
+
+# ---- the listing --------------------------------------------------------------------------
+
+BUSY = "permissions: another write held a stored copy; its list is written next turn"
+
+
+@dataclasses.dataclass
+class _ListWrites:
+    """Each list rewrite the turn asked for, the rewrites (by the order they are asked in)
+    that answer `busy`, and what the turn did in order: `lists` for a rewrite, `listing`
+    for the listing row."""
+
+    asked: list[dict[str, access_list.AccessList]] = dataclasses.field(default_factory=list)
+    busy: set[int] = dataclasses.field(default_factory=set)
+    order: list[str] = dataclasses.field(default_factory=list)
+
+
+@pytest.fixture
+def list_writes(world: _World, mirrored: _Listings, monkeypatch: pytest.MonkeyPatch) -> _ListWrites:
+    """List rewrites that land in the world's copies unless they answer `busy`."""
+    found = _ListWrites()
+    recorded = source_sync_mirror.mirror_store.record_listing
+
+    async def _write_lists(
+        src: KnowledgeSource, changed: dict[str, access_list.AccessList]
+    ) -> set[str]:
+        if not changed:  # as `write_lists` answers it
+            return set()
+        busy = len(found.asked) in found.busy
+        found.asked.append(dict(changed))
+        found.order.append("lists")
+        if busy:
+            return {"busy"}
+        for uri, access in changed.items():
+            if uri in world.docs:
+                world.docs[uri]["access_json"] = access_list.to_json(access)
+        return set()
+
+    async def _record(*args: Any) -> None:
+        found.order.append("listing")
+        await recorded(*args)
+
+    monkeypatch.setattr(source_sync_mirror, "write_lists", _write_lists)
+    monkeypatch.setattr(source_sync_mirror.mirror_store, "record_listing", _record)
+    return found
+
+
+def _own(world: _World) -> dict[str, Any]:
+    """The turn's own state, under the mirror and the source's id."""
+    return json.loads(world.states[SOURCE_ID]["detail"])
+
+
+def _vouched_between(mirrored: _Listings, **kw: Any) -> bool:
+    """Run a pass; whether it recorded one more listing row, with a start inside it."""
+    rows, before = len(mirrored.rows), datetime.now(UTC)
+    asyncio.run(source_sync.run_sync(**kw))
+    return len(mirrored.rows) == rows + 1 and before <= mirrored.rows[-1][2] <= datetime.now(UTC)
+
+
+@pytest.mark.parametrize(
+    ("refused", "reason"),
+    [("download", "http_500"), ("participants", "participants_unreadable")],
+)
+def test_a_meeting_that_waits_leaves_the_turn_failed_and_still_vouching(
+    world: _World,
+    store: RecordingStore,
+    mirrored: _Listings,
+    refused: str,
+    reason: str,
+) -> None:
+    """One meeting whose transcript or attendees the store does not answer this turn waits
+    for the next; the other is written, and the row lands, since no stored list came from
+    the read that failed. Fails when the row follows the error rather than the status."""
+    world.sources = [_attendees_source()]
+    store.add_meeting(USERS[0], store.meeting("m-1", _days_ago(10)))
+    store.add_meeting(USERS[0], store.meeting("m-2", _days_ago(12)))
+    if refused == "download":
+        store.broken.add("m-2")
+    else:
+        store.participants_status["m-2"] = 503
+    assert _vouched_between(mirrored)
+    own = _own(world)
+    assert own["status"] == "failed" and own["error"]
+    assert [wait[2] for wait in own["file_waits"].values()] == [reason]
+    assert len(_copies(world)) == 1
+
+
+def _rate_limited(store: RecordingStore, mp: pytest.MonkeyPatch) -> None:
+    first_day = (datetime.now(UTC).date() - timedelta(days=29)).isoformat()
+    store.rate_limited.add((ORDER[1], first_day))
+
+
+def _tokens_refused(store: RecordingStore, mp: pytest.MonkeyPatch) -> None:
+    store.page_size = 1
+    for k in range(2):
+        store.add_meeting(ORDER[1], store.meeting(f"m-1-{k}", _days_ago(12 + k)))
+    store.expire[ORDER[1]] = recording_scope.PAGE_RESTARTS + 1
+
+
+@pytest.mark.parametrize(
+    ("cut", "status"),
+    [
+        (lambda store, mp: store.failing.add(ORDER[1]), "failed"),
+        (_rate_limited, "rate_limited"),
+        (_tokens_refused, "page_token_expired"),
+        (lambda store, mp: _cut_after(mp, 2, store), "ok"),
+    ],
+    ids=["user-listing-lost", "rate-limited", "page-token-expired", "pass-bound"],
+)
+def test_a_turn_the_store_or_the_pass_cuts_short_still_vouches(
+    world: _World,
+    store: RecordingStore,
+    mirrored: _Listings,
+    monkeypatch: pytest.MonkeyPatch,
+    cut: Any,
+    status: str,
+) -> None:
+    """A user listing that fails, the store's rate limit, page tokens it keeps refusing
+    and the pass bound each end the walk short; the copies written so far and before keep
+    being read, so a long backfill or a throttled account stays served."""
+    world.sources = [_attendees_source()]
+    store.add_meeting(ORDER[0], store.meeting("m-0", _days_ago(10)))
+    cut(store, monkeypatch)
+    assert _vouched_between(mirrored)
+    own = _own(world)
+    assert own["status"] == status and len(_copies(world)) == 1
+    if status == "ok":
+        assert own["error"] == "pass bound reached" and own["users_walked"] == 2
+
+
+def _provider_removed(store: RecordingStore, src: KnowledgeSource) -> KnowledgeSource:
+    return dataclasses.replace(src, config=src.config | {"provider": "meet"})
+
+
+def _meeting_refused(store: RecordingStore, src: KnowledgeSource) -> KnowledgeSource:
+    store.participants_status["m-2"] = 401  # read after m-1 is written
+    return src
+
+
+@pytest.mark.parametrize(
+    ("refusal", "status", "written"),
+    [(_meeting_refused, "credential_invalid", 1), (_provider_removed, "provider_removed", 0)],
+    ids=["meeting-401", "provider"],
+)
+def test_a_meeting_refused_mid_turn_or_a_removed_provider_records_no_listing(
+    world: _World,
+    store: RecordingStore,
+    mirrored: _Listings,
+    refusal: Any,
+    status: str,
+    written: int,
+) -> None:
+    """A meeting the store answers 401 for once another was written, and a provider Loom
+    no longer reads, each stop the source until an admin acts: no row lands, so its copies
+    lapse with the last one."""
+    store.add_meeting(USERS[0], store.meeting("m-1", _days_ago(10)))
+    store.add_meeting(USERS[0], store.meeting("m-2", _days_ago(12)))
+    world.sources = [refusal(store, _attendees_source(scope="users", users=[USERS[0]]))]
+    asyncio.run(source_sync.run_sync())
+    assert _own(world)["status"] == status and len(_copies(world)) == written
+    assert mirrored.rows == []
+
+
+@pytest.mark.parametrize("owed", [("", "owed"), ("owed", "")], ids=["at-the-end", "at-the-read"])
+def test_a_publication_owed_at_the_read_or_at_the_end_holds_the_listing_back(
+    world: _World,
+    store: RecordingStore,
+    mirrored: _Listings,
+    monkeypatch: pytest.MonkeyPatch,
+    owed: tuple[str, str],
+) -> None:
+    """A head owed when the copies are read is not among them, and one owed at the end was
+    not published: either holds the row back, and the note says why."""
+    answers = iter(owed)
+
+    async def _owed(org: str, namespace: str, uri_suffix: str) -> str:
+        return next(answers)
+
+    monkeypatch.setattr(source_sync_recording.documents, "publications_owed", _owed)
+    world.sources = [_attendees_source()]
+    store.add_meeting(USERS[0], store.meeting("m-1", _days_ago(10)))
+    asyncio.run(source_sync.run_sync())
+    assert mirrored.rows == [] and len(_copies(world)) == 1
+    assert _own(world)["error"] == "publication: a write is not in ClickHouse yet"
+
+
+def test_a_held_back_listing_s_note_leads_the_turn_s_error(
+    world: _World,
+    store: RecordingStore,
+    mirrored: _Listings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def _owed(org: str, namespace: str, uri_suffix: str) -> str:
+        return "owed"
+
+    monkeypatch.setattr(source_sync_recording.documents, "publications_owed", _owed)
+    world.sources = [_attendees_source()]
+    store.add_meeting(USERS[0], store.meeting("m-1", _days_ago(10)))
+    store.broken.add("m-1")
+    asyncio.run(source_sync.run_sync())
+    own = _own(world)
+    assert mirrored.rows == [] and own["status"] == "failed"
+    assert own["error"].startswith("publication: a write is not in ClickHouse yet; ")
+
+
+def test_a_list_left_unwritten_leads_the_error_of_a_turn_a_meeting_left_failed(
+    world: _World,
+    store: RecordingStore,
+    mirrored: _Listings,
+    list_writes: _ListWrites,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The state of a turn with an error shows the error alone. Fails when the note goes
+    among the notes: the turn would hold the row back and its state would not say why.
+    Two batches left unwritten name it once."""
+    world.sources = [_attendees_source()]
+    for k in range(3):
+        store.add_meeting(USERS[0], store.meeting(f"m-{k}", _days_ago(10 + k)))
+    store.broken.add("m-2")
+    asyncio.run(source_sync.run_sync())
+    assert len(mirrored.rows) == 1 and len(_copies(world)) == 2
+    monkeypatch.setattr(source_sync_mirror, "REWRITE_BATCH", 1)
+    list_writes.busy = {0, 1}
+    world.sources = [_attendees_source(audience_groups=["leads@example.com"])]
+    asyncio.run(source_sync.run_sync())
+    own = _own(world)
+    assert len(mirrored.rows) == 1 and own["status"] == "failed"
+    assert own["error"].startswith(f"{BUSY}; ") and own["error"].count(BUSY) == 1
+
+
+@pytest.mark.parametrize(
+    ("owed", "busy", "why"),
+    [("owed", set(), "publication: a write is not in ClickHouse yet"), ("", {0}, BUSY)],
+    ids=["publication-owed", "list-unwritten"],
+)
+def test_the_note_that_holds_the_listing_back_leads_the_turn_s_notes(
+    world: _World,
+    mirrored: _Listings,
+    list_writes: _ListWrites,
+    monkeypatch: pytest.MonkeyPatch,
+    owed: str,
+    busy: set[int],
+    why: str,
+) -> None:
+    """Ahead of three meetings' notes, so the state's 200-character cut keeps it."""
+    src = dataclasses.replace(_attendees_source(), mirror=MIRROR)
+    old = access_list.AccessList(emails=("host@example.com",), groups=("old@example.com",))
+    copies = [
+        {"source_uri": f"zoom:m-{k}#{SOURCE_ID}", "access_json": access_list.to_json(old)}
+        for k in range(3)
+    ]
+
+    async def _every_copy(org: str, namespace: str, tag: str, **_: Any) -> list[dict[str, str]]:
+        return copies
+
+    async def _owed(org: str, namespace: str, uri_suffix: str) -> str:
+        return owed
+
+    monkeypatch.setattr(source_sync_recording.source_store, "every_copy", _every_copy)
+    monkeypatch.setattr(source_sync_recording.documents, "publications_owed", _owed)
+    list_writes.busy = busy
+    result = source_sync.TurnResult()
+    result.note = "; ".join(
+        f"m-{k}: its transcript could not be converted; it is read again next turn"
+        for k in range(3)
+    )
+    turn = source_sync_recording._vouch(src, tuple(GROUPS), datetime.now(UTC), result, "")
+    asyncio.run(turn)
+    assert mirrored.rows == [] and result.status == "ok"
+    assert result.state_error.startswith(f"{why}; m-0: ")
+
+
+def test_the_lists_are_read_sequentially_and_compared_a_batch_at_a_time(
+    world: _World,
+    mirrored: _Listings,
+    list_writes: _ListWrites,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """250 stored copies are compared with the storage authority's lists in three
+    statements of at most 100 addresses, from a read of every copy that no replica behind
+    the last turn answers."""
+    src = dataclasses.replace(_attendees_source(), mirror=MIRROR)
+    world.sources = [src]
+    old = access_list.AccessList(emails=("host@example.com",), groups=("old@example.com",))
+    copies = [
+        {"source_uri": f"zoom:m-{k:03d}#{SOURCE_ID}", "access_json": access_list.to_json(old)}
+        for k in range(250)
+    ]
+    sequential: list[bool] = []
+    compared: list[int] = []
+
+    async def _every_copy(org: str, namespace: str, tag: str, **_: Any) -> list[dict[str, str]]:
+        assert (namespace, tag) == (MIRROR, domain.source_id_tag(SOURCE_ID))
+        sequential.append(sequential_reads_active())
+        return copies
+
+    async def _committed(org: str, namespace: str, uris: list[str]) -> dict[str, str]:
+        compared.append(len(uris))
+        return {}
+
+    monkeypatch.setattr(source_sync_recording.source_store, "every_copy", _every_copy)
+    monkeypatch.setattr(source_sync_recording.documents, "committed_lists", _committed)
+    started = datetime.now(UTC)
+    result = source_sync.TurnResult()
+    asyncio.run(source_sync_recording._vouch(src, tuple(GROUPS), started, result, ""))
+    assert sequential == [True] and compared == [100, 100, 50]
+    assert [len(asked) for asked in list_writes.asked] == [100, 100, 50]
+    assert mirrored.rows == [(MIRROR, SOURCE_ID, started)]
+
+
+def test_a_source_removed_before_the_row_lands_no_listing(
+    world: _World,
+    mirrored: _Listings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    src = dataclasses.replace(_attendees_source(), mirror=MIRROR)
+
+    async def _gone(src: KnowledgeSource) -> None:
+        raise source_sync.SourceGone("acme/team/calls")  # a namespace erasure ran meanwhile
+
+    monkeypatch.setattr(source_sync, "require_current", _gone)
+    turn = source_sync_recording._vouch(
+        src, tuple(GROUPS), datetime.now(UTC), source_sync.TurnResult(), ""
+    )
+    with pytest.raises(source_sync.SourceGone):
+        asyncio.run(turn)
+    assert mirrored.rows == []
 
 
 # ---- the gate and the opt-out ----------------------------------------------------------------

@@ -15,6 +15,7 @@ from server.memory.app.search.filters import leg_input
 from server.memory.app.search.scoring import _anchor_rank_score
 from server.memory.app.search.sql import _anchor_pool_where, anchor_pool_sql
 from server.memory.app.search_tag_filter import stamp_row_tags as _stamp_row_tags
+from server.memory.domain.search_parsing import _iso_date
 from server.memory.domain.search_sql import agent_filter
 from server.memory.domain.search_types import hit_row_key, row_identity, row_key_of
 from server.observability import degradations
@@ -159,9 +160,9 @@ async def _run_anchor_pool(ctx: SearchContext) -> None:
                         distance=1.0 - sim,
                         similarity=sim,
                         rank_score=_anchor_rank_score(sim, _pool_floor),
-                        temporal_anchor=str(row.get("temporal_anchor") or ""),
+                        temporal_anchor=_iso_date(str(row.get("temporal_anchor") or "")),
                         temporal_confidence=float(row.get("temporal_confidence") or 0.0),
-                        valid_at=str(row.get("valid_at") or ""),
+                        valid_at=_iso_date(str(row.get("valid_at") or "")),
                         source="anchor",
                         session_id=str(row.get("session_id") or ""),
                         source_resource_id=str(row.get("source_resource_id") or ""),

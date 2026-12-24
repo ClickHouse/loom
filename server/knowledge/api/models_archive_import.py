@@ -9,6 +9,7 @@ from uuid import UUID
 
 from pydantic import AwareDatetime, BaseModel, Field, StringConstraints, model_validator
 
+from server.knowledge.domain.slack import FOLLOW_STATES
 from server.knowledge.domain.slack_archive import BY_CHANNEL_MAX, MAX_ARCHIVE_PARTS
 
 CHANNELS_MAX = 1000  # not a setting: the wire bound on the channels one import names
@@ -105,8 +106,7 @@ class ArchiveChannelCountOut(BaseModel):
     live_status: str = Field(
         "",
         description="For not_read_live: not_held when the source does not hold the channel, "
-        "else the source's follow status of it (pending_notice, stopped, capped, overlap); "
-        "'' otherwise.",
+        f"else the source's follow status of it ({', '.join(FOLLOW_STATES)}); '' otherwise.",
     )
     messages: int = Field(0, description="Messages read in the channel's day files.")
     documents: int = Field(0, description="Documents to write (preview) or written (run).")

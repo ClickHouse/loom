@@ -16,11 +16,14 @@ process polls. The watermark counts each kind of change apart (grants, groups,
 the collection tree), so a grant change does not reload an org's tree or
 groups. An entry read before its org's watermark moved is not served, and none
 is while the last poll is older than `acl_watermark_max_stale_seconds`; the TTL
-bounds a change whose watermark row was never written. A failed re-read serves
-the old entry while it is younger than `jwt_revocation_max_stale_seconds`, the
-bound a token check already lives with, and refuses (503) past it; an entry a
-watermark move has since superseded is never served so, whoever that write was
-for.
+bounds a change whose watermark row was never written. Under the ClickHouse
+authority a request served an entry in the second half of its TTL starts the
+entry's next read without waiting for it, so the subject's next request after
+the TTL finds that read's entry instead of waiting for one; no entry is served
+past the TTL. A failed re-read serves the old entry while it is younger than
+`jwt_revocation_max_stale_seconds`, the bound a token check already lives with,
+and refuses (503) past it; an entry a watermark move has since superseded is
+never served so, whoever that write was for.
 
 Under the Postgres authority the watermark is `loom.cache_generations`
 (`server/core/pg_generations.py`), which each web process hears on its listen
@@ -153,6 +156,16 @@ _running: set[asyncio.Task[Any]] = set()
 # Bumped by every invalidation of (org, kind), so a read that began before it
 # is not stored.
 _generation: defaultdict[_Key, int] = defaultdict(int)
+# The share of the TTL after which a served entry is read again in the background.
+_READ_AHEAD_AT = 0.5  # not a setting: the TTL setting bounds what is served
+# The entries a read-ahead began for, keyed (cache name, key): when each was stored. An
+# entry is read ahead once, so after a failed read-ahead the next read is at its TTL. Sized
+# for the two caches read ahead, `_entries` and `_org_values`.
+_read_ahead_of: TtlCache[tuple[str, Hashable], float] = TtlCache(
+    lambda: settings.grant_cache_ttl_seconds, name="auth.read_ahead", maxsize=20_000
+)
+# The read-aheads running: each takes a pool slot of its own.
+_ahead: set[asyncio.Task[Any]] = set()
 
 
 async def grant_map(org: str, subject: str) -> GrantMap:
@@ -161,6 +174,7 @@ async def grant_map(org: str, subject: str) -> GrantMap:
     writes = _writes(org, GRANTS)
     hit = _entries.get(key)
     if hit is not None and _served(hit, writes):
+        _read_ahead(_entries, _loading, key, writes, hit, lambda: _load(key, hit, writes))
         served: GrantMap = hit[2]
         return served
     # Only an entry the TTL aged may stand in for a failed read, not one a
@@ -177,13 +191,13 @@ async def org_value[T](kind: str, org: str, load: Callable[[str], Awaitable[T]])
     passes."""
     key = (org, kind)
     writes = _writes(org, kind)
+    start = functools.partial(_load_org_value, key, load, writes)
     hit = _org_values.get(key)
     if hit is not None and _served(hit, writes):
+        _read_ahead(_org_values, _org_loading, key, writes, hit, start)
         served: T = hit[2]
         return served
-    loaded: T = await shared_load(
-        _org_loading, key, writes, lambda: _load_org_value(key, load, writes)
-    )
+    loaded: T = await shared_load(_org_loading, key, writes, start)
     return loaded
 
 
@@ -208,6 +222,46 @@ def _served(hit: _Entry, writes: int | None) -> bool:
     return hit[1] == writes and time.monotonic() - hit[0] < settings.grant_cache_ttl_seconds
 
 
+def _read_ahead(
+    entries: TtlCache[_Key, _Entry],
+    loading: _Loading,
+    key: _Key,
+    writes: int | None,
+    hit: _Entry,
+    start: Callable[[], Coroutine[Any, Any, Any]],
+) -> None:
+    """Under the ClickHouse authority, start the next read of `entries`' served entry `hit`
+    once it is `_READ_AHEAD_AT` of its TTL old: once per entry, while no read of `key` is in
+    flight and the pool has a slot for it beside the read-aheads running
+    (`ch.pool_has_room`), so a read-ahead never starts while the pool is full; a request's
+    next statement may still take the slot first, and the read-ahead then waits its turn.
+    The read replaces the entry before it ages out, as any read does, and the request that
+    starts it does not wait for it. Its statements carry the step `grant_cache.read_ahead`
+    after the request's tag, but a loader that sets a tag of its own (the label removals,
+    the field classes) sends that one, and no request's work bag counts them. Under the
+    Postgres authority nothing is read ahead: the grant and group reads are index lookups on
+    the requests' own pool, where an optional one would only compete with them, and a
+    request past an org value's TTL waits for its read."""
+    from server.core import pg, request_work
+    from server.core.ch import pool_has_room, query_step_tag
+
+    began = (entries.name, key)
+    if (
+        pg.enabled()
+        or time.monotonic() - hit[0] < _READ_AHEAD_AT * settings.grant_cache_ttl_seconds
+        or key in loading
+        or _read_ahead_of.get(began) == hit[0]
+        or not pool_has_room(len(_ahead) + 1)
+    ):
+        return
+    _read_ahead_of.put(began, hit[0])
+    with query_step_tag("grant_cache.read_ahead"), request_work.bind(None):
+        task = _start(loading, key, start)
+    loading[key] = (task, writes)
+    _ahead.add(task)
+    task.add_done_callback(_ahead.discard)
+
+
 async def shared_load[K: Hashable](
     loading: dict[K, tuple[asyncio.Task[Any], int | None]],
     key: K,
@@ -223,14 +277,25 @@ async def shared_load[K: Hashable](
     if pending is not None and (pending[1] == writes or (_unread(writes) and _unread(pending[1]))):
         task = pending[0]
     else:
-        from server.core.ch import shared_context
-
-        # shared: the read runs outside the starter's best-effort block
-        task = asyncio.get_running_loop().create_task(start(), context=shared_context())
+        task = _start(loading, key, start)
         loading[key] = (task, writes)
-        _running.add(task)
-        task.add_done_callback(functools.partial(_loaded, loading, key))
     return await asyncio.shield(task)
+
+
+def _start[K: Hashable](
+    loading: dict[K, tuple[asyncio.Task[Any], int | None]],
+    key: K,
+    start: Callable[[], Coroutine[Any, Any, Any]],
+) -> asyncio.Task[Any]:
+    """The read of `key`, started; it leaves `loading` when it ends, and the caller records
+    it there with its mark."""
+    from server.core.ch import shared_context
+
+    # shared: the read runs outside the starter's best-effort block
+    task = asyncio.get_running_loop().create_task(start(), context=shared_context())
+    _running.add(task)
+    task.add_done_callback(functools.partial(_loaded, loading, key))
+    return task
 
 
 def _loaded[K: Hashable](
@@ -470,6 +535,8 @@ def clear() -> None:
     _org_loading.clear()
     _member_values.clear()
     _member_loading.clear()
+    _read_ahead_of.clear()
+    _ahead.clear()
     _watching = False
     _polled_at = None
     _seen.clear()

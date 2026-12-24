@@ -5574,7 +5574,7 @@
         "llm_fallback_model": {
           "default": "",
           "type": "string",
-          "description": "Model to answer with when a client's provider is still unavailable after its retries (429 / 5xx / transport / timeout) or rejected the request (400 / 413 / 422). Counted in `loom.llm.fallback`. 401 / 403 / 404 are configuration and never fall back. \"\" = fail the op."
+          "description": "Model to answer with when a client's provider is still unavailable after its retries (429 / 5xx / transport / timeout) or rejected the request (400 / 413 / 422). Counted in `loom.llm.fallback`. 401 / 403 / 404 are configuration and never fall back. A model that has its key gets no fallback whose provider has no key, or a fake one. \"\" = fail the op."
         },
         "llm_hidden_reasoning_reserve_max": {
           "default": 16384,
@@ -9997,7 +9997,7 @@
           "default": 8.0,
           "exclusiveMinimum": 0,
           "type": "number",
-          "description": "Seconds tracker.source_check waits for a source's contract check."
+          "description": "Seconds tracker.source_check waits for a source's contract check, and on a binding over Loom's store for each of its health statements."
         },
         "tracker_source_connect_timeout_s": {
           "default": 5.0,
