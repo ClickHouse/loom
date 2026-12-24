@@ -8,6 +8,7 @@ check that read the binding is never replayed."""
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 import pytest
@@ -15,6 +16,7 @@ import pytest
 from server.auth import authz
 from server.core import ch, label_scope, naming
 from server.core.label_scope import LabelScope
+from server.knowledge.app import copy_freshness
 from server.observability import degradations
 from server.operations.base import Role
 from server.settings import settings
@@ -238,6 +240,53 @@ async def test_the_read_namespaces_derived_rules_are_bound_and_hashed(
     ruled = await loom_gate.read_scope(_cfg())
     assert ruled.rule_names == ("closes",) and ruled.params["lg_rule_names"] == ["closes"]
     assert ruled.digest != plain.digest
+
+
+async def test_a_document_every_read_withholds_is_read_by_no_statement(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A copy of a source nobody verified within the bound and a document of a native
+    source withheld in a read namespace are left out of every statement's document rows,
+    as every other read of the namespace leaves them out: the scope's condition carries
+    the withhold's term and its values, gives another digest, and a native withhold's
+    statements run as decision statements."""
+    seen: list[tuple[str, dict[str, Any], bool]] = []
+
+    class Client:
+        async def query_all(self, sql: str, params: dict[str, Any], *, settings: Any) -> Any:
+            seen.append((sql, params, ch.decision_reads_var.get()))
+            return []
+
+    plain = await loom_gate.read_scope(_cfg())
+    assert not plain.decides and "wh_" not in plain.label_sql
+    source = "5a1d1b0e-7d5c-4bb0-9f3c-0a1b2c3d4e5f"
+    copies = copy_freshness.Withheld(pairs=frozenset({("team", source)}))
+    tl.reach(monkeypatch, {"team": True, "vault": True}, restricted=("vault",), held=copies)
+    unverified = await loom_gate.read_scope(_cfg())
+    assert not unverified.decides and unverified.digest != plain.digest
+    assert unverified.label_sql.startswith(f"({plain.label_sql}) AND NOT (")
+    assert unverified.params["wh_pairs"] == [("team", source)]
+    native = copy_freshness.Withheld(org=tl.ORG, tagged=frozenset({("vault", "source:gh")}))
+    tl.reach(monkeypatch, {"team": True, "vault": True}, restricted=("vault",), held=native)
+    # built in a task of its own, as a request's first read may build it: the statements
+    # of every other task run as decision statements all the same
+    scope = await asyncio.create_task(loom_gate.read_scope(_cfg()))
+    assert scope.decides and scope.digest not in {plain.digest, unverified.digest}
+    assert "NOT (namespace, source_uri) IN (SELECT" in scope.label_sql
+    assert scope.params["wh_tagged"] == [("vault", "source:gh")]
+    sql, _ = store_loom.rewrite(
+        f"SELECT number FROM {store_loom.LOOM_STORE_DB}.github_issues", SPEC, scope
+    )
+    assert scope.label_sql in sql
+    monkeypatch.setattr(ch, "get_client", lambda: Client())
+    await loom_gate.query_rows(
+        sql, {}, scope=scope, tag="items", max_execution_s=2.0, query_settings=None
+    )
+    await loom_gate.query_rows(
+        sql, {}, scope=plain, tag="items", max_execution_s=2.0, query_settings=None
+    )
+    assert [decision for _, _, decision in seen] == [True, False]
+    assert seen[0][1]["wh_tagged"] == [("vault", "source:gh")]
 
 
 async def test_an_unparsed_spec_is_not_configured(monkeypatch: pytest.MonkeyPatch) -> None:

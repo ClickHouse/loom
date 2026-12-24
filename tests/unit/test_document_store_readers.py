@@ -355,6 +355,7 @@ APPLIES = frozenset(
         "knowledge.app.worklist.open_reports",
         "memory.app.entity_address_decide.dry_run_mentions",
         "memory.app.entity_suggestions._examples",
+        "tracker.app.loom_gate.read_scope",
     }
 )
 
@@ -788,6 +789,9 @@ TABLE_MODULES: dict[str, str] = {
     "server/settings/catalog.py": "text",
     "server/storage/retention_overrides.py": "text",
     "server/storage/retention_state.py": "text",
+    # A tracker binding on Loom's store reads its items' documents and the owners of its
+    # links under the read scope's condition, which carries the withhold's term.
+    "server/tracker/domain/store_loom.py": "through: tracker.app.loom_gate.read_scope",
 }
 
 _TABLE = re.compile(r"\bloom\.(documents|chunks)\b")
