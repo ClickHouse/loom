@@ -932,6 +932,9 @@ async def test_the_step_leaves_none_of_the_persons_rows_and_every_strangers(
     mentioned = ("ada", "ada-l", "ada-x", "a-lovelace", "ada-old", "ada-chat")
     kept = ("bea", "bea-b", "ada-older", "al")
     await rows.insert(ch, "loom.item_links", [rows.link(doc, _addr(k)) for k in mentioned + kept])
+    await rows.insert(
+        ch, "loom.link_target_checks", [rows.check(doc, _addr(k)) for k in mentioned + kept]
+    )
 
     keys = _keys("ada@example.com")
     assert await saga_steps.erase_entity_person(ORG, keys, user_id=None) > 0
@@ -942,8 +945,9 @@ async def test_the_step_leaves_none_of_the_persons_rows_and_every_strangers(
     for table in ("loom.address_aliases", "loom.address_alias_owners"):
         held = await ch.query_all(f"SELECT DISTINCT alias_address FROM {table}")
         assert [r["alias_address"] for r in held] == [_addr("bea-b")]
-    links = await ch.query_all("SELECT DISTINCT to_address FROM loom.item_links ORDER BY 1")
-    assert [r["to_address"] for r in links] == sorted(_addr(k) for k in kept)
+    for table in ("loom.item_links", "loom.link_target_checks"):
+        links = await ch.query_all(f"SELECT DISTINCT to_address FROM {table} ORDER BY 1")
+        assert [r["to_address"] for r in links] == sorted(_addr(k) for k in kept)
     ends = await ch.query_all(
         "SELECT DISTINCT end_address FROM loom.item_link_ends WHERE direction = 'in' ORDER BY 1"
     )

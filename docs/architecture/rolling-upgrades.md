@@ -17787,28 +17787,28 @@ in ClickHouse as before.
      index `idx_user` of `loom.entity_records`; `entity_kinds.ENTITY_PERSON_MIGRATION`): N's
      user erasure step `entity.erase_person` deletes the person's entity records, the
      records one hop joins to them, their alias rows, the pair rows naming them and the
-     mention links naming their addresses, and N's speaker saga runs the same as
-     `speaker.entities`, a step name N-1 does not know; its census counts the records and
-     pairs by the person keys of the user's verified emails. N-1's `entity.erase_person`
-     only scrubs the user off the pair rows, its speaker saga has no entity step, and its
-     census does not count a record. So N writes no record of a person kind until
-     `machines.fleet_at` says every live replica runs migration 384 (503 `OVERLOADED`,
-     `reason: "rollout_incomplete"`, `retry_after_s` 30): while N-1 serves, no record of a
-     person exists for its erasure to leave. A saga N-1 begins and N resumes runs the entity
-     steps it has not completed; a user saga that completed `entity.erase_person` on N-1
-     does not run it again, which leaves nothing, since no person record existed then. A
-     speaker saga N-1 resumes after N completed `speaker.entities` ignores that name. N pins
-     the person hashes of the user's verified emails in a user saga's ledger row (`detail`),
-     which N-1 carries unchanged on its checkpoints of that saga and reads only for a
-     speaker saga, and under Postgres in its Postgres ledger row (`person_hashes`,
-     `157_erasure_ledger_person_hashes.sql`), a column N-1 never names, so the rows it
-     inserts leave it NULL. The index is metadata N-1 never reads, and no person-kind row
-     exists before the gate opens, so no older part needs it materialized. A rollback below
-     384 after person records were written leaves them: an erasure N-1 completes reports no
-     residue for them, so request it again once N serves alone.
-     `tests/unit/test_entity_records_store.py` checks the gate. The mixed-version gate does
-     not check this rule: it drives each build over HTTP, and no op writes entity records
-     yet, so it has no person-kind write to send.
+     mention links naming their addresses with their target checks, and N's speaker saga
+     runs the same as `speaker.entities`, a step name N-1 does not know; its census counts
+     the records and pairs by the person keys of the user's verified emails. N-1's
+     `entity.erase_person` only scrubs the user off the pair rows, its speaker saga has no
+     entity step, and its census does not count a record. So N writes no record of a person
+     kind until `machines.fleet_at` says every live replica runs migration 384 (503
+     `OVERLOADED`, `reason: "rollout_incomplete"`, `retry_after_s` 30): while N-1 serves, no
+     record of a person exists for its erasure to leave. A saga N-1 begins and N resumes
+     runs the entity steps it has not completed; a user saga that completed
+     `entity.erase_person` on N-1 does not run it again, which leaves nothing, since no
+     person record existed then. A speaker saga N-1 resumes after N completed
+     `speaker.entities` ignores that name. N pins the person hashes of the user's verified
+     emails in a user saga's ledger row (`detail`), which N-1 carries unchanged on its
+     checkpoints of that saga and reads only for a speaker saga, and under Postgres in its
+     Postgres ledger row (`person_hashes`, `157_erasure_ledger_person_hashes.sql`), a column
+     N-1 never names, so the rows it inserts leave it NULL. The index is metadata N-1 never
+     reads, and no person-kind row exists before the gate opens, so no older part needs it
+     materialized. A rollback below 384 after person records were written leaves them: an
+     erasure N-1 completes reports no residue for them, so request it again once N serves
+     alone. `tests/unit/test_entity_records_store.py` checks the gate. The mixed-version
+     gate does not check this rule: it drives each build over HTTP, and no op writes entity
+     records yet, so it has no person-kind write to send.
 
 ## What checks them
 

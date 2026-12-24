@@ -37,6 +37,7 @@ from server.knowledge.domain.item_links import (
     ENDS_TABLE,
     LINK_TABLE,
 )
+from server.knowledge.domain.link_checks import TABLE as CHECKS_TABLE
 from server.memory.app import entity_key
 from server.memory.app import entity_person_erasure as plans
 from server.memory.domain import entity_kinds as ek
@@ -109,6 +110,7 @@ async def test_the_dependents_go_mentions_then_aliases_then_pairs(deletes: Delet
         ENDS_TABLE,
         ENDS_TABLE,
         LINK_TABLE,
+        CHECKS_TABLE,  # after its links: the check pass's erasure fence reads them gone
         # by owner, read on the owner-keyed copy's sort key, which goes last
         (ALIAS_TABLE, ALIAS_OWNERS_TABLE, f"read {ALIAS_OWNERS_TABLE}"),
         # by alias key, read on loom.address_aliases' sort key, which goes last
@@ -120,31 +122,39 @@ async def test_the_dependents_go_mentions_then_aliases_then_pairs(deletes: Delet
     keys = "{address_keys:Array(UInt64)}"
     # each column on its own; a delete leaves out nothing, since what an earlier one
     # deleted is gone
-    assert [w for _, w, _ in deletes.sent[:3]] == [
+    assert [w for _, w, _ in deletes.sent[:4]] == [
         f"relation = 'mentions' AND end_key IN {keys}",
         f"relation = 'mentions' AND other_key IN {keys}",
         f"relation = 'mentions' AND to_key IN {keys}",
+        # a check row is keyed as its link is
+        f"relation = 'mentions' AND to_key IN {keys}",
     ]
-    assert all(p == {"address_keys": [3, 7]} for _, _, p in deletes.sent[:3])
+    assert all(p == {"address_keys": [3, 7]} for _, _, p in deletes.sent[:4])
     # an alias row owned by a planned owner, or keyed by a planned address in its namespace
     owned = "(namespace, owner_uri) IN {owners:Array(Tuple(String, String))}"
     keyed = "(namespace, alias_key) IN {keyed:Array(Tuple(String, UInt64))}"
     entity = "startsWith(canonical_address, 'entity:') AND "
-    assert [w for _, w, _ in deletes.sent[3:5]] == [f"{entity}{owned}", f"{entity}{keyed}"]
+    assert [w for _, w, _ in deletes.sent[4:6]] == [f"{entity}{owned}", f"{entity}{keyed}"]
     # the keyed delete reaches a row a planned owner owns, whose owner-keyed copy the delete
     # by owner could not read
-    assert deletes.sent[4][2] == {"keyed": [("eng", 3), ("eng", 7)], "org": ORG}
+    assert deletes.sent[5][2] == {"keyed": [("eng", 3), ("eng", 7)], "org": ORG}
     # a pair row naming a planned address in its namespace at either end, or holding a
     # person key
     left = "(namespace, left_address) IN {ends:Array(Tuple(String, String))}"
     right = "(namespace, right_address) IN {ends:Array(Tuple(String, String))}"
-    assert [w for _, w, _ in deletes.sent[5:]] == [
+    assert [w for _, w, _ in deletes.sent[6:]] == [
         left,
         right,
         "hasAny(person_keys, {contact_keys:Array(String)})",
     ]
     assert deletes.sent[-1][2] == {"contact_keys": ["k1"]}
-    assert got == {ENDS_TABLE: 2, LINK_TABLE: 1, ALIAS_TABLE: 4, steps.PAIRS_TABLE: 3}
+    assert got == {
+        ENDS_TABLE: 2,
+        LINK_TABLE: 1,
+        CHECKS_TABLE: 1,
+        ALIAS_TABLE: 4,
+        steps.PAIRS_TABLE: 3,
+    }
 
 
 async def test_every_list_binds_at_most_a_thousand_values(deletes: Deletes) -> None:
@@ -159,10 +169,16 @@ async def test_every_list_binds_at_most_a_thousand_values(deletes: Deletes) -> N
     assert all(len(b) <= steps.DELETE_BATCH for b in bound)
     tables = [t if isinstance(t, str) else t[-1] for t, _, _ in deletes.sent]
     read = f"read {ALIAS_TABLE}"
-    assert [tables.count(t) for t in (ENDS_TABLE, LINK_TABLE, read)] == [6, 3, 3]
-    assert (
-        sorted(k for t, _, p in deletes.sent if t == LINK_TABLE for k in p["address_keys"]) == keys
-    )
+    assert [tables.count(t) for t in (ENDS_TABLE, LINK_TABLE, CHECKS_TABLE, read)] == [6, 3, 3, 3]
+    for table in (LINK_TABLE, CHECKS_TABLE):
+        assert (
+            sorted(k for t, _, p in deletes.sent if t == table for k in p["address_keys"]) == keys
+        )
+    # each batch's checks go right after its links
+    assert [t for t in tables if t in (LINK_TABLE, CHECKS_TABLE)] == [
+        LINK_TABLE,
+        CHECKS_TABLE,
+    ] * 3
     # the pair rows' rounds: each end of the ends' two batches, the person keys in the
     # first round alone
     pairs = [p for t, _, p in deletes.sent if t == steps.PAIRS_TABLE]
@@ -185,7 +201,7 @@ async def test_under_a_reach_every_statement_binds_it_and_with_none_none_does(
             reach,
             ch=RecordingCH(),  # type: ignore[arg-type]
         )
-        assert len(deletes.sent) == 11
+        assert len(deletes.sent) == 12
         for _, where, params in deletes.sent:
             assert where.endswith(REACH) == (reach is not None)
             assert params.get("reach") == reach
@@ -238,17 +254,19 @@ async def test_the_rows_left_count_each_alias_row_in_the_table_its_statement_rea
     assert got == {
         LINK_TABLE: 0,
         ENDS_TABLE: 0,
+        CHECKS_TABLE: 0,
         ALIAS_TABLE: 1,  # the keyed rows
         ALIAS_OWNERS_TABLE: 1,  # the owned rows
         steps.PAIRS_TABLE: 0,
     }
     counted = [t for c in ch.calls for t in steps.DEPENDENT_TABLES if f"FROM {t} " in c.sql]
     # a count per statement, on the table it reads: two of the end rows, one of the
-    # links, one of each alias table and three of the pairs
+    # links and one of their checks, one of each alias table and three of the pairs
     assert counted == [
         ENDS_TABLE,
         ENDS_TABLE,
         LINK_TABLE,
+        CHECKS_TABLE,
         ALIAS_OWNERS_TABLE,
         ALIAS_TABLE,
         *[steps.PAIRS_TABLE] * 3,
@@ -266,7 +284,7 @@ async def test_the_rows_left_count_each_alias_row_in_the_table_its_statement_rea
         f"relation = 'mentions' AND end_key IN {keys}",
         f"relation = 'mentions' AND other_key IN {keys} AND NOT (end_key IN {keys})",
     ]
-    assert [c.sql.split(" WHERE org = {org:String} AND ")[1] for c in ch.calls[5:]] == [
+    assert [c.sql.split(" WHERE org = {org:String} AND ")[1] for c in ch.calls[6:]] == [
         by_left,
         f"{by_right} AND NOT ({by_left})",
         f"{by_keys} AND NOT ({by_left}) AND NOT ({by_right})",

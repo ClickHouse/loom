@@ -990,7 +990,7 @@ flowchart TD
   speaker scope names) or by the user id; the records one hop joins to them, by a
   verified match key or a `same` decision; the alias rows those records and their
   decisions own, with their lookup values; the pair rows naming them; and every mention
-  link naming one of their addresses
+  link naming one of their addresses, with the link's target check
   ([entity identity](../../architecture/entity-identity.md#erasure)). An address another
   record also holds, such as a handle two people share, is not the person's alone: the
   other record's rows stay, and so do the mention links naming the address when another

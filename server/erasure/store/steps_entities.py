@@ -1,9 +1,10 @@
 """Erasure statements of a person's entity rows (docs/architecture/entity-identity.md#erasure):
-the mention links naming one of their addresses (`loom.item_links`, `loom.item_link_ends`),
-the entity alias rows their records and decisions own or that are keyed by one of their
-addresses (`loom.address_aliases`, `loom.address_alias_owners`), the pair rows naming
-them (`loom.entity_pairs`) and their records (`loom.entity_records`). The plan that names
-the rows is `server.memory.app.entity_person_erasure`; the step that runs these in order is
+the mention links naming one of their addresses (`loom.item_links`, `loom.item_link_ends`)
+and the target check of each (`loom.link_target_checks`), the entity alias rows their
+records and decisions own or that are keyed by one of their addresses
+(`loom.address_aliases`, `loom.address_alias_owners`), the pair rows naming them
+(`loom.entity_pairs`) and their records (`loom.entity_records`). The plan that names the
+rows is `server.memory.app.entity_person_erasure`; the step that runs these in order is
 `server.erasure.app.saga_steps.erase_entity_person`.
 
 Each statement binds its values as parameters, at most DELETE_BATCH of them per list, each
@@ -46,6 +47,7 @@ from server.knowledge.domain.item_links import (
     ENDS_TABLE,
     LINK_TABLE,
 )
+from server.knowledge.domain.link_checks import TABLE as CHECKS_TABLE
 from server.memory.domain.entity_kinds import (
     PERSON_KEYS_SQL,
     REACH_SQL,
@@ -57,11 +59,19 @@ RECORDS_TABLE: Final = "loom.entity_records"
 PAIRS_TABLE: Final = "loom.entity_pairs"
 DELETE_BATCH: Final = 1_000  # not a setting: the values one statement binds per list
 # The tables of the rows a person's records anchor, each alias table on its own.
-DEPENDENT_TABLES: Final = (LINK_TABLE, ENDS_TABLE, ALIAS_TABLE, ALIAS_OWNERS_TABLE, PAIRS_TABLE)
+DEPENDENT_TABLES: Final = (
+    LINK_TABLE,
+    ENDS_TABLE,
+    CHECKS_TABLE,
+    ALIAS_TABLE,
+    ALIAS_OWNERS_TABLE,
+    PAIRS_TABLE,
+)
 
 _KEYS: Final = "{address_keys:Array(UInt64)}"
 # A mention link naming one of the addresses: its link row by the entity end, and both of
-# its end rows, the entity's (end_key, the sort key) and the item's (other_key, its bloom).
+# its end rows, the entity's (end_key, the sort key) and the item's (other_key, its bloom);
+# its target check, keyed as the link is, by the same predicate (to_key, its bloom).
 _MENTIONS: Final = "relation = 'mentions' AND "
 _LINK_MENTIONS: Final = f"to_key IN {_KEYS}"
 _END_MENTIONS: Final = f"end_key IN {_KEYS}"
@@ -151,16 +161,17 @@ class Dependents:
 
     def statements(self, *, exclusive: bool) -> Iterator[tuple[str, str, dict[str, Any]]]:
         """`(table, where, params)` of every statement over the rows, in delete order:
-        mention links, end rows first; alias rows, each predicate on the alias table whose
-        sort key serves it; pair rows. `exclusive`: each leaves out the rows an earlier
-        statement of its round on its table matched, as a count must."""
+        mention links, end rows first and each batch's target checks after its links, which
+        the check pass's erasure fence reads gone first; alias rows, each predicate on the
+        alias table whose sort key serves it; pair rows. `exclusive`: each leaves out the
+        rows an earlier statement of its round on its table matched, as a count must."""
         keys = _batches("address_keys", self.address_keys)
         kept = {"kept_rows": sorted(self.kept_rows)} if self.kept_rows else {}
         ends = [batch | kept for batch in _batches("ends", self.ends)]
         not_kept = _NOT_KEPT if kept else ""
         groups: tuple[tuple[str, tuple[Bound, ...]], ...] = (
             (_MENTIONS, ((ENDS_TABLE, _END_MENTIONS, keys), (ENDS_TABLE, _OTHER_MENTIONS, keys))),
-            (_MENTIONS, ((LINK_TABLE, _LINK_MENTIONS, keys),)),
+            (_MENTIONS, ((LINK_TABLE, _LINK_MENTIONS, keys), (CHECKS_TABLE, _LINK_MENTIONS, keys))),
             (
                 _ENTITY_ALIAS,
                 (
@@ -184,11 +195,11 @@ class Dependents:
 async def delete_entity_dependents(
     org: str, rows: Dependents, *, ch: _CHClient | None = None
 ) -> dict[str, int]:
-    """Delete `rows`: the mention links, then the alias rows from both alias tables, the
-    one each statement reads last, then the pair rows. The rows deleted, per table, the
-    alias rows under `loom.address_aliases`."""
+    """Delete `rows`: the mention links and their target checks, then the alias rows from
+    both alias tables, the one each statement reads last, then the pair rows. The rows
+    deleted, per table, the alias rows under `loom.address_aliases`."""
     ch = ch or _default_client()
-    out = dict.fromkeys((ENDS_TABLE, LINK_TABLE, ALIAS_TABLE, PAIRS_TABLE), 0)
+    out = dict.fromkeys((ENDS_TABLE, LINK_TABLE, CHECKS_TABLE, ALIAS_TABLE, PAIRS_TABLE), 0)
     for table, where, params in rows.statements(exclusive=False):
         if copy := _ALIAS_COPY.get(table):
             out[ALIAS_TABLE] += await delete_whole_keys(

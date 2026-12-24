@@ -1076,8 +1076,9 @@ _CENSUS: tuple[Substrate, ...] = (
     # assertions, their two end rows (written by item_link_ends_mv, which carries no
     # delete) and the aliases its writes asserted. A user's rows are those they wrote,
     # those with an end at their person entity and the person: assertions they made,
-    # whoever owns them. A person erasure's entity step deletes the mention links and the
-    # entity alias rows that name the person's entity records, and counts what it left.
+    # whoever owns them. A person erasure's entity step deletes the mention links, their
+    # target checks and the entity alias rows that name the person's entity records, and
+    # counts what it left.
     *(
         Substrate(
             table, pred, "item_links.delete", "item_links.delete", speaker_step="speaker.entities"
@@ -1085,11 +1086,11 @@ _CENSUS: tuple[Substrate, ...] = (
         for table, pred in (
             ("loom.item_links", LINK_USER),
             ("loom.item_link_ends", END_USER),
+            ("loom.link_target_checks", LINK_USER),
             ("loom.address_aliases", ALIAS_USER),
             ("loom.address_alias_owners", ALIAS_USER),
         )
     ),
-    Substrate("loom.link_target_checks", LINK_USER, "item_links.delete", "item_links.delete"),
     # An item's typed facet values (a person value is the person's entity address), the
     # same rows keyed by item (document_facet_items_mv), and the record of what was
     # derived from which revision.
@@ -1743,10 +1744,9 @@ PERSON_ID_TABLES: Mapping[str, str] = {
         "namespace's erasure deletes the mark",
     ),
     # A person kind's records hold its person keys, and its contact match keys are
-    # `<name>:<person key>`.
-    "loom.entity_records": (
-        "none: person kinds are refused until a person erasure step reaches their records"
-    ),
+    # `<name>:<person key>`; a pair row holds the person keys of the records it names.
+    "loom.entity_pairs": "speaker.entities",
+    "loom.entity_records": "speaker.entities",
     "loom.erasure_requests": (
         "none: who asked for each erasure, kept with the ledger for 90 days; a person "
         "erasure stores a requester that is the person as its hash"

@@ -527,31 +527,33 @@ again on every run:
 
 The step (`entity.erase_person` in a user saga, `speaker.entities` in a speaker saga, right after
 `speaker.decisions`) then deletes, in order: the mention links naming one of the addresses, both end
-rows and the link row; the entity alias rows the planned records and decisions own or that are keyed
-by one of the addresses in the namespace where it is the person's, by whole key from both alias
-tables, each predicate's keys read from the table whose sort key serves it and deleted there last,
-so a cut run leaves rows where the read finds them: by owner from `loom.address_alias_owners`,
-deleted last as the link step does, where the plan's read by owner finds them too, and by alias key
-from `loom.address_aliases`, since the owner-keyed copy's sort key serves an alias key only within a
-whole namespace; every pair row naming one of the addresses in the namespace where it is the
-person's, except those of someone else's decision the plan keeps and its pair's suggestion row, so a
-revoke of that decision still reopens the suggestion, and every one holding one of the person keys;
-in a user saga, the user as the principal of the pair rows left; and the records last, the joined
-ones by key, then the person's by key, every version, then any record still holding a person key or
-written under the user id. A mention link goes by its address alone, in any namespace the erasure
-reaches, when no one else holds the address there. Before the records go, it counts what the earlier
-deletes left, each row once in each table, an alias row in the table its statement reads; a row left
-fails the step with the records in place, and the saga runs it again. No statement ORs two columns,
-which neither the sort key nor a skip index serves: each predicate is a statement of its own. A
-count leaves out the rows an earlier count of its table matched. A delete leaves out none, since
-what an earlier delete reached is gone, so the alias-key delete also takes an alias row of the
-person's whose owner-keyed copy is missing, which the delete by owner cannot read. Each delete binds
-at most 1,000 values per list, and every read and delete fits each list in one form field. A plan
-past 10,000 records, 10,000 joined records, 100,000 pair rows or 200,000 addresses, or whose rows of
-decisions of others it keeps pass 1,000 or one form field, fails the step and deletes nothing. The
-step binds no legal hold: a held document's mention links of the person go with the rest. The plan
-is read from the records the step deletes last, so a release leg would have nothing left to find the
-held links by; the held document itself, and its text, stay.
+rows, the link row and its target check (`loom.link_target_checks`, keyed as the link is), each
+batch's checks after its links, since the check pass's erasure fence reads the link gone first; the
+entity alias rows the planned records and decisions own or that are keyed by one of the addresses in
+the namespace where it is the person's, by whole key from both alias tables, each predicate's keys
+read from the table whose sort key serves it and deleted there last, so a cut run leaves rows where
+the read finds them: by owner from `loom.address_alias_owners`, deleted last as the link step does,
+where the plan's read by owner finds them too, and by alias key from `loom.address_aliases`, since
+the owner-keyed copy's sort key serves an alias key only within a whole namespace; every pair row
+naming one of the addresses in the namespace where it is the person's, except those of someone
+else's decision the plan keeps and its pair's suggestion row, so a revoke of that decision still
+reopens the suggestion, and every one holding one of the person keys; in a user saga, the user as
+the principal of the pair rows left; and the records last, the joined ones by key, then the person's
+by key, every version, then any record still holding a person key or written under the user id. A
+mention link goes by its address alone, in any namespace the erasure reaches, when no one else holds
+the address there. Before the records go, it counts what the earlier deletes left, each row once in
+each table, an alias row in the table its statement reads; a row left fails the step with the
+records in place, and the saga runs it again. No statement ORs two columns, which neither the sort
+key nor a skip index serves: each predicate is a statement of its own. A count leaves out the rows
+an earlier count of its table matched. A delete leaves out none, since what an earlier delete
+reached is gone, so the alias-key delete also takes an alias row of the person's whose owner-keyed
+copy is missing, which the delete by owner cannot read. Each delete binds at most 1,000 values per
+list, and every read and delete fits each list in one form field. A plan past 10,000 records, 10,000
+joined records, 100,000 pair rows or 200,000 addresses, or whose rows of decisions of others it
+keeps pass 1,000 or one form field, fails the step and deletes nothing. The step binds no legal
+hold: a held document's mention links of the person go with the rest. The plan is read from the
+records the step deletes last, so a release leg would have nothing left to find the held links by;
+the held document itself, and its text, stay.
 
 A user erasure reaches every namespace of the org: a document anywhere may mention the person. A
 speaker erasure reaches every namespace under an org-wide confirmation, a namespace that holds
