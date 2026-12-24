@@ -5,6 +5,7 @@ write that keeps what it does not change."""
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from datetime import date
 from typing import Any
@@ -13,6 +14,7 @@ import pytest
 from pydantic import ValidationError as PydanticValidationError
 
 from server.auth import machines
+from server.auth.context import current_auth
 from server.code.api.models_repos import CodeRepoSetDocumentsInput
 from server.core.errors import (
     AuthInsufficientError,
@@ -21,10 +23,11 @@ from server.core.errors import (
     OverloadedError,
     ValidationError,
 )
+from server.knowledge.api.models_catalog import CatalogCard
 from server.knowledge.api.models_sources import KnowledgeSourceUpdateInput
 from server.knowledge.app import catalog_admin
 from server.knowledge.domain import sources as domain
-from server.knowledge.domain.catalog_card import CardFields, card_uri
+from server.knowledge.domain.catalog_card import CardFields, CardType, card_uri
 from server.knowledge.store import catalog as catalog_store
 from server.knowledge.store.catalog import CARD_DEFAULTS
 from server.memory.app.provenance import writer_actor
@@ -887,6 +890,119 @@ async def test_a_read_of_one_document_the_handler_refuses_is_refused_at_the_card
     assert e.value.extra == {"reason": "example_call_arguments", "field": field}
     assert e.value.message == f"{field} do not fit knowledge.get: {problem}"
     assert world.written() == [] and probes == []
+
+
+@pytest.fixture
+def shown(world: CardWorld, monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, Any, list[str]]]:
+    """`catalog.full_card` showing the card `team-chat` of NS alone, each read recorded
+    with the address it looked up, the principal it read as and the leases taken by then."""
+    from server.knowledge.app import catalog
+
+    read: list[tuple[str, Any, list[str]]] = []
+
+    async def full_card(
+        org: str, namespace: str, card: str, card_type: CardType = "source"
+    ) -> CatalogCard | None:
+        read.append((card_uri(namespace, card, card_type), current_auth(), list(world.leases)))
+        if (org, namespace, card, card_type) != (ORG, NS, "team-chat", "source"):
+            return None
+        return CatalogCard(
+            name=card,
+            namespace=namespace,
+            kind="slack",
+            engine="native",
+            owner="namespace",
+            state="current",
+        )
+
+    monkeypatch.setattr(catalog, "full_card", full_card)
+    return read
+
+
+_CARD_ADDRESS = card_uri(NS, "team-chat")
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"source_uri": _CARD_ADDRESS, "revision": 2},
+        {"source_uri": _CARD_ADDRESS, "known_as_of": "2025-01-01T00:00:00Z"},
+        {"source_uri": _CARD_ADDRESS, "include_turns": True},
+        {"source_uri": _CARD_ADDRESS, "include_superseded": True},
+        {"source_uri": _CARD_ADDRESS, "draft": "mine"},
+        {"source_uri": _CARD_ADDRESS, "draft_id": "0" * 36},
+        {
+            "items": [{"source_uri": "docs/a.md"}, {"source_uri": _CARD_ADDRESS}],
+            "include_superseded": True,
+        },
+        {"items": [{"source_uri": _CARD_ADDRESS, "namespace": NS}], "include_superseded": True},
+    ],
+)
+async def test_a_field_a_card_refuses_on_a_shown_cards_address_is_refused_at_the_card_write(
+    world: CardWorld, probes: list[str], shown: list[Any], arguments: dict[str, Any]
+) -> None:
+    """Fails when a card stores a `knowledge.get` call of the address of a card the probe's
+    reader is shown beside a field a card refuses, which every probe's read refuses once
+    it reads the card (`catalog_fetch.check`); when the write looks the card up as anyone
+    but that reader, or outside the sources lease; or when the writer's principal is not
+    back afterwards."""
+    from server.knowledge.app import catalog_fetch, catalog_probe
+
+    call = {"op": "knowledge.get", "arguments": arguments}
+    sent = update(examples=[{"query": "q"}, {"query": "the card", "expected_call": call}])
+    with pytest.raises(BadConfigError) as e:
+        await catalog_admin.update_card(world.sources["team-chat"], sent)
+    field = "examples[1].expected_call.arguments"
+    assert e.value.extra == {"reason": "example_call_arguments", "field": field}
+    assert e.value.message == (
+        f"{field} do not fit knowledge.get: {catalog_fetch.CARD_FIELDS_REFUSED}"
+    )
+    assert world.written() == [] and probes == []
+    ((address, reader, leases),) = shown
+    assert address == _CARD_ADDRESS and leases == [NS]
+    probe_reader = catalog_probe.viewer(world.sources["team-chat"])
+    assert reader == dataclasses.replace(probe_reader, issued_at=reader.issued_at)
+    writer = current_auth()
+    assert writer is not None and writer.subject == "sa:admin"
+
+
+@pytest.mark.parametrize(
+    ("arguments", "looked_up"),
+    [
+        # No card of the name is shown: the address reads a document, which takes them.
+        ({"source_uri": card_uri(NS, "absent"), "revision": 2}, [card_uri(NS, "absent")]),
+        # The probe's reader reads another namespace only through a grant.
+        (
+            {
+                "items": [
+                    {"source_uri": card_uri("elsewhere", "team-chat"), "namespace": "elsewhere"}
+                ],
+                "include_superseded": True,
+            },
+            [],
+        ),
+        # No field a card refuses: the card is not looked up.
+        ({"source_uri": _CARD_ADDRESS, "chars": {"start": 0, "end": 40}}, []),
+    ],
+)
+async def test_a_call_no_shown_card_refuses_is_stored(
+    world: CardWorld,
+    probes: list[str],
+    shown: list[Any],
+    arguments: dict[str, Any],
+    looked_up: list[str],
+) -> None:
+    """Fails when the card write refuses a `knowledge.get` call that no card the probe's
+    reader is shown refuses: one whose address names no such card, which reads as a
+    document's and takes those fields, or one that sends none of them."""
+    call = {"op": "knowledge.get", "arguments": arguments}
+    await catalog_admin.update_card(
+        world.sources["team-chat"], update(examples=[{"query": "q", "expected_call": call}])
+    )
+    (row,) = world.written()
+    assert json.loads(row["examples"])[0]["expected_call"] == call
+    assert probes == ["team-chat"]
+    assert [address for address, _, _ in shown] == looked_up
 
 
 async def test_a_call_the_handler_takes_is_stored_and_prices_no_read(

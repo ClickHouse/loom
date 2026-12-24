@@ -79,6 +79,7 @@ from server.knowledge.app import (
     catalog_stats,
     catalog_tags,
     document_reads,
+    fetch_items,
     knowledge_search,
 )
 from server.knowledge.domain.catalog_card import (
@@ -347,6 +348,32 @@ def check_before_read(payload: BaseModel) -> None:
     if payload.items is None:
         past = payload.known_as_of is not None or payload.revision is not None
         document_reads.check_document(payload, past=past)
+
+
+async def check_shown(src: KnowledgeSource, payload: BaseModel) -> None:
+    """Raise ValidationError for a `knowledge.get` input its handler refuses once it reads
+    the card its address names, as the probe's viewer reads it (`viewer`): a field a card
+    refuses beside the address of a card that viewer is shown (`catalog_fetch.check_shown`),
+    of the one document or of each item in the source's namespace. An item of another
+    namespace is read only through a grant, which this does not judge. The viewer's
+    principal and the notes of its read are gone again afterwards."""
+    from server.knowledge.app import catalog_fetch  # catalog_fetch imports this module
+
+    if not isinstance(payload, KnowledgeGetInput):
+        return
+    reads = (
+        [payload]
+        if payload.items is None
+        else [fetch_items.item_input(payload, item) for item in payload.items]
+    )
+    token = current_auth_var.set(viewer(src))
+    try:
+        with degradations.scoped():
+            for read in reads:
+                if read.namespace == src.namespace:
+                    await catalog_fetch.check_shown(read)
+    finally:
+        current_auth_var.reset(token)
 
 
 def _refusal(e: Exception) -> str | None:

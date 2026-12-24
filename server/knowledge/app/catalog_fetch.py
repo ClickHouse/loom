@@ -55,9 +55,10 @@ def check(input: KnowledgeGetInput) -> None:
 
 
 async def check_shown(input: KnowledgeGetInput) -> None:
-    """`check` before the read, for an item of a read of several: the fields are refused
-    when the address names a card the reader is shown, which is looked up only when one
-    of them is sent. Any other address is a document's, which takes them."""
+    """`check` before the read, for an item of a read of several and for an example's
+    call at a card write (`catalog_probe.check_shown`): the fields are refused when the
+    address names a card the reader is shown, which is looked up only when one of them is
+    sent. Any other address is a document's, which takes them."""
     address = card_of(input)
     if address is None or not _refused(input):
         return
