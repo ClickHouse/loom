@@ -956,6 +956,16 @@ _PATHS: dict[str, PathRule] = {
             "restore brings back past it again"
         ),
     ),
+    "entity.suggestion_expiry": PathRule(
+        "housekeeping",
+        frozenset({"loom.entity_pairs"}),
+        "worker",
+        reason=(
+            "drops expired suggestions up to the dropped version of each pair, leaving "
+            "decisions and newer suggestions intact. Restored dropped suggestions remain "
+            "eligible for expiry"
+        ),
+    ),
     "store.settled": PathRule(
         "housekeeping",
         frozenset(

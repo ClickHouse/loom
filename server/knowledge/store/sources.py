@@ -112,6 +112,7 @@ from server.knowledge.domain.sources import (
     WorkerSourceHistory,
     discovers_org_wide,
     id_list_config,
+    identity_options,
     is_worker_source,
     items_from_config,
     json_object,
@@ -432,6 +433,7 @@ def _source(row: dict[str, Any]) -> KnowledgeSource:
     mapping = stored_reads_as(stored)
     if mapping is None:
         _unread_option(row, READS_AS, "it maps nothing")
+    identity_stream, identity_kind = identity_options(stored)
     return KnowledgeSource(
         org=str(row.get("org") or ""),
         namespace=str(row.get("namespace") or ""),
@@ -467,6 +469,9 @@ def _source(row: dict[str, Any]) -> KnowledgeSource:
         recheck_after_s=recheck_after(native),
         # A native row's alone: a worker row keeps its pause in its registration bytes.
         paused=paused_option(native),
+        # Only a source assigned to a worker runs identity turns, so only its row sets them.
+        identity_stream=identity_stream and mode == "worker",
+        identity_kind=identity_kind,
         created_by=str(row.get("created_by") or ""),
         active=bool(row.get("active")),
         pending_delete=bool(row.get("pending_delete")),
@@ -1369,8 +1374,9 @@ SUBJECT_SOURCES_MAX = 2000  # not a setting: a bound on one statement
 
 class SubjectSource(NamedTuple):
     """An active source assigned to a worker subject as that subject's poll reads it:
-    its key, its row version, its registration without its items, its id and who reads
-    its copies (`access`)."""
+    its key, its row version, its registration without its items, its id, who reads
+    its copies (`access`) and its stored options, which say whether it runs identity
+    turns."""
 
     namespace: str
     name: str
@@ -1378,6 +1384,7 @@ class SubjectSource(NamedTuple):
     config_json: str
     source_id: str
     access: str
+    options_json: str
 
 
 async def assigned_across(
@@ -1399,6 +1406,7 @@ async def assigned_across(
             str(r["config_json"] or ""),
             str(r["source_id"]),
             str(r["access"]),
+            str(r.get("options_json") or ""),
         )
         for r in rows
     ]
@@ -1407,7 +1415,7 @@ async def assigned_across(
 async def _assigned_across(org: str, subject: str, ch: _CHClient | None) -> list[dict[str, Any]]:
     return await (ch or _default_client()).query_all(
         "SELECT namespace, name, version, config_json, toString(source_id) AS source_id, "
-        f"access FROM {TABLE} FINAL "
+        f"access, options_json FROM {TABLE} FINAL "
         "WHERE org = {org:String} AND active "
         f"AND credential_mode = 'worker' AND {_ASSIGNED_ACCESS} "
         "AND worker_subject = {subject:String} AND worker_subject != '' "

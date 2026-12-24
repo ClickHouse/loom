@@ -121,7 +121,7 @@ from server.knowledge.domain.mark_notes import ServedReplacer
 from server.knowledge.domain.sources import json_object
 from server.knowledge.domain.text_owner import as_noted, text_owner
 from server.knowledge.store import document_parses
-from server.memory.app.read_receipts import note_document
+from server.memory.app.read_receipts import note_document, row_label
 from server.memory.domain import prompt_fence
 from server.memory.domain.read_receipts import ReceiptedDocument
 from server.observability import degradations
@@ -1360,7 +1360,11 @@ async def _fetched(
     if row is not None or not plan.marked:
         if row is not None:
             note_document(
-                input.namespace, input.source_uri, revision=row.revision, doc_version=row.version
+                row.namespace,
+                input.source_uri,
+                revision=row.revision,
+                doc_version=row.version,
+                **row_label(row),
             )
         output = _get_output(row, input.source_uri, include_hidden=input.include_hidden, paged=True)
         return row, output, False

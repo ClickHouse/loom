@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import time
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
@@ -37,7 +37,7 @@ from server.core.fresh import RecheckOutcome
 from server.core.naming import is_mirror_name, is_reserved_name
 from server.core.principals import SERVICE_ACCOUNT
 from server.knowledge.app import coverage_tally, permission_recheck
-from server.knowledge.domain import access_list
+from server.knowledge.domain import access_list, group_cap
 from server.knowledge.domain.access_list import (
     UNREAD,
     AccessList,
@@ -45,12 +45,17 @@ from server.knowledge.domain.access_list import (
     candidate_keys,
     from_json,
 )
-from server.knowledge.domain.assigned_source import assigned_bound_s, decode_assigned_source
+from server.knowledge.domain.assigned_source import (
+    AssignedSourceRefused,
+    assigned_bound_s,
+    decode_assigned_source,
+)
 from server.knowledge.domain.document_access import fresh, source_id
 from server.knowledge.domain.serving import Serving
 from server.knowledge.domain.sources import (
     MIRRORED_ACCESS,
     KnowledgeSource,
+    is_assigned,
     is_worker_source,
     json_object,
     mapped_groups,
@@ -158,6 +163,10 @@ class ReadPlan:
     # to the seconds a copy's list is trusted after its `checked_at`: each copy is judged
     # by its own list's age, and no listing is read.
     document_bounds: dict[tuple[str, str], int] = field(default_factory=dict)
+    # Of those, the sources whose identity stream is on. Only that stream writes an
+    # assigned source's memberships: any other assigned source's groups admit nobody,
+    # and none of its memberships is read.
+    identity_streams: frozenset[tuple[str, str]] = frozenset()
     reader: ReaderIdentity | None = None
     # A bot reading on its own token, which reads as no person (`reader` is None): a copy
     # whose list names a principal its labels are mapped to on the copy's source is read
@@ -317,12 +326,18 @@ class ReadPlan:
         evidence = AccessEvidence.from_admitted(item)
         return self._admits(evidence, at=None) and self._discoverable(evidence, at=None)
 
+    def group_bound_s(self, key: tuple[str, str]) -> int:
+        """Seconds a membership of the source `key` (mirror, source id) is trusted after it
+        was read: an assigned source's own bound, any other's the deployment's."""
+        return self.document_bounds.get(key) or int(settings.knowledge_source_acl_stale_seconds)
+
     def _admits(self, item: AccessEvidence, *, at: datetime | None) -> bool:
         """Whether `item`'s access list admits the reader, counting the groups read
-        within the bound at `at`, or every group read with `at` None. A bot reading through
-        its mappings is admitted as the principals its copy's source maps it to: never as
-        the list's owner, a domain or a group its source does not map."""
+        within its source's bound at `at`, or every group read with `at` None. A bot
+        reading through its mappings is admitted as the principals its copy's source maps
+        it to: never as the list's owner, a domain or a group its source does not map."""
         reader = self.reader
+        bound = self.group_bound_s((item.namespace, item.source_id))
         bot, mapping = self.bot, self.mappings.get((item.namespace, item.source_id))
         if reader is None and bot is not None and mapping is not None:
             return allows(
@@ -332,11 +347,7 @@ class ReadPlan:
                 groups=frozenset(
                     name
                     for name, read_at in item.groups
-                    if name in mapping.groups
-                    and (
-                        at is None
-                        or fresh(read_at, at, settings.knowledge_source_acl_stale_seconds)
-                    )
+                    if name in mapping.groups and (at is None or fresh(read_at, at, bound))
                 ),
             )
         return allows(
@@ -350,7 +361,7 @@ class ReadPlan:
                 for name, read_at in item.groups
                 if reader
                 and item.reader_emails == reader.emails
-                and (at is None or fresh(read_at, at, settings.knowledge_source_acl_stale_seconds))
+                and (at is None or fresh(read_at, at, bound))
             ),
         )
 
@@ -530,6 +541,7 @@ class ReadPlan:
         self.document_bounds = {
             key: bound for key, bound in snapshot.document_bounds.items() if key in held
         }
+        self.identity_streams = snapshot.identity_streams
         self.stale_sources = {
             key: original
             for key, original in snapshot.stale_sources.items()
@@ -738,29 +750,42 @@ class ReadPlan:
         group that holds one of the reader's emails; for a bot reading through its
         mappings, a group its source maps the bot to, whoever its members: the mapping
         says the bot reads as the group, and a current row proves the group still exists
-        upstream. Only a read within the bound counts, or under `keeps_stale` any read,
-        and never a deleted row. A source assigned to a worker subject reads no
-        membership (`document_bounds`), so its groups admit nobody."""
+        upstream. Only a read within its source's bound counts, or under `keeps_stale` any
+        read, and never a deleted row. An assigned source's are read only while its
+        identity stream is on (`identity_streams`). A person's are read in one statement
+        with each source's over-cap row, which ages them when it is older, and a source
+        whose over-cap row names the reader, or every reader, admits them by none of its
+        groups."""
         reader = self.reader
-        wanted = [w for w in wanted if (w[0], w[1]) not in self.document_bounds]
+        wanted = [
+            w for w in wanted if w[:2] not in self.document_bounds or w[:2] in self.identity_streams
+        ]
         if reader is None:
             wanted = [w for w in wanted if w[2] in self.mappings.get(w[:2], NO_MAPPING).groups]
         elif not reader.emails:
             return {}
-        rows = await store.group_members(self.org, wanted) if wanted else []
-        found: dict[tuple[str, str], dict[str, datetime]] = {}
-        requested, at = set(wanted), now()
-        # A group read past the bound is kept with its time under `keeps_stale`:
-        # `current` leaves it out and `stale_counted` counts it.
-        for row in rows:
-            if (
-                group_current(row, requested, at, keep_stale=self.keeps_stale)
-                if reader is None
-                else member_evidence(row, requested, reader.emails, at, keep_stale=self.keeps_stale)
-            ):
+        if not wanted:
+            return {}
+        # A group read past the bound, or judged with an over-cap row read past it, is
+        # kept with that time under `keeps_stale`: `current` leaves it out and
+        # `stale_counted` counts it.
+        if reader is None:
+            requested, at = set(wanted), now()
+            found: dict[tuple[str, str], dict[str, datetime]] = {}
+            for row in await store.group_members(self.org, wanted, frozenset()):
                 key = (row["namespace"], row["source_id"])
-                found.setdefault(key, {})[row["group"]] = row["read_at"]
-        return found
+                bound = self.group_bound_s(key)
+                if group_current(row, requested, at, bound_s=bound, keep_stale=self.keeps_stale):
+                    found.setdefault(key, {})[row["group"]] = row["read_at"]
+            return found
+        asked = group_rows(wanted)
+        return group_cap.admission(
+            await store.group_members(self.org, asked, reader.emails),
+            requested=asked,
+            bound_s=self.group_bound_s,
+            now=now(),
+            keep_stale=self.keeps_stale,
+        ).admitting()
 
 
 def _address(item: Admitted) -> coverage_tally.Address:
@@ -773,31 +798,40 @@ def group_current(
     requested: set[tuple[str, str, str]],
     at: datetime,
     *,
+    bound_s: int,
     keep_stale: bool = False,
 ) -> bool:
     """Whether a `group_members` row proves its group still exists upstream: a
-    (namespace, source_id, group) asked for, not deleted, and read within
-    `knowledge_source_acl_stale_seconds` of `at` (or at any time with `keep_stale`)."""
+    (namespace, source_id, group) asked for, not deleted, and read within `bound_s` of
+    `at` (or at any time with `keep_stale`)."""
     return (
         (row["namespace"], row["source_id"], row["group"]) in requested
         and not row["deleted"]
-        and (keep_stale or fresh(row["read_at"], at, settings.knowledge_source_acl_stale_seconds))
+        and (keep_stale or fresh(row["read_at"], at, bound_s))
     )
 
 
-def member_evidence(
-    row: dict[str, Any],
-    requested: set[tuple[str, str, str]],
-    emails: frozenset[str],
-    at: datetime,
-    *,
-    keep_stale: bool = False,
-) -> bool:
-    """Whether a `group_members` row proves a reader with `emails` is in its group: a
-    current row (`group_current`) listing one of `emails`."""
-    return group_current(row, requested, at, keep_stale=keep_stale) and not emails.isdisjoint(
-        email.strip().lower() for email in row["members"]
-    )
+def group_rows(wanted: Iterable[tuple[str, str, str]]) -> list[tuple[str, str, str]]:
+    """The membership rows a read of the `wanted` (mirror, source id, group) triples asks
+    for: those, and the over-cap row of each source they name."""
+    asked = set(wanted)
+    return sorted(asked | {(mirror, source, group_cap.CAP_GROUP) for mirror, source, _ in asked})
+
+
+def membership_bound_s(src: KnowledgeSource) -> int:
+    """Seconds a membership of `src` is trusted after it was read: an assigned source's
+    registration's bound, any other source's the deployment's. An assigned source whose
+    identity stream, the only writer of its memberships, is off trusts none, as does a
+    registration this build does not read."""
+    if not is_assigned(src):
+        return int(settings.knowledge_source_acl_stale_seconds)
+    if not src.identity_stream:
+        return 0
+    try:
+        config, _items = decode_assigned_source(src)
+    except AssignedSourceRefused:
+        return 0
+    return assigned_bound_s(config)
 
 
 async def current_access_admits(
@@ -807,13 +841,15 @@ async def current_access_admits(
     access: AccessList,
     *,
     reader: str,
+    bound_s: int,
     bot: str = "",
     reads_as: Mapping[str, Sequence[str]] | None = None,
 ) -> bool | None:
     """Whether `reader` passes `access`, an item's list as its upstream reads it now, as a
     mirror read admits a copy: by the reader's verified identity, the list's canonical
-    owner and the source's group evidence read within `knowledge_source_acl_stale_seconds`.
-    With no reader, `bot`, the name of a bot reading on its own token
+    owner and the source's group evidence read within `bound_s` (the source's,
+    `membership_bound_s`; 0 trusts and reads none) and not capped for the reader. With
+    no reader, `bot`, the name of a bot reading on its own token
     (`reader_identity.bot_name`), passes as the principals the source's `reads_as` maps
     the labels its row declares to, as a read plan admits it (`_bot_admits`). Anyone else
     passes only a list open to anyone. An unread list, or any failure to read the
@@ -825,19 +861,22 @@ async def current_access_admits(
         with sequential_reads(), private_work(), decision_reads():
             identity = await resolve_reader(org, reader) if reader else None
             if identity is None and bot and reads_as:
-                return await _bot_admits(org, copy_namespace, source_id, access, bot, reads_as)
+                return await _bot_admits(
+                    org, copy_namespace, source_id, access, bot, reads_as, bound_s=bound_s
+                )
             if identity is None:
                 return allows(access, subject="")
             owner = await canonical_subject(org, access.owner) if access.owner else ""
             groups: frozenset[str] = frozenset()
-            if access.groups and identity.emails:
-                wanted = {(copy_namespace, source_id, group) for group in access.groups}
-                at = now()
-                groups = frozenset(
-                    row["group"]
-                    for row in await store.group_members(org, sorted(wanted))
-                    if member_evidence(row, wanted, identity.emails, at)
+            if access.groups and identity.emails and bound_s > 0:
+                asked = group_rows((copy_namespace, source_id, group) for group in access.groups)
+                judged = group_cap.admission(
+                    await store.group_members(org, asked, identity.emails),
+                    requested=asked,
+                    bound_s=lambda _key: bound_s,
+                    now=now(),
                 )
+                groups = frozenset(judged.admitting().get((copy_namespace, source_id), {}))
     except Exception:  # noqa: BLE001 — unreadable access evidence admits nobody
         return None
     return allows(
@@ -857,23 +896,28 @@ async def _bot_admits(
     access: AccessList,
     bot: str,
     reads_as: Mapping[str, Sequence[str]],
+    *,
+    bound_s: int,
 ) -> bool:
     """Whether bot `bot` passes `access` through the source's `reads_as` mapping of the
     labels its row declares: by a mapped email the list names that names no person, or a
-    mapped group the list names whose members row of the source is current and not
-    deleted, whoever its members; never as the list's owner or through a domain."""
+    mapped group the list names whose members row of the source is current by `bound_s`
+    and not deleted, whoever its members; never as the list's owner or through a
+    domain. A `bound_s` of 0 trusts and reads no membership."""
     from server.auth import bot_flags
 
     mapped = principals_mapped(reads_as, (await bot_flags.for_subject(org, bot)).reads_as)
     # Only a mapped email the list names can admit: the others are never looked up.
     named = mapped.emails.intersection(access.emails)
     emails = named - await persons_among(org, named)
-    wanted = {(copy_namespace, source_id, g) for g in access.groups if g in mapped.groups}
+    wanted = {
+        (copy_namespace, source_id, g) for g in access.groups if g in mapped.groups and bound_s > 0
+    }
     at = now()
     groups = frozenset(
         row["group"]
-        for row in (await store.group_members(org, sorted(wanted)) if wanted else [])
-        if group_current(row, wanted, at)
+        for row in (await store.group_members(org, sorted(wanted), frozenset()) if wanted else [])
+        if group_current(row, wanted, at, bound_s=bound_s)
     )
     return allows(access, subject=SERVICE_ACCOUNT + bot, emails=emails, groups=groups)
 
@@ -1339,6 +1383,10 @@ async def _prepare(plan: ReadPlan, sources: list[dict[str, Any]], subject: str) 
         if fresh(started, at, settings.knowledge_source_acl_stale_seconds)
     }
     plan.document_bounds = {pair: bounds[(pairs[pair], pair[1])] for pair in assigned}
+    # Each assigned source's registration was pinned when it was found eligible.
+    plan.identity_streams = frozenset(
+        pair for pair in assigned if plan._assigned_pins[(pairs[pair], pair[1])].identity_stream
+    )
     plan.sources = {key: pairs[key] for key in (*plan.listing_starts, *plan.document_bounds)}
     if plan.keeps_stale:
         plan.stale_sources = {key: pairs[key] for key in listed.keys() - plan.listing_starts.keys()}

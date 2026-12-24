@@ -3113,6 +3113,9 @@ type KnowledgeSourceHeldInput = wire.KnowledgeSourceHeldInput
 // KnowledgeSourceHeldOutput is the response from knowledge.source.held.
 type KnowledgeSourceHeldOutput = wire.KnowledgeSourceHeldOutput
 
+// KnowledgeSourceIdentities is a model used by Loom operations.
+type KnowledgeSourceIdentities = wire.KnowledgeSourceIdentities
+
 // KnowledgeSourceImportArchiveInput is the request to knowledge.source.import_archive.
 type KnowledgeSourceImportArchiveInput = wire.KnowledgeSourceImportArchiveInput
 
@@ -3329,6 +3332,12 @@ type KnowledgeSourceWorkerEnrollInput = wire.KnowledgeSourceWorkerEnrollInput
 // KnowledgeSourceWorkerEnrollOutput is the response from knowledge.source.worker_enroll.
 type KnowledgeSourceWorkerEnrollOutput = wire.KnowledgeSourceWorkerEnrollOutput
 
+// KnowledgeSourceWorkerIdentityGroup is a model used by Loom operations.
+type KnowledgeSourceWorkerIdentityGroup = wire.KnowledgeSourceWorkerIdentityGroup
+
+// KnowledgeSourceWorkerIdentityUser is a model used by Loom operations.
+type KnowledgeSourceWorkerIdentityUser = wire.KnowledgeSourceWorkerIdentityUser
+
 // KnowledgeSourceWorkerItem is a model used by Loom operations.
 type KnowledgeSourceWorkerItem = wire.KnowledgeSourceWorkerItem
 
@@ -3355,6 +3364,12 @@ type KnowledgeSourceWorkerProfilesInput = wire.KnowledgeSourceWorkerProfilesInpu
 
 // KnowledgeSourceWorkerProfilesOutput is the response from knowledge.source.worker_profiles.
 type KnowledgeSourceWorkerProfilesOutput = wire.KnowledgeSourceWorkerProfilesOutput
+
+// KnowledgeSourceWorkerPutIdentitiesInput is the request to knowledge.source.worker.put_identities.
+type KnowledgeSourceWorkerPutIdentitiesInput = wire.KnowledgeSourceWorkerPutIdentitiesInput
+
+// KnowledgeSourceWorkerPutIdentitiesOutput is the response from knowledge.source.worker.put_identities.
+type KnowledgeSourceWorkerPutIdentitiesOutput = wire.KnowledgeSourceWorkerPutIdentitiesOutput
 
 // KnowledgeSourceWorkerPutInput is the request to knowledge.source.worker.put.
 type KnowledgeSourceWorkerPutInput = wire.KnowledgeSourceWorkerPutInput
@@ -11153,6 +11168,17 @@ func (s KnowledgeService) SourceWorkerPut(ctx context.Context, in KnowledgeSourc
 	return callOperation[KnowledgeSourceWorkerPutOutput](s.client, ctx, "knowledge.source.worker.put", in)
 }
 
+// SourceWorkerPutIdentities calls knowledge.source.worker.put_identities.
+func (s KnowledgeService) SourceWorkerPutIdentities(ctx context.Context, in KnowledgeSourceWorkerPutIdentitiesInput) (*KnowledgeSourceWorkerPutIdentitiesOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeSourceWorkerPutIdentitiesOutput](s.client, ctx, "knowledge.source.worker.put_identities", in)
+}
+
 // SourceWorkerRenew calls knowledge.source.worker.renew.
 func (s KnowledgeService) SourceWorkerRenew(ctx context.Context, in KnowledgeSourceWorkerRenewInput) (*KnowledgeSourceWorkerRenewOutput, error) {
 	if in.Namespace == "" {
@@ -15789,6 +15815,7 @@ var operationPolicies = map[string]operationPolicy{
 	"knowledge.source.worker.claim":          {idempotent: false, readOnly: false, replays: false},
 	"knowledge.source.worker.commit":         {idempotent: false, readOnly: false, replays: true},
 	"knowledge.source.worker.put":            {idempotent: false, readOnly: false, replays: false},
+	"knowledge.source.worker.put_identities": {idempotent: false, readOnly: false, replays: false},
 	"knowledge.source.worker.renew":          {idempotent: false, readOnly: false, replays: false},
 	"knowledge.source.worker.stored":         {idempotent: true, readOnly: false, replays: true},
 	"knowledge.source.worker_accounts":       {idempotent: true, readOnly: true, replays: true},
@@ -16165,6 +16192,15 @@ var sessionContentOperations = map[string]bool{
 	"ui.vitals":                 true,
 	"working_memory.append":     true,
 	"working_memory.set":        true,
+}
+
+// Operations that store content under a label the server computes: a client
+// built with RequireWriteLabels sends one only once the server reports labels
+// enforced.
+var storesContentOperations = map[string]bool{
+	"knowledge.upsert": true,
+	"memory.pin":       true,
+	"memory.set":       true,
 }
 
 // Operations whose answer carries the coverage block: the request fields that ask

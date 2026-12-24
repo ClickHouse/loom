@@ -54066,6 +54066,8 @@
                 "paused",
                 "access",
                 "permission_lag_bound_s",
+                "identity_stream",
+                "identity_kind",
                 "preview_sha256",
                 "dry_run"
                ]
@@ -54365,6 +54367,37 @@
                "required": false,
                "help": "With --access mirrored: seconds a copy's access list is trusted after the worker read it; left out, the deployment's default",
                "metavar": "SECONDS"
+              },
+              {
+               "option_strings": [
+                "--identity-stream",
+                "--no-identity-stream"
+               ],
+               "dest": "identity_stream",
+               "action": "BooleanOptionalAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Whether the worker also reads the source's users and groups, in identity turns of their own: users become entity records of --identity-kind, and with --access mirrored a group entry admits the group's members. Left out: off for a new source, and an assigned source keeps its own",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--identity-kind"
+               ],
+               "dest": "identity_kind",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "The entity kind the source's users are recorded as, one the namespace defines. Left out: person for a new source, and an assigned source keeps its own",
+               "metavar": "KIND"
               },
               {
                "option_strings": [
@@ -60935,6 +60968,7 @@
         "limit",
         "dry_run",
         "no_evidence",
+        "own",
         "no_links",
         "include_high"
        ]
@@ -61122,6 +61156,21 @@
        "type": null,
        "required": false,
        "help": "Concepts only; skip the raw chunks and session digests (evidence/, digests/) the bundle carries by default.",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--own"
+       ],
+       "dest": "own",
+       "action": "_StoreTrueAction",
+       "default": false,
+       "const": true,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "Write only what this Loom wrote itself: leave out the rows an import wrote (an okf: source_trace), the raw chunks an import wrote or memory.set derived from a row's value, the session digests not built from this Loom's own rows alone, and the typed links an import wrote. The whole namespace is still read, and the summary line counts the rows left out. For machines that exchange memory through a folder each; not with --include-tombstoned.",
        "metavar": null
       },
       {

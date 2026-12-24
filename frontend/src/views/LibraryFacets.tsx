@@ -14,8 +14,8 @@
  * only when turned on, and a place that denies person grouping itself (`namespace.get`)
  * offers no person count, a masked one included. Where another namespace the search reads
  * denies it, the server refuses the counts; the panel then counts no person field for the
- * rest of the view. Either way it says where grouping is off and keeps each such field as
- * a filter.
+ * rest of the view. Either way it says where grouping is off and keeps each such field,
+ * but a masked one, as a filter.
  */
 import { useEffect, useMemo, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";

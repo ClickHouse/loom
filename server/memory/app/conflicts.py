@@ -42,7 +42,7 @@ from server.core import label_scope, pg
 from server.core.ch import get_client
 from server.core.errors import AuthInsufficientError, IdentityIncompleteError
 from server.core.hashing import sha256_value_json
-from server.core.naming import is_anonymous_user
+from server.core.naming import is_anonymous_user, is_shadow
 from server.core.vectors.index import methods
 from server.core.vectors.index.classes import Method
 from server.identity.app.request_scope import request_narrowed, request_scope
@@ -236,10 +236,14 @@ async def same_key_mark(
     retires the older row itself, nor `append_only`, nor for the anonymous user
     (`keys_held_elsewhere`), nor for a row judged alone (a definition, requirement,
     hypothesis or experiment), whose key is its identity, nor for an undecided row or a
-    distilled event, which disputes nothing. One query; fail-open."""
+    distilled event, which disputes nothing. `namespace`: where the row is stored; a row
+    in a derived shadow, whose rows the resolver never reads, is owed nothing. One query;
+    fail-open."""
     from server.memory.app.key_supersession import keys_held_elsewhere
     from server.memory.store.conflict_resolver import OWED_MARK
 
+    if is_shadow(namespace):
+        return None
     mark = resolver_mark(result)
     if mark is not None or not settings.memory_conflict_resolver_enabled:
         return mark
@@ -307,6 +311,7 @@ async def nearest_peer_rows(
     limit: int = PEER_LIMIT,
     from_heads: bool = False,
     pinned: bool = False,
+    label_set_id: int = 0,
 ) -> list[dict[str, Any]]:
     """A fact's nearest live peers of its type and of the write's scope key
     (`fact_scope.scope_key`), excluding its own key (a re-write is LWW by version, not a
@@ -330,13 +335,14 @@ async def nearest_peer_rows(
     first, stage A ranks by the quantized codes, so where two candidates' distances tie
     within the codes' error the last peer can differ from an exact read's. Ties sort by
     memory_key.
-    Both stages stay inside `scope` and the namespace's label scope, so other users'
-    rows and rows the request may not read never take the places, and stage B keeps the
-    write's scope key before it counts them."""
+    Both stages stay inside `scope` and the label scope of the rows the write is judged
+    beside (`_peer_label`, of its label set `label_set_id`), so other users' rows, rows the
+    request may not read and rows whose readers differ from the write's never take the
+    places, and stage B keeps the write's scope key before it counts them."""
     params = {**params, **fact_scope.peer_params(write_scope)}
     in_scope = scope_and(scope, params) + not_renamed_key(params)
     method = await _serving_method(params["org"], params["ns"])
-    label = await label_scope.scope(params["org"], [params["ns"]])
+    label = await _peer_label(params, label_set_id)
     k = settings.memory_conflict_candidates_max
     cand = await peer_candidates(ch, params, in_scope, k, label=label, method=method)
     inside = [c for c in cand if float(c["dist"]) <= float(params["max_dist"])]
@@ -378,6 +384,14 @@ async def _pinned_past(
         label_scope.fill(pinned_peers_sql(bound), label, params), params=params
     )
     return [dict(r) for r in rows if _ident(r) not in seen]
+
+
+async def _peer_label(params: Mapping[str, Any], label_set_id: int) -> label_scope.LabelScope:
+    """The label scope a write's peers are read under: the request's over the write's
+    namespace, narrowed to the rows a write of `label_set_id` is judged beside
+    (`label_scope.beside_write`)."""
+    scope = await label_scope.scope(params["org"], [params["ns"]])
+    return label_scope.beside_write(scope, label_set_id)
 
 
 def _ident(r: Mapping[str, Any]) -> _Ident:
@@ -451,7 +465,12 @@ def _foreign_pinned(r: Mapping[str, Any], scope: ReadFilters | None) -> bool:
 
 
 async def _foreign_pinned_rows(
-    ch: Any, params: dict[str, Any], scope: ReadFilters | None, *, write_scope: tuple[str, ...]
+    ch: Any,
+    params: dict[str, Any],
+    scope: ReadFilters | None,
+    *,
+    write_scope: tuple[str, ...],
+    label_set_id: int = 0,
 ) -> list[dict[str, Any]]:
     """The pinned peers the scoped peer query cannot see, for a write whose scope is
     below the namespace: a pinned row outside it (another user's or a shared one)
@@ -462,7 +481,7 @@ async def _foreign_pinned_rows(
     if scope is not None and not scope.narrowed:
         return []
     params = {**params, **fact_scope.peer_params(write_scope)}
-    label = await label_scope.scope(params["org"], [params["ns"]])
+    label = await _peer_label(params, label_set_id)
     sql = label_scope.fill(pinned_peers_sql(not_renamed_key(params, "m")), label, params)
     pinned = await ch.query_all(sql, params=params)
     return [dict(r) for r in pinned if _foreign_pinned(r, scope)]
@@ -476,20 +495,29 @@ async def _scoped_and_pinned_peers(
     write_scope: tuple[str, ...],
     from_heads: bool = False,
     pinned: bool,
+    label_set_id: int = 0,
 ) -> list[dict[str, Any]]:
     """The writer's nearest peers in `scope`, its pinned rows past the candidates
     included when `pinned` asks for them, and the pinned ones outside it, the two reads
     run together, both of the write's scope key: a write that names its user under a
     namespace-wide token, the common adapter write, needs both. `from_heads` and `pinned`:
-    as `nearest_peer_rows` takes them; the pinned statements join the rows to their
-    vectors, so they read ClickHouse either way."""
+    as `nearest_peer_rows` takes them, and so is `label_set_id`; the pinned statements join
+    the rows to their vectors, so they read ClickHouse either way."""
     if scope is None:
-        return await _foreign_pinned_rows(ch, params, scope, write_scope=write_scope)
+        return await _foreign_pinned_rows(
+            ch, params, scope, write_scope=write_scope, label_set_id=label_set_id
+        )
     rows, foreign = await asyncio.gather(
         nearest_peer_rows(
-            ch, params, scope, write_scope=write_scope, from_heads=from_heads, pinned=pinned
+            ch,
+            params,
+            scope,
+            write_scope=write_scope,
+            from_heads=from_heads,
+            pinned=pinned,
+            label_set_id=label_set_id,
         ),
-        _foreign_pinned_rows(ch, params, scope, write_scope=write_scope),
+        _foreign_pinned_rows(ch, params, scope, write_scope=write_scope, label_set_id=label_set_id),
     )
     return rows + foreign
 
@@ -526,6 +554,7 @@ def _peer_of(r: dict[str, Any]) -> ConflictPeer:
         valid_at=_as_datetime(r.get("valid_at")),
         undecided=bool(r.get("undecided")),
         scope_tags=tuple(r.get("scope_tags") or ()),
+        namespace=str(r.get("namespace") or ""),
     )
 
 
@@ -580,12 +609,14 @@ async def _read_peers(
     threshold: float,
     scope: ReadFilters | None,
     write_scope: tuple[str, ...],
+    label_set_id: int = 0,
 ) -> list[dict[str, Any]]:
     """The peers `check_on_commit` reads for a write when its caller passed none: its
     nearest rows inside the writer's `scope`, and for a type not identified by its key
-    the pinned rows outside it too. Under the Postgres authority the scoped rows are
-    their heads, as `peer_rows` reads them for memory.set: ClickHouse's copy of a key
-    revised since can still hold the bytes the key no longer does."""
+    the pinned rows outside it too, beside the write's label set `label_set_id`. Under the
+    Postgres authority the scoped rows are their heads, as `peer_rows` reads them for
+    memory.set: ClickHouse's copy of a key revised since can still hold the bytes the key
+    no longer does."""
     from server.core import pg
 
     # Excludes our own memory_key (`_own_keys`) and filters peers by embedding_dim so
@@ -604,12 +635,23 @@ async def _read_peers(
     }
     if memory_type not in KEY_IDENTIFIED_TYPES:
         return await _scoped_and_pinned_peers(
-            ch, params, scope, write_scope=write_scope, from_heads=from_heads, pinned=True
+            ch,
+            params,
+            scope,
+            write_scope=write_scope,
+            from_heads=from_heads,
+            pinned=True,
+            label_set_id=label_set_id,
         )
     if scope is None:
         return []
     return await nearest_peer_rows(
-        ch, params, scope, write_scope=write_scope, from_heads=from_heads
+        ch,
+        params,
+        scope,
+        write_scope=write_scope,
+        from_heads=from_heads,
+        label_set_id=label_set_id,
     )
 
 
@@ -633,6 +675,7 @@ async def check_on_commit(
     write_scope: tuple[str, ...],
     write_tags: Sequence[str] = (),
     undecided: bool = False,
+    label_set_id: int = 0,
 ) -> ConflictResult:
     """Run the 4-step algorithm. Caller raises 409 on verdict=='rejected'
     and applies merge/conflict flags on insert.
@@ -644,6 +687,9 @@ async def check_on_commit(
 
     `write_tags`, `undecided`: the new row's tags and whether it reads undecided
     (`memory_stage`): which peers may stand for it.
+    `label_set_id`: the label set the new row is stored with (0: unlabelled). Only rows
+    whose readers are the write's are peers: the namespace's own rows, and for a labelled
+    write the shadow rows of its own set (`label_scope.beside_write`).
 
     `resolved_duplicate_threshold` / `resolved_policy` / `allowlisted_keys`: the
     namespace reads a caller already made (a point write's `prefetch_write_config`, a
@@ -701,6 +747,7 @@ async def check_on_commit(
             threshold=threshold,
             scope=scope,
             write_scope=write_scope,
+            label_set_id=label_set_id,
         )
     rows = await without_erased(org, namespace, rows)
     rows = fact_scope.peers_for(rows, write_scope)
@@ -1006,9 +1053,9 @@ async def apply_refines(
     `follows` for the caller to follow once its relations are in.
 
     A peer whose standing is above the new row's (`server.memory.domain.standing`) is
-    not retired: the pair is flagged for review and recorded
-    (`auto_resolution.refuse_outranked`), its id is added to `refused`, and the new row's
-    id to `flagged` when the flag landed on it. With
+    not retired: the pair is flagged for review, unless stored in a derived shadow, and
+    recorded (`auto_resolution.refuse_outranked`), its id is added to `refused`, and the
+    new row's id to `flagged` when the flag landed on it. With
     `by_decision` (a writer's keep in review of the rows it was shown it replaces),
     standing is not read: no row outranks a writer's decision. A pin, a lock or a row
     judged alone (a definition, requirement, hypothesis or experiment) still refuses."""
@@ -1215,8 +1262,13 @@ async def mark_peers_conflicted(
     at its read version + 1. Returns
     `conflict` when flagged; `moved` when the new row was not (replaced, retired, or
     under `expected_sha256` no longer the judged write), and no peer is touched;
-    `clear` when no peer was live."""
+    `clear` when no peer was live, and for a derived shadow's rows, which are never
+    flagged: no operation settles a pair stored there and the conflict resolver reads
+    none."""
     import server.memory.store as memory_repo
+
+    if is_shadow(namespace):
+        return "clear"
 
     def _merged(existing: list[str], additions: list[str]) -> list[str]:
         out: list[str] = []
@@ -1432,14 +1484,16 @@ async def peer_rows(
     user_id: str,
     write_scope: tuple[str, ...],
     from_heads: bool = False,
+    label_set_id: int = 0,
 ) -> list[dict[str, Any]]:
     """The rows `check_on_commit` would read for this write, fetched by the caller so it
     can pass them back (`candidate_rows`) and add what commits next: the writer's peers
     in its scope (`_writer_scope`) and every pinned peer (a scope that does not resolve
-    sees only pinned ones), of the write's scope key, with their distances. A
-    key-identified type, which no pinned row refuses, reads no pinned row past its
-    candidates (`_pinned_past`), as `_read_peers` reads it. `from_heads`: the scoped
-    peers' rows come from the Postgres heads (`nearest_peer_rows`)."""
+    sees only pinned ones), of the write's scope key and beside its label set
+    `label_set_id`, with their distances. A key-identified type, which no pinned row
+    refuses, reads no pinned row past its candidates (`_pinned_past`), as `_read_peers`
+    reads it. `from_heads`: the scoped peers' rows come from the Postgres heads
+    (`nearest_peer_rows`)."""
     ch = get_client()
     params: dict[str, Any] = {
         "org": org,
@@ -1457,6 +1511,7 @@ async def peer_rows(
         write_scope=write_scope,
         from_heads=from_heads,
         pinned=memory_type not in KEY_IDENTIFIED_TYPES,
+        label_set_id=label_set_id,
     )
 
 

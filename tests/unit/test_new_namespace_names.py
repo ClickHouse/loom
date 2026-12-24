@@ -4,14 +4,16 @@ digits and hyphens, starting with a letter or digit).
 `namespace.register`, a restore into a fresh target, a grant, a copy into it, a saved
 default and a first write that would register the name answer 422 VALIDATION_FAILED for
 such a name when no registry row holds it and neither rows nor a live grant are stored
-under it. An open erasure names a namespace and stores nothing, so it does not make the
-name writable. A name already in use stays writable. A name that fits reads nothing more.
+under it. The rows a read or a run leaves and an open erasure are not data a writer stored
+under the name, so they do not make it writable. A name already in use stays writable. A
+name that fits reads nothing more.
 """
 
 from __future__ import annotations
 
 import asyncio
 import dataclasses
+import re
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -48,8 +50,14 @@ def _ch(*, registered: bool = False, stored_in: str = "") -> RecordingCH:
     ch = RecordingCH(strict=False)
     ch.on("FROM loom.namespaces\n", [{"present": 1}] if registered else [])
     if stored_in:
-        ch.on(stored_in, [{"in_use": 1}])
+        ch.on(re.compile(_reads_table(stored_in)), [{"in_use": 1}])
     return ch
+
+
+def _reads_table(table: str) -> str:
+    """A statement's read of `table` itself, not of a table whose name starts with it
+    (`loom.read_receipts` and `loom.read_receipts_private`)."""
+    return rf"\bFROM {re.escape(table)}\s"
 
 
 def _reads(ch: RecordingCH) -> list[str]:
@@ -119,12 +127,16 @@ def test_a_name_holding_rows_or_a_live_grant_is_registered_with_no_owner(table: 
     assert row["namespace"] == BAD and row["owner_email"] == ""
 
 
-def test_an_open_erasure_alone_does_not_make_the_name_stored() -> None:
-    ch = _ch(stored_in="loom.erasure_requests")
+@pytest.mark.parametrize("table", sorted(ar._NOT_STORED))
+def test_a_trace_or_an_open_erasure_alone_does_not_make_the_name_stored(table: str) -> None:
+    """A request's trace, a run's ledger row, a knowledge-gap miss or gap build, or an
+    open erasure under the name: the write is refused, and the in-use read leaves the
+    table out."""
+    ch = _ch(stored_in=table)
     with pytest.raises(ar.NewNameRefused):
         _register(ch)
     (census,) = [sql for sql in _reads(ch) if "in_use" in sql]
-    assert "loom.erasure_requests" not in census
+    assert not re.search(_reads_table(table), census)
 
 
 def test_a_registry_read_that_fails_leaves_the_write_to_go_on() -> None:

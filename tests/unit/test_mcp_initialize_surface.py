@@ -535,7 +535,8 @@ def test_loom_search_output_schema_declares_all_returned_sections() -> None:
     # sent only when a page is no longer served, `set_changed`, sent only on a later
     # page of a search ordered by date, `catalog`, sent only when catalogue cards were
     # searched, `namespaces_unread_count`, sent only when the request names namespaces,
-    # and `audience`, sent only when the read named one.
+    # `audience`, sent only when the read named one, `searched`, sent only when no
+    # section holds a hit, and `facet_counts`, sent only when the request asked for them.
     optional = {
         "applied",
         "abstain_code",
@@ -543,6 +544,8 @@ def test_loom_search_output_schema_declares_all_returned_sections() -> None:
         "catalog",
         "namespaces_unread_count",
         "audience",
+        "searched",
+        "facet_counts",
     }
     assert set(schema["properties"]) == sections | {"live", "tracker", "coverage"} | optional
     # No key is required: a lean answer leaves out its empty sections, and a previous

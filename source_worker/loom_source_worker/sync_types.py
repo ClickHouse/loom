@@ -193,6 +193,45 @@ class SourceReader(Protocol):
         ...
 
 
+@dataclass(frozen=True, repr=False)
+class IdentityUser:
+    """One upstream user: its id, display name and email, and whether the upstream
+    verified that email."""
+
+    id: str
+    name: str = ""
+    email: str = ""
+    email_verified: bool = False
+
+
+@dataclass(frozen=True, repr=False)
+class IdentityGroup:
+    """One upstream group: its id, which is the name access lists use for it, and the
+    verified emails of its members. `complete` is false when not every member was read."""
+
+    id: str
+    members: tuple[str, ...] = ()
+    complete: bool = True
+
+
+@dataclass(frozen=True, repr=False)
+class IdentityPage:
+    """What one upstream call of an identity read answered."""
+
+    users: tuple[IdentityUser, ...] = ()
+    groups: tuple[IdentityGroup, ...] = ()
+
+
+class IdentityReader(Protocol):
+    """The users and groups of a source's upstream, read only in an identity turn."""
+
+    def identities(self, *, deadline: float) -> AsyncIterator[IdentityPage]:
+        """The source's users and groups, one page an upstream call. Every user comes
+        before any group. A member is a verified email of a user read in this pass; a
+        member without one is left out. A failure raises `ReaderError`."""
+        ...
+
+
 @runtime_checkable
 class ReportsOptions(Protocol):
     """A reader that reports its profile's options and its own counts for the turn,

@@ -415,7 +415,9 @@ class _Mirror:
             for ns, uri in pairs
         ]
 
-    async def no_groups(self, org: str, wanted: list[Any]) -> list[dict[str, Any]]:
+    async def no_groups(
+        self, org: str, wanted: list[Any], emails: frozenset[str]
+    ) -> list[dict[str, Any]]:
         return []
 
     async def mirrors(self, org: str, namespaces: list[str], **_: Any) -> dict[str, str]:

@@ -44,6 +44,7 @@
  */
 
 import { checkBaseUrl } from "./address.js";
+import { type WriteLabels, writeLabelsOf } from "./capabilities.js";
 import {
   AuthError,
   BackendUnavailable,
@@ -54,6 +55,7 @@ import {
   LoomError,
   NETWORK_ERROR_CODE,
   NEVER_RETRIED,
+  NotAppliedError,
   PastTimeNotAnswered,
   RateLimited,
   TimeoutError,
@@ -109,6 +111,13 @@ export interface TransportOptions {
    * reaches nothing this client sends later on its own. Needs `sessionProtection`, which keeps the promise.
    */
   declareSessionProtection?: boolean;
+  /**
+   * Send an op that stores content (`OpSpec.storesContent`: `memory.set`, `memory.pin`,
+   * `knowledge.upsert`) only once `ops.capabilities` reads `write_labels: "enforced"`. Until
+   * then such a call throws `NotAppliedError` (`fields` `["write_labels"]`, `stored` false)
+   * and sends nothing. `enforced` is kept for the transport's life, `pending` for 30 s.
+   */
+  requireWriteLabels?: boolean;
   apiKey?: string;
   /** A credential fetched per request (a bot's `MachineLogin`, a `StoredLogin`); not with `apiKey`. */
   tokenProvider?: TokenProvider;
@@ -393,9 +402,18 @@ export function defaultSleep(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
+/** How long a `requireWriteLabels` transport keeps a `pending` answer before it reads again. */
+export const WRITE_LABELS_PENDING_MS = 30_000;
+export const WRITE_LABELS_PENDING_TEXT =
+  "this server stores writes unlabelled until every replica runs the label release";
+
 export class Transport {
   readonly baseUrl: string;
   readonly sessionProtection: SessionProtection | undefined;
+  /** Send an op that stores content only once the server labels every write. */
+  readonly requireWriteLabels: boolean;
+  /** The server's `write_labels` and until when (the transport's clock) it is kept. */
+  #writeLabels: { value: WriteLabels; until: number } | undefined;
   /** Distinct `X-Loom-Hint` texts already logged by this transport. */
   private readonly hintsSeen = new Set<string>();
   /** The bearer token; a private field, invisible to JSON.stringify / inspect. */
@@ -421,6 +439,7 @@ export class Transport {
 
   constructor(opts: TransportOptions) {
     this.sessionProtection = opts.sessionProtection;
+    this.requireWriteLabels = opts.requireWriteLabels === true;
     this.baseUrl = trimTrailingSlashes(opts.baseUrl);
     // Every message, log line and string form of this transport names `baseUrl` as it is.
     checkBaseUrl(this.baseUrl);
@@ -550,10 +569,25 @@ export class Transport {
 
   /** `post`, returning the body with the response metadata. */
   async postWithMeta<T = unknown>(op: string, body: unknown, opts: CallOptions = {}): Promise<CallResult<T>> {
+    if (this.requireWriteLabels && OP_BY_NAME[op as OpName]?.storesContent) await this.requireLabelledWrites(op);
     const result = await this.send<T>("POST", op, body, opts);
     requireCoverage(op, body, result);
     checkApplied(op, body, result, this.#headersFor(opts));
     return result;
+  }
+
+  /** Throw `NotAppliedError` for `op` unless the server reports `write_labels: "enforced"`,
+   *  read from `ops.capabilities` once the kept answer lapsed. */
+  private async requireLabelledWrites(op: string): Promise<void> {
+    let held = this.#writeLabels;
+    if (held === undefined || this.now() >= held.until) {
+      const value = writeLabelsOf(await this.post<Record<string, unknown>>("ops.capabilities", {}));
+      const keep = value === "enforced" ? Number.POSITIVE_INFINITY : WRITE_LABELS_PENDING_MS;
+      held = this.#writeLabels = { value, until: this.now() + keep };
+    }
+    if (held.value !== "enforced") {
+      throw new NotAppliedError(`${op}: ${WRITE_LABELS_PENDING_TEXT}`, ["write_labels"], false);
+    }
   }
 
   /** GET `{baseUrl}/v1/{path}`: a read, so retried like a read-only op. */

@@ -381,6 +381,9 @@ _INPUT_FIELDS = (_CONFIG_FIELDS - {"version"}) | {
     "access",
     # A bool: whether search shows org-wide and link-shared copies.
     "discover_org_wide",
+    # A bool and an entity kind's name, at most 32 characters of [a-z0-9_].
+    "identity_stream",
+    "identity_kind",
     # At most 64 characters, compared with the hash the server computes and never stored.
     "preview_sha256",
     # The contract an admin sets on the source's card, never in its config: a rung name and
@@ -824,6 +827,25 @@ def test_every_source_op_but_list_inspect_remove_and_sync_now_refuses_an_assigne
     assert gone.active is False and gone.worker_subject == WORKER
     with pytest.raises(AssignedSourceRefused):
         decode_assigned_source(gone)
+
+
+def test_inspect_answers_the_identity_options_the_assignment_stored(registry: _Registry) -> None:
+    """Fails when `knowledge.source.inspect` does not answer whether the source streams
+    identities and the entity kind its users are recorded as, or answers a kind for a
+    source that streams none."""
+
+    async def inspect() -> Any:
+        with acting_as(principal("viewer", subject="sa:reader", namespaces=(HOME,))):
+            return await source_ops.handle_knowledge_source_inspect(
+                KnowledgeSourceInspectInput(org=ORG, namespace=HOME, name="notes")
+            )
+
+    _assign()
+    shown = asyncio.run(inspect())
+    assert (shown.identity_stream, shown.identity_kind) == (False, "")
+    _assign(identity_stream=True, identity_kind="member")
+    shown = asyncio.run(inspect())
+    assert (shown.identity_stream, shown.identity_kind) == (True, "member")
 
 
 def test_assignment_waits_for_the_fleet(registry: _Registry) -> None:
