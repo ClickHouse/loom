@@ -47,9 +47,11 @@ from server.core import pg
 from server.erasure.api.models_speaker import ErasureSpeakerPreviewInput, SpeakerIdentifiersInput
 from server.identity.api.models import NamespaceSnapshotOutput
 from server.identity.api.models_members_in import IdentityMembersInInput
+from server.insights.api.models_compliance import ComplianceExportInput
 from server.knowledge.api.models_reports import RemovalTarget
 from server.knowledge.api.models_suites import SuiteCaseDraft
 from server.memory.api.models_apply import ApplyTarget, MemoryApplyInput
+from server.memory.api.models_change_requests import ChangeRequestDecideInput, SuggestChangeInput
 from server.memory.api.models_crud import MemoryDeleteVersionInput, MemorySetInput
 from server.memory.api.models_kinds import MemorySetAsideInput
 from server.memory.api.models_suggestions import MemorySuggestionDecideInput
@@ -228,6 +230,16 @@ _MODEL_FIELDS: dict[type, dict[str, Any]] = {
     # A bot's memory.pin that declares nothing after reading nothing is refused: the walk's
     # canary value is content from outside Loom (memory.set takes the same model).
     MemorySetInput: {"labels": []},
+    # memory.suggest_change names its memory one way: V's fact by its id.
+    SuggestChangeInput: {"memory_key": None},
+    # memory.change_request_decide names the version the card showed, so its model accepts
+    # the body; a token pinned to a user is refused it (`_person_only_refusal`).
+    ChangeRequestDecideInput: {"if_version": "1"},
+    # compliance.export: a window; the gate refuses it before the window is read.
+    ComplianceExportInput: {
+        "since": "2026-01-01T00:00:00+00:00",
+        "until": "2099-01-01T00:00:00+00:00",
+    },
 }
 
 
@@ -909,6 +921,15 @@ def _append_authority_refusal(base: str, response: httpx.Response) -> bool:
     return True
 
 
+def _person_only_refusal(response: httpx.Response) -> bool:
+    """Whether `response` is the exact 403 a change request's decision gives a token made
+    for another (`reviewers.own_token`): a token pinned to a user decides none."""
+    if response.status_code != 403:
+        return False
+    detail = response.json()["detail"]
+    return (detail.get("code"), detail.get("reason")) == ("AUTH_INSUFFICIENT", "person_only")
+
+
 def test_writes_aimed_at_vs_rows_never_answer_or_change_them(
     control_plane_url: str, seed: _Seed, tokens: dict[str, str], ch_client: Any
 ) -> None:
@@ -916,8 +937,9 @@ def test_writes_aimed_at_vs_rows_never_answer_or_change_them(
     V's keys, ids and brief, plus a delete, lock, touch and outcome (by key and by id), a
     versioned delete at its exact agent, session and version, and an if_match probe at each
     of V's facts. No answer carries V's nonce or hash, a refusal is a 409 or a 423 (W's own
-    lock), or an append's exact unsupported authority refusal. Each of V's rows and its
-    usage counters read back unchanged afterwards."""
+    lock), an append's exact unsupported authority refusal, or a change request decision's
+    exact person-only refusal. Each of V's rows and its usage counters read back unchanged
+    afterwards."""
     ns_tok, w_tok = tokens["namespace"], tokens["pinned_w"]
     ids = list(seed.memory_ids_v)
 
@@ -995,7 +1017,10 @@ def test_writes_aimed_at_vs_rows_never_answer_or_change_them(
             unbuildable.append(op.name)
             continue
         walked.add(op.name)
-        if not authority_refusal and r.status_code not in {200, 404, 409, 423}:
+        refused = authority_refusal or (
+            op.name == "memory.change_request_decide" and _person_only_refusal(r)
+        )
+        if not refused and r.status_code not in {200, 404, 409, 423}:
             bad[op.name] = r.status_code
         if seed.nonce_v in r.text:
             leaks[op.name] = r.text[:300]
