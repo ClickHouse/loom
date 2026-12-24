@@ -22,6 +22,7 @@ from server.auth.jwt import AuthInfo
 from server.core.errors import BackendUnavailableError, PreconditionFailedError
 from server.memory.app import bulk_set as bulk_set_mod
 from server.memory.app import pipeline_state as pipeline_state
+from server.memory.app import private_echo
 from server.memory.domain import extracted_facts as extracted
 from server.memory.domain import forget_requests as forget
 from server.memory.domain.provenance import pipeline_actor
@@ -395,6 +396,12 @@ async def test_a_request_to_forget_leaves_an_audit_row_of_who_asked_and_the_key(
     subject, as on the row the transport writes for a `memory.delete` call: an
     `audit.list` filter on one actor finds both."""
     audited: list[dict[str, Any]] = []
+
+    async def no_home(*_a: Any, **_kw: Any) -> None:
+        return None
+
+    # The caller keeps no private notes, so the window's text is read beside none.
+    monkeypatch.setattr(private_echo.private_notes, "home_of", no_home)
     caller = AuthInfo(
         subject="alice",
         org="dev",

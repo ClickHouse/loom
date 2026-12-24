@@ -17550,6 +17550,15 @@ in ClickHouse as before.
      `tests/unit/test_notion_workspace_turn.py`; the mixed-version gate does not check
      this rule.
 
+749. **The audit row of a key a request to forget removed** (no migration, no stored
+     form, no statement): on N a request to forget that `memory.set_from_messages` lands
+     writes one `memory.delete` audit row for each key it removed, naming the caller, the
+     key and `via`. N-1 writes none: under the ClickHouse authority a key it removes this
+     way has no audit row. A window is extracted by the build of the replica that takes
+     it, so every such removal is audited once every replica runs N. The audit rows are
+     ordinary ones: a rollback needs no step. `tests/unit/test_forget_and_switch.py`
+     checks N's side, and the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
