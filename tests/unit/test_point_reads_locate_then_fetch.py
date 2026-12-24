@@ -166,8 +166,20 @@ async def test_history_reads_the_version_list_then_the_listed_values() -> None:
                     {"memory_id": "m", "version": 5, "value": "v5", "value_json": '{"a":1}'},
                 ]
             return [
-                {"memory_id": "m", "version": 7, "confidence": 1.0, "created_at": "t7"},
-                {"memory_id": "m", "version": 5, "confidence": 1.0, "created_at": "t5"},
+                {
+                    "memory_id": "m",
+                    "version": 7,
+                    "confidence": 1.0,
+                    "created_at": "t7",
+                    "source_class": "",
+                },
+                {
+                    "memory_id": "m",
+                    "version": 5,
+                    "confidence": 1.0,
+                    "created_at": "t5",
+                    "source_class": "",
+                },
             ]
 
     ch = _Hist([], [])
@@ -204,7 +216,13 @@ async def test_history_reads_the_rejection_reason_with_the_version_list() -> Non
             self.params.append(params)
             if _selects_value(sql):
                 return [{"memory_id": "m", "version": 7, "value": "v7"}]
-            listed = {"memory_id": "m", "version": 7, "confidence": 1.0, "created_at": "t7"}
+            listed = {
+                "memory_id": "m",
+                "version": 7,
+                "confidence": 1.0,
+                "created_at": "t7",
+                "source_class": "",
+            }
             return [{**listed, "status": "rejected", "rejection_reason": "the audit withdrew it"}]
 
     ch = _Hist([], [])
@@ -214,7 +232,7 @@ async def test_history_reads_the_rejection_reason_with_the_version_list() -> Non
     assert re.search(r"\brejection_reason\b", _select_list(listing)), listing
     assert "rejection_reason" not in values
     # A row that answers no reason reads as none.
-    assert HistoryVersion.from_row({"memory_id": "m"}).rejection_reason == ""
+    assert HistoryVersion.from_row({"memory_id": "m", "source_class": ""}).rejection_reason == ""
 
 
 @pytest.mark.asyncio
@@ -279,8 +297,20 @@ async def test_a_wildcard_agent_reads_the_keys_history_namespace_wide() -> None:
                     {"memory_id": "cx", "version": 7, "value": "from codex"},
                 ]
             return [
-                {"memory_id": "cc", "version": 7, "agent": "claude-code", "created_at": "t"},
-                {"memory_id": "cx", "version": 7, "agent": "codex", "created_at": "t"},
+                {
+                    "memory_id": "cc",
+                    "version": 7,
+                    "agent": "claude-code",
+                    "created_at": "t",
+                    "source_class": "",
+                },
+                {
+                    "memory_id": "cx",
+                    "version": 7,
+                    "agent": "codex",
+                    "created_at": "t",
+                    "source_class": "",
+                },
             ]
 
     wild = Identity(org="o", namespace="n", agent="*", user_id="-", session_id="-")

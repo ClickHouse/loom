@@ -482,7 +482,7 @@ Fetch many memory entries by key in one CH round-trip.
 | `session_id` | `str` | `'-'` | The session or conversation the row belongs to; `'-'` for none. |
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
 | `memory_keys` | `list[str]` | required | Keys to read under this identity; a `chunk:memory.set:<key>:<n>` id from a search reads its parent fact when no row is stored under that key, and the parent answers under the id it was asked by. |
-| `fields` | `list[str]` | *(computed)* | Whitelist of output field names applied to every entry in `results` (each keeps `found`, and `resolved_from` when set). |
+| `fields` | `list[str]` | *(computed)* | Whitelist of output field names applied to every entry in `results` (each keeps `found` and `source_class`, and `resolved_from` when set). |
 | `known_as_of` | `datetime \| None` | `None` | Record time: answer as a read at that instant would have. |
 | `as_of` | `datetime \| None` | `None` | World time: answer what held on that date. |
 | `stated_dates_only` | `bool` | `False` | With a time field: withhold a version whose world start its writer did not state. |
@@ -2016,7 +2016,7 @@ List memory keys under this identity, optionally filtered.
 | `conflicted_only` | `bool` | `False` | Only rows whose status is `conflicted`, each listed as its own row (another agent's or user's row under the same key is not). |
 | `undecided_only` | `bool` | `False` | Only rows that read undecided (memory_stage.UNDECIDED_SQL): an idea put forward and never decided, or a coding capture's preference, decision or constraint said by the assistant alone. |
 | `deleted_only` | `bool` | `False` | Only deleted rows within the 14-day grace window, and rows past an expiry that deletes them (`expired`), newest first whatever `sort_by` says. |
-| `fields` | `list[str]` | *(computed)* | Whitelist of entry field names; every entry carries only those plus `memory_key`, `sensitivity`, `said_by`, `stage`, `protected`, `expired`, `instruction_refs`, the scope fields and the code state. |
+| `fields` | `list[str]` | *(computed)* | Whitelist of entry field names; every entry carries only those plus `memory_key`, `sensitivity`, `said_by`, `stage`, `protected`, `expired`, `instruction_refs`, the scope fields, the code state and a copied row's `source_class`. |
 | `known_version` | `int \| str \| None` | `None` | The `namespace_version` a previous answer carried. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 

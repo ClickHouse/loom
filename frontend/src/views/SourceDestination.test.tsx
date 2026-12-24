@@ -311,7 +311,7 @@ const GITHUB_ASKED = {
     fireEvent.change(screen.getByRole("textbox", { name: /^App ID/ }), { target: { value: "12345" } });
     fireEvent.change(screen.getByRole("textbox", { name: "Installation ID" }), { target: { value: "42" } });
     fireEvent.change(screen.getByLabelText(/^App private key/), {
-      target: { value: "-----BEGIN PRIVATE KEY-----a2V5-----END PRIVATE KEY-----" },
+      target: { value: "-----BEGIN PRIVATE KEY-----a2V5...a2V5-----END PRIVATE KEY-----" },
     });
     fireEvent.change(screen.getByRole("textbox", { name: /^Repositories/ }), { target: { value: "acme/secret" } });
   },

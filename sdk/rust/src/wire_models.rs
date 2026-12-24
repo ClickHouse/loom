@@ -5736,6 +5736,7 @@ pub enum IncludePerItem1 {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[allow(clippy::large_enum_variant)]
 #[serde(untagged)]
 pub enum IncludePerItem {
     Variant0(bool),
@@ -6337,6 +6338,7 @@ pub enum AnchorWarningOutChannel1 {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[allow(clippy::large_enum_variant)]
 #[serde(untagged)]
 pub enum AnchorWarningOutChannel {
     Variant0(AnchorWarningOutChannel0),
@@ -7140,6 +7142,7 @@ pub enum CloseOutHow1 {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[allow(clippy::large_enum_variant)]
 #[serde(untagged)]
 pub enum CloseOutHow {
     Variant0(CloseOutHow0),
@@ -7261,6 +7264,7 @@ pub enum DecisionPartOutChangeKind1 {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[allow(clippy::large_enum_variant)]
 #[serde(untagged)]
 pub enum DecisionPartOutChangeKind {
     Variant0(DecisionPartOutChangeKind0),
@@ -7469,6 +7473,7 @@ pub enum RestsOnOutStage1 {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[allow(clippy::large_enum_variant)]
 #[serde(untagged)]
 pub enum RestsOnOutStage {
     Variant0(RestsOnOutStage0),
@@ -7512,6 +7517,7 @@ pub enum RestsOnOutChangedKind1 {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[allow(clippy::large_enum_variant)]
 #[serde(untagged)]
 pub enum RestsOnOutChangedKind {
     Variant0(RestsOnOutChangedKind0),
@@ -9307,6 +9313,7 @@ pub enum DecisionChangeOutKind1 {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[allow(clippy::large_enum_variant)]
 #[serde(untagged)]
 pub enum DecisionChangeOutKind {
     Variant0(DecisionChangeOutKind0),
@@ -10970,6 +10977,7 @@ pub enum MemoryGetOutputCodeState1 {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[allow(clippy::large_enum_variant)]
 #[serde(untagged)]
 pub enum MemoryGetOutputCodeState {
     Variant0(MemoryGetOutputCodeState0),
@@ -11373,6 +11381,8 @@ pub struct ReviewEntry {
     pub note: String,
     #[serde(default = "default_review_entry_withdraws")]
     pub withdraws: String,
+    #[serde(default = "default_review_entry_source_class")]
+    pub source_class: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -12046,6 +12056,7 @@ pub struct MemoryGetOutput {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[allow(clippy::large_enum_variant)]
 #[serde(untagged)]
 pub enum MemoryGetInputVersion {
     Variant0(Integer),
@@ -23826,6 +23837,7 @@ pub struct CodeUnit {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[allow(clippy::large_enum_variant)]
 #[serde(untagged)]
 pub enum CodeSymbolOutputUses {
     Variant0(Vec<std::collections::HashMap<String, Value>>),
@@ -25323,6 +25335,7 @@ pub struct CodeGrepOutput {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[allow(clippy::large_enum_variant)]
 #[serde(untagged)]
 pub enum CodeGrepInputPattern {
     Variant0(String),
@@ -28985,6 +28998,7 @@ impl CodeReadRangeInput {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[allow(clippy::large_enum_variant)]
 #[serde(untagged)]
 pub enum CodeReadInputRanges1Item {
     Variant0(CodeReadRangeInput),
@@ -29006,6 +29020,7 @@ impl<'de> Deserialize<'de> for CodeReadInputRanges1Item {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[allow(clippy::large_enum_variant)]
 #[serde(untagged)]
 pub enum CodeReadInputRanges {
     Variant0(Vec<String>),
@@ -33330,6 +33345,7 @@ pub enum CodeSearchOutputPickConfidence {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[allow(clippy::large_enum_variant)]
 #[serde(untagged)]
 pub enum CodeSearchOutputRetrievalWorkValue {
     Variant0(Integer),
@@ -57390,6 +57406,7 @@ pub struct PartSummary {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[allow(clippy::large_enum_variant)]
 #[serde(untagged)]
 pub enum CompositeEntryPartsItem {
     Variant0(PartDetail),
@@ -57740,6 +57757,7 @@ pub enum ParamInType {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[allow(clippy::large_enum_variant)]
 #[serde(untagged)]
 pub enum ParamInDefault {
     Variant0(bool),
@@ -58938,6 +58956,7 @@ pub enum CorrectionPlanItemAction {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[allow(clippy::large_enum_variant)]
 #[serde(untagged)]
 pub enum CorrectionPlanTargetVersion {
     Variant0(Integer),
@@ -65401,6 +65420,7 @@ pub enum AutomaticOutOffBy1 {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[allow(clippy::large_enum_variant)]
 #[serde(untagged)]
 pub enum AutomaticOutOffBy {
     Variant0(AutomaticOutOffBy0),
@@ -65868,6 +65888,7 @@ pub enum QueryFilterOp {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[allow(clippy::large_enum_variant)]
 #[serde(untagged)]
 pub enum QueryFilterValue {
     Variant0(String),
@@ -65897,6 +65918,7 @@ impl<'de> Deserialize<'de> for QueryFilterValue {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[allow(clippy::large_enum_variant)]
 #[serde(untagged)]
 pub enum QueryFilterValuesItem {
     Variant0(String),
@@ -67372,6 +67394,7 @@ pub enum KnowledgeReportsListInputTargetKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[allow(clippy::large_enum_variant)]
 #[serde(untagged)]
 pub enum KnowledgeReportsListInputTargetVersion {
     Variant0(Integer),
@@ -67837,6 +67860,7 @@ pub enum KnowledgeReportsSubmitInputTargetKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[allow(clippy::large_enum_variant)]
 #[serde(untagged)]
 pub enum KnowledgeReportsSubmitInputTargetVersion {
     Variant0(Integer),
@@ -67878,6 +67902,7 @@ pub enum KnowledgeReportSearchHitKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[allow(clippy::large_enum_variant)]
 #[serde(untagged)]
 pub enum KnowledgeReportSearchHitVersion {
     Variant0(Integer),
@@ -70037,6 +70062,7 @@ pub enum KnowledgeSourceAddInputArchivedOn1 {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[allow(clippy::large_enum_variant)]
 #[serde(untagged)]
 pub enum KnowledgeSourceAddInputArchivedOn {
     Variant0(String),
@@ -70532,6 +70558,7 @@ impl Checksum {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[allow(clippy::large_enum_variant)]
 #[serde(untagged)]
 pub enum ReferenceRuleValidatorsItem {
     Variant0(KnownSet),
@@ -70747,6 +70774,7 @@ impl KeyOutput {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[allow(clippy::large_enum_variant)]
 #[serde(untagged)]
 pub enum ReferenceRuleOutputItem {
     Variant0(LinkOutput),
@@ -70851,6 +70879,7 @@ impl ReferenceRule {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[allow(clippy::large_enum_variant)]
 #[serde(untagged)]
 pub enum SourceProfileExtractorsItem {
     Variant0(DefaultExtractor),
@@ -71455,6 +71484,7 @@ impl DictionaryFacet {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[allow(clippy::large_enum_variant)]
 #[serde(untagged)]
 pub enum FacetRuleRule {
     Variant0(FieldRule),
@@ -74025,6 +74055,7 @@ pub struct KnowledgeSourceInspectOutputChecksum {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[allow(clippy::large_enum_variant)]
 #[serde(untagged)]
 pub enum KnowledgeSourceInspectOutputReferenceRuleValidatorsItem {
     Variant0(KnowledgeSourceInspectOutputKnownSet),
@@ -74128,6 +74159,7 @@ pub struct KnowledgeSourceInspectOutputKeyOutput {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[allow(clippy::large_enum_variant)]
 #[serde(untagged)]
 pub enum KnowledgeSourceInspectOutputReferenceRuleOutputItem {
     Variant0(KnowledgeSourceInspectOutputLinkOutput),
@@ -74178,6 +74210,7 @@ pub struct KnowledgeSourceInspectOutputReferenceRule {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[allow(clippy::large_enum_variant)]
 #[serde(untagged)]
 pub enum KnowledgeSourceInspectOutputSourceProfileExtractorsItem {
     Variant0(KnowledgeSourceInspectOutputDefaultExtractor),
@@ -74487,6 +74520,7 @@ pub struct KnowledgeSourceInspectOutputDictionaryFacet {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[allow(clippy::large_enum_variant)]
 #[serde(untagged)]
 pub enum KnowledgeSourceInspectOutputFacetRuleRule {
     Variant0(KnowledgeSourceInspectOutputFieldRule),
@@ -77772,6 +77806,7 @@ pub enum KnowledgeSourceUpdateInputArchivedOn1 {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[allow(clippy::large_enum_variant)]
 #[serde(untagged)]
 pub enum KnowledgeSourceUpdateInputArchivedOn {
     Variant0(String),
@@ -79186,6 +79221,7 @@ impl KnowledgeSourceWorkerObservation {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[allow(clippy::large_enum_variant)]
 #[serde(untagged)]
 pub enum KnowledgeSourceWorkerCommitInputReaderOptionsValue3Value {
     Variant0(bool),
@@ -79211,6 +79247,7 @@ impl<'de> Deserialize<'de> for KnowledgeSourceWorkerCommitInputReaderOptionsValu
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[allow(clippy::large_enum_variant)]
 #[serde(untagged)]
 pub enum KnowledgeSourceWorkerCommitInputReaderOptionsValue {
     Variant0(bool),
@@ -84297,6 +84334,7 @@ pub enum KnowledgeUpdateMetadataInputHiddenVisible1 {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[allow(clippy::large_enum_variant)]
 #[serde(untagged)]
 pub enum KnowledgeUpdateMetadataInputHiddenVisible {
     Variant0(Vec<String>),
@@ -86273,6 +86311,7 @@ pub enum LiveCallResultStatus {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[allow(clippy::large_enum_variant)]
 #[serde(untagged)]
 pub enum LiveCallResultRows {
     Variant0(Vec<Value>),
@@ -86423,6 +86462,7 @@ pub struct LiveQueryOutput {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[allow(clippy::large_enum_variant)]
 #[serde(untagged)]
 pub enum LiveCallInParamsValue4Item {
     Variant0(String),
@@ -86452,6 +86492,7 @@ impl<'de> Deserialize<'de> for LiveCallInParamsValue4Item {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[allow(clippy::large_enum_variant)]
 #[serde(untagged)]
 pub enum LiveCallInParamsValue {
     Variant0(String),
@@ -90065,6 +90106,7 @@ impl ApplySearch {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[allow(clippy::large_enum_variant)]
 #[serde(untagged)]
 pub enum ApplyRowRefVersion {
     Variant0(Integer),
@@ -92744,6 +92786,7 @@ pub enum MemoryBulkGetOutputMemoryGetOutputCodeState1 {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[allow(clippy::large_enum_variant)]
 #[serde(untagged)]
 pub enum MemoryBulkGetOutputMemoryGetOutputCodeState {
     Variant0(MemoryBulkGetOutputMemoryGetOutputCodeState0),
@@ -94289,6 +94332,8 @@ pub struct ChainRow {
     pub label: String,
     #[serde(default = "default_chain_row_excerpt")]
     pub excerpt: String,
+    #[serde(default = "default_chain_row_source_class")]
+    pub source_class: String,
     #[serde(default = "default_chain_row_written_by")]
     pub written_by: String,
     #[serde(default = "default_chain_row_written_at")]
@@ -94505,6 +94550,7 @@ pub enum ChangeRequestDecideInputDecision {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[allow(clippy::large_enum_variant)]
 #[serde(untagged)]
 pub enum ChangeRequestDecideInputIfVersion {
     Variant0(Integer),
@@ -97374,6 +97420,7 @@ pub struct MemoryDeleteVersionOutput {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[allow(clippy::large_enum_variant)]
 #[serde(untagged)]
 pub enum MemoryDeleteVersionInputVersion {
     Variant0(Integer),
@@ -99101,6 +99148,7 @@ pub enum MemoryForFileHitCodeState1 {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[allow(clippy::large_enum_variant)]
 #[serde(untagged)]
 pub enum MemoryForFileHitCodeState {
     Variant0(MemoryForFileHitCodeState0),
@@ -99716,6 +99764,7 @@ pub enum MemoryGetByIdOutputCodeState1 {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[allow(clippy::large_enum_variant)]
 #[serde(untagged)]
 pub enum MemoryGetByIdOutputCodeState {
     Variant0(MemoryGetByIdOutputCodeState0),
@@ -103274,6 +103323,7 @@ pub enum MemoryListEntryCodeState1 {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[allow(clippy::large_enum_variant)]
 #[serde(untagged)]
 pub enum MemoryListEntryCodeState {
     Variant0(MemoryListEntryCodeState0),
@@ -103809,6 +103859,7 @@ pub enum MemoryListInputApplies {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[allow(clippy::large_enum_variant)]
 #[serde(untagged)]
 pub enum MemoryListInputKnownVersion {
     Variant0(Integer),
@@ -108425,6 +108476,7 @@ pub struct MemoryRecordWriteOutput {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[allow(clippy::large_enum_variant)]
 #[serde(untagged)]
 pub enum RecordFieldInputValue {
     Variant0(String),
@@ -108706,6 +108758,7 @@ pub struct MemoryRedactOutput {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[allow(clippy::large_enum_variant)]
 #[serde(untagged)]
 pub enum MemoryRedactInputVersion {
     Variant0(Integer),
@@ -111400,6 +111453,7 @@ impl ChangedFile {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[allow(clippy::large_enum_variant)]
 #[serde(untagged)]
 pub enum MemorySetFromMessagesInputRecordSchemaValue {
     Variant0(String),
@@ -112278,6 +112332,7 @@ pub enum SuggestChangeInputAction {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[allow(clippy::large_enum_variant)]
 #[serde(untagged)]
 pub enum SuggestChangeInputIfVersion {
     Variant0(Integer),
@@ -133571,6 +133626,7 @@ pub enum RunCompleteInputStatus {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[allow(clippy::large_enum_variant)]
 #[serde(untagged)]
 pub enum RunCompleteInputUsedVersionsItem {
     Variant0(Integer),
@@ -152835,6 +152891,9 @@ fn default_review_entry_note() -> String {
 fn default_review_entry_withdraws() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_review_entry_source_class() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_recall_by_agent_last_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -166073,6 +166132,9 @@ fn default_chain_row_label() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_chain_row_excerpt() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_chain_row_source_class() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_chain_row_written_by() -> String {

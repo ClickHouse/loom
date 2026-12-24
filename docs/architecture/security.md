@@ -124,6 +124,44 @@ its caller names the same person as the delegated creator; an answer's child los
 Mirrored source registration remains unavailable while the document-access and session
 protections are incomplete ([document sources](document-sources.md#who-may-read)).
 
+A personal token reads by default what its creator reads, save what only their sign-in
+session reads (below), and the person narrows it. With no namespaces named, or with `*`
+among them, its claim covers `*` at the role of the sign-in that minted it, as any
+delegated `*` token's is: `writer` for a person who administers no org, `admin` for an
+org or platform admin. The gate's creator cap (`_check_delegated`) holds it to the
+creator's live grant in each namespace on every request, so it reads and writes where
+the creator does, and covers a namespace the creator gains later. A person who
+administers no org gets a token that administers a namespace only where they name that
+namespace at `admin` at mint, so a default token of theirs that leaks, or that a prompt
+injection steers, grants, deletes and erases nothing; an org admin's default token
+administers where they hold an admin grant, unless they name a narrower list. A listing
+counts a delegated token's flat `admin` only where its creator holds an admin grant in
+the org (`authz.lists_as_flat_admin`), and memory search caps a delegated token's
+`top_k` at the lower of its role and its creator's grant. A named list keeps the roles
+asked for, each capped by the creator's grant at mint and on every request. A restricted
+namespace still needs the token's own grant there, which the mint caps at `writer`
+(`viewer` on a repository) and the restricted gate's two factors check, and a collection
+still needs its name in the claim (a child token reaches a collection as far as its
+creator does, below), so what an admin restricted stays restricted. A Standard token
+takes the same roles.
+
+The same token reads the person's connected accounts live, and the live sources that read
+upstream as a person, as that person, through the signed Boolean `live_accounts` claim
+([live broker](live-broker.md#whom-a-leg-runs-as)). The mint sets it unless the body sends
+`live_accounts: false`, and refuses a value that is not a Boolean. Missing means false; a
+non-Boolean claim refuses the token, and a token carries it only with `reads_as_creator`
+(`jwt.mint_token` refuses the pair otherwise). `reader_identity.live_accounts_subject`
+names the creator only for a token with both claims, made from another token, of one org,
+with an issue time and acting for no one. `service_accounts.create` ignores it from a body,
+ordinary delegation never copies it, and the assistant's answer token keeps it only where
+it keeps `reads_as_creator`, from a caller that carries it. The connected account's checks
+run as they run for the person's session (`connected_accounts.reading_subject`): the
+creator's standing, a disconnected or replaced account, and the token's revocation each
+refuse. Connecting an account, and adding, changing the items of, probing and retiring
+its sources, stay with the person's own session, as do their MCP worker sources' live
+reads and copies, and the owner's details of their sources in `knowledge.source.list` and
+`knowledge.source.inspect` (`connected_accounts.own_subject`).
+
 The same rule names the person behind a credential for raw sessions
 (`server/auth/own_namespace.py`, `person_behind`): a sign-in, a personal token, or a root
 token that is not a service account and acts for nobody else (`loom mint-token --subject
@@ -387,7 +425,7 @@ through `server/auth/delegation.py`) is held on a collection to the role its cre
 there through grants alone, read by the rule `sharing.granted_role` defines: the creator's
 own grants, its groups' and `everyone`'s, on the collection or on a collection above it,
 and a `public` grant on the collection itself at `viewer`. The mint reads it
-(`delegation._creator_role`) and the gate reads it again on every request, as the creator
+(`delegation.creator_role`) and the gate reads it again on every request, as the creator
 cap of `sharing.roles`; the token's own principals and claim still decide what it reaches
 inside that cap. Any other namespace keeps the creator's direct grant
 (`authz.grant_role_for`), so a service account's inheritance from its own creator does not
@@ -566,12 +604,13 @@ call on a namespace the caller cannot read, follows the call's role the same way
 
 A closed namespace takes no join, and to a caller with no grant or request there
 `namespace.join` answers it as a name that does not exist; `code.repos` and
-`namespace.browse` leave it out, but for a flat admin (the adopt path). So a closed
-repository's refusals carry no join hint, and a token whose claim does not cover it is
-refused in a missing name's words; only the note, for a token holding `platform_admin`
-without wielding it, still tells the two apart, as the restricted gate's does. A scoped
-token's grant hint stays where its claim names the repository, since a grant admits
-there. The gate reads the rule from the org's classification snapshot, read before the
+`namespace.browse` leave it out, but for a flat admin (the adopt path; a delegated token
+only where its creator holds an admin grant in the org, `authz.lists_as_flat_admin`). So
+a closed repository's refusals carry no join hint, and a token whose claim does not cover
+it is refused in a missing name's words; only the note, for a token holding
+`platform_admin` without wielding it, still tells the two apart, as the restricted gate's
+does. A scoped token's grant hint stays where its claim names the repository, since a
+grant admits there. The gate reads the rule from the org's classification snapshot, read before the
 refusal, which notes each closed row (`directory().may_be_closed`); with no snapshot
 held, no repository's refusal has the join hint. The MCP namespace screen keeps a closed
 namespace from such a caller as it keeps a restricted one, unless the token's claim names
@@ -3721,10 +3760,10 @@ words of its report and passages of a shared document, each inside such a fence,
 what the model answers there also reaches one place: the proposed text of a correction
 plan, which changes nothing until a person who administers the namespace accepts it. The
 candidate and the plan are the curator's only content writes. Its modules name no
-operation's handler but `memory.set`'s and call it only as a dry run, which
-`tests/unit/test_curator_modules.py` checks against the handler of every operation, and
-they call no correction function but the open, the stage, the close, the cancel and two
-reads, which the same test checks. A
+operation's handler, and call the function `memory.set`'s handler hands its write to
+only as a dry run, which `tests/unit/test_curator_modules.py` checks against the handler
+of every operation, and they call no correction function but the open, the stage, the
+close, the cancel and three reads, which the same test checks. A
 candidate is written only when each quote the answer rests on stands in the cited
 revision of the document, and it becomes a fact only when a person who administers the
 namespace accepts the hash of the text they were served. The quote check does not prove

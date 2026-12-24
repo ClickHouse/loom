@@ -2968,7 +2968,13 @@ and the answer says so in `degraded` (`identity: composite_reach_unverified`).
 `live.query` does not run a composite read yet: a call of `<namespace>/composite/<name>`
 answers as an operation that does not exist. Each version is a row of
 `loom.knowledge_composites` that names no person: who set, approved or removed it is in
-the audit log, whose rows hold the name and digest only.
+the audit log, whose rows hold the name and digest only. A namespace erasure leaves these
+rows, and any version not removed makes the name in use
+([what a new name may claim](../architecture/security.md#what-a-new-name-may-claim)), so
+a sign-up or another identity's first write does not take it over: an approved version
+serves its card to the name's readers, a pending one is listed to the next admin through
+`include_pending`, and a superseded one can be approved again by its digest, which the
+audit log keeps.
 
 ### A source's contract
 
@@ -6076,7 +6082,8 @@ answer, so past the age their copies are withheld until the next listing:
    as a delegated or acting-for read: the live re-read answers for no audience. A group
    audience reads no mirrored copy at all.
 2. A read of a connected account's copies by anyone but the account's owner: only the
-   owner's own session reads the account live.
+   owner's own session, and the owner's personal agent token that carries
+   `live_accounts`, read the account live.
 
 A copy Loom cannot read live, such as a Slack source's channel-day, or a shared source's
 copy whose live reader reads no access list, is the same: for such copies the age works as
@@ -7627,9 +7634,10 @@ answers one of two fields beside its copy:
   upstream held the call, `deadline`, `unavailable`, `not_permitted` (a connected source
   whose owner no longer has standing, such as an account removed, disabled or
   deprovisioned through SCIM, or a revoked sign-in; a connected source read other than in
-  its owner's own sign-in session; or a mirrored copy or a connected source's copy read
-  for an audience other than the caller or the person it reads as) or `excluded` (an
-  exclusion rule of the source removes the copy).
+  its owner's own sign-in session or under their personal agent token with live accounts
+  on; or a mirrored copy or a connected source's copy read for an audience other than the
+  caller or the person it reads as) or `excluded` (an exclusion rule of the source removes
+  the copy).
 
 ```bash
 loom call knowledge.get --namespace team-docs source_uri=https://docs.example.com/d/plan \

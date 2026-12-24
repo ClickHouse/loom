@@ -891,6 +891,28 @@ async def _keys_and_fence(ch: RecordingCH, c: dict[str, Any]) -> None:
     await categories.link_states(ORG, NS, ["k1", "k2"], ch=ch)
 
 
+async def _kind_heads(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The read of the rows at keys behind a chain and a worklist (`kind_heads`): the
+    served rows in the caller's scope, or with `held` every row that holds its value, the
+    identity `first` names leading its key; then a write's read over the whole namespace."""
+    from server.memory.store import reads
+
+    held = c["held"]
+    pinned = ReadFilters(scope="own_user", user_id="u1", session_id=None)
+    first = (AGENT, "-", "-") if held else None
+    await reads._kind_heads(
+        ORG,
+        NS,
+        ["k1", "k2"],
+        label=label_for([NS]),
+        scope=pinned if held else WHOLE_NAMESPACE,
+        held=held,
+        first=first,
+        ch=ch,
+    )
+    await reads.kind_heads_for_write(ORG, NS, ["k1"], first=first, ch=ch)
+
+
 # The citation read's answer: one row, so the keyed value read runs.
 _CITED_ROWS = rows_by_substring(
     {
@@ -1525,6 +1547,7 @@ def cases() -> list[Case]:
             rows=_QUEUE_ROWS,
         ),
         Case("memory_repo.keys_and_fence", MR, _keys_and_fence, {}),
+        Case("memory_repo.kind_heads", MR, _kind_heads, {"held": (False, True)}),
         Case(
             "memory_repo.live_revisions",
             MR,

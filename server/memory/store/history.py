@@ -98,7 +98,8 @@ class HistoryVersion:
             redacted_at=r.get("redacted_at"),
             redaction_reason=r.get("redaction_reason"),
             actor=str(r.get("actor") or ""),
-            source_class=str(r.get("source_class") or ""),
+            # Required: a statement that left the column out would read as trusted.
+            source_class=str(r["source_class"]),
             agent=str(r.get("agent") or ""),
             user_id=str(r.get("user_id") or "-"),
             session_id=str(r.get("session_id") or "-"),

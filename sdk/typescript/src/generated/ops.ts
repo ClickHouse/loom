@@ -17883,6 +17883,7 @@ export interface ReviewEntry {
   reason?: string;
   note?: string;
   withdraws?: string;
+  source_class?: string;
 }
 
 export interface RecallByAgent {
@@ -17971,6 +17972,7 @@ export interface ChainRow {
   memory_type: string;
   label?: string;
   excerpt?: string;
+  source_class?: string;
   written_by?: string;
   written_at?: string | null;
   state_by?: string;

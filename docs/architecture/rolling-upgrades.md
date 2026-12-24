@@ -18549,7 +18549,36 @@ in ClickHouse as before.
      `tests/unit/test_crawl_group_membership.py` check N's side; the mixed-version gate
      does not check this rule.
 
-781. **Deployment moves and absorbs** (`loom.deployment_moves`, `loom.move_partitions` and
+781. **A personal agent token reads its creator's connected accounts live** (no
+     migration; a token claim and a mint field). N's `POST /v1/me/personal_tokens.create`
+     signs the optional Boolean `live_accounts` claim into a personal agent token unless
+     the body sends `live_accounts: false`. N runs `connected` and `obo` legs, fresh reads
+     and permission rechecks of the creator's connected sources for a token that carries
+     the claim beside `reads_as_creator`. N-1 does not read the claim, so it runs none of
+     them for that token and answers it as before (`owner` or `identity` skips,
+     `not_permitted`, and a live search whose live section fails as unavailable, where N
+     searches it): a mixed fleet fails closed. N answers a live search from a token that
+     names no person (a Standard token, or a personal token without the claim)
+     `not_served`, which unified search skips as `not_permitted` while it keeps its
+     service legs; N-1 fails that live section as unavailable. A token N-1 mints carries
+     no claim, and N reads a missing claim as false, so it keeps what it had until the
+     person mints another. N-1 ignores the body's `live_accounts` as an unknown key and answers none:
+     when it was on, the SDKs raise `NotAppliedError` with the minted token, the CLI
+     prints the token and says so, and the dashboard notes that such a token does not
+     search connected accounts live. N also counts a delegated token's flat `admin` in
+     the closed rows of `namespace.browse` and `code.repos` only where its creator holds
+     an admin grant in the org, and caps a delegated token's memory search `top_k` at its
+     creator's grant, where N-1 goes by the token's own role: each replica answers by its
+     own rule, and neither stores anything. The principal digest
+     (`context.principal_of`) counts the claim on N alone, so a page parked for such a
+     token on one build is not served to it by the other, which answers the page as
+     expired. Nothing is stored, so a rollback needs no step: a token keeps the claim and
+     N-1 ignores it. The mixed-version gate does not check it;
+     `tests/unit/test_live_leg_identity.py`,
+     `tests/unit/test_mirror_reader_identity.py` and `tests/unit/test_token_mint.py`
+     check N's side.
+
+782. **Deployment moves and absorbs** (`loom.deployment_moves`, `loom.move_partitions` and
      the columns `source` and `sealed` on `loom.instance_transfers`, migration
      `396_deployment_moves.sql`; under the Postgres authority `loom.absorb_copies`,
      Postgres migration `161_absorb_copies.sql`; the transfer kind `absorb`; the op
