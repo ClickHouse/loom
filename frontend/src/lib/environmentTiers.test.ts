@@ -19,7 +19,7 @@ describe("environment tiers", () => {
       "Tier production, the same as this deployment's.",
     );
     expect(tierLine(check("mismatch"))).toMatch(
-      /^Sync stopped: tier staging doesn't match this production deployment\./,
+      /^Sync stopped: tier staging does not match this production deployment\./,
     );
     expect(tierLine(check("override", { by: "user:ann", at: "2026-01-02T03:04:05.000Z" }))).toBe(
       "Tier staging on this production deployment, by an override recorded by user:ann on Jan 2, 2026, 03:04 UTC.",
@@ -31,7 +31,7 @@ describe("environment tiers", () => {
   // Fails when a live registration's held line reads as a sync that stopped.
   it("words a held registration as not serving", () => {
     expect(tierLine(check("mismatch"), "registration")).toMatch(
-      /^Not serving: tier staging doesn't match this production deployment\./,
+      /^Not serving: tier staging does not match this production deployment\./,
     );
     expect(tierLine(check("match"), "registration")).toBe(tierLine(check("match")));
   });

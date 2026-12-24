@@ -609,18 +609,22 @@ A source may carry an environment tier (`tier`: `production`, `staging` or
 source whose tier differs from the deployment's with no override for the pair is held
 ([environment tiers](security.md#environment-tiers)): every sync turn of it ends
 `blocked` with `tier_mismatch` before it reads anything, a connected source's credential
-refresh included (`source_tiers.hold`, the first step of `_kind_turn`); a worker's claim
-skips it and names it in `attention` with `blocked` and `tier_mismatch`, taking no lease;
-and an upload or commit on a claim taken before the tiers differed releases the turn's
-lease and answers `CLAIM_LOST` with `reason: tier_mismatch`. `tier_mismatch` comes first
-among the blocked reasons, and every turn checks it, so it clears at the first turn after
-the tiers agree. `knowledge.source.list` and `knowledge.source.inspect` show a held
-source `blocked` with `tier_mismatch` whatever its stored state says, a worker source's
-included, with its `tier` and `tier_check`; a source with no tier on a deployment with
-none answers neither key. The sync pass over every source counts the held ones in
-`loom.knowledge.source.tier_held`; a held turn is no failure of the pass, and a held
-source is left out of the freshness gauges that `LoomSourceSyncBehind` reads, as a paused
-one is.
+refresh included (`source_tiers.hold`, the first step of `_kind_turn`); the
+change-notification renewal skips its channels, which lapse as a paused source's do and
+are watched again by the first renewal once the tiers agree; a worker's claim skips it and
+names it in `attention` with `blocked` and `tier_mismatch`, taking no lease; and when the
+deployment's tier changes, an upload or commit on a claim taken before releases the turn's
+lease and answers `CLAIM_LOST` with `reason: tier_mismatch`. A `knowledge.source.update`
+of the tier rewrites the row, which ends an open claim as any registration rewrite does
+(`CLAIM_LOST` with no reason), and the next claim names the held source in `attention`.
+`tier_mismatch` comes first among the blocked reasons, and every turn checks it, so it
+clears at the first turn after the tiers agree. `knowledge.source.list` and
+`knowledge.source.inspect` show a held source `blocked` with `tier_mismatch` whatever its
+stored state says, a worker source's included, with its `tier` and `tier_check`; a source
+with no tier on a deployment with none answers neither key. The sync pass over every
+source counts the held ones in `loom.knowledge.source.tier_held`; a held turn is no failure
+of the pass, and a held source is left out of the freshness gauges that
+`LoomSourceSyncBehind` reads, as a paused one is.
 
 ### Source media jobs
 

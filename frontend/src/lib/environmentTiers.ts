@@ -88,7 +88,7 @@ export function tierLine(check: TierCheck | null | undefined, what: TierSubject 
       return `Tier ${tier} on this ${deployment} deployment, by an override recorded${who}.`;
     }
     case "mismatch":
-      return `${what === "registration" ? "Not serving" : "Sync stopped"}: tier ${tier} doesn't match this ${deployment} deployment. Set the tier, or have a namespace admin record an override reason.`;
+      return `${what === "registration" ? "Not serving" : "Sync stopped"}: tier ${tier} does not match this ${deployment} deployment. Set the tier, or have a namespace admin record an override reason.`;
     default:
       return "";
   }

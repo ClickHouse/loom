@@ -2,8 +2,8 @@
 `loom.knowledge.source.success_age_seconds` and `loom.knowledge.source.behind`): each
 counted source is dated by its last successful turn, or its registration before any, and
 measured against its freshness bound; paused sources, those their environment tier holds
-and statuses this build does not know are left out; the count is read at scrape, by kind alone; and the snapshot is cleared when
-this process stops running the sync worker."""
+and statuses this build does not know are left out; the count is read at scrape, by kind
+alone; and the snapshot is cleared when this process stops running the sync worker."""
 
 from __future__ import annotations
 

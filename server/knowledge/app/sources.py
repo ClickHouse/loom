@@ -3743,11 +3743,11 @@ _DERIVATION_CALL = frozenset({"derivation", "audience"})
 
 
 def _require_profile_alone(input: KnowledgeSourceUpdateInput) -> None:
-    """A profile change goes in a call of its own (`sent_fields`), beside only its
+    """A profile change goes in a call of its own (`domain.changed_fields`), beside only its
     `dry_run`: refused before any read, so a refused profile never follows other changes
     already stored."""
     if input.profile is not None and (
-        other := sorted(catalog_admin.sent_fields(input) - _PROFILE_CALL)
+        other := sorted(domain.changed_fields(input) - _PROFILE_CALL)
     ):
         raise ValidationError(
             f"profile is changed on its own: send it without {', '.join(other)}.",
@@ -3757,9 +3757,9 @@ def _require_profile_alone(input: KnowledgeSourceUpdateInput) -> None:
 
 
 def _require_derivation_alone(input: KnowledgeSourceUpdateInput) -> None:
-    """A cancel or resume of the re-derivation goes in a call of its own (`sent_fields`),
-    refused before any read."""
-    if input.derivation is not None and catalog_admin.sent_fields(input) - _DERIVATION_CALL:
+    """A cancel or resume of the re-derivation goes in a call of its own
+    (`domain.changed_fields`), refused before any read."""
+    if input.derivation is not None and domain.changed_fields(input) - _DERIVATION_CALL:
         raise ValidationError(
             "derivation is set alone: send it without other changes",
             reason="derivation_alone",
@@ -3881,7 +3881,7 @@ async def _update(
             reason="nothing_to_preview",
         )
     # First: the secret policy, of a source of any kind, set in a call of its own.
-    if catalog_admin.sent_fields(input) & _SCREENING_FIELDS:
+    if domain.changed_fields(input) & _SCREENING_FIELDS:
         return await _set_screening(src, input)
     # A source of any kind takes its card, and `paused` beside a card field is refused as
     # any other change is.
@@ -4058,7 +4058,7 @@ async def _set_screening(
     source already holds writes nothing."""
     from server.knowledge.app import source_controls  # it imports this module
 
-    sent = catalog_admin.sent_fields(input)
+    sent = domain.changed_fields(input)
     if other := sorted(sent - _SCREENING_FIELDS):
         raise ValidationError(
             "secret_policy, secret_allow_patterns, exclude_authors and bot_threads are set in "
@@ -4124,7 +4124,7 @@ async def _set_rate_budget(
         raise ValidationError(_RATE_WORKER, code="SOURCE_WORKER_OWNED")
     if src.credential_mode == "crawl":
         raise BadConfigError(_RATE_CRAWL, reason="rate_budget")
-    if other := sorted(catalog_admin.sent_fields(input) - {"rate_budget"}):
+    if other := sorted(domain.changed_fields(input) - {"rate_budget"}):
         raise BadConfigError(
             f"rate_budget is set in its own call: send it without {', '.join(other)}",
             reason="rate_alone",
@@ -4151,7 +4151,7 @@ async def _set_discovery(
     worker's own registration refuses it: its copies are its owner's."""
     if domain.is_worker_source(src) and not domain.is_assigned(src):
         raise ValidationError(_DISCOVERY_WORKER, code="SOURCE_WORKER_OWNED")
-    if other := sorted(catalog_admin.sent_fields(input) - {"discover_org_wide"}):
+    if other := sorted(domain.changed_fields(input) - {"discover_org_wide"}):
         raise BadConfigError(
             f"discover_org_wide is set in its own call: send it without {', '.join(other)}",
             reason="discovery_alone",
@@ -4194,7 +4194,7 @@ async def _set_reads_as(
     (`_require_reads_as_confirmed`), which takes no lease and writes nothing. The answer
     names each label no active bot of the org declares, so a typo is told at once; the
     mapping is stored either way, since a bot may declare the label later."""
-    if other := sorted(catalog_admin.sent_fields(input) - _READS_AS_FIELDS):
+    if other := sorted(domain.changed_fields(input) - _READS_AS_FIELDS):
         raise BadConfigError(
             f"reads_as is changed on its own: send it without {', '.join(other)}",
             reason="reads_as_alone",
@@ -4349,7 +4349,7 @@ async def _set_group_evidence(
         raise ValidationError("send group_evidence", field="group_evidence")
     if domain.is_worker_source(src) and not domain.is_assigned(src):
         raise ValidationError(_EVIDENCE_WORKER, code="SOURCE_WORKER_OWNED")
-    if other := sorted(catalog_admin.sent_fields(input) - _EVIDENCE_CALL):
+    if other := sorted(domain.changed_fields(input) - _EVIDENCE_CALL):
         raise BadConfigError(
             f"group_evidence is set in its own call: send it without {', '.join(other)}",
             reason="group_evidence_alone",
@@ -4489,7 +4489,7 @@ async def _set_recheck_age(
     (`RECHECK_AGE_MIGRATION`); turning it off writes no new shape."""
     if domain.is_worker_source(src) and not domain.is_assigned(src):
         raise ValidationError(_RECHECK_WORKER, code="SOURCE_WORKER_OWNED")
-    if other := sorted(catalog_admin.sent_fields(input) - {"recheck_after_s"}):
+    if other := sorted(domain.changed_fields(input) - {"recheck_after_s"}):
         raise BadConfigError(
             f"recheck_after_s is set in its own call: send it without {', '.join(other)}",
             reason="recheck_alone",
@@ -4521,7 +4521,7 @@ async def _set_assigned_rate_budget(
     writes take the sources lease one after the other, so a call that answers an error
     from the rate's write has stored the pause already; a retry converges, since a value
     the source already holds writes nothing."""
-    if catalog_admin.sent_fields(input) - {"rate_budget", "paused"}:
+    if domain.changed_fields(input) - {"rate_budget", "paused"}:
         _require_native(src)
     if set(budget.get("classes", {})) - {"default"}:
         raise BadConfigError(_RATE_ASSIGNED_CLASSES, reason="rate_budget")
@@ -4854,7 +4854,7 @@ async def _set_native_paused(
     source answers `copies` `withheld_after_acl_bound`, since its copies are withheld once
     its last listing is older than `knowledge_source_acl_stale_seconds`, and a namespace
     source's follow its card's `deletion_lag_action`."""
-    if other := sorted(catalog_admin.sent_fields(input) - {"paused"}):
+    if other := sorted(domain.changed_fields(input) - {"paused"}):
         raise BadConfigError(
             f"paused is set in its own call: send it without {', '.join(other)}",
             reason="paused_alone",

@@ -20435,10 +20435,11 @@ in ClickHouse as before.
      skips it, and an upload on an older claim answers 409 `CLAIM_LOST`. N-1 holds no
      source, and on ClickHouse its rewrite of a source row (an update, a
      re-registration) resets the two columns: either would let a held source sync. So N
-     answers a call that stores a tier with 503 `OVERLOADED`
-     (`reason: "rollout_incomplete"`) and writes nothing until `machines.fleet_at` says
-     every live process runs migration 420; a dry run and a call that sends no tier wait
-     for nothing, and no tier or override exists while an N-1 process runs. N-1 serves
+     answers an add that stores a tier, and every tier update (`tier` or
+     `tier_override_reason`), with 503 `OVERLOADED` (`reason: "rollout_incomplete"`) and
+     writes nothing until `machines.fleet_at` says every live process runs migration 420;
+     an add without a tier and a dry run wait for nothing, and no tier or override exists
+     while an N-1 process runs. N-1 serves
      the two fields as fields it does not know and names them in `ignored_args`, so an
      SDK that sent one raises its not-applied error (`tier_check`). N-1's
      `merge_blocked` drops a stored `tier_mismatch`, and none is stored before N is

@@ -1,8 +1,8 @@
 """The sync pass and a source whose tier differs from the deployment's: a held source's turn
 calls no upstream and its state reads blocked with `tier_mismatch`, first among the
 reasons, and it is no failure of the pass; a matching tier, an override for the pair or an
-unset deployment tier lets the next turn run and clears the reason. The registry, the sync state and the upstream are
-the sync suite's fakes."""
+unset deployment tier lets the next turn run and clears the reason. The registry, the sync
+state and the upstream are the sync suite's fakes."""
 
 from __future__ import annotations
 

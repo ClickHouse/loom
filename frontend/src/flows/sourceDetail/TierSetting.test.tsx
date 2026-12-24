@@ -37,7 +37,7 @@ const settle = () => act(async () => void (await new Promise((resolve) => setTim
 const SOURCE = { org: "dev", namespace: ROLE_NAMESPACE, name: "handbook" };
 const AT = "2026-01-02T03:04:05.000Z";
 const OVERRIDE = { tier: "staging", deployment_tier: "production", by: "user:ann", at: AT };
-const STOPPED = /^Sync stopped: tier staging doesn't match this production deployment\./;
+const STOPPED = /^Sync stopped: tier staging does not match this production deployment\./;
 
 /** The check of a source of `tier` ("" inherits) on a production deployment. */
 function checked(tier: string): TierCheck {

@@ -172,7 +172,7 @@ describe("the Overview's card", () => {
     await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
     expect(screen.getByText("Environment tier")).toBeInTheDocument();
     expect(
-      screen.getByText(/^Sync stopped: tier staging doesn't match this production deployment\./),
+      screen.getByText(/^Sync stopped: tier staging does not match this production deployment\./),
     ).toBeInTheDocument();
     cleanup();
     render(overview(DETAIL));

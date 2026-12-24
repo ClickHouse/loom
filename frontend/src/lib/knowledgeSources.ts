@@ -12,7 +12,7 @@ import { ApiError } from "./errors";
 import { wieldedRoles } from "./role";
 import type { AppState } from "./state";
 import type { CascadeCounts } from "../api/assistant";
-import { INHERIT, sentTier, type TierCheck } from "./environmentTiers";
+import { INHERIT, sentTier, type TierCheck, tierLine } from "./environmentTiers";
 import type { ContractView, SourceCardSummary } from "../api/catalog";
 import type { SourceProfile } from "./sourceProfile";
 import type { SourceDerivation } from "./sourceDerivation";
@@ -2268,7 +2268,7 @@ export const BLOCKED_LINE: Record<string, string> = {
   optout_unreadable:
     "Sync stopped: Loom couldn't read the namespace's attribution opt-out list, so it writes no meeting that could name someone on it.",
   tier_mismatch:
-    "Sync stopped: this source's environment tier doesn't match this deployment's. Set the tier, or have a namespace admin record an override reason.",
+    "Sync stopped: this source's environment tier does not match this deployment's. Set the tier, or have a namespace admin record an override reason.",
 };
 
 /** What an admin does about a blocked source: save its retention or its exclusion rules
@@ -2984,13 +2984,15 @@ export const DEPENDENCY_WORDS: Record<string, string> = {
  *  says why it failed, by its `reason`, and when it is retried. `withheld` is an
  *  assigned source's `copiesWithheld` line: over a status that waits for nobody (`ok`,
  *  `importing`, never run) the badge says the copies are withheld; a status that names
- *  its own remedy keeps its badge. */
+ *  its own remedy keeps its badge. A source blocked for its environment tier has its
+ *  `tierCheck`'s line as the tip, which names both tiers. */
 export function syncBadge(
   sync: KnowledgeSourceSync,
   credentialMode?: string,
   maxDocuments = 0,
   withheld = "",
   now: number = Date.now(),
+  tierCheck: TierCheck | null = null,
 ): SyncBadge {
   if (withheld && ["", "ok", "importing"].includes(sync.status))
     return { text: "Copies withheld", tone: "warn", tip: withheld };
@@ -3015,7 +3017,9 @@ export function syncBadge(
       return {
         text: "Blocked",
         tone: "warn",
-        tip: BLOCKED_LINE[sync.reason ?? ""] ?? `Not synced. Reason: ${sync.reason || "not given"}.`,
+        tip:
+          (sync.reason === "tier_mismatch" && tierLine(tierCheck)) ||
+          (BLOCKED_LINE[sync.reason ?? ""] ?? `Not synced. Reason: ${sync.reason || "not given"}.`),
       };
     case "revoked":
       return { text: "Access withdrawn", tone: "danger", tip: "Access was withdrawn at the provider." };

@@ -1203,7 +1203,8 @@ async def current(
         except AssignedSourceRefused:
             raise _lost() from None
         if source_tiers.held(src):
-            # Its tier changed since the claim: the turn ends here, and the lease with it.
+            # The deployment's tier changed since the claim (a change of the source's own
+            # tier rewrites the row, ended above): the turn ends here, and the lease with it.
             await _release(lease_name, holder)
             raise source_tiers.claim_lost()
         stored = await source_ops._read_state(src)

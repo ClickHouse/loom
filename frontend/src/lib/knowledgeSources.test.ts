@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   BLANK_SYNC,
+  BLOCKED_ACTION,
+  BLOCKED_LINE,
   statusBadge,
   TIP_LINE_STATUSES,
   absentHeldLine,
@@ -115,6 +117,7 @@ import {
   type KnowledgeSourceTranscription,
 } from "./knowledgeSources";
 import { listTimeTitle } from "./format";
+import { tierLine } from "./environmentTiers";
 
 function sync(over: Partial<KnowledgeSourceSync> = {}): KnowledgeSourceSync {
   return {
@@ -382,6 +385,24 @@ describe("syncBadge", () => {
   ] as const)("shows an assigned source that is %s (%s) as %s", (status, reason, text, tone, tip) => {
     expect(syncBadge(sync({ status, reason }), "worker")).toEqual({ text, tone, tip });
     expect(tip).not.toMatch(/server/i);
+  });
+
+  // Fails when a source blocked for its tier reads as a bare reason code, or its tip names
+  // neither tier while the entry carries its tier check.
+  it("tips a source blocked for its tier with the line that names both tiers", () => {
+    const held = sync({ status: "blocked", reason: "tier_mismatch" });
+    const check = { state: "mismatch", tier: "staging", deployment_tier: "production" };
+    expect(syncBadge(held, "shared", 0, "", Date.now(), check)).toEqual({
+      text: "Blocked",
+      tone: "warn",
+      tip: tierLine(check),
+    });
+    expect(tierLine(check)).toMatch(/^Sync stopped: tier staging does not match this production deployment\./);
+    expect(syncBadge(held).tip).toBe(BLOCKED_LINE.tier_mismatch);
+    expect(
+      syncBadge(sync({ status: "blocked", reason: "holds_unreadable" }), "shared", 0, "", Date.now(), check).tip,
+    ).toBe(BLOCKED_LINE.holds_unreadable);
+    expect(BLOCKED_ACTION.get("tier_mismatch")).toBe("tier");
   });
 
   it("says an assigned source's failure is retried, and when", () => {

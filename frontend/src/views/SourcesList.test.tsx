@@ -3797,7 +3797,7 @@ describe("a source's retention", () => {
       tier: "staging",
       tier_check: { state: "mismatch", tier: "staging", deployment_tier: "production" },
     });
-    const line = "Sync stopped: tier staging doesn't match this production deployment.";
+    const line = "Sync stopped: tier staging does not match this production deployment.";
     admin();
     sources.listKnowledgeSources.mockResolvedValue(held);
     render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
@@ -3810,6 +3810,12 @@ describe("a source's retention", () => {
     const viewed = await row();
     expect(within(viewed).getByText(line, { exact: false })).toBeInTheDocument();
     expect(within(viewed).queryByRole("button", { name: "Set the tier" })).toBeNull();
+    cleanup();
+    // An assigned source's row says what it waits for: here the stopped line, once.
+    const assigned = { kind: "mcp", credential_mode: "worker", worker_subject: "sa:fleet:scout", managed_by: "sa:ops" };
+    sources.listKnowledgeSources.mockResolvedValue(listed({ ...held.sources[0]!, ...assigned }));
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable={false} />);
+    expect(within(await row()).getByText(line, { exact: false })).toBeInTheDocument();
   });
 
   // Fails when Check again does not ask for a sync, or the list is not read again.

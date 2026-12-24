@@ -1922,8 +1922,8 @@ class ClaimLostError(LoomServerError):
     paused or removed), the claim is not one the server issued, or the caller is not
     the source's worker subject. Nothing was written. Call
     `knowledge.source.worker.claim` again for the next turn. `reason: tier_mismatch`: the
-    source's environment tier no longer matches the deployment's, and its turns wait until
-    a namespace admin resolves it."""
+    deployment's environment tier changed since the claim and no longer matches the
+    source's, whose turns wait until a namespace admin resolves it."""
 
     code = "CLAIM_LOST"
     status_code = 409
@@ -2143,7 +2143,9 @@ class OverloadedError(LoomServerError):
     an assigned source (`knowledge.source.worker_assign`, `.worker_assign_preview`,
     `.update`), an assignment or its preview with `access: mirrored`, a push source's
     assignment or its preview, a table source's that sets `owner_webhook` or `derived`, a
-    `webhook.register` with `source.erasure_notice`, a
+    `webhook.register` with `source.erasure_notice`, a source's environment tier (a
+    `knowledge.source.add` that stores a `tier`, and every `knowledge.source.update` with
+    `tier` or `tier_override_reason`), a
     `knowledge.ingest` of an audio or video upload, an explicit declaration of an item's
     links or aliases before every live replica runs the link writers, a `grants.create`
     that lists `field_classes`, a source profile whose facet rule gains a `field_class` or
