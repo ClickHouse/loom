@@ -7,10 +7,10 @@ moves".
 
 A tombstone is not copied: no Postgres reader needs the text it keeps. A block whose key
 Postgres cannot store is left out, since no request under the Postgres authority can
-address it. So is one whose label it cannot store, which the copy's statement refuses:
-the block cannot be copied with the label ClickHouse holds, and without its removal entries
-it would reach readers they keep it from. A text it cannot store is copied with U+FFFD in
-its place.
+address it. So is a block whose label Postgres cannot store, which the copy's statement
+refuses: the block cannot be copied with the label ClickHouse holds, and a block copied
+without its removal entries would reach the readers those entries exclude. A text Postgres
+cannot store is copied with U+FFFD in its place.
 """
 
 from __future__ import annotations

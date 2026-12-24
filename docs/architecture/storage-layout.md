@@ -2602,7 +2602,7 @@ corrected: the boot makes every open step before it runs one, so no other step h
 cleared a row of that org. A session scope they cannot read reaches no block or pair.
 `heads_copied:working_memory` also leaves out a block whose key or label Postgres cannot
 store, counted in the log: its copy's statement refuses such a label, and a block copied
-without its removal entries would reach readers they keep it from.
+without its removal entries would reach the readers those entries exclude.
 `heads_copied:label_sets` and `heads_copied:label_removals` leave `loom.label_sets` and
 `loom.label_removals` frozen, whose rows the sagas' ClickHouse steps and an org's deletion
 still delete. They copy every row, a removed set and a cleared entry too, so an entry stored
