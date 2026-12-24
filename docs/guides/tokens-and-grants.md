@@ -406,7 +406,7 @@ token's claim goes no further than it.
 | `grants.list`           | viewer             | The namespace's grants.                                                                                                                                                                                                                                                                                                                                                                        |
 | `grants.resolve`        | admin              | For each login handle, email or service account sent, the live grant on the namespace that admits the person, or `null` ([reconcile with an external directory](#reconcile-grants-with-an-external-directory)).                                                                                                                                                                                |
 | `grants.approve`        | admin              | Activate a pending join request. Below the subject's current grant it answers 409: an approval never asks to lower one.                                                                                                                                                                                                                                                                        |
-| `grants.pending_for_me` | viewer             | Requests waiting on the caller's approval: those in the namespaces they administer and, for a flat admin or org admin token, those on a namespace with no admin (`has_admin: false`).                                                                                                                                                                                                          |
+| `grants.pending_for_me` | viewer             | Requests waiting on the caller's approval: those in the namespaces they administer and, for a flat admin or org admin token, those on a namespace with no admin (`has_admin: false`), each only where the token passes the gate `grants.approve` checks.                                                                                                                                       |
 
 ```bash
 curl -s "$LOOM_BASE_URL/v1/grants.create" -H "Authorization: Bearer $ADMIN_TOKEN" \
@@ -882,9 +882,9 @@ ends its reach there and one you gain extends it. It also searches your [connect
 accounts](../architecture/document-sources.md#connected-accounts) live as you, and reads
 the live sources that read upstream as a person ([whom a leg runs
 as](../architecture/live-broker.md#whom-a-leg-runs-as)). Your sign-in session alone
-reads your own MCP worker sources live, their copies, and the owner's details of your
-sources in `knowledge.source.list` and `knowledge.source.inspect`. Narrow it as any
-token: name namespaces and a role for each, set an expiry, and turn off **Search my
+reads your own MCP worker sources live and their copies, and sees the owner-only details
+of your sources in `knowledge.source.list` and `knowledge.source.inspect`. Narrow it as
+any token: name namespaces and a role for each, set an expiry, and turn off **Search my
 connected accounts live** (`--no-live-accounts`, `live_accounts: false`). A token minted
 with live accounts off, or by a server that does not sign the claim, reads no connected
 account live. When it was asked on, the default, a server a release behind answers no
@@ -969,13 +969,23 @@ hold and a request that waits, with the admins who can approve it.
 
 A restricted namespace (by its directory row or, for a repository, its config) admits
 nobody at once: unless its rule is `closed`, a join for more than a caller holds there
-waits for an admin, as on `approval`, and to a caller with no grant or request there it
-answers as for an absent name, except a repository (a `code` directory row) whose rule
-resolves to `approval`, which takes their request.
+waits for an admin, as on `approval`. That admin decides it from a token the
+[restricted gate](#restricted-namespaces-classificationrestricted) admits at `admin`: one
+whose own role is `admin` or above and whose subject holds an admin grant there, which is
+the sign-in of an org or platform admin who administers it, or a token an operator mints
+in that admin's name (`loom mint-token --subject <admin> --namespace-role <ns>=admin`).
+A `writer` sign-in cannot, and a token from `loom token create`, the dashboard or
+`admin/token.mint` holds at most `writer` there, so an admin of a restricted namespace who
+is no org admin asks an org admin or an operator to decide its requests. To a caller with
+no grant or request there the namespace answers as for an absent name, except a repository
+(a `code` directory row) whose rule resolves to `approval`, which takes their request.
 
 A request waits for an admin of the namespace: `grants.pending_for_me` lists it to each of
-them, the dashboard's pending-approvals bell shows it, and, when the server sends mail, the
-first four are emailed. From a terminal, `loom namespace requests` lists the requests you
+them on a token `grants.approve` admits there (not on a token whose role map leaves the
+namespace out, on a service account's token whose creator is not an admin there, or, on a
+restricted namespace, on a token whose own role is below admin, such as a `writer`
+sign-in), the dashboard's pending-approvals bell shows it, and, when the server sends
+mail, the first four are emailed. From a terminal, `loom namespace requests` lists the requests you
 may decide, `loom namespace approve <ns> <subject>` approves one (`--role` gives another
 role) and `loom namespace deny <ns> <subject>` denies one; `loom worklist` ends with how
 many wait. A namespace can have no admin: one registered by its first write (a

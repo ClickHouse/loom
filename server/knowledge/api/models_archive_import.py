@@ -156,8 +156,8 @@ class KnowledgeSourceArchiveImport(BaseModel):
     )
     paused_reason: str = Field(
         "",
-        description="Why the job waits: screen_unavailable, participants_unreadable or "
-        "publication_pending; '' when it does not.",
+        description="Why the job waits: screen_unavailable, participants_unreadable, "
+        "state_unreadable or publication_pending; '' when it does not.",
     )
     requested_by: str = Field("", description="Who started the job with a dry run.")
     cancelled_by: str = Field("", description="Who cancelled the job; '' when nobody did.")

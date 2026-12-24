@@ -840,14 +840,34 @@ def _secrets_line(answer: Mapping[str, Any]) -> str:
 def _follow_lines(
     answer: Mapping[str, Any], namespace: str, name: str, args: argparse.Namespace
 ) -> list[str]:
-    """A recording source's follow-the-store switch, then its store check when served."""
+    """A recording source's follow-the-store switch, the deletions held while it is on,
+    then its store check when served."""
     following = answer.get("follow_store") is True
     lines = [f"Delete transcripts Zoom has deleted: {'on' if following else 'off'}."]
+    sync = answer.get("sync")
+    held = sync.get("store_deleted_held") if isinstance(sync, Mapping) else None
+    if following and isinstance(held, int) and held > 0:
+        lines += held_lines(held, namespace, name, args)
     check = answer.get("store_check")
     if isinstance(check, Mapping):
         if line := store_check_line(check, namespace, name, args, following=following):
             lines.append(line)
     return lines
+
+
+def held_lines(held: int, namespace: str, name: str, args: argparse.Namespace) -> list[str]:
+    """The copies Zoom deleted that Loom holds, more than it removes at once, and the
+    three commands out of the hold."""
+    off = command(namespace, name, args, "--no-follow-store")
+    check = command(namespace, name, args, "--check-store")
+    on = command(namespace, name, args, "--follow-store", "--dry-run")
+    return [
+        f"  Zoom deleted {_plural(held, 'copy', 'copies')} at once, more than Loom removes "
+        "on its own: none was removed.",
+        f"  To remove them, turn it off: {off}",
+        f"  then check Zoom: {check}",
+        f"  then turn it on again and confirm what the check found: {on}",
+    ]
 
 
 async def _show(args: argparse.Namespace, base_url: str | None) -> int:

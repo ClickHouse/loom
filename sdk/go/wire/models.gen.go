@@ -14174,6 +14174,8 @@ type KnowledgeSourceSync struct {
 	SummaryGone                   Optional[int64]                     `json:"summary_gone,omitempty"`
 	SummaryWithheld               Optional[int64]                     `json:"summary_withheld,omitempty"`
 	NoTranscript                  Optional[int64]                     `json:"no_transcript,omitempty"`
+	StoreDeleted                  Optional[int64]                     `json:"store_deleted,omitempty"`
+	StoreDeletedHeld              Optional[int64]                     `json:"store_deleted_held,omitempty"`
 	Revocation                    Optional[KnowledgeSourceRevocation] `json:"revocation,omitempty"`
 	DocumentsSeen                 *int64                              `json:"documents_seen,omitempty"`
 	Changed                       *int64                              `json:"changed,omitempty"`

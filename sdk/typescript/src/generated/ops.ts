@@ -13243,7 +13243,7 @@ export interface KnowledgeSourceArchiveImport {
   error?: string;
   /** The reason code under error, such as bad_zip, too_many_members or part_not_found; '' when none. */
   error_reason?: string;
-  /** Why the job waits: screen_unavailable, participants_unreadable or publication_pending; '' when it does not. */
+  /** Why the job waits: screen_unavailable, participants_unreadable, state_unreadable or publication_pending; '' when it does not. */
   paused_reason?: string;
   /** Who started the job with a dry run. */
   requested_by?: string;
@@ -13418,6 +13418,10 @@ export interface KnowledgeSourceSync {
   summary_withheld?: number | null;
   /** Recording source: meetings the last sync pass found no transcript of, still waiting for one or given up. Null for every other source. */
   no_transcript?: number | null;
+  /** Recording source that follows the store: meetings found in the store's trash or answered deleted there since the last full listing began, whose transcripts and  */
+  store_deleted?: number | null;
+  /** Recording source that follows the store: store deletions held because they are more than knowledge_source_absent_share_max of the source's copies; none is remov */
+  store_deleted_held?: number | null;
   /** The purge that a revocation of the source's credential started while the source was rolling; null when none was started. */
   revocation?: KnowledgeSourceRevocation | null;
   documents_seen?: number;

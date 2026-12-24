@@ -564,6 +564,7 @@ UNTIMED_MEMOS: dict[str, str] = {
     "server/observability/event_args.py::_ledger_hidden": "none: a model class",
     "server/observability/event_args.py::_ledger_withheld": "none: a model class",
     "server/observability/event_args.py::_vocabulary_fields": "none: a model class, or None",
+    "server/operations/arguments.py::_nested_fields": "none: a model class",
     "server/operations/arguments.py::known_fields": "none: a model class",
     "server/operations/content.py::_holds_content": "none: a model class",
     "server/operations/content.py::_verdicts": "none: a model class",

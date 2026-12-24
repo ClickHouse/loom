@@ -27965,6 +27965,8 @@ class KnowledgeSourceSync(TypedDict, total=False):
     summary_gone: NotRequired[Optional[int]]
     summary_withheld: NotRequired[Optional[int]]
     no_transcript: NotRequired[Optional[int]]
+    store_deleted: NotRequired[Optional[int]]
+    store_deleted_held: NotRequired[Optional[int]]
     revocation: NotRequired[Optional["KnowledgeSourceRevocation"]]
     documents_seen: NotRequired[int]
     changed: NotRequired[int]
