@@ -511,6 +511,8 @@ def _redact(text: str, token: str) -> str:
 
 def git_args(command: str, *args: str) -> tuple[str, ...]:
     """Read the stored bytes even when attributes select a named diff driver."""
+    if command == "--literal-pathspecs" and args:
+        return command, *git_args(*args)
     if command in {"diff", "log", "show"}:
         return command, "--no-ext-diff", "--no-textconv", *args
     if command == "blame":

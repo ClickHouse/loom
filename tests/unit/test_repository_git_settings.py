@@ -46,7 +46,10 @@ async def test_history_reads_use_git_output_only(
     calls: list[tuple[str, ...]] = []
 
     async def record(*argv: str, **kwargs: Any) -> None:
-        calls.append(argv[argv.index(command) + 1 :])
+        index = argv.index(command)
+        if "--literal-pathspecs" in argv:
+            assert argv[index - 1] == "--literal-pathspecs"
+        calls.append(argv[index + 1 :])
         raise OSError("not started")
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", record)
@@ -54,7 +57,12 @@ async def test_history_reads_use_git_output_only(
         await gitrepo.run("mirror", command, "HEAD")
     with pytest.raises(OSError, match="not started"):
         await gitrepo.run_bounded("mirror", command, "HEAD", max_bytes=32)
+    if command == "diff":
+        with pytest.raises(OSError, match="not started"):
+            await gitrepo.run("mirror", "--literal-pathspecs", command, "HEAD")
     if command == "log":
+        with pytest.raises(OSError, match="not started"):
+            await gitrepo.edits_of("mirror", "a" * 40, "b" * 40, "file", "pattern")
         with pytest.raises(OSError, match="not started"):
             await patch_history._git_rc("mirror", command, "HEAD", timeout_s=10)
     for args in calls:
