@@ -358,6 +358,34 @@ async def test_crossref_runs_after_a_first_index_interrupted_as_it_ends(
     assert state["crossref_commit"] == B
 
 
+def test_a_backfill_of_the_indexed_commit_ends_a_first_index_left_with_its_cursor(
+    monkeypatch, tmp_path
+) -> None:
+    """An older build stopped between the head and the cursor of a first index: every file is
+    in at A and the cursor counts them all. `loom code backfill --commit A` reads no file,
+    leaves the head at A though the branch tip is past it and clears the cursor."""
+    from server.cli import code_backfill
+    from server.code.app.index import gitrepo
+
+    real_head = code_backfill._backfill_head
+    paths = ["src/f.cpp", "tests/queries/t.sql"]
+    store, plan = _harness(monkeypatch, tmp_path, paths)
+    monkeypatch.setattr(code_backfill, "_backfill_head", real_head)
+    monkeypatch.setattr(code_backfill, "_fetch_entry", AsyncMock())
+    monkeypatch.setattr(gitrepo, "resolve_commit", AsyncMock(side_effect=lambda _dir, sha: sha))
+    monkeypatch.setattr(gitrepo, "head_sha", AsyncMock(return_value=B))
+    cfg, state = _cfg(tmp_path, "code-a"), store.state
+    state |= {"git_head": A, "backfill_cursor:index": str(len(paths))}
+    _, repo, _ = asyncio.run(_crossref_over(cfg, state))
+    assert repo.write_crossref_links.await_count == 0
+    assert _backfill(commit=A) == 0
+    assert plan["batches"] == []
+    assert (state["git_head"], state["backfill_cursor:index"]) == (A, "")
+    _, repo, _ = asyncio.run(_crossref_over(cfg, state))
+    assert repo.write_crossref_links.await_count == 1
+    assert state["crossref_commit"] == A
+
+
 def test_crossref_reads_no_row_of_a_second_label(monkeypatch, tmp_path) -> None:
     """At A t.sql calls abc. B drops t.sql and its f.cpp registers abc. A backfill of B under
     `+ctx2` ends in its first batch, so rows of both commits stand side by side. The pass
