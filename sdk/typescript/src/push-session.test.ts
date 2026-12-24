@@ -192,7 +192,7 @@ describe("PushSession", () => {
       return [
         { status: "stored" },
         { status: "stored" },
-        { status: "failed", error_code: "DERIVATION_REQUIRED" },
+        { status: "failed", error_code: "VALIDATION_FAILED", reason: "derivation_required" },
         { status: "not_attempted" },
         { status: "not_attempted" },
       ];
@@ -314,6 +314,40 @@ describe("PushSession", () => {
     expect(fake.ops("knowledge.source.worker.claim")).toHaveLength(4);
   });
 
+  // Fails when a session sleeps a wait past `maxWaitS`, or any wait for a source the claim
+  // answer says waits for a person, instead of throwing PushNotDue at once.
+  it.each([
+    // The sync interval: the source is not one the caller may claim, or a turn runs.
+    { answer: { status: "none", retry_after_s: 900 }, maxWaitS: 60, waits: [], retryAfterS: 900 },
+    { answer: { status: "none", retry_after_s: 15 }, maxWaitS: 20, waits: [15_000], retryAfterS: 15 },
+    // Only a person ends the wait: no claim is sent again, and nothing says when.
+    {
+      answer: {
+        status: "none",
+        retry_after_s: 900,
+        attention: [{ namespace: "docs", name: "pages", status: "blocked", reason: "x" }],
+      },
+      maxWaitS: 60,
+      waits: [],
+      retryAfterS: 0,
+    },
+  ])("waits for its turn no longer than it may ($retryAfterS)", async ({ answer, maxWaitS, waits, retryAfterS }) => {
+    const fake = new FakeTurn();
+    fake.claims = Array.from({ length: 4 }, () => ({ ...answer }));
+    const { bot } = harness(fake);
+    const slept: number[] = [];
+    const err = await PushSession.open(bot, {
+      ...OPTS,
+      maxWaitS,
+      sleep: async (ms) => void slept.push(ms),
+    }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(PushNotDue);
+    expect(slept).toEqual(waits);
+    expect((err as PushNotDue).retryAfterS).toBe(retryAfterS);
+    expect(fake.ops("knowledge.source.worker.claim")).toHaveLength(waits.length + 1);
+    if ("attention" in answer) expect((err as Error).message).toContain("waits for a person: blocked (x)");
+  });
+
   // The turn started with a plain request that still waited: its empty listing answers that
   // request, so the next session's full request is the one that waits.
   it("ends a turn that is not full when a full one was asked for", async () => {
@@ -394,6 +428,24 @@ describe("PushSession", () => {
     expect([done.done, done.listing, done.observations]).toEqual([true, "partial", []]);
     expect(done).not.toHaveProperty("absence_checked");
     expect(fake.copies.has("old")).toBe(true);
+  });
+
+  // Fails when a document whose put() throws for a field the wire refuses goes unnamed, so
+  // the full session retires its stored copy, or is not counted refused.
+  it("keeps the copy of a document put() refuses in a full session", async () => {
+    const { fake, bot } = harness();
+    stores(fake, ["a", "b"]);
+    const result = await PushSession.run(bot, FULL, async (push) => {
+      const tags = Array.from({ length: 33 }, (_, i) => `t${i}`);
+      await expect(push.put({ ...doc("a"), tags })).rejects.toThrow("tags");
+      await expect(push.put({ ...doc("x"), id: "" })).rejects.toThrow("id");
+      await push.put(doc("b", "r2"));
+      return push.finish();
+    });
+    expect(fake.copies.has("a")).toBe(true);
+    expect([result.written, result.retired, result.refused]).toEqual([1, 0, { validation_failed: 1 }]);
+    const done = fake.ops("knowledge.source.worker.commit").at(-1) as Json;
+    expect(done.counts).toMatchObject({ listed: 2, failed: 1 });
   });
 
   it("sends a long text as base64 of gzip, and the optional fields under their wire names", async () => {

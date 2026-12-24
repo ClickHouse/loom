@@ -197,17 +197,13 @@ async def test_a_split_batch_is_halved_until_the_failing_entry_goes_alone() -> N
     assert result.refused == {"validation_failed": 1}
 
 
-@pytest.mark.parametrize(
-    "failure",
-    [
-        {"status": "failed", "error_code": "DERIVATION_REQUIRED"},
-        {"status": "failed", "error_code": "VALIDATION_FAILED", "reason": "derivation_required"},
-    ],
-)
-async def test_a_refused_entry_is_counted_and_the_rest_sent_again_under_the_next_key(
-    failure: dict[str, Any],
-) -> None:
+async def test_a_refused_entry_is_counted_and_the_rest_sent_again_under_the_next_key() -> None:
     fake = FakeTurn()
+    failure = {
+        "status": "failed",
+        "error_code": "VALIDATION_FAILED",
+        "reason": "derivation_required",
+    }
     answers = [[{"status": "stored"}] * 2 + [failure] + [{"status": "not_attempted"}] * 2]
     fake.put_batch = lambda ids: answers.pop(0) if answers else None
     agent = await _agent(fake)
@@ -340,6 +336,56 @@ async def test_a_source_not_due_is_claimed_again_after_the_wait(
     assert len(fake.ops("knowledge.source.worker.claim")) == 4
 
 
+@pytest.mark.parametrize(
+    ("answer", "max_wait_s", "waits", "retry_after_s"),
+    [
+        # The sync interval: the source is not one the caller may claim, or a turn runs.
+        ({"status": "none", "retry_after_s": 900}, 60, [], 900),
+        ({"status": "none", "retry_after_s": 15}, 20, [15], 15),
+        # Only a person ends the wait: no claim is sent again, and nothing says when.
+        (
+            {
+                "status": "none",
+                "retry_after_s": 900,
+                "attention": [
+                    {"namespace": "docs", "name": "pages", "status": "blocked", "reason": "x"}
+                ],
+            },
+            60,
+            [],
+            0,
+        ),
+    ],
+)
+async def test_a_session_waits_for_its_turn_no_longer_than_it_may(
+    monkeypatch: pytest.MonkeyPatch,
+    answer: dict[str, Any],
+    max_wait_s: float,
+    waits: list[float],
+    retry_after_s: float,
+) -> None:
+    """Fails when a session sleeps a wait past `max_wait_s`, or any wait for a source the
+    claim answer says waits for a person, instead of raising PushNotDue at once."""
+    fake = FakeTurn()
+    fake.claims = [dict(answer) for _ in range(4)]
+    slept: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        slept.append(seconds)
+
+    monkeypatch.setattr(push_module, "_sleep", sleep)
+    agent = await _agent(fake)
+    with pytest.raises(PushNotDue) as caught:
+        async with PushSession(agent, namespace="docs", source="pages", max_wait_s=max_wait_s):
+            pass
+    assert slept == waits
+    assert caught.value.retry_after_s == retry_after_s
+    assert caught.value.retryable is (retry_after_s > 0)
+    assert len(fake.ops("knowledge.source.worker.claim")) == len(waits) + 1
+    if "attention" in answer:
+        assert "waits for a person: blocked (x)" in str(caught.value)
+
+
 async def test_a_turn_that_is_not_full_ends_when_a_full_one_was_asked_for() -> None:
     """The turn started with a plain request that still waited: its empty listing answers
     that request, so the next session's full request is the one that waits."""
@@ -460,6 +506,25 @@ async def test_a_long_text_goes_as_gzip_and_the_optional_fields_under_their_wire
     assert entry["source_link"] == "https://docs.example.com/long"
     assert entry["source_author"] == "Ada" and entry["labels"] == []
     assert entry["access"]["emails"] == ["a@example.com"]
+
+
+async def test_a_document_put_refuses_keeps_its_copy_in_a_full_session() -> None:
+    """Fails when a document whose put() raises for a field the wire refuses goes unnamed,
+    so the full session retires its stored copy, or is not counted refused."""
+    fake = FakeTurn()
+    fake.store(["a", "b"])
+    agent = await _agent(fake)
+    async with PushSession(agent, namespace="docs", source="pages", full=True) as push:
+        with pytest.raises(ValueError, match="tags"):
+            await push.put({**_doc("a"), "tags": [f"t{i}" for i in range(33)]})
+        with pytest.raises(ValueError, match="id"):
+            await push.put({**_doc("x"), "id": ""})
+        await push.put(_doc("b", "r2"))
+        result = await push.finish()
+    assert "a" in fake.copies
+    assert (result.written, result.retired, result.refused) == (1, 0, {"validation_failed": 1})
+    done = fake.ops("knowledge.source.worker.commit")[-1]
+    assert (done["counts"]["listed"], done["counts"]["failed"]) == (2, 1)
 
 
 async def test_a_document_is_put_once_a_session() -> None:

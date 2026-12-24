@@ -22,7 +22,16 @@ from server.knowledge.store import catalog as catalog_store
 from server.memory.api.models_webhook import WebhookRegisterInput
 from server.memory.app import webhooks
 from server.memory.domain.webhook_events import ERASURE_NOTICE, MEMORY_EVENT_TYPES
-from tests.unit.test_assigned_source import HOME, HOST, ORG, _as, _assign, _body, _Registry
+from tests.unit.test_assigned_source import (
+    HOME,
+    HOST,
+    ORG,
+    _as,
+    _assign,
+    _body,
+    _preview,
+    _Registry,
+)
 from tests.unit.test_assigned_source import registry as registry  # the fixture
 
 PUSH: dict[str, Any] = {
@@ -105,13 +114,28 @@ def test_owner_fields_wait_for_the_fleet(
     registry: _Registry, cards: _Cards, sent: dict[str, Any]
 ) -> None:
     registry.fleet_behind = {OWNER_WEBHOOK_MIGRATION}
-    status, detail = _detail(**PUSH, **sent)
+    status, detail = _detail(reader="table", **sent)
     assert (status, detail["code"]) == (503, "OVERLOADED")
     assert (detail["reason"], detail["retry_after_s"]) == ("rollout_incomplete", 30)
     assert detail["message"] == machines.ROLLOUT_INCOMPLETE
     assert registry.written == [] and cards.written == []
-    # Without them the push source is assigned beside the older process.
-    assert _assign(**PUSH, derived=False).created is True
+    # Without them the table source is assigned beside the older process.
+    assert _assign(reader="table", derived=False).created is True
+
+
+def test_a_push_source_waits_for_the_fleet(registry: _Registry, cards: _Cards) -> None:
+    """Fails when a push source, or its preview, is assigned beside a process that makes
+    a push turn full by the age of the source's last full listing, and would record an
+    incremental session as the source's whole set."""
+    registry.fleet_behind = {OWNER_WEBHOOK_MIGRATION}
+    for call in (_assign, _preview):
+        with pytest.raises(LoomServerError) as refused:
+            call(**PUSH)
+        detail = refused.value.to_detail()
+        assert (refused.value.status_code, detail["reason"]) == (503, "rollout_incomplete")
+    assert registry.written == [] and cards.written == []
+    registry.fleet_behind = set()
+    assert _assign(**PUSH).created is True
 
 
 def test_webhook_register_of_the_notice_waits_for_the_fleet(

@@ -66,6 +66,8 @@ OBSERVATIONS_PER_COMMIT = 40
 DEADLINE_MARGIN_S = 30
 #: Claims a session sends while the source is not due, the first one included.
 CLAIM_TRIES = 4
+#: Seconds a session waits in all, by default, for a turn the source is not due for.
+MAX_WAIT_S = 60
 #: Bytes of text above which an entry's payload is sent as base64 of gzip.
 GZIP_ABOVE_BYTES = 64 * 1024
 # The longest document id, in bytes, and the longest title the wire takes, in characters.
@@ -75,13 +77,7 @@ _TAGS, _TAG_CHARS = 32, 64
 # Codes of a put_batch entry that refused that entry alone: the entries after it are sent
 # again whole.
 _ONE_ENTRY = frozenset(
-    {
-        "DERIVATION_REQUIRED",
-        "SECRET_REFUSED",
-        "VALIDATION_FAILED",
-        "SOURCE_ADDRESS_TAKEN",
-        "CHECKS_REQUIRED",
-    }
+    {"SECRET_REFUSED", "VALIDATION_FAILED", "SOURCE_ADDRESS_TAKEN", "CHECKS_REQUIRED"}
 )
 # Entry statuses the commit's counts name; any other refusal counts `failed`.
 _COUNTED = frozenset({"too_large", "over_cap", "over_budget", "access_missing"})
@@ -124,9 +120,9 @@ class PushDocument(TypedDict, total=False):
 class PushResult:
     """What a session did. `status`: `ok`; `held` when the share guard held the
     retirement of the copies a full session did not name (`absent_held` of them); `partial`
-    for a session finished with `complete=False`. `refused` counts the entries the server
-    refused by status or code, such as `access_missing`, `too_large` or
-    `derivation_required`."""
+    for a session finished with `complete=False`. `refused` counts the refused entries by
+    status or reason, such as `access_missing`, `too_large`, `derivation_required` or
+    `validation_failed`, which also counts a document `put()` refused itself."""
 
     status: Literal["ok", "held", "partial"]
     written: int = 0
@@ -163,7 +159,8 @@ class PushError(LoomError):
 
 
 class PushNotDue(PushError):
-    """The source took no turn: another turn of it runs, or it waits for a person."""
+    """The source took no turn: another turn of it runs, it waits for a person, or it is
+    not a push source assigned to the caller."""
 
     code = "PUSH_NOT_DUE"
 
@@ -177,7 +174,9 @@ class PushTurnExpired(PushError):
 class PushSession:
     """One turn of one push source. `full=True` replaces the source's set: `finish()`
     retires every copy the session did not name, under the deployment's share guard, and
-    refuses a session that named none. `org` defaults to the Agent's."""
+    refuses a session that named none. `org` defaults to the Agent's. `max_wait_s` bounds
+    the waits, in all, for a turn the source is not due for: a claim answer that asks for
+    more raises `PushNotDue` at once, as one whose source waits for a person does."""
 
     def __init__(
         self,
@@ -187,12 +186,14 @@ class PushSession:
         source: str,
         full: bool = False,
         org: str | None = None,
+        max_wait_s: float = MAX_WAIT_S,
     ) -> None:
         self.agent = agent
         self.namespace = namespace
         self.source = source
         self.full = full
         self.org = org or agent.org
+        self.max_wait_s = max_wait_s
         # The source the claim names: another one only from an older server.
         self._turn = (namespace, source)
         # Whether the claimed turn is full: one a waiting full request made full is, for an
@@ -224,6 +225,7 @@ class PushSession:
             "knowledge.source.sync_now",
             {"org": self.org, "namespace": self.namespace, "name": self.source, "full": self.full},
         )
+        waited = 0.0
         for attempt in range(CLAIM_TRIES):
             answer = await self.agent.call(
                 "knowledge.source.worker.claim",
@@ -249,13 +251,24 @@ class PushSession:
                 )
             if claimed:
                 break
-            if attempt == CLAIM_TRIES - 1:
+            # The claim names the source, so the attention it answers is that source's.
+            if attention := answer.get("attention"):
+                waiting = attention[0]
                 raise PushNotDue(
-                    f"source {self.source!r} took no turn: another turn of it runs, or it "
-                    "waits for a person (knowledge.source.inspect names why)",
-                    retry_after_s=float(answer.get("retry_after_s") or 0),
+                    f"source {self.source!r} waits for a person: {waiting.get('status')}"
+                    + (f" ({waiting['reason']})" if waiting.get("reason") else "")
+                    + "; knowledge.source.inspect names what to do"
                 )
-            await _sleep(float(answer.get("retry_after_s") or 0))
+            wait = float(answer.get("retry_after_s") or 0)
+            if attempt == CLAIM_TRIES - 1 or waited + wait > self.max_wait_s:
+                raise PushNotDue(
+                    f"source {self.source!r} took no turn: another turn of it runs, or it is "
+                    f"not a push source assigned to this caller; run the session again after "
+                    f"{wait:g} s",
+                    retry_after_s=wait,
+                )
+            waited += wait
+            await _sleep(wait)
         if self.full and not self._turn_full:
             # The turn started with a plain request the full one could not replace, as one
             # a running turn held when the session asked: its empty listing answers that
@@ -301,10 +314,12 @@ class PushSession:
     # ---- documents --------------------------------------------------------------
 
     async def put(self, doc: PushDocument) -> None:
-        """Send `doc` with this session; the session sends documents in batches."""
+        """Send `doc` with this session; the session sends documents in batches. Raises
+        ValueError for a document the wire refuses whole. One with a valid id is named
+        first and counted `refused["validation_failed"]`, so a full session keeps its copy,
+        as it keeps that of a document the server refuses."""
         self._require_open()
-        entry = _entry(doc)
-        document_id = entry["document_id"]
+        document_id = _document_id(doc)
         if document_id in self._stale_kept:
             self._stale_kept.discard(document_id)  # keep() named it
         elif document_id in self._named:
@@ -312,6 +327,11 @@ class PushSession:
         else:
             self._named.add(document_id)
             self._counts["listed"] += 1
+        try:
+            entry = _entry(doc)
+        except ValueError:
+            self._refuse("validation_failed")
+            raise
         chars = len(entry["payload"])
         if chars > BATCH_PAYLOAD_CHARS:
             # The server would refuse the whole call: the document alone is refused.
@@ -601,15 +621,23 @@ def _epoch(text: str) -> float | None:
     return at.timestamp() if at.tzinfo is not None else None
 
 
-def _entry(doc: PushDocument) -> dict[str, Any]:
-    """The put_batch entry of `doc`. Raises ValueError for a document the wire refuses
-    whole: one without an id, title, text or revision, with an id over 2,048 bytes, an
-    unknown media type or more than 32 tags of 64 characters."""
-    missing = [f for f in ("id", "title", "text", "revision") if not isinstance(doc.get(f), str)]
-    if missing or not doc["id"]:
-        raise ValueError(f"a push document names id, title, text and revision as text: {missing}")
-    if len(doc["id"].encode()) > _ID_BYTES:
+def _document_id(doc: PushDocument) -> str:
+    """The id of `doc`. Raises ValueError for none, or one over 2,048 bytes."""
+    document_id = doc.get("id")
+    if not isinstance(document_id, str) or not document_id:
+        raise ValueError("a push document names its id as text")
+    if len(document_id.encode()) > _ID_BYTES:
         raise ValueError(f"a document id is at most {_ID_BYTES} bytes")
+    return document_id
+
+
+def _entry(doc: PushDocument) -> dict[str, Any]:
+    """The put_batch entry of `doc`, whose id is valid. Raises ValueError for a document
+    the wire refuses whole: one without a title, text or revision, with an unknown media
+    type or more than 32 tags of 64 characters."""
+    missing = [f for f in ("title", "text", "revision") if not isinstance(doc.get(f), str)]
+    if missing:
+        raise ValueError(f"a push document names title, text and revision as text: {missing}")
     mime_type = doc.get("mime_type", "text/plain")
     if mime_type not in ("text/plain", "text/markdown"):
         raise ValueError("mime_type is text/plain or text/markdown")

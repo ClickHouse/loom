@@ -3,11 +3,12 @@
 A push source is a source assigned to a worker subject whose documents the owner's own
 service sends on the worker turn protocol (`PushSession` in the SDKs): claim, stored,
 put_batch and commit, as a worker sends a table's rows. It is assigned with reader
-`push`, `PUSH_PROFILE_DIGEST`, selection `listed` and the one item `*`; the worker
-subject is the owner's service account. Nobody but the owner lists it, so its turn is
-full only when the owner asked for a full one (`knowledge.source.sync_now` with `full`),
-and a full turn's commit with `listing: complete` retires the copies the turn did not
-name, under the deployment's share guard. An incremental turn retires nothing.
+`push`, `PUSH_PROFILE_DIGEST`, selection `listed` and the one item `*`, once every live
+process runs `OWNER_WEBHOOK_MIGRATION`; the worker subject is the owner's service
+account. Nobody but the owner lists it, so its turn is full only when the owner asked for
+a full one (`knowledge.source.sync_now` with `full`), and a full turn's commit with
+`listing: complete` retires the copies the turn did not name, under the deployment's
+share guard. An incremental turn retires nothing.
 
 A claim may name the one source it asks for (`name` and `namespace`, the name read as
 `knowledge.source.sync_now` reads it): the owner's service claims the source it pushes,
