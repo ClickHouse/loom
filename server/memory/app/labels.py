@@ -18,6 +18,12 @@ A write whose label names a namespace is stored in its target's derived shadow
 and serves labelled rows; until then it is refused with the fleet gate's one refusal. Its
 label set and removal entries are written first (`record_write`), so no row is stored
 without them.
+
+A key, a record key and a memory id have one current version across a target and its
+shadow: `key_pair` and `record_pair` read the live versions under both names and split
+them into the one the request is served and the rest (`server.memory.domain.labels.Pair`).
+A keyed write compares against the served version alone, stores the union of its label
+and the label of the version it replaces, and tombstones the rest.
 """
 
 from __future__ import annotations
@@ -30,7 +36,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal
 
 from server.auth import aliases, machines, namespace_labels, own_namespace, reach
 from server.auth.namespace_labels import LabelStateUnavailable
-from server.core import grant_cache, label_scope, naming, pg
+from server.core import grant_cache, label_scope, naming, pg, request_work
 from server.core.background import bounded_gather, gather_or_cancel
 from server.core.errors import (
     DerivationPendingError,
@@ -47,8 +53,10 @@ from server.memory.domain import labels as rules
 from server.memory.domain.labels import (
     Evidence,
     LabelSet,
+    Pair,
     Principal,
     Refusal,
+    RowLabel,
     TargetFacts,
     WriterRule,
     is_person_entry,
@@ -62,7 +70,10 @@ from server.settings import settings
 
 if TYPE_CHECKING:
     from server.auth.jwt import AuthInfo
+    from server.identity.domain.read_scope import ReadFilters
     from server.memory.api.models_labels import LabelFields
+    from server.memory.store import Identity, MemoryRow
+    from server.memory.store.records import ActiveRecord
     from server.operations.base import Operation
 
 DERIVATION_REQUIRED_TEXT: Final = (
@@ -234,7 +245,9 @@ class WriteContext:
         )
 
 
-async def label_for_write(ctx: WriteContext, declared: Declared) -> LabelSet:
+async def label_for_write(
+    ctx: WriteContext, declared: Declared, *, replaced: RowLabel | None = None
+) -> LabelSet:
     """The write's label, or its refusal: 422 `label_shadow`, `label_person` or
     `label_alias` for a declaration that names a derived shadow, a person's entry as an
     item's namespace or in a person's `labels`, or `@me` without a personal collection,
@@ -247,7 +260,30 @@ async def label_for_write(ctx: WriteContext, declared: Declared) -> LabelSet:
     reading nothing is stored without a label (`checked` false) instead, when
     `_stores_unchecked` says so. Last, a label that names a namespace waits for every live
     build to store labelled rows, and one that drops a namespace for every reader of the
-    target for every build to apply removals: 503 `rollout_incomplete` until then."""
+    target for every build to apply removals: 503 `rollout_incomplete` until then.
+    `replaced`: the label of the version the write revises, when that version is served to
+    the writer, which the answer keeps (`labels.union`), refused `label_too_wide` as a
+    computed label is where the union widens past the limit (`held_to_width`). The writer
+    rule and kind go on the call's ledger row."""
+    label = await _computed(ctx, declared)
+    if replaced is not None:
+        label = held_to_width(rules.union(replaced, label), replaced)
+    request_work.note_writer(label.writer_rule, label.writer_kind)
+    return label
+
+
+def held_to_width(label: LabelSet, *over: RowLabel) -> LabelSet:
+    """`label`, built over the stored labels `over` (a union's replaced version, a
+    summary's merged rows), or the 422 `label_too_wide` a computed label of its width
+    answers when it widens past `write_label_max_namespaces` (`labels.widened`)."""
+    limit = int(settings.write_label_max_namespaces)
+    if (wide := rules.widened(label.entries, over, limit)) is not None:
+        raise _refused(wide, limit)
+    return label
+
+
+async def _computed(ctx: WriteContext, declared: Declared) -> LabelSet:
+    """`label_for_write`'s label from the write's own evidence and declarations."""
     p = ctx.principal
     if p is None:
         # Auth off: the one user reads every namespace, so no write is labelled.
@@ -663,6 +699,59 @@ async def _personal_collection(ctx: WriteContext, names: Collection[str]) -> str
         if owner and owner.lower() == person:
             return n
     return ""
+
+
+# --- One current version per key --------------------------------------------------------
+
+
+async def key_pair(
+    identity: Identity,
+    memory_key: str,
+    *,
+    scope: ReadFilters,
+    strong: bool = True,
+    own_actor: str = "",
+) -> Pair[MemoryRow]:
+    """The key's live versions under its target and the target's derived shadow, split by
+    the request's label scope of the target: the version it is served, and the rest.
+    `own_actor`, a write's writer (`memory.update_by_id`, `memory.delete`,
+    `memory.unpin`), is served its own shadow versions too."""
+    import server.memory.store as memory_repo
+
+    rows = await memory_repo.live_heads_of_key(
+        identity, memory_key, scope=scope, strong=strong, own_actor=own_actor
+    )
+    return await split_key(identity, rows, own_actor=own_actor)
+
+
+async def split_key(
+    identity: Identity, rows: Sequence[MemoryRow], *, own_actor: str = ""
+) -> Pair[MemoryRow]:
+    """`key_pair`'s split of a key's live versions `rows` (`memory_repo.live_heads_of_key`)
+    by the request's label scope of the target."""
+    current = await label_scope.scope(identity.org, [naming.target_of(identity.namespace)])
+    return rules.pair_of(rows, current, own_actor=own_actor, table="loom.memory")
+
+
+async def record_pair(
+    org: str,
+    namespace: str,
+    schema_name: str,
+    memory_key: str,
+    *,
+    identity: tuple[str, str, str] | None = None,
+    ch: Any = None,
+) -> Pair[ActiveRecord]:
+    """The key's active records under its target and the target's derived shadow (the
+    writer `identity`'s alone when given), split by the request's label scope of the
+    target as `key_pair` splits a memory key's versions."""
+    from server.memory.store import records as records_store
+
+    rows = await records_store.active_records_of_key(
+        org, namespace, schema_name, memory_key, identity=identity, ch=ch
+    )
+    current = await label_scope.scope(org, [naming.target_of(namespace)])
+    return rules.pair_of(rows, current)
 
 
 # The label sets and removal entries this process stored or found live, so a later write

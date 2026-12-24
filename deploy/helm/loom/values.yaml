@@ -231,7 +231,8 @@ resources:
 
 # `timeoutSeconds` is how long one probe request may take, web and workers pods alike: a
 # process whose event loop is busy answers late, and a probe that gives up first counts as
-# a failure.
+# a failure. Keep it above `LOOM_READINESS_CHECK_TIMEOUT_S` (2 s): a readiness check may
+# take that long.
 probes:
   startup:
     # A first boot can run the migrations, or wait on another pod's

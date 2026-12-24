@@ -26,6 +26,7 @@ CASES: list[tuple[str, str, str, frozenset[str]]] = [
         "loom.document_rules",
         frozenset(),
     ),
+    ("server.knowledge.store.composites", "COLUMNS", "loom.knowledge_composites", frozenset()),
     ("server.knowledge.store.document_links", "COLUMNS", "loom.document_links", frozenset()),
     ("server.knowledge.store.item_links", "LINK_COLUMNS", "loom.item_links", frozenset()),
     ("server.knowledge.store.item_links", "ALIAS_COLUMNS", "loom.address_aliases", frozenset()),

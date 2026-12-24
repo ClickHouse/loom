@@ -119,6 +119,8 @@ INSPECT_SECTIONS = (
     ("pending_changes", "", ("id", "cause", "deletes_at", "documents")),
     ("rules", "", ("rule_id", "kind", "note", "removed", "pending_change")),
     ("missing_scopes", "", ("feature", "scope")),
+    # A chat source's archive import jobs, newest first, answered to a namespace admin.
+    ("archive_imports", "", ("job_id", "state", "error", "paused_reason", "created_at")),
 )
 CHECK_SECTIONS = (
     ("sample", "", ()),
@@ -170,7 +172,8 @@ _INSPECT_HELP = (
     "Print one source: its settings, who reads its copies, its sync state, its "
     "assignment, its items and documents, its exclusion list, its transcripts' turn "
     "times, its mined decisions, its link profile and, to an admin of its namespace, "
-    "its recent retirements, its declared upstream rate and its budget "
+    "its recent retirements, its archive import jobs, its declared upstream rate and its "
+    "budget "
     "(knowledge.source.inspect). "
     "A value that is empty or "
     "0 prints no line. A list prints "

@@ -149,6 +149,11 @@ def test_the_default_plan_names_every_section_and_its_pack_verifies(
         "audit",
         "reads_summary",
         "erasures",
+        "grants",
+        "bots",
+        "credentials",
+        "governance",
+        "residency",
         "canaries",
     ]
     assert plan["role"] == "org_admin" and plan["scope"] == "caller_reach"
@@ -168,6 +173,11 @@ def test_the_default_plan_names_every_section_and_its_pack_verifies(
             "audit.jsonl",
             "reads_summary.jsonl",
             "erasures.jsonl",
+            "grants.jsonl",
+            "bots.jsonl",
+            "credentials.jsonl",
+            "governance.jsonl",
+            "residency.jsonl",
             "canaries.jsonl",
             "manifest.json",
             "manifest.sig",

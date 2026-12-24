@@ -44,6 +44,7 @@ from server.code.app.index.mirrors import history_dir
 from server.code.app.spans import code_span, set_code_span_attributes
 from server.code.domain.index import first_build as fb
 from server.code.domain.index.blame_range import sha_text
+from server.code.domain.index.git_history import unix_time
 from server.code.store.index import CodeRepo
 from server.core.errors import ValidationError
 from server.observability import degradations
@@ -65,6 +66,9 @@ class Subject:
     commit_time: datetime | None = None
     ledger_known: bool = False
     mirror_known: bool = False
+    # The mirror holds the commit inside the indexed head, dated or not: the bases of a
+    # window can be checked against it.
+    placed: bool = False
     # The ledger or the mirror holds the change outside what the namespace's index
     # holds, or the ledger could not be read to place it.
     outside: bool = False
@@ -113,7 +117,10 @@ async def _ledger(repo: CodeRepo, org: str, ns: str, sub: Subject) -> None:
 async def _mirror(git_dir: str, sub: Subject, view: IndexedView) -> None:
     """The mirror's word on the sha: its full form, commit time and the
     branches containing it. A sha the mirror does not hold, or holds outside
-    `view`, leaves the subject to the ledger and the tracker record."""
+    `view`, leaves the subject to the ledger and the tracker record. A commit of
+    `view` whose time is no Unix time is placed and not known: the ledger is asked for
+    it by its full form and the bases of a window the ledger dates are checked against
+    it, and the mirror dates no window for it."""
     if not sub.sha or not git_dir:
         return
     try:
@@ -121,13 +128,17 @@ async def _mirror(git_dir: str, sub: Subject, view: IndexedView) -> None:
     except gitrepo.GitError:
         return
     parts = out.split()
-    if len(parts) < 2:
+    if not parts:
         return
+    # Placed before it is dated: a commit outside the view is outside it at any time.
     if not await view.holds(parts[0]):
         sub.outside = True
         return
-    sub.sha, sub.mirror_known = parts[0], True
-    sub.commit_time = datetime.fromtimestamp(int(parts[1]), tz=UTC).replace(tzinfo=None)
+    sub.sha, sub.placed = parts[0], True
+    when = unix_time(parts[1]) if len(parts) > 1 else None
+    if when is not None:
+        sub.mirror_known = True
+        sub.commit_time = datetime.fromtimestamp(when, tz=UTC).replace(tzinfo=None)
     try:
         sub.branches = await gitrepo.branches_containing(git_dir, sub.sha)
     except gitrepo.GitError as e:
@@ -226,7 +237,7 @@ async def handle_code_first_build(input: Any) -> Any:
     candidates = fb.candidates_of(after)
     carrier: fb.BaseCandidate | None = None
     checked, exhausted = 0, False
-    if qa_ok and not named and sub.sha and sub.mirror_known and candidates:
+    if qa_ok and not named and sub.sha and sub.placed and candidates:
         with code_span("first_build.descend", seeds=len(candidates)):
             carrier, checked, exhausted = await _first_carrier(git_dir, sub.sha, candidates)
     verdict, causes, epistemic = fb.verdict_of(
@@ -237,7 +248,7 @@ async def handle_code_first_build(input: Any) -> Any:
         carrier=carrier,
         checked=checked,
         exhausted=exhausted,
-        merge_known=bool(sub.sha and (sub.ledger_known or sub.mirror_known)),
+        merge_known=bool(sub.sha and (sub.ledger_known or sub.placed)),
     )
     if not tracker_ns and "tracker_unavailable" in causes:
         causes = ["tracker_unbound" if c == "tracker_unavailable" else c for c in causes]

@@ -147,7 +147,7 @@ from server.memory.app import recall_credit
 from server.memory.app.read_receipts import note_skill, records_receipts
 from server.memory.domain.okf_bundle import split_frontmatter
 from server.observability.consumer import INSPECTOR_CONSUMERS
-from server.operations.arguments import IDENTITY_KEYS, TRANSPORT_KEYS, known_fields
+from server.operations.arguments import CARRIED_KEYS, known_fields
 from server.settings import settings
 
 if TYPE_CHECKING:
@@ -202,12 +202,11 @@ def taken_arguments(
     serves one: the fields and aliases of its input model, the fields of its answer, and
     the keys every call may carry. None for an op whose input or output model keeps
     fields it has no name for. The tools are those `operations_report` knows."""
-    shared = TRANSPORT_KEYS | IDENTITY_KEYS
     out: dict[str, frozenset[str] | None] = {}
     for op in registry.values():
         sent = known_fields(op.input_model, include_forbidden=True)
         answered = known_fields(op.output_model, include_forbidden=True)
-        names = None if sent is None or answered is None else sent | answered | shared
+        names = None if sent is None or answered is None else sent | answered | CARRIED_KEYS
         out[op.name] = names
         if _op_facts(op, code_upload_tools=code_upload_tools)["mcp"] != "none":
             out[op.mcp_tool_name] = names

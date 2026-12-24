@@ -1760,16 +1760,6 @@ def _token(**over: Any) -> AuthInfo:
     return AuthInfo(**base)
 
 
-@pytest.fixture()
-def _active_creator(monkeypatch):
-    import server.auth.delegation as delegation
-
-    async def _active(org: str, creator: str) -> bool:
-        return True
-
-    monkeypatch.setattr(delegation, "creator_account_active", _active)
-
-
 @pytest.mark.parametrize(
     "token",
     [
@@ -1784,7 +1774,7 @@ def _active_creator(monkeypatch):
 )  # fmt: skip
 @pytest.mark.asyncio
 async def test_a_token_whose_own_ceiling_misses_the_restricted_namespace_is_refused(
-    _cfg, _active_creator, token
+    _cfg, token
 ) -> None:
     """The token's own role on the restricted namespace caps what the grant gives,
     as at the restricted gate: alice (the creator, or the subject) holds admin there."""
@@ -1794,9 +1784,7 @@ async def test_a_token_whose_own_ceiling_misses_the_restricted_namespace_is_refu
 
 
 @pytest.mark.asyncio
-async def test_a_delegated_token_never_administers_a_restricted_namespace(
-    _cfg, _active_creator
-) -> None:
+async def test_a_delegated_token_never_administers_a_restricted_namespace(_cfg) -> None:
     """As at the restricted gate: a delegated token's own role there counts as `writer` at
     most (`authz.restricted_own_role`), so its claim naming the namespace at admin, its own
     direct admin grant and its creator's do not admit it. A primary token with the same
@@ -1804,8 +1792,9 @@ async def test_a_delegated_token_never_administers_a_restricted_namespace(
     ch = _cfg
     await handle_tracker_source_add(_restricted_only())  # alice holds admin there
     child = _token(creator="alice", namespaces=(_PRIVATE,), write_namespaces=(_PRIVATE,))
+    # Its own role there counts as writer, with or without a grant of its own.
     with pytest.raises(AuthInsufficientError):
-        await _rotate_as(child)  # the child holds no grant of its own
+        await _rotate_as(child)
     ch.grant_admin("sa:bot", _PRIVATE)
     with pytest.raises(AuthInsufficientError):
         await _rotate_as(child)
@@ -3036,6 +3025,10 @@ async def test_a_dry_run_on_loom_checks_the_spec_and_writes_nothing(_cfg, monkey
     assert "loom.qa_sources" not in ch.inserted
 
 
+# A mirror's, a code store's and a derived shadow's name.
+_RESERVED = ("acl-0123456789abcdef01234567", "crs-0123456789abcdef01234567", "team~derived")
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("over", "code", "says"),
@@ -3043,10 +3036,14 @@ async def test_a_dry_run_on_loom_checks_the_spec_and_writes_nothing(_cfg, monkey
         ({"host": "cs.example.com"}, "BAD_INPUT", "takes no host"),
         ({"password": "x"}, "BAD_INPUT", "takes no host"),
         ({"store_spec": None}, "BAD_INPUT", "store_spec.read_namespaces"),
-        (
-            {"store_spec": {"read_namespaces": ["acl-0123456789abcdef01234567"]}},
-            "BAD_STORE_SPEC",
-            "mirror or derived",
+        # each reserved form, refused by its form while the stubbed grant check admits it
+        *(
+            (
+                {"store_spec": {"read_namespaces": [reserved]}},
+                "BAD_STORE_SPEC",
+                "is a mirror, code store or derived namespace",
+            )
+            for reserved in _RESERVED
         ),
         (
             {
@@ -3097,6 +3094,20 @@ async def test_add_on_loom_refuses_what_it_cannot_bind(
     with pytest.raises(ValidationError, match=re.escape(says)) as refused:
         await handle_tracker_source_add(_loom_input(**over))
     assert refused.value.to_detail()["code"] == code
+    assert "loom.qa_sources" not in _cfg.inserted
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reserved", _RESERVED)
+async def test_a_reserved_read_namespace_is_refused_by_its_form_before_the_grant_check(
+    _cfg, monkeypatch, reserved: str
+) -> None:
+    """The real grant check refuses every reserved name (`authz.row_reach`), so a caller is
+    answered BAD_STORE_SPEC only while the form check runs first."""
+    _loom_gates(monkeypatch, admin=False)
+    with pytest.raises(ValidationError, match="is a mirror, code store or derived") as refused:
+        await handle_tracker_source_add(_loom_input(store_spec={"read_namespaces": [reserved]}))
+    assert refused.value.to_detail()["code"] == "BAD_STORE_SPEC"
     assert "loom.qa_sources" not in _cfg.inserted
 
 

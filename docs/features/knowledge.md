@@ -377,9 +377,9 @@ operation.
   source declaring org group evidence trusts ([org identity source](#org-identity-source)).
 - `org.identity_source` ([reference](../reference/operations/org.md#orgidentity_source)):
   in the dashboard, Settings → Identity → Org identity source;
-  `loom call org.identity_source`; over MCP, through `loom_op`. It answers the designated
-  source, when its last complete turn started, and its `kept_out`, `depth_cut` and
-  `cycle_cut`.
+  `loom call org.identity_source`. It answers the designated source, when its last
+  complete turn started, and its `kept_out`, `depth_cut` and `cycle_cut`. Not served over
+  MCP: it is a read of what the org trusts, hidden with its write.
 - `knowledge.source.worker.put_identities` ([reference](../reference/operations/knowledge.md#knowledgesourceworkerput_identities)):
   the worker package sends a source's users and groups with it in an identity turn;
   `loom call knowledge.source.worker.put_identities` with the worker subject's token;
@@ -563,13 +563,16 @@ operation.
   for a rule on who wrote an item, its labels, where it lives, its path or its length;
   `loom call knowledge.source.set_rules`. Not served over MCP: only a person sets these rules.
 - `knowledge.source.import_archive` ([reference](../reference/operations/knowledge.md#knowledgesourceimport_archive)):
-  a namespace admin records a chat source's import of its workspace export as a dry run job,
-  confirms its preview by the source's name and the preview's hash, which starts the import,
-  or cancels one, with `loom call knowledge.source.import_archive`. An undo of a finished
-  import counts the documents it wrote that nothing has written since (`undo_job` with
-  `dry_run`), and its confirm by the source's name and the undo dry run's `preview_sha256`
-  retires them, restorably; `knowledge.source.inspect` shows the source's jobs to its
-  namespace's admins. Not served over MCP: a person decides what history a source takes in.
+  a namespace admin imports a chat source's workspace export and confirms the import with
+  `loom knowledge source import-archive`, which uploads the export in parts, records the dry
+  run job, prints its preview and confirms it by the source's name; the same command picks up
+  a job started earlier (`--job`), cancels one (`--cancel`) or undoes one (`--undo`). An undo
+  of a finished import counts the documents it wrote that nothing has written since
+  (`undo_job` with `dry_run`), and its confirm by the source's name and the undo dry run's
+  `preview_sha256` retires them, restorably; `knowledge.source.inspect` shows the source's
+  jobs to its namespace's admins. In the dashboard a namespace admin follows, cancels or
+  undoes a job: Library → Sources, the source's Jobs section; the dashboard does not import
+  or confirm one. Not served over MCP: a person decides what history a source takes in.
 - `knowledge.source.list` ([reference](../reference/operations/knowledge.md#knowledgesourcelist)):
   in the dashboard, the Sources section of the Documents page; `loom knowledge source list`, or
   `loom call knowledge.source.list`; over MCP through `loom_op`. An assigned source's entry
@@ -1161,6 +1164,27 @@ which says to connect again.
 **Disconnect** asks first and then says what became of the credential, as below; after
 `pending` the row offers **Try again**.
 
+A collection administrator sees **Worker profiles** beside **Worker accounts**. Its
+dialog lists every profile the operator provisions for the organization by its worker
+and profile ids, with the modes and team reads the operator allows and whether the
+collection approves it. The administrator ticks the modes, and team reads where the
+operator allows them, and presses **Save approval**; **Revoke approval** removes an
+approval, also one of a profile the operator no longer provisions. Each asks first,
+naming the worker and the profile. An approval that leaves live reads out says that no
+source can be added on the profile until the approval includes them, and a first
+approval on a worker that enrolls no accounts says that no account can be connected
+until its operator configures enrollment. An approval that includes a mode that keeps
+copies, or team reads beside live reads, says that they are served only where the
+operator has turned them on (`LOOM_KNOWLEDGE_SOURCE_WORKER_COPIES_ENABLED` for copies,
+`LOOM_KNOWLEDGE_SOURCE_WORKER_TEAM_READS_ENABLED` for team reads). A change of an
+approval and a revoke say what the write does: every source already registered on the
+profile in the collection ends, its live reads are refused, and a source that keeps
+copies is retired and its copies are queued for removal. A revoke also says that
+accounts already connected stay connected at the worker until each person disconnects
+theirs. When the approval changed after the dialog read it, the dialog says so and shows
+the approval as it is
+([collection approvals](../architecture/mcp-source-worker-boundary.md#collection-approvals)).
+
 From a terminal, `loom knowledge source worker-connect --namespace <ns>` prints one line
 for each profile a person authorizes: the worker id, the profile digest, `connected` or
 `not connected`, and the address to open in a browser. It starts no connection: the
@@ -1651,12 +1675,12 @@ preview it says so, offers no save and changes nothing.
 Beside `paused`, `update` takes an assigned source's [card](#source-cards), its
 [secret policy and allow patterns](#secret-screening), its
 [`rate_budget`](#a-sources-upstream-rate), its
-[`discover_org_wide`](#org-wide-and-link-shared-copies-in-search) and, on a mirrored
-source, its `reads_as`. A source worker's own registration takes only `paused`, its card
-and its secret policy and allow patterns. Any other change is refused: with the field's
-own refusal where one answers first (`BAD_CONFIG` for `mine_decisions: true`, for
-example), and otherwise with `SOURCE_WORKER_OWNED`, as the other source operations
-refuse the source. The design is in
+[`discover_org_wide`](#org-wide-and-link-shared-copies-in-search), its
+[`group_evidence`](#org-identity-source) and, on a mirrored source, its `reads_as`. A
+source worker's own registration takes only `paused`, its card and its secret policy and
+allow patterns. Any other change is refused: with the field's own refusal where one
+answers first (`BAD_CONFIG` for `mine_decisions: true`, for example), and otherwise with
+`SOURCE_WORKER_OWNED`, as the other source operations refuse the source. The design is in
 [document sources](../architecture/document-sources.md#a-source-a-worker-syncs-for-an-agent).
 
 #### A service account's source in a shared namespace
@@ -1940,7 +1964,9 @@ checkpoint runs no absence check, so a rewrite of more documents than one turn s
 clears the mark at the next full listing after it.
 `knowledge.source.worker_profiles` lists the field profile the operator states for each
 profile in the routes file (`fields`, with `keep` and `redact`), for the administrator
-who approves it; the worker applies its own configuration whatever the statement says.
+who approves it, and the dashboard's **Worker profiles** dialog shows it under **What
+leaves the worker**; the worker applies its own configuration whatever the statement
+says.
 
 #### Searching one source and reading a copy by its id
 
@@ -2989,13 +3015,15 @@ and the answer says so in `degraded` (`identity: composite_reach_unverified`).
 `live.query` does not run a composite read yet: a call of `<namespace>/composite/<name>`
 answers as an operation that does not exist. Each version is a row of
 `loom.knowledge_composites` that names no person: who set, approved or removed it is in
-the audit log, whose rows hold the name and digest only. A namespace erasure leaves these
-rows, and any version not removed makes the name in use
-([what a new name may claim](../architecture/security.md#what-a-new-name-may-claim)), so
-a sign-up or another identity's first write does not take it over: an approved version
-serves its card to the name's readers, a pending one is listed to the next admin through
-`include_pending`, and a superseded one can be approved again by its digest, which the
-audit log keeps.
+the audit log, whose rows hold the name and digest only. A namespace erasure deletes
+every version, whatever its state (`knowledge_composites.delete`), so a card stops
+serving and no digest the audit log keeps can be approved again. Until then, any version
+not removed makes the name in use
+([what a new name may claim](../architecture/security.md#what-a-new-name-may-claim)),
+whether the name is soft-deleted or was never registered: a sign-up or another identity's
+first write does not take it over. An approved version serves its card to the name's
+readers, a pending one is listed to the next admin through `include_pending`, and a
+superseded one can be approved again by its digest, which the audit log keeps.
 
 ### A source's contract
 
@@ -3536,8 +3564,10 @@ server of the deployment reads it (503 `rollout_incomplete` until then).
   another record lists the address now.
 - A mirrored source reads that evidence for its group entries once its admin declares
   `group_evidence: org` on `knowledge.source.update`; the source's Access tab in the
-  dashboard shows it under Group evidence. A dry run (`dry_run=true`) lists the 100 most
-  named of the matches between the group entries the source's copies name and the
+  dashboard shows it under Group evidence. A source assigned to a worker changes only for
+  the subject that assigned it (`SOURCE_MANAGED_BY_REGISTRANT`), and a source worker's own
+  registration answers `SOURCE_WORKER_OWNED`. A dry run (`dry_run=true`) lists the 100
+  most named of the matches between the group entries the source's copies name and the
   directory's groups, the copies naming each entry and the members the directory adds
   beyond the source's own evidence, and counts every match in `groups_matched`, since the
   confirm admits them all; an entry that matches two groups counts twice. The confirm

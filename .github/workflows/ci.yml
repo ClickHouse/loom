@@ -1343,6 +1343,9 @@ jobs:
           --ignore=tests/integration/test_cross_principal_leakage.py
           --ignore=tests/integration/test_read_scope_isolation.py
           --ignore=tests/integration/test_compliance_export.py
+          --ignore=tests/integration/test_compliance_sections.py
+          --ignore=tests/integration/test_compliance_residency.py
+          --ignore=tests/integration/test_compliance_scale.py
           --junitxml="junit-integration-${SHARD_PART}.xml"
       # Also after a failure: the shard-weights job reads the part's seconds per test file.
       - name: Upload this part's test times
@@ -1524,6 +1527,9 @@ jobs:
           tests/integration/test_compliance_export.py
           tests/integration/test_source_profile.py::test_preview_writes_nothing_and_hides_unreadable_mirrored_items
           tests/integration/test_source_profile.py::test_a_keyed_preview_sent_again_reads_what_its_caller_may_read_then
+          tests/integration/test_compliance_sections.py
+          tests/integration/test_compliance_residency.py
+          tests/integration/test_compliance_scale.py
       # The usage meter's billing cases include a POLICY_FORBIDDEN refusal, so they run
       # against a server that enforces the history policy (`policy_mode` is read at boot),
       # and so do the history policy's cases of an update by id, of a cap by agent, of a

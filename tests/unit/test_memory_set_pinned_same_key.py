@@ -23,6 +23,7 @@ from server.memory.app import restore as _restore_mod
 from server.memory.app import stack as _stack_mod
 from server.memory.app import write as write_mod
 from server.memory.store import MemoryRow
+from tests.unit.memory_store import pair_read_from
 
 _NOW = datetime.now(UTC).replace(tzinfo=None)
 _ID = "51c3cdf5-7ea2-4b79-9d34-a6b5d7a9a2b2"
@@ -157,6 +158,7 @@ def _wire(monkeypatch: pytest.MonkeyPatch, existing: MemoryRow | None) -> _CH:
 
     monkeypatch.setattr("server.memory.store.get_by_key", _existing)
     monkeypatch.setattr("server.memory.store.get_by_key_for_write", _existing)
+    pair_read_from(monkeypatch, _existing)
     monkeypatch.setattr("server.memory.store.get_by_id", _existing)
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
     import server.memory.app.blacklist_guard as _bl

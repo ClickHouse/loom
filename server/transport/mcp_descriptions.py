@@ -338,8 +338,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "loom_search. On `found: false`, fall through to loom_search; "
         "the key might have a slightly different name.\n"
         "ARGS: memory_key. "
-        "`fields: [value, tags, status, …]` returns only those output "
-        "fields (plus `found`) when the whole row is not needed. "
+        "`fields: [value, tags, status, …]` returns those fields and the "
+        "always-kept ones when the whole row is not needed. "
         "`follow: true` serves the live canonical of a duplicate row "
         "(`resolved_from` = the key asked for, `canonical_key` = the key served)."
     ),
@@ -425,8 +425,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "`memory_type` to constrain to one type; `sort_by` recency (default) | "
         "score, with `quotas` {memory_type: max rows} under score. `tags` "
         "keeps only rows carrying any of them (one call for a tagged subset, "
-        "no per-key gets); `fields: [memory_key, value, tags, …]` trims each "
-        "entry to those fields."
+        "no per-key gets); `fields: [value, tags, …]` trims each entry to "
+        "those fields and the always-kept ones."
     ),
     "memory.delete": (
         "WHAT: Tombstone a memory by key (no undo: its value stays refused). The row is "
@@ -979,7 +979,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "memory.bulk_get": (
         "Read many memories by memory_key in one call. Use after "
         "memory.list to fetch the values for a known set of keys. "
-        "`fields: [value, tags, …]` trims every entry to those fields."
+        "`fields: [value, tags, …]` trims every entry to those fields and the "
+        "always-kept ones."
     ),
     "memory.history": (
         "WHAT: Every recorded version of one memory_key, newest first, "

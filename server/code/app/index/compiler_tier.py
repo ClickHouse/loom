@@ -128,16 +128,16 @@ async def run_tier[R: TierResult](
     that executes the repository's own build (C++ CMake configure): a self-registered
     entry gets it only inside the sandbox. Without the sandbox a self-registered
     entry with a network remote gets no tier at all (`unsandboxed_skip`). With
-    `gc_checkout` each entry's checkout is repacked when due (`gc_if_due`) after its
-    work, under the entry lock where the tier takes it; only this tier's worker moves
-    that tree. A failed gc (a checkout this user cannot search) is logged, not recorded:
-    a later pass with nothing due could not clear it. Each entry's outcome is its
-    `health_tier` record (default: `producer`; `tier_health.record`): a failure, or a
-    success unless `run_repo` added a skip; when it returned False (it attempted nothing:
-    the entry was not due) the entry gets an ok record only if it holds none
-    (`tier_health.owned`), so the tier's records count the entries it owns. An entry
-    the tier does not own, or one another Loom instance indexes (no tier of this
-    deployment runs it), drops its record (`tier_health.forget`)."""
+    `gc_checkout` each entry's checkout and its submodule stores are repacked when due
+    (`gc_if_due`) after its work, under the entry lock where the tier takes it; only this
+    tier's worker moves that tree. A failed gc (a checkout this user cannot search) is
+    logged, not recorded: a later pass with nothing due could not clear it. Each entry's
+    outcome is its `health_tier` record (default: `producer`; `tier_health.record`): a
+    failure, or a success unless `run_repo` added a skip; when it returned False (it
+    attempted nothing: the entry was not due) the entry gets an ok record only if it
+    holds none (`tier_health.owned`), so the tier's records count the entries it owns.
+    An entry the tier does not own, or one another Loom instance indexes (no tier of
+    this deployment runs it), drops its record (`tier_health.forget`)."""
     from server.code.domain.index.repos import configured_repos
     from server.code.store.index import CodeRepo
 
@@ -314,7 +314,8 @@ async def _record_success(
 
 async def gc_tier_checkout(cfg: RepoConfig, producer: str) -> None:
     """`gc_if_due` of the `producer` tier's checkout of `cfg`, when it is a standalone
-    repository (`_checkout_metadata_error`); a failure is logged, never raised."""
+    repository (`_checkout_metadata_error`), then of each of its submodule stores; a
+    failure is logged, never raised."""
     import asyncio
 
     from server.code.app.index.mirrors import gc_if_due
@@ -324,10 +325,25 @@ async def gc_tier_checkout(cfg: RepoConfig, producer: str) -> None:
     try:
         if await asyncio.to_thread(_checkout_metadata_error, checkout) is None:
             await gc_if_due(str(git_dir))
+            for store in await asyncio.to_thread(submodule_stores, git_dir):
+                await gc_if_due(str(store))
     except Exception as e:  # noqa: BLE001 — housekeeping never fails the tier: a pass not due records nothing to clear it
         logger.warning(
             "%s: checkout gc of %s failed: %s: %s", producer, git_dir, type(e).__name__, e
         )
+
+
+def submodule_stores(git_dir: Path) -> list[Path]:
+    """The repositories `git submodule update` keeps under `git_dir/modules`, nested
+    submodules' too, in path order. Each fetch of a new pin adds to its store, so each
+    needs a gc of its own."""
+    stores = []
+    for root, dirs, files in os.walk(git_dir / "modules"):
+        dirs.sort()
+        if "HEAD" in files and "objects" in dirs:
+            stores.append(Path(root))
+            dirs[:] = ["modules"] if "modules" in dirs else []
+    return stores
 
 
 UNSANDBOXED_SKIP = "self-registered repository, no build tier without the sandbox"

@@ -4560,9 +4560,10 @@ PG_NAMESPACE_ONLY = frozenset(
         "loom.label_removals",
     )
 )
-# The substrates of PG_CENSUS a session scope counts: its thread head, its message heads
-# and its extraction jobs, since its other rows are ClickHouse's under either authority,
-# and its projection_repair jobs are the user and namespace scopes' (`_FENCE_SESSION`).
+# The substrates of PG_CENSUS a session scope counts: its thread head, its message heads,
+# its extraction jobs and its runs' reads, since its other rows are ClickHouse's under
+# either authority, and its projection_repair jobs are the user and namespace scopes'
+# (`_FENCE_SESSION`).
 PG_SESSION = frozenset(
     {
         "pg:loom.conversation_threads",
@@ -5467,7 +5468,7 @@ async def pg_residue(
     has no catalog row (`_lone_records`). A user's memory rows naming them as a writer or
     a resolver are counted on the memories `named`, read here unless the caller read them
     (`memory_names.named_memories`). A session scope counts its thread head, its message
-    heads and its extraction jobs (`PG_SESSION`)."""
+    heads, its extraction jobs and its runs' reads (`PG_SESSION`)."""
     if not pg.enabled():
         return {}
     if scope_type == "session":
