@@ -49,13 +49,13 @@ describe("the entity chip's identity", () => {
     );
   });
 
-  it("builds Open identity's address from the name trimmed and lower-cased", () => {
+  it("builds Open identity's address from the name trimmed and lower-cased, and a plain click goes to it", () => {
     vi.mocked(entityHistory).mockResolvedValue({ decisions: [], entity: null });
     render(<EntityChipIdentity entity=" K8s " scope={scope} elsewhere={false} onLeave={(go) => go()} />);
     const address = "/graph?namespace=team&seed=k8s&panel=identity";
-    expect(screen.getByRole("link", { name: E.OPEN_IDENTITY })).toHaveAttribute("href", address);
-    // A plain click goes to the address the link names.
-    fireEvent.click(screen.getByRole("link", { name: E.OPEN_IDENTITY }));
+    const link = screen.getByRole("link", { name: E.OPEN_IDENTITY });
+    expect(link).toHaveAttribute("href", address);
+    fireEvent.click(link);
     expect(window.location.pathname + window.location.search).toBe(address);
   });
 

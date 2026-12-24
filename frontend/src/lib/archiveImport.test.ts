@@ -146,8 +146,9 @@ describe("Cancel and Undo", () => {
     for (const job of [RUNNING, DONE, UNDONE]) expect(imported(job), job.job_id).toBe(true);
     for (const job of [PREVIEWED, as(PREVIEWED, { state: "cancelled" }), STOPPED, REFUSED])
       expect(imported(job), job.job_id).toBe(false);
-    // A time that does not read as one is no start after the confirmation.
+    // A time that does not read as one, on either side, is no start after the confirmation.
     expect(imported(as(DONE, { started_at: "soon" }))).toBe(false);
+    expect(imported(as(DONE, { confirmed_at: "soon" }))).toBe(false);
     expect(canUndo(STOPPED)).toBe(false);
     expect(canUndo(as(PREVIEWED, { state: "cancelled" }))).toBe(false);
     expect(canUndo(as(STOPPED, { state: "failed", error: "job_stalled" }))).toBe(false);
