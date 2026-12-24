@@ -1348,10 +1348,11 @@ class EntryDirs(NamedTuple):
     checkouts: set[str]
 
 
-def unlisted_dirs() -> EntryDirs | None:
-    """The directories of the operator's entries the loader skipped for an error, those each
-    names or would get: no job may take them for its own. None when LOOM_CODE_REPOS_JSON is
-    no JSON array, so no entry is known."""
+def unlisted_dirs(*, displaced: bool = True) -> EntryDirs | None:
+    """The directories of the operator's entries `configured_repos` leaves out, which no job
+    may take for its own: of one the loader skipped for an error, those it names or would
+    get, and, with `displaced`, of one whose namespace a page row has. None when
+    LOOM_CODE_REPOS_JSON is no JSON array, so no entry is known."""
     base, raw = _scalar_repo(settings), settings.code_repos_json.strip()
     try:
         entries = json.loads(raw or "[]")
@@ -1365,6 +1366,10 @@ def unlisted_dirs() -> EntryDirs | None:
     if not raw and base.repo:
         named = [(base.org, base.namespace, base.git_dir, base.scip_checkout_dir)]
     dirs = [n[2:] for n in named if n not in read]
+    if displaced:
+        listed = {(c.org, c.namespace) for c in _configured_entries() if c.source == "config"}
+        left = [c for c in operator if (c.org, c.namespace) not in listed]
+        dirs += [(c.git_dir, entry_checkout(c)) for c in left]
     return EntryDirs({m for m, _ in dirs if m}, {c for _, c in dirs if c})
 
 

@@ -137,8 +137,8 @@ def _others(org: str, namespace: str, repos: list[Any]) -> list[Any]:
 
 
 def _kept(org: str, namespace: str, repos: list[Any]) -> Held:
-    """What the other entries keep here."""
-    return kept_dirs(_others(org, namespace, repos), unlisted_dirs())
+    """What the other entries keep here. A retired operator entry keeps no mirror."""
+    return kept_dirs(_others(org, namespace, repos), unlisted_dirs(displaced=False))
 
 
 def _under_self_service_root(git_dir: str) -> bool:

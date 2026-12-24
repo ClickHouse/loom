@@ -762,6 +762,30 @@ def test_a_second_entry_of_one_namespace_takes_nothing_from_the_first(
     assert "skipped" in compiler_tier.others_tree(cfg, "clang", theirs)
 
 
+def test_an_operator_entry_whose_namespace_a_page_row_took_keeps_its_checkout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The entry is still in the operator's JSON, so its directories are. A mirror two such
+    entries shared goes with the last of them."""
+    root = tmp_path / "repos"
+    mirror = _old(root / "x.git")
+    monkeypatch.setattr(settings, "code_repos_root", str(root))
+    inner = {"org": "o", "repo": "o/in", "scip_checkout_dir": f"{tmp_path}/out/in"}
+    inner["git_dir"] = str(mirror)
+    outer = {"org": "o", "repo": "o/out", "namespace": "out", "git_dir": f"{tmp_path}/out.git"}
+    outer["scip_checkout_dir"] = f"{tmp_path}/out"
+    both = [inner | {"namespace": "in"}, inner | {"namespace": "in2"}]
+    _operator(monkeypatch, outer, *both)
+    gone = [c for c in repos.configured_repos() if c.namespace != "out"]
+    monkeypatch.setattr(settings, "code_self_service_enabled", True)
+    monkeypatch.setattr(repos, "_registry_loaded", True)
+    monkeypatch.setattr(repos, "_page_namespaces", frozenset({("o", "in"), ("o", "in2")}))
+    (cfg,) = repos.configured_repos()
+    assert "holds the checkout" in compiler_tier.shared_tree(cfg, "clang")
+    assert asyncio.run(retire.remove_mirror_if_orphaned(gone[0], [cfg]))
+    assert not mirror.exists()
+
+
 def test_a_removal_asks_for_the_skipped_entries_once_and_off_the_loop(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
