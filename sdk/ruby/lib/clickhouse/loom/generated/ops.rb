@@ -3288,7 +3288,7 @@ module ClickHouse
         end
 
         # `memory.changes` (viewer, read-only, experimental).
-        # List the keys of a namespace that changed between two record times, how each
+        # List the keys of a namespace that changed between two record times and how each
         # Required: org, namespace, since.
         def changes(body = nil, request_options: nil, **fields)
           call_op("memory.changes", body, fields, request_options)

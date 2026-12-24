@@ -16,16 +16,31 @@ import pytest
 import server.memory.app.handlers as memory_handlers
 import server.memory.app.pipeline as mp
 import server.memory.store as memory_store
-from server.core.errors import PreconditionFailedError
+from server.auth import single_user
+from server.auth.context import current_auth_var
+from server.auth.jwt import AuthInfo
+from server.core.errors import BackendUnavailableError, PreconditionFailedError
 from server.memory.app import bulk_set as bulk_set_mod
 from server.memory.app import pipeline_state as pipeline_state
 from server.memory.domain import extracted_facts as extracted
 from server.memory.domain import forget_requests as forget
+from server.memory.domain.provenance import pipeline_actor
+from server.observability import audit
+from server.operations.base import Role
 
 
 class _Out:
     tombstoned = True
     version = 1
+
+
+def _audit_rows(monkeypatch: pytest.MonkeyPatch, audited: list[dict[str, Any]]) -> None:
+    """Every `audit.emit_many` call lands in `audited`, and none reaches a store."""
+
+    async def emit_many(event_type: str, **row: Any) -> None:
+        audited.append({"event_type": event_type, **row})
+
+    monkeypatch.setattr(audit, "emit_many", emit_many)
 
 
 async def _write(
@@ -40,16 +55,18 @@ async def _write(
     store: dict[str, Any] | None = None,
     agent: str = "a",
     revised: bool = False,
+    audited: list[dict[str, Any]] | None = None,
 ) -> tuple[dict[str, str], list[str]]:
     """One window's write. `store` holds the rows a window wrote by key (their
     identity, class and version), read back by key under an exact identity, or under
     any with agent `*`, and removed by a delete, so a later window sees what an
     earlier one stored. A delete at a version other than the stored one is refused
     with 409, as the store refuses it; `revised` moves a row's version right after it
-    is read."""
+    is read. `audited` receives the audit rows the window writes."""
     written: dict[str, str] = {}
     deleted: list[str] = []
     rows = store if store is not None else {}
+    _audit_rows(monkeypatch, [] if audited is None else audited)
 
     async def _bulk(inp: Any, **_kw: Any) -> Any:
         for e in inp.entries:
@@ -342,6 +359,133 @@ async def test_an_imported_request_to_forget_without_one_agent_retires_nothing(
             agent=agent,
         )
         assert imported == ({}, []) and set(store) == {"user_salary"}
+
+
+def _forgotten(key: str, *, agent: str, session_id: str, actor: str) -> dict[str, Any]:
+    """The audit rows of one `dev/ns` window whose request to forget removed `key`."""
+    return {
+        "event_type": "memory.delete",
+        "org": "dev",
+        "namespace": "ns",
+        "actor": actor,
+        "subjects": [
+            {
+                "org": "dev",
+                "namespace": "ns",
+                "agent": agent,
+                "user_id": "-",
+                "session_id": session_id,
+                "run_id": "-",
+                "memory_key": key,
+                "via": "memory.set_from_messages",
+            }
+        ],
+        "request_id": "",
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_request_to_forget_leaves_an_audit_row_of_who_asked_and_the_key(
+    monkeypatch,
+) -> None:
+    """Fails when a request to forget tombstones a key and no `memory.delete` audit row
+    names the caller and the key: the tombstone stores the removed version's `actor`,
+    `memory.set_from_messages` is not audited and its bulk write's row names the keys
+    written, so nothing would say who removed the memory. The actor is the token's
+    subject, as on the row the transport writes for a `memory.delete` call: an
+    `audit.list` filter on one actor finds both."""
+    audited: list[dict[str, Any]] = []
+    caller = AuthInfo(
+        subject="alice",
+        org="dev",
+        namespaces=("ns",),
+        roles=(Role.WRITER,),
+        is_service_account=False,
+    )
+    bound = current_auth_var.set(caller)
+    try:
+        window = await _write(
+            monkeypatch,
+            [("user", "please forget my salary")],
+            [SALARY],
+            [dict(FORGET_SALARY)],
+            audited=audited,
+        )
+    finally:
+        current_auth_var.reset(bound)
+    assert window == ({}, ["user_salary"])
+    assert audited == [_forgotten("user_salary", agent="*", session_id="-", actor="alice")]
+
+
+@pytest.mark.asyncio
+async def test_an_imported_request_to_forget_is_audited_under_the_identity_it_deleted(
+    monkeypatch,
+) -> None:
+    """Fails when the audit row of a declared request's delete is missing, or names
+    another identity than the exact one the delete was sent under."""
+    store: dict[str, Any] = {}
+    await _write(
+        monkeypatch,
+        [("user", "I earn $120k a year")],
+        [],
+        [SAID_SALARY],
+        source_class="imported",
+        session_id="s1",
+        store=store,
+    )
+    audited: list[dict[str, Any]] = []
+    await _write(
+        monkeypatch,
+        [("user", "please forget my salary")],
+        [SALARY],
+        [dict(FORGET_SALARY)],
+        source_class="imported",
+        session_id="s1",
+        store=store,
+        audited=audited,
+    )
+    # No token and no pipeline stage stands behind the window: the row names no one.
+    assert audited == [_forgotten("user_salary", agent="a", session_id="s1", actor="anonymous")]
+
+
+@pytest.mark.asyncio
+async def test_only_the_keys_a_request_to_forget_tombstoned_are_audited(monkeypatch) -> None:
+    """Fails when a delete that found no live row is audited as a removal, or when a
+    delete that fails drops the row of a key removed before it: the retry of that window
+    finds the key gone and would write none. A queued window's replay has no token: its
+    row names the writer the replay runs as."""
+
+    async def delete(inp: Any) -> Any:
+        if inp.memory_key == "c_fails":
+            raise BackendUnavailableError("the store did not answer")
+        return SimpleNamespace(tombstoned=inp.memory_key == "b_removed")
+
+    audited: list[dict[str, Any]] = []
+    _audit_rows(monkeypatch, audited)
+    monkeypatch.setattr(memory_handlers, "handle_memory_delete", delete)
+    state = pipeline_state.WorkflowState(org="dev", namespace="ns", agent="a")
+    with pytest.raises(BackendUnavailableError), pipeline_actor("process:extraction-worker"):
+        await mp._retire_forgotten(state, {"a_gone", "b_removed", "c_fails"})
+    assert audited == [
+        _forgotten("b_removed", agent="*", session_id="-", actor="process:extraction-worker")
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_request_to_forget_with_no_token_names_the_single_user(monkeypatch) -> None:
+    """Fails when the row of a request to forget on a single-user server names another
+    actor than the row the transport writes for a `memory.delete` call there (`you`)."""
+
+    async def delete(inp: Any) -> Any:
+        return SimpleNamespace(tombstoned=True)
+
+    audited: list[dict[str, Any]] = []
+    _audit_rows(monkeypatch, audited)
+    monkeypatch.setattr(memory_handlers, "handle_memory_delete", delete)
+    monkeypatch.setattr(single_user, "single_user_subject", lambda: "you")
+    state = pipeline_state.WorkflowState(org="dev", namespace="ns", agent="a")
+    assert await mp._retire_forgotten(state, {"user_salary"}) == 1
+    assert audited == [_forgotten("user_salary", agent="*", session_id="-", actor="you")]
 
 
 @pytest.mark.asyncio

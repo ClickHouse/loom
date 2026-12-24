@@ -715,7 +715,7 @@ Fields for every `memory` op: [operations/memory.md](operations/memory.md).
 | [`memory.chain`](operations/memory.md#memorychain) | The rows a memory rests on and the evidence about it, or the rows resting on it. | viewer | read | no |  |
 | [`memory.change_request_decide`](operations/memory.md#memorychange_request_decide) | Accept or reject what an agent asked for. | writer | idempotent | hidden | yes |
 | [`memory.change_requests`](operations/memory.md#memorychange_requests) | What agents ask a person to change on the namespace's pinned and protected memories: one card a memory, the one asked about last first. | viewer | read | no |  |
-| [`memory.changes`](operations/memory.md#memorychanges) | List the keys of a namespace that changed between two record times, how each changed and who wrote the change. | viewer | read | no |  |
+| [`memory.changes`](operations/memory.md#memorychanges) | List the keys of a namespace that changed between two record times and how each changed. | viewer | read | no |  |
 | [`memory.clean_up`](operations/memory.md#memoryclean_up) | The memories of a namespace to consider removing, and why; it changes nothing. | viewer | read | no |  |
 | [`memory.clear`](operations/memory.md#memoryclear) | Bulk-tombstone memories in one scope. | admin | idempotent | yes | yes |
 | [`memory.consolidate`](operations/memory.md#memoryconsolidate) | Periodic consolidation pass — merges fragmented memories about the same subject that slip past hash-dedup and extraction-time dedup. | writer | write | yes | yes |

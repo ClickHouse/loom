@@ -609,7 +609,7 @@ What agents ask a person to change on the namespace's pinned and protected memor
 
 ## `memory.changes`
 
-List the keys of a namespace that changed between two record times, how each changed and who wrote the change.
+List the keys of a namespace that changed between two record times and how each changed.
 
 `POST /v1/memory.changes` · MCP `loom_memory_changes` · role `viewer` · read · not listed under the MCP `all` toolset · experimental
 

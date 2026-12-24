@@ -214,6 +214,10 @@ class _MemoryHistoryRow(BaseModel):
     redacted_at: datetime | None = None
     redaction_reason: Annotated[str, CONTENT] = ""
     content_sha256: str = ""
+    # Who wrote the value this version holds, as stored. A version that changes only the
+    # row's state (a lock, an unpin, an attestation, a restore, a delete) carries the
+    # writer of the version it was written over: a delete's is the writer of the removed
+    # version, and the audit log names who deleted it.
     actor: str = ""
     source_class: str = ""
     # The writer agent of this version: a namespace-wide
@@ -283,9 +287,11 @@ class MemoryHistoryOutput(AudienceEcho):
 
 
 class MemoryChangesInput(ReplyResume, PerItemInput):
-    """List the keys of a namespace that changed between two record times, how each
-    changed and who wrote the change. No entry carries a value: read the two texts
-    with memory.get and `version`."""
+    """List the keys of a namespace that changed between two record times and how each
+    changed. Each entry names the writer its newest version stores: for a `deleted`
+    change that is the writer of the removed version, and the audit log names who
+    removed it. No entry carries a value: read the two texts with memory.get and
+    `version`."""
 
     org: str
     namespace: str
@@ -334,7 +340,10 @@ class MemoryChange(BaseModel):
     # When the change took effect: the time a judged retirement names, else
     # `recorded_after`.
     changed_at: datetime
-    # Who wrote the after version, and its source, as stored.
+    # The writer, class and trace the after version stores. `actor` is who wrote the value
+    # that version holds: a version that changes only the row's state carries the writer
+    # of the version it was written over. For a `deleted` change it is the writer of the
+    # removed version; the audit log (`audit.list`) names who removed it.
     actor: str = ""
     source_class: str = ""
     source_trace: str = ""

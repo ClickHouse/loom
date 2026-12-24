@@ -66,6 +66,18 @@ class _BulkCapture:
         return _Out()
 
 
+def _audited_deletes(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str, str]]:
+    """The (event type, user, key) of each audit row a window writes for the keys it was
+    asked to forget, filled as they are written; no row reaches a store."""
+    audited: list[tuple[str, str, str]] = []
+
+    async def emit_many(event_type: str, *, subjects: list[dict[str, Any]], **_row: Any) -> None:
+        audited.extend((event_type, s["user_id"], s["memory_key"]) for s in subjects)
+
+    monkeypatch.setattr("server.observability.audit.emit_many", emit_many)
+    return audited
+
+
 async def _run_bulk_write(
     monkeypatch: pytest.MonkeyPatch,
     fact: dict,
@@ -496,6 +508,7 @@ async def test_forget_retires_the_named_memories_and_writes_nothing_for_them(
 
     monkeypatch.setattr(bulk_set_mod, "handle_memory_bulk_set", capture)
     monkeypatch.setattr(memory_handlers, "handle_memory_delete", fake_delete)
+    audited = _audited_deletes(monkeypatch)
     state = WorkflowState(
         org="dev",
         namespace="ns",
@@ -519,6 +532,7 @@ async def test_forget_retires_the_named_memories_and_writes_nothing_for_them(
     )
     out = await _step_bulk_write(state, {})
     assert deleted == [("user_salary", "*", "alice")]
+    assert audited == [("memory.delete", "alice", "user_salary")]
     assert out.forgotten == 1 and out.forgotten_keys == ["user_salary"]
     keys = [e.memory_key for e in capture.inputs[0].entries]
     assert keys == ["user_coffee_preference"]
@@ -639,6 +653,7 @@ async def test_a_phrased_forget_request_is_never_stored(monkeypatch: pytest.Monk
 
     monkeypatch.setattr(bulk_set_mod, "handle_memory_bulk_set", capture)
     monkeypatch.setattr(memory_handlers, "handle_memory_delete", fake_delete)
+    audited = _audited_deletes(monkeypatch)
     state = WorkflowState(
         org="dev",
         namespace="ns",
@@ -662,6 +677,8 @@ async def test_a_phrased_forget_request_is_never_stored(monkeypatch: pytest.Monk
         sorted(deleted) == ["user_bible_reading", "user_bible_reading_forget"]
         and out.forgotten == 1
     )
+    # Only the key a delete found live: the other names no removal.
+    assert audited == [("memory.delete", "alice", "user_bible_reading")]
     assert [e.memory_key for e in capture.inputs[0].entries] == ["user_drink_preference"]
 
 

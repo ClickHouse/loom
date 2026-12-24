@@ -22,6 +22,7 @@ from server.core.background import gather_or_cancel
 from server.core.datetimes import parse_iso_dt
 from server.core.errors import PreconditionFailedError, caller_text
 from server.core.hashing import hash_text
+from server.core.logging_config import request_id_var
 from server.core.naming import SENTINEL
 from server.embedding.documents import fit_inputs
 from server.identity.domain import ontology_notes
@@ -70,7 +71,7 @@ from server.memory.domain.past_time import start_before_end
 from server.memory.domain.premise_facts import premise_facts_from_messages
 from server.memory.domain.protection import MemoryProtectedError
 from server.memory.domain.recall_echoes import key_tokens, recall_echoes
-from server.observability import degradations
+from server.observability import audit, degradations
 from server.settings import settings
 
 if TYPE_CHECKING:
@@ -606,6 +607,31 @@ async def _fetch_for_forget_requests(
     return out
 
 
+async def _audit_forgotten(state: WorkflowState, deleted: list[MemoryDeleteInput]) -> None:
+    """The `memory.delete` audit row of each delete a request to forget landed: the
+    subject the transport gives the op's own row, and the op that asked as `via`. The
+    tombstone stores the removed version's `actor`, `memory.set_from_messages` is not
+    audited and its bulk write's row names the keys written, so this row alone says who
+    removed the key. Never raises."""
+    from server.auth.context import current_auth  # lazy, as in `writer_actor`
+    from server.auth.single_user import single_user_subject
+    from server.memory.app.provenance import writer_actor
+
+    auth = current_auth()
+    # The caller as the transport names it on a `memory.delete` call's row, so one `actor`
+    # filter finds both; a queued window's replay has no token and names the writer it
+    # runs as.
+    actor = (auth.subject if auth is not None else "") or writer_actor()
+    await audit.emit_many(
+        "memory.delete",
+        org=state.org,
+        namespace=state.namespace,
+        actor=actor or single_user_subject() or "anonymous",
+        subjects=[{**audit.input_subject(d), "via": "memory.set_from_messages"} for d in deleted],
+        request_id=request_id_var.get() or "",
+    )
+
+
 async def _retire_forgotten(state: WorkflowState, keys: set[str]) -> int:
     """Tombstone the live row of every key the user asked to forget, under
     this identity's org/namespace and any agent/session (the row may have
@@ -613,24 +639,28 @@ async def _retire_forgotten(state: WorkflowState, keys: set[str]) -> int:
     only a person may delete stays, its key in `skipped_protected`."""
     from server.memory.app.handlers import handle_memory_delete
 
-    n = 0
-    for key in sorted(keys):
-        try:
-            out = await handle_memory_delete(
-                MemoryDeleteInput(
-                    org=state.org,
-                    namespace=state.namespace,
-                    agent="*",
-                    user_id=state.user_id or "-",
-                    session_id="-",
-                    memory_key=key,
-                )
+    deleted: list[MemoryDeleteInput] = []
+    try:
+        for key in sorted(keys):
+            sent = MemoryDeleteInput(
+                org=state.org,
+                namespace=state.namespace,
+                agent="*",
+                user_id=state.user_id or "-",
+                session_id="-",
+                memory_key=key,
             )
-        except MemoryProtectedError:
-            state.skipped_protected.append(key)
-            continue
-        n += 1 if getattr(out, "tombstoned", False) else 0
-    return n
+            try:
+                out = await handle_memory_delete(sent)
+            except MemoryProtectedError:
+                state.skipped_protected.append(key)
+                continue
+            if getattr(out, "tombstoned", False):
+                deleted.append(sent)
+    finally:
+        # Also when a later delete fails: the window's retry finds these keys gone.
+        await _audit_forgotten(state, deleted)
+    return len(deleted)
 
 
 async def _retire_own_session_rows(state: WorkflowState, keys: set[str]) -> set[str]:
@@ -659,25 +689,27 @@ async def _retire_own_session_rows(state: WorkflowState, keys: set[str]) -> set[
         "user_id": state.user_id or "-",
         "session_id": state.session_id,
     }
-    retired: set[str] = set()
-    for key in sorted(keys):
-        row = await memory_repo.get_by_key(
-            memory_repo.Identity(**who), key, scope=WHOLE_NAMESPACE, fresh=True, strong=True
-        )
-        if row is None or row.source_class != state.source_class:
-            continue
-        try:
-            out = await handle_memory_delete(
-                MemoryDeleteInput(**who, memory_key=key), expected_version=row.version
+    deleted: list[MemoryDeleteInput] = []
+    try:
+        for key in sorted(keys):
+            row = await memory_repo.get_by_key(
+                memory_repo.Identity(**who), key, scope=WHOLE_NAMESPACE, fresh=True, strong=True
             )
-        except PreconditionFailedError:
-            continue  # revised since the read: no longer the row the session wrote
-        except MemoryProtectedError:
-            state.skipped_protected.append(key)
-            continue
-        if out.tombstoned:
-            retired.add(key)
-    return retired
+            if row is None or row.source_class != state.source_class:
+                continue
+            sent = MemoryDeleteInput(**who, memory_key=key)
+            try:
+                out = await handle_memory_delete(sent, expected_version=row.version)
+            except PreconditionFailedError:
+                continue  # revised since the read: no longer the row the session wrote
+            except MemoryProtectedError:
+                state.skipped_protected.append(key)
+                continue
+            if out.tombstoned:
+                deleted.append(sent)
+    finally:
+        await _audit_forgotten(state, deleted)  # as `_retire_forgotten` audits what landed
+    return {d.memory_key for d in deleted}
 
 
 async def _plan_segments(state: WorkflowState) -> list[Any]:

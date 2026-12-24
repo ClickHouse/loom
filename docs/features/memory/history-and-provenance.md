@@ -163,8 +163,11 @@ materialized view on every insert; it is the history that `memory.history`,
 A history row carries `version` (the write's nanosecond epoch), `written_at`, `value`,
 `confidence`, `pinned`, `expires_at`, `tombstoned_at`, `redacted_at`,
 `redaction_reason`, `content_sha256`, `agent`, `actor` and `source_class`. `created_at`
-is the row's first write and repeats on every version. `agent="*"` spans every writer of
-the key. `content_sha256` is the hash of the value the version serves: the hash
+is the row's first write and repeats on every version. `actor` is who wrote the value
+the version holds, which for a version that changes only the row's state is the writer
+of the version before it ([who wrote it](#who-wrote-it-actor-and-source-class)).
+`agent="*"` spans every writer of the key. `content_sha256` is the hash of the value
+the version serves: the hash
 `memory.get` answers for it as the head, which `if_match_sha256` and a required suite's
 results take. Under the ClickHouse authority an object's stored text can hold a null
 member, an empty object, a whole float or a dotted key that the served value drops or
@@ -221,13 +224,16 @@ the newest revisions; the Python client raises on that answer.
 `loom history versions <key> --namespace <ns>` prints one line a revision with the
 period it stood for and, for a rejected revision, `rejection reason:` and the reason on
 the same line; `--json` prints the answer with `rejection_reason`. `--diff A B` reads
-the two versions and prints who wrote each and a unified diff of their texts, or says
-which side is redacted or withheld. In the dashboard, a memory's **History** shows the
-reason under a rejected version. Tick **Compare** on two versions there: each is read
-by its version, and the drawer shows who wrote each, when, its source and the period it
-stood for, then the difference of the two texts, or why a side has none.
+the two versions and prints when each was recorded, who wrote its text and a unified
+diff of their texts, or says which side is redacted or withheld. In the dashboard, a
+memory's **History** shows the reason under a rejected version. Tick **Compare** on two
+versions there: each is read by its version, and the drawer shows who wrote its text,
+when it was recorded, its source and the period it stood for, then the difference of
+the two texts, or why a side has none. A delete's side names no writer.
 
-A tombstone is a version too, so a delete shows in history. `memory.restore` can
+A tombstone is a version too, so a delete shows in history. Its `actor` is the writer of
+the version it removed: [the audit log names who removed it](#who-removed-a-memory).
+`memory.restore` can
 reverse an automatic tombstone, or the tombstone of a version withdrawn by
 `memory.delete_version` with `withdraw_version`, within 14 days when no permanent refusal
 exists. The row
@@ -320,8 +326,11 @@ version there and is not listed.
 Each entry names the key and its identity, the `kind` of the change, the versions
 before and after with the time each was recorded, `changed_at`, the `actor`,
 `source_class` and `source_trace` of the after version, `text_changed` and
-`versions_in_window`. No entry carries a text: read the two versions with `memory.get`
-and `version`, which applies that read's guards. The kind is the first of these that
+`versions_in_window`. The `actor` is who wrote the value the after version holds: for a
+`deleted` change it is the writer of the version that was removed, and
+[the audit log names who removed it](#who-removed-a-memory). No entry carries a text:
+read the two versions with `memory.get` and `version`, which applies that read's guards.
+The kind is the first of these that
 holds, where in force means the status is `active` or `conflicted`:
 
 | Kind       | When                                                                           |
@@ -363,13 +372,14 @@ exits 3 when the last page is not complete or a page names a gap other than `cut
 the Memories page, **Changed since** under a record time lists the same changes, and
 the address keeps the time as `?changed_since=`. The counts are chips: pressing one
 keeps the rows to that kind and leaves the counts as they are. A row opens its memory
-with the change's two versions ticked for a comparison.
+with the change's two versions ticked for a comparison. A line ends with the entry's
+`actor`, and a row shows it as `written by`.
 
 For one instant, `memory.changes` with that `since` and a `namespace.rollback` dry run
 to it name the same keys, with one difference: a judged retirement that took effect
 after the instant is listed here as `retired`, and the dry run, which compares version
 stamps, does not name it. `memory.changes` also reads any closed window, writes nothing
-and adds the kind, the two versions and the writer of each change.
+and adds the kind, the two versions and the writer each after version stores.
 
 The op is experimental and is not in an MCP tool listing; an agent calls it through
 `loom_op`. It adds no work to a write or to another read. A page reads the versions of
@@ -391,10 +401,20 @@ LOOM_PAST_TIME_KEYS=100000 pytest tests/integration/test_memory_changes.py -k ma
 
 ## Who wrote it: actor and source class
 
-The server stamps `actor` (`human:<subject>` or `process:<subject>`) and `source_class`
+The server sets `actor` (`human:<subject>` or `process:<subject>`) and `source_class`
 on every row from the token and the operation. The `source_class` values are in
 [memory concepts](../../concepts/memory.md). A request may only downgrade its class to
 `external`, `imported` or `derived`.
+
+`actor` names who wrote the value a version holds. A write of a value stores its caller:
+`memory.set`, `memory.pin`, `memory.bulk_set`, `memory.amend`, and a caller's
+`memory.update` or `memory.update_by_id`, whether or not the text changes. A revision
+that extraction writes over a row keeps the row's writer. A version that changes only
+the row's state stores the `actor` of the version it was written over: a lock or an
+unlock, an unpin, an attestation, a restore, a rollback and a delete. `locked_by` and
+`verified_by` name who locked and who attested. A row therefore stays its writer's
+through a delete and a restore, and a delete's `actor` is the writer of the version it
+removed, not who removed it.
 
 `memory.provenance` returns both, plus:
 
@@ -449,6 +469,38 @@ starts with `memory.delete_version:`, `memory.withdraw_version:`, `copy_rule:`,
 The [knowledge factory walkthrough](../../use-cases/knowledge-factory.md#revise-the-lesson-and-verify-its-history)
 shows how to revise a saved lesson after its source changes and check the new
 citation alongside the old wording.
+
+### Who removed a memory
+
+No memory row stores who removed it. The audit log does: the call that removed a memory
+leaves a row whose `actor` is the caller, the token's subject. Read it with
+[`audit.list`](../observability/audit.md#reading-the-trail), filtered on the event type
+and, to find one caller's removals, on `actor`.
+
+| Removal                                                                              | `event_type`            | The row names                                                                                        |
+| ------------------------------------------------------------------------------------ | ----------------------- | ---------------------------------------------------------------------------------------------------- |
+| `memory.delete`                                                                      | `memory.delete`         | the key and the identity it was deleted under                                                        |
+| A request to forget in `memory.set_from_messages`                                    | `memory.delete`         | the same, one row a key removed, with `via: memory.set_from_messages`                                |
+| `memory.delete_version`                                                              | `memory.delete_version` | the key and the version                                                                              |
+| `memory.apply` with `action: delete`                                                 | `memory.apply`          | each key of `target.keys`, or each key and version of `target.rows`; no key for a filter or a search |
+| `memory.clear`                                                                       | `memory.clear`          | the agent and the user it cleared, and no key                                                        |
+| `namespace.rollback`                                                                 | `namespace.rollback`    | `as_of`, the counts of keys reinstated and removed, and `memory_keys` when the call named them       |
+| `blacklist.sweep`                                                                    | `blacklist.sweep`       | the pattern's id, and no key                                                                         |
+| `blacklist.add` with `sweep`                                                         | `blacklist.add`         | the pattern as a hash, and no key                                                                    |
+| Another op that deletes (`memory.move`, `memory.dedup_resolve`, `conflicts.resolve`) | the op name             | the naming fields of its input                                                                       |
+
+A window that `memory.set_from_messages` queued is extracted with no token: the row of
+its request to forget names the writer the window was queued under, as
+`human:<subject>` or `process:<subject>`. A row that names no key is matched to its
+deletes by time: `memory.changes` with `kinds: ["deleted"]` over a window that ends at
+the row's time lists them. Under the Postgres memory authority every committed revision
+also leaves a `memory.revision` row: a delete's holds the key, the version and
+`tombstoned: true`, and its `actor` is the caller as `human:<subject>` or
+`process:<subject>`.
+
+An audit row is written after the call succeeds, and its insert can fail without failing
+the call ([limits](../observability/audit.md#limits-and-failure-modes)), so a removal can
+lack its row. A delete that one of Loom's own workers writes has no caller to name.
 
 ## Evidence: which turns a fact came from
 
@@ -953,7 +1005,9 @@ To remove a person's data everywhere, use [erasure](./retention-and-erasure.md#e
 
 `namespace.rollback(as_of)` re-inserts, for each key, the highest version at or before
 `as_of` as the new head, and tombstones keys created after it. The rollback is itself new
-versions, so it can be undone the same way.
+versions, so it can be undone the same way. Each version it writes carries the `actor`
+of the version it was written over, and the rollback's audit row names who rolled back
+([who removed a memory](#who-removed-a-memory)).
 
 - Dry run by default, reporting `reinstate`, `remove` and `sample`; `dry_run=false`
   applies it.
@@ -1243,8 +1297,9 @@ The four operations are not MCP tools of the default listings; call them by name
 ## The audit log
 
 Every write that creates or changes memory leaves one hash-only row in `loom.audit_log`
-(key, id, content hash, actor, source class, verdict; never the value). Hourly
-checkpoints chain the log. See [audit](../observability/audit.md).
+(key, id, content hash, actor, source class, verdict; never the value). A removal's row
+names its caller, which no memory row stores ([who removed a memory](#who-removed-a-memory)).
+Hourly checkpoints chain the log. See [audit](../observability/audit.md).
 
 ## Limits
 

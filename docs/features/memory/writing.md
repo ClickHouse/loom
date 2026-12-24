@@ -448,7 +448,10 @@ memory drawer's History section send the same call.
 ## Provenance fields
 
 The server stamps `actor` (`human:<subject>` or `process:<subject>`, from the token) and
-`source_class` on every row. A request may only downgrade `source_class` to `external`,
+`source_class` on every row. `actor` is who wrote the row's value: a version that changes
+only the row's state, a delete included, keeps it
+([who wrote it](./history-and-provenance.md#who-wrote-it-actor-and-source-class)).
+A request may only downgrade `source_class` to `external`,
 `imported` or `derived`; any other value is a 422. `external` matters: `memory.ask` keeps
 unattested external rows out of synthesis. `source_resource_id` records the primary
 source (a path, document id or URL). The values are in

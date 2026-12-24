@@ -1036,7 +1036,29 @@ async def test_a_request_to_forget_retires_its_target_under_none(
     assert stored_rows.asked == asked and out.pipeline_errors == []
     assert (out.forget_requests, out.forgotten, out.forgotten_keys) == (1, 1, ["user_journal"])
     assert _deleted(stored_rows) == [("o", "n", "*", "u1", "-", "user_journal")]
-    assert out.written == [] and _inserted_tables(capture_env.ch) == _TURN_TABLES
+    # The removal's audit row is the one write beside the turns: the tombstone stores the
+    # removed version's writer, so this row is what names who asked and the key.
+    assert out.written == [] and _inserted_tables(capture_env.ch) == _TURN_TABLES | {
+        "loom.audit_log"
+    }
+    (audited,) = capture_env.ch.inserted("audit_log")
+    # No token stands behind this direct call, so the row names no one.
+    assert [audited[c] for c in ("event_type", "org", "namespace", "actor")] == [
+        "memory.delete",
+        "o",
+        "n",
+        "anonymous",
+    ]
+    assert json.loads(audited["subject"]) == {
+        "org": "o",
+        "namespace": "n",
+        "agent": "*",
+        "user_id": "u1",
+        "session_id": "-",
+        "run_id": "-",
+        "memory_key": "user_journal",
+        "via": "memory.set_from_messages",
+    }
     assert capture_env.calls == []
 
 

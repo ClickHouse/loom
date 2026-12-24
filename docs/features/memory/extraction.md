@@ -72,7 +72,9 @@ registered (at most 16; an HTTP `hook.*` step is refused). See the
 **Keys** are minted from a fact's subject and attribute, never its value. A later
 session that states the same attribute lands on the same key and revises the row. When
 the user asks to forget something, the matching rows are retired and named in
-`forgotten` / `forgotten_keys` (a window's latest 50 requests are matched by content). A
+`forgotten` / `forgotten_keys` (a window's latest 50 requests are matched by content).
+Each key removed leaves a `memory.delete` audit row that names who asked
+([who removed a memory](./history-and-provenance.md#who-removed-a-memory)). A
 request that declares a `source_class` retires only what its own session stored under
 that class, from earlier windows: its turns are imported history, said before the
 memories other sessions and agents stored since, which it leaves as they are. It relies

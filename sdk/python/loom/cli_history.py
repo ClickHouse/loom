@@ -107,20 +107,25 @@ revision, when it was recorded, when it was retired, its passages).
 
 `loom history changes` lists the keys that changed after `--since` and by `--until`
 (now when it is not given), with `memory.changes`: the counts by kind for the whole
-window first, then one line a change (the kind, the key, when it took effect, who wrote
-it) and the coverage sentence last. No line carries a text. `--kind` keeps the lines to
+window first, then one line a change (the kind, the key, when it took effect, the
+writer its newest version stores) and the coverage sentence last. A `deleted` line
+names the writer of the version that was removed: the audit log (`loom call
+audit.list`) names who removed it. No line carries a text. `--kind` keeps the lines to
 that kind and may be repeated; the counts are not narrowed. The default lists every
 agent's, user's and session's keys the token may read; `--agent`, `--user-id` and
 `--session-id` keep it to one. `--all` follows the cursor to the end.
 
 `loom history versions` lists the revisions of one key, newest first, with
-`memory.history`: one line a revision (its version, when it was recorded, who wrote it,
-its status, the world-time period it holds for with where its start came from,
-`amended` for a correction of a past period, when and why it was redacted, why its text
-is withheld, the record-time period it stood for and, for a rejected revision, the
-reason given). `--since` and `--until` keep the revisions recorded in that period.
-`--diff A B` reads the two versions with `memory.get`, prints who wrote each and when,
-and a unified diff of the two texts, or says which side is redacted or withheld.
+`memory.history`: one line a revision (its version, when it was recorded, the writer
+it stores, its status, the world-time period it holds for with where its start came
+from, `amended` for a correction of a past period, when and why it was redacted, why
+its text is withheld, the record-time period it stood for and, for a rejected revision,
+the reason given). The writer is who wrote the text the revision holds: a `deleted`
+revision names the writer of the version it removed, and the audit log names who
+removed it. `--since` and `--until` keep the revisions recorded in that period.
+`--diff A B` reads the two versions with `memory.get`, prints when each was recorded
+and who wrote its text, and a unified diff of the two texts, or says which side is
+redacted or withheld.
 
 `loom history restore` writes an earlier version of a key back as a new version, with
 `memory.update_by_id`. It prints what it would do and sends nothing until `--apply`:
@@ -1152,7 +1157,8 @@ def render_counts(counts: Mapping[str, Any]) -> str:
 
 
 def render_change(change: Mapping[str, Any]) -> str:
-    """One change on one line: the kind, the key, when it took effect, who wrote it."""
+    """One change on one line: the kind, the key, when it took effect and the writer its
+    newest version stores, which for a delete is the writer of the removed version."""
     parts = (change.get("kind"), change.get("memory_key"), change.get("changed_at"))
     return "  ".join((*(_line(part or "") for part in parts), _line(change.get("actor") or "-")))
 
@@ -1229,8 +1235,9 @@ def versions_request(args: argparse.Namespace) -> dict[str, Any]:
 
 
 def render_version(row: Mapping[str, Any]) -> str:
-    """One revision on one line: its version, when it was recorded, who wrote it, its
-    status, the marks it has (its world-time period, an amended period, a redaction,
+    """One revision on one line: its version, when it was recorded, the writer it stores
+    (who wrote the text it holds, so a delete's is the removed version's), its status,
+    the marks it has (its world-time period, an amended period, a redaction,
     withheld text), the record-time period it stood for and, where the server answers
     one, why it was rejected."""
     held = row.get("held_for") or {}
@@ -1252,8 +1259,9 @@ def render_version(row: Mapping[str, Any]) -> str:
 
 
 def _side(answer: Mapping[str, Any], version: int) -> tuple[str, str | None]:
-    """One side of a diff: the line that says who wrote the revision and when, and its
-    text, or None with the reason on the line when the read serves none."""
+    """One side of a diff: the line that says when the revision was recorded and who
+    wrote its text, and the text, or None with the reason on the line when the read
+    serves none."""
     head = f"version {version}"
     if not answer.get("found"):
         return f"{head}: no such revision", None
@@ -1268,7 +1276,8 @@ def _side(answer: Mapping[str, Any], version: int) -> tuple[str, str | None]:
 
 
 def render_diff(a: Mapping[str, Any], b: Mapping[str, Any], versions: tuple[int, int]) -> str:
-    """Who wrote each of two revisions and when, then a unified diff of their texts.
+    """When each of two revisions was recorded and who wrote its text, then a unified
+    diff of their texts.
     A side with no text to serve says why, and no diff is printed."""
     (head_a, text_a), (head_b, text_b) = _side(a, versions[0]), _side(b, versions[1])
     lines = [head_a, head_b]
