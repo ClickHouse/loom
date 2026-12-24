@@ -517,10 +517,32 @@ class SourceBase:
     ) -> list[dict[str, Any]]:
         """One bounded, cached read. `bound` says what the statement selects items by (refs,
         or one column's values): over Loom's store the projection reads only those items;
-        an external source ignores it. The cache key holds the caller's scope digest, so
-        two callers who read different rows never share an entry."""
+        an external source ignores it. A refs bound past `BOUND_REFS_MAX` reads in parts
+        of that many refs, side by side, each a bound read: a statement bound by refs
+        selects its rows item by item, so the parts' rows are the whole read's. The cache
+        key holds the caller's scope digest, so two callers who read different rows never
+        share an entry."""
         await self._admit()
         assert self.cfg is not None
+        step = store_loom.BOUND_REFS_MAX
+        if self.on_loom and bound is not None and len(bound.refs) > step:
+            refs = sorted(set(bound.refs))
+            parts = await asyncio.gather(
+                *(
+                    self._rows(
+                        tag,
+                        sql,
+                        params,
+                        cache_key=[cache_key, i],
+                        budget_ms=budget_ms,
+                        ttl_s=ttl_s,
+                        query_settings=query_settings,
+                        bound=store_loom.ItemBound(refs=tuple(refs[i : i + step])),
+                    )
+                    for i in range(0, len(refs), step)
+                )
+            )
+            return [row for part in parts for row in part]
         scope = await self.read_scope()
         if self.cfg.store == "loom":
             spec = self.cfg.store_spec
@@ -662,23 +684,10 @@ class SourceBase:
     ) -> list[dict[str, Any]]:
         """The rows of `tables` that `refs` name and the namespace reads, each with `id`,
         `source_id`, `upstream_id`, its `family`, the extra columns `cols` and, when the
-        source holds `item_aliases`, its earlier `source_id`s (`earlier`), in one statement;
-        over Loom's store one per `BOUND_REFS_MAX` refs, read side by side, so each stays a
-        bound read."""
+        source holds `item_aliases`, its earlier `source_id`s (`earlier`), in one statement."""
         wanted = sorted(set(refs))
         if not wanted:
             return []
-        step = store_loom.BOUND_REFS_MAX
-        if self.on_loom and len(wanted) > step:
-            parts = await asyncio.gather(
-                *(
-                    self._item_rows(
-                        tag, wanted[i : i + step], tables=tables, cols=cols, budget_ms=budget_ms
-                    )
-                    for i in range(0, len(wanted), step)
-                )
-            )
-            return [row for part in parts for row in part]
         scope = self._item_scope()
         select = ", ".join(("id", "source_id", "upstream_id", *cols))
         sql = " UNION ALL ".join(

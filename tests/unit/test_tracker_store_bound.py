@@ -134,7 +134,7 @@ async def test_a_statement_that_names_its_items_reads_only_them(gate) -> None:
     unbound = set()
     for s in gate.statements:
         if _BY_REFS.search(s.sql) and not _NOT_BY_REFS.search(s.sql):
-            if len(s.params["refs"]) <= store_loom.BOUND_REFS_MAX and "lg_bound" not in s.params:
+            if "lg_bound" not in s.params:
                 unbound.add(s.tag)
         elif _BY_VALUE.search(s.sql) and _DOCUMENTS in s.sql and "lg_bv" not in s.params:
             unbound.add(s.tag)
@@ -161,6 +161,12 @@ async def test_a_reader_that_follows_links_reads_the_items_own(gate, reader: str
     assert not any("FROM loom.item_links" in s.sql for s in gate.statements), reader
 
 
+def _bound_parts(gate: tl.LoomGate, tag: str) -> list[int]:
+    """The number of refs each `tag` statement's bound names, smallest first."""
+    families = len(SPEC.kinds or {})
+    return sorted(len(s.params["lg_bound"]) // families for s in gate.statements if s.tag == tag)
+
+
 async def test_far_ends_past_a_bound_s_size_are_read_in_bound_parts(gate) -> None:
     """An issue fixed by more changes than one bound names reads them in parts, each
     bound, never the whole projection."""
@@ -169,7 +175,21 @@ async def test_far_ends_past_a_bound_s_size_are_read_in_bound_parts(gate) -> Non
         {**gate.edge_rows[0], "dst_ref": f"{tl.REPO}#{1000 + n}"} for n in range(many)
     ]
     await TrackerSource(tl.ORG, tl.NAMESPACE).fix_prs_of_issue(tl.ORG, tl.NAMESPACE, 7)
-    reads = [s for s in gate.statements if s.tag == "issue_fixes"]
-    assert len(reads) == 2
-    assert all("lg_bound" in s.params for s in reads)
-    assert sorted(len(s.params["refs"]) for s in reads) == [10, store_loom.BOUND_REFS_MAX]
+    assert _bound_parts(gate, "issue_fixes") == [10, store_loom.BOUND_REFS_MAX]
+
+
+async def test_numbers_over_many_repositories_are_read_in_bound_parts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """64 numbers over 16 repositories name more refs than one bound: the issue and the
+    change reads each run in bound parts that name every ref, never the whole projection."""
+    repos = [f"acme/widgets{r}" for r in range(16)]
+    tl.bind(monkeypatch, tl.loom_row(spec=SPEC, repos=repos))
+    tl.reach(monkeypatch, {"team": True})
+    gate = tl.install(monkeypatch, tl.LoomGate())
+    numbers = list(range(1, 65))
+    await TrackerSource(tl.ORG, tl.NAMESPACE).items_by_number(tl.ORG, tl.NAMESPACE, numbers)
+    for tag in ("items_issues", "items_prs"):
+        parts = _bound_parts(gate, tag)
+        assert sum(parts) == len(repos) * len(numbers), tag
+        assert max(parts) <= store_loom.BOUND_REFS_MAX, tag

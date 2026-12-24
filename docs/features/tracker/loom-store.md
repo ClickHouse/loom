@@ -137,9 +137,12 @@ caller.
 
 `tracker.source.check` and `loom tracker-contract-check` report a binding on Loom's store
 from its stored spec, with no credential: what it provides, the columns it holds and each
-template's readiness. `tracker.source.list` shows its row with `store: loom` and
-`mode: loom`, a closed breaker, no freshness counts and no feed, and its `store_spec` to an
-admin of every one of its namespaces.
+template's readiness. `tracker.source.check` checks the audience of each restricted
+namespace against the same report, and `tracker.source.set_audience` the audience it sets.
+A namespace that declares no audience is named as serving nothing, and the containers an
+audience declares are not sampled. `tracker.source.list` shows its row with `store: loom`
+and `mode: loom`, a closed breaker, no freshness counts and no feed, and its `store_spec` to
+an admin of every one of its namespaces.
 
 ## Cache and erasure
 

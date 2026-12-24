@@ -265,7 +265,7 @@ def test_every_value_is_a_bound_parameter() -> None:
     assert "zzfixes" in scope.params["lg_rel_names"]
 
 
-def test_a_refs_bound_names_each_family_address_and_a_large_one_reads_the_whole_table() -> None:
+def test_a_refs_bound_names_each_family_address_and_a_larger_one_is_refused() -> None:
     spec = store_loom.default_spec(["team"])
     scope = _scope(spec)
     sql = f"SELECT source_id, title FROM {DB}.github_issues FINAL"
@@ -273,8 +273,8 @@ def test_a_refs_bound_names_each_family_address_and_a_large_one_reads_the_whole_
     assert extra == {"lg_bound": ["github://acme/widgets/issues/3", "github://acme/widgets/pull/3"]}
     assert "{lg_bound:Array(String)}" in out
     many = tuple(f"acme/widgets#{i}" for i in range(store_loom.BOUND_REFS_MAX + 1))
-    whole, extra = store_loom.rewrite(sql, spec, scope, ItemBound(refs=many))
-    assert extra == {} and "lg_bound" not in whole
+    with pytest.raises(ValueError, match="at most"):
+        store_loom.rewrite(sql, spec, scope, ItemBound(refs=many))
 
 
 def test_a_facet_bound_applies_only_where_one_text_facet_holds_the_column() -> None:

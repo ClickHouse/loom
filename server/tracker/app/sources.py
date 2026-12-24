@@ -1142,11 +1142,11 @@ def _item_roots() -> dict[str, str]:
     return {"github": github.ADDRESS_ROOT}
 
 
-async def _check_store_spec(org: str, spec: store_loom.StoreSpec) -> record_contract.ContractReport:
-    """Refuse a spec this binding may not read, else its contract report: too many read
-    namespaces, a mirror or derived one, one the caller does not administer (or that does
-    not exist, in the same words), a kind that is no source kind or keeps no numbered
-    items, an address outside the kind's, or a relation no read namespace registers."""
+async def _check_store_spec(org: str, spec: store_loom.StoreSpec) -> None:
+    """Refuse a spec this binding may not read: too many read namespaces, a mirror or
+    derived one, one the caller does not administer (or that does not exist, in the same
+    words), a kind that is no source kind or keeps no numbered items, an address outside
+    the kind's, or a relation no read namespace registers."""
     from server.auth.fail_closed import note_answered_unverified
     from server.identity.app.namespace_ontology import load_relations_of
     from server.knowledge.domain import kinds
@@ -1197,12 +1197,12 @@ async def _check_store_spec(org: str, spec: store_loom.StoreSpec) -> record_cont
     if wanted:
         registered = await load_relations_of(org, names)
         held = {r for ix in registered.values() for r in ix.relations}
-        for rel in sorted(wanted - held):
+        missing = sorted(wanted - held)
+        if missing:
             raise ValidationError(
-                f"relation {rel!r} is not registered in any read namespace",
+                f"relation {missing[0]!r} is not registered in any read namespace",
                 code="BAD_STORE_SPEC",
             )
-    return store_loom.report(spec)
 
 
 async def _write_source(
@@ -1285,7 +1285,8 @@ async def _add_on_loom(
     assert input.store_spec is not None
     await _require_store_fleet()
     spec = store_loom.filled(input.store_spec)
-    report = dataclasses.replace(await _check_store_spec(input.org, spec), source=name)
+    await _check_store_spec(input.org, spec)
+    report = store_loom.report_for(spec, name)
     subject = acting_subject()
     common: dict[str, Any] = {
         "name": name,
@@ -2201,9 +2202,7 @@ def _check_on_loom(
     """`tracker.source.check` of a binding on Loom's store: its report from its stored
     spec and the audience check of each restricted namespace of `entries` against it, with
     no external client and no credential."""
-    rep = (
-        store_loom.report_for(spec, name, checked_at=time.monotonic()) if spec is not None else None
-    )
+    rep = store_loom.report_for(spec, name) if spec is not None else None
     restricted = sorted((e for e in entries if e.restricted), key=lambda e: e.namespace)
     # no container is sampled, so no check lists one an admin alone may read
     audiences = [

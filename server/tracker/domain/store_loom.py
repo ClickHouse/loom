@@ -90,10 +90,8 @@ DERIVABLE: Final = (
         "version_history_private",
     }
 )
-# Refs a bound read renders into addresses; past it the statement reads the full
-# projection, so a read of more refs by key (`SourceBase._item_rows`, which an edge read's
-# far ends take) runs in parts of this size. Not a setting: it bounds one statement's
-# parameters.
+# Refs one bound read renders into addresses: `SourceBase._rows` reads a larger refs bound
+# in parts of this size. Not a setting: it bounds one statement's parameters.
 BOUND_REFS_MAX: Final = 512
 # The refusal of a binding on Loom's store sent without the namespaces it reads.
 NEEDS_READ_NAMESPACES: Final = (
@@ -825,7 +823,8 @@ def rewrite(
 ) -> tuple[str, dict[str, Any]]:
     """`sql` with each logical table it names replaced by its projection, a table the spec
     does not project by an empty stub, and the bound's values to bind. Raises
-    `MappingError` when a reference to the store is left: the read fails closed."""
+    `MappingError` when a reference to the store is left: the read fails closed. A refs
+    bound names at most `BOUND_REFS_MAX` refs."""
     rep = report(spec)
     named = {
         t
@@ -836,15 +835,14 @@ def rewrite(
     extra: dict[str, Any] = {}
     if bound is not None and bound.refs:
         if len(bound.refs) > BOUND_REFS_MAX:
-            bound = None
-        else:
-            addresses = {
-                a
-                for fs in (spec.kinds or {}).values()
-                for ref in bound.refs
-                if (a := address_of(fs.address, ref)) is not None
-            }
-            extra["lg_bound"] = sorted(addresses)
+            raise ValueError(f"a refs bound names at most {BOUND_REFS_MAX} refs")
+        addresses = {
+            a
+            for fs in (spec.kinds or {}).values()
+            for ref in bound.refs
+            if (a := address_of(fs.address, ref)) is not None
+        }
+        extra["lg_bound"] = sorted(addresses)
     elif bound is not None and bound.facet is not None:
         column, values = bound.facet
         fields = {f for t in mapped if (f := _bound_field(spec, t, column)) is not None}
