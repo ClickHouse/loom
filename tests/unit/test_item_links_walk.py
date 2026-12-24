@@ -989,6 +989,40 @@ async def test_a_graph_alone_that_fits_no_link_is_refused(world: LinkWorld) -> N
             item_links_read.answer_graph(walk, room, graph_only=True)
 
 
+async def test_the_least_budget_a_graph_refusal_names_serves_the_call_sent_back(
+    world: LinkWorld,
+) -> None:
+    """Fails when a graph's refusal measures the least graph with its continuations as the
+    call names them: a call under its connection's budget sends no `reply_chars`, so the
+    retry that sends the least budget named, which the graph's cut then names too, is
+    refused again. The retry serves the least graph and its cut."""
+    world.doc(ISSUE)
+    for i in range(30):
+        world.doc(f"x/{i:02d}.md")
+        world.link(ISSUE, ISSUE, f"x/{i:02d}.md")
+    out = KnowledgeGetOutput(found=True, source_uri=ISSUE)
+    out._projection = frozenset({"source_uri"}) | FETCH_ALWAYS
+    inp = KnowledgeGetInput(org=ORG, namespace="pub", source_uri=ISSUE, links={})
+    walk = await item_links_read.read_links(inp, world.seed_row(ISSUE), call={})
+    with bind_budget(ReplyBudget(400, "connection")):
+        room = document_reads._graph_room(out, inp)
+        with pytest.raises(ReplyBudgetTooSmallError) as refused:
+            item_links_read.answer_graph(walk, room, graph_only=True)
+    least = refused.value.extra["min_reply_chars"]
+
+    retry = inp.model_copy(update={"reply_chars": least})
+    walk = await item_links_read.read_links(
+        retry, world.seed_row(ISSUE), call={"reply_chars": least}
+    )
+    with bind_budget(ReplyBudget(least, "call")):
+        graph = item_links_read.answer_graph(
+            walk, document_reads._graph_room(out, retry), graph_only=True
+        )
+
+    assert graph.edges and graph.cut is not None
+    assert graph.cut.next.arguments["reply_chars"] == least
+
+
 async def test_a_reply_cursor_at_the_start_replays_the_whole_walk(world: LinkWorld) -> None:
     chain(world)
     whole = await world.get(ISSUE, depth=2)

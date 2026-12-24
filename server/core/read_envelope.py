@@ -1015,8 +1015,10 @@ class ReplyBudget:
     # every client); a handler that fits its own answer measures it fenced only then.
     fences_copied_text: bool = False
     # Whether the transport writes the coverage sentence of an answer at another time on a
-    # line before its JSON (MCP's text block, every read); a handler that fits its own
-    # answer counts that line only then.
+    # line before its JSON; a handler that fits its own answer counts that line only then.
+    # MCP's text block (`lean_results.tool_text`) does both, so MCP sets both: they stay
+    # two fields so each measure names what it counts, the fence of a copied document and
+    # the coverage line of any read at another time.
     writes_coverage_line: bool = False
     # How the transport writes an answer's JSON-mode dump before it sends it (`as_sent`):
     # MCP's, with the empty values it leaves out dropped, for a call that does not keep the
@@ -1045,7 +1047,9 @@ class ReplyBudget:
         the rest of the answer: as dumped, which the sent form only shortens, with each
         continuation in it as the transport names it (`sent_adds`). MCP names a tool
         there, so a continuation can be longer than its dump: 34 characters through
-        `loom_op`. What the transport adds beside the answer goes to other keys."""
+        `loom_op`. `key` is one the transport writes nothing at but continuations, such as
+        `graph`; at one it fills from the request (`applied`, `audience`, `coverage`,
+        `degraded`, `ignored_args`) the part would be measured with what it adds there."""
         if self.sent_adds is None:
             return part
         return self.sent_adds({key: part})[key]

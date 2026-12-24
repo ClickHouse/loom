@@ -3865,13 +3865,14 @@ def test_a_meeting_page_read_for_an_audience_keeps_its_continuation(
 def test_a_page_measured_as_sent_with_every_addition_holds_what_is_sent(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when the page's measure leaves out something the MCP reply adds after the
-    handler (`gates.handled`, `_success_response`), or adds less of it than they do
-    (`mcp_outcome.reply_adds`). The first page of a copied meeting carries every addition:
-    the clamp of `reply_chars`, the `include_per_item` entry, the audience echoed,
-    `ignored_args` with `did_you_mean`, the request's `degraded` notes, the continuation
-    through `loom_op` and `namespace_defaulted`. Its answer measured as sent
-    (`document_reads._sent_chars`), beside a mentor's hint as long as one can be, holds at
+    """Fails when the page's measure (`mcp_outcome.reply_adds`) leaves out something the MCP
+    reply adds after the handler (`gates.handled`, `_success_response`), or adds less of it
+    than they do. The first page of a copied meeting carries every addition: the clamp of
+    `reply_chars`, the `include_per_item` entry, the audience echoed, `ignored_args` with
+    `did_you_mean`, the request's `degraded` notes, the continuation through `loom_op` and
+    `namespace_defaulted`. Its answer as sent (`ReplyBudget.as_sent`) holds every key
+    Claude Code is sent but the mentor's hint, so dropping any addition fails, and its
+    measure (`document_reads._sent_chars`), beside a hint as long as one can be, holds at
     least what Claude Code is sent."""
     from unittest.mock import AsyncMock
 
@@ -3898,11 +3899,14 @@ def test_a_page_measured_as_sent_with_every_addition_holds_what_is_sent(
         return frozenset({"team"})
 
     measured: list[int] = []
+    keys: list[set[str]] = []
     fit = document_reads._fit_answer
 
     async def measuring(*args: Any) -> Any:
         output = await fit(*args)
-        measured.append(document_reads._sent_chars(output, current_budget()))
+        budget = current_budget()
+        measured.append(document_reads._sent_chars(output, budget))
+        keys.append(set(budget.as_sent(output.model_dump(mode="json"))))
         return output
 
     monkeypatch.setattr(document_reads, "_discussion", noted)
@@ -3932,6 +3936,10 @@ def test_a_page_measured_as_sent_with_every_addition_holds_what_is_sent(
     assert {"include_turn", "not_an_argument"} <= set(sent["ignored_args"])
     assert sent["did_you_mean"] and sent["namespace_defaulted"]
     assert sent["cut"]["next"]["tool"] == "loom_op" and sent["hint"] == hint[1]
+    # The keys sent are those measured, the hint added, less those the op's own trims
+    # drop at their default (`mcp_op_result`), which the measure keeps.
+    assert set(sent) - keys[-1] == {"hint", "hint_code"}
+    assert keys[-1] - set(sent) == {"_meta", "authority", "machine_authored"}
     full_hint = reply_chars({"hint": hint[1], "hint_code": hint[0]}) - reply_chars({}) + 2
     assert measured[-1] + full_hint >= _sent_size(page)
 

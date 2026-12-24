@@ -542,6 +542,27 @@ async def test_a_passage_alone_past_the_budget_is_refused(past: dict[str, Any]) 
     assert refused.value.extra["min_reply_chars"] > 1_000
 
 
+async def test_the_least_budget_a_passage_refusal_names_serves_the_call_sent_back(
+    past: dict[str, Any],
+) -> None:
+    """Fails when the cut a page of passages is measured beside names the call's own
+    `reply_chars`: a call under its connection's budget sends none, so its refusal would
+    name a least budget that the retry's cut, naming it as `reply_chars`, outgrows. The
+    retry with the least budget named serves the first passage and the cut."""
+    past["passages"] = _passages(n=2)
+    asked = KnowledgeGetInput(org="acme", namespace="team", source_uri=URI, revision=2)
+    with bind_budget(ReplyBudget(1_000, "connection")):
+        with pytest.raises(ReplyBudgetTooSmallError) as refused:
+            await document_reads.handle_knowledge_get(asked)
+    least = refused.value.extra["min_reply_chars"]
+
+    page = await _read(least, revision=2, reply_chars=least)
+
+    assert [p.chunk_idx for p in page.passages or []] == [0]
+    assert page.cut is not None and page.cut.next is not None
+    assert page.cut.next.arguments["reply_chars"] == least
+
+
 async def test_a_paged_read_records_its_cut_on_the_ledger_row(
     reads: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:

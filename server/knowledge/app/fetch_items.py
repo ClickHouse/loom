@@ -246,9 +246,9 @@ async def _served(
     if budget.chars is None:  # nothing but the items past the bound is deferred
         at_once = len(reading) if input.fresh else _ITEM_READS_AT_ONCE
         return await _a_few_at_a_time(read_fresh if input.fresh else read, reading, at_once)
+    held = _held(input, items, budget, walk, max_items)
     budget = replace(budget, sent_form=None, sent_adds=None, clamped_from=None)
     with bind_budget(budget):
-        held = _held(input, items, budget, walk, max_items)
         return await _fitted(input, reading, budget, held, read, read_fresh)
 
 
@@ -510,19 +510,23 @@ def _held(
     walk: LinkWalk | None,
     max_items: int,
 ) -> int:
-    """What the answer takes beside the items it serves, at most: every item deferred, the
-    cut that reads them all, its `reply_chars`, when the call sends one, at the widest a
-    call may send, with `walk` the least graph it serves (the items read and no link) and
-    how it served the links, and room for what the sent reply adds, as the reply is
-    measured (`_sent_size`). So the least budget a refusal names serves the call when it
-    is sent back as `reply_chars`, whatever its digits."""
-    if input.reply_chars is not None:
-        input = input.model_copy(update={"reply_chars": REPLY_CHARS_WIRE_MAX})
+    """What the answer takes beside the items it serves, at most, under `budget`, the
+    call's: every item deferred, the cut that reads them all, with `walk` how it served
+    the links and the least graph it serves (the items read and no link), measured as
+    `_graph_room` fits it, and room for what the sent reply adds, the rest measured as
+    the reply is (`_sent_size`). Every continuation names `reply_chars` at the widest a
+    call may send (`item_links_read.widest_continuations`), so the least budget a refusal
+    names serves the call when it is sent back as `reply_chars`, whatever its digits, and
+    the least graph fits beside the items."""
+    input = input.model_copy(update={"reply_chars": REPLY_CHARS_WIRE_MAX})
     skeleton = _answer(input, [], items, budget, max_items)
-    if walk is not None:
-        item_links_read.note_walk(skeleton, walk, input)
-        skeleton.graph = walk.graph(0)
-    return _sent_size(skeleton, fenced=budget.fences_copied_text) + PAGE_MARGIN_CHARS
+    if walk is None:
+        return _sent_size(skeleton, fenced=budget.fences_copied_text) + PAGE_MARGIN_CHARS
+    item_links_read.note_walk(skeleton, walk, input)
+    room = _graph_room(skeleton, budget)
+    assert budget.chars is not None and room is not None  # only a bounded read holds room
+    least = item_links_read.widest_continuations(walk.graph(0, room.reason))
+    return budget.chars - room.chars + room.measure(least)
 
 
 def _widened(error: BaseException, held: int, budget: ReplyBudget) -> BaseException:

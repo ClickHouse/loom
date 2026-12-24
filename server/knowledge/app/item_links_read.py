@@ -121,6 +121,7 @@ from server.knowledge.store.documents import DocumentRow
 from server.memory.app import entity_read
 from server.memory.domain import prompt_fence
 from server.observability import metrics
+from server.operations.reply_shape import REPLY_CHARS_WIRE_MAX
 from server.settings import settings
 
 if TYPE_CHECKING:
@@ -1090,6 +1091,30 @@ def graph_chars(graph: Graph, source_class: str | None, budget: ReplyBudget) -> 
     return units.reply_chars(held["graph"]) + note
 
 
+def widest_continuations(graph: Graph) -> Graph:
+    """`graph` with each continuation naming `reply_chars` at the widest a call may send,
+    the form a least budget is measured from: the call sent back with that budget as its
+    `reply_chars` names it in each continuation, whatever its digits, where the call it
+    retries may name another or none."""
+
+    def widest(call: NextCall) -> NextCall:
+        arguments = {**call.arguments, "reply_chars": REPLY_CHARS_WIRE_MAX}
+        return call.model_copy(update={"arguments": arguments})
+
+    nodes = [
+        node
+        if node.cut is None
+        else node.model_copy(
+            update={"cut": node.cut.model_copy(update={"next": widest(node.cut.next)})}
+        )
+        for node in graph.nodes
+    ]
+    cut = (
+        None if graph.cut is None else graph.cut.model_copy(update={"next": widest(graph.cut.next)})
+    )
+    return graph.model_copy(update={"nodes": nodes, "cut": cut})
+
+
 @dataclass(frozen=True, slots=True)
 class _Served:
     """One link a page serves, as the answer lists it: where the walk served it, its edge,
@@ -1209,7 +1234,7 @@ def answer_graph(walk: LinkWalk, room: Room | None, *, graph_only: bool = False)
             raise ReplyBudgetTooSmallError(
                 min_reply_chars=budget.chars
                 - room.chars
-                + room.measure(walk.graph(least, room.reason)),
+                + room.measure(widest_continuations(walk.graph(least, room.reason))),
                 bound_by=budget.bound_by,
                 chars=budget.chars,
                 narrow=(*_LINKS_NARROW, "links.derived") if derived else _LINKS_NARROW,

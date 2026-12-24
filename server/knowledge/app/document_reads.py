@@ -2147,7 +2147,8 @@ def _fit_page(output: KnowledgeGetOutput, input: KnowledgeGetInput) -> None:
     pages read cover the whole text and, for a cut, the `cut.next` that reads on. With no
     budget, or `fields` that leave `content` out, the page is the rest of the span. An
     answer with no text is left as it is.
-    Raises `ReplyBudgetTooSmallError` when the budget leaves no room for the text."""
+    Raises `ReplyBudgetTooSmallError` when the budget leaves the page less than the least
+    page (`fetch_page.PAGE_MIN_CHARS`) and the rest of the span does not fit (`_planned`)."""
     served = output._served
     if served is None:
         return
