@@ -151,8 +151,8 @@ async def test_a_get_cancelled_after_its_own_read_failed_retrieves_that_error(
         gc.collect()  # a task whose error nobody retrieved reports it when collected
     finally:
         loop.set_exception_handler(previous)
-    assert own[0]() is None  # collected, so an error nobody retrieved was reported
     assert not [c for c in unretrieved if "the own read failed" in str(c.get("exception"))]
+    assert own[0]() is None  # collected, so an unretrieved error would have been reported
 
 
 async def test_a_get_cancelled_during_the_plan_cancels_the_own_read(
