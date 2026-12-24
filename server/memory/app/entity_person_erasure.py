@@ -1,32 +1,26 @@
-"""What a person's erasure removes of the entity plane: their records, the records one
-hop joins to them, and the addresses a mention of them names
-(docs/architecture/entity-identity.md#erasure). Reads only: the erasure's entity step
-(`server.erasure.app.saga_steps.erase_entity_person`) deletes what the plan names.
+"""What a person's erasure removes of the entity plane. Reads only: the erasure's entity
+step (`server.erasure.app.saga_steps.erase_entity_person`) deletes what the plan names.
+The rules in full: docs/architecture/entity-identity.md#erasure.
 
-The person's own records are those that held a person key of one of their emails in any
-version, or were written under their user id. One hop joins to them the other holders of
-one of their match keys in the same namespace and kind when the key is one identity
-(`entity_kinds.verified_join`) and an own record is among those holders, and the other end
-of an unrevoked `same` decision between one of them and another record. No hop starts from
-a record a hop found, so a chain of decisions never reaches a stranger's record; the
-decisions naming a joined record go with it. The addresses are each own record's address
-and declared aliases, every alias address the planned records and the decisions on them
-asserted, retracted ones too, and the mention address each `same` decision tied to a
-planned record: what a mention link of the person names. A `same` that ties a mention to a
-record outside the plan is someone else's, though a planned record has since taken the
-mention's address: its rows, its pair's suggestion row and its alias stay. Each address is
-the person's in one namespace, the record's, the owner's or the decision's: an entity
-address names no namespace, and the same value in another namespace may be someone else's.
-An address that a record outside the plan also holds there is not the person's either: a
-mention of it may name that record, so only the rows tying it to the person go, the pair
-rows naming a planned record's own address among them. A mention link names no namespace
-and resolves through every namespace its reader can read that holds its kind, so it goes
-by an address only when no record outside the plan holds that address in any such
-namespace the erasure reaches. Under a namespace admin's confirmation the reads stay in
-its reach, so an address that only a record outside the reach also holds counts as the
-person's, and its mention links in the reach go.
-The plan is read again on every run, from the records the step deletes last, so nothing
-carries between runs.
+Planned: the person's records, those that held a person key of one of their emails in any
+version or were written under their user id; the records one hop joins to them, by a match
+key that is one identity (`entity_kinds.verified_join`) or an unrevoked `same` decision,
+never a second hop; and the addresses a mention of them names: each record's address and
+declared aliases, every alias address the planned records and their decisions asserted,
+and the mention each `same` tied to a planned record.
+
+Someone else's: an address is the person's only in the namespace it came from, and not
+where a record outside the plan holds it too, one live or retired within the history
+window, as the reads that resolve a mention serve it. A mention link names no namespace,
+so it goes by an address only when no such record holds the address in any namespace of
+the reach that holds its kind. The rows of a `same` that ties a mention to a record
+outside the plan stay.
+
+Reach: under a namespace admin's confirmation every read binds its namespaces, so a holder
+outside them does not count.
+
+Bounds: past each bound the plan fails closed. The plan is read again on every run, from
+the records the step deletes last, so nothing carries between runs.
 """
 
 from __future__ import annotations
@@ -295,10 +289,11 @@ async def _held_elsewhere(
     by a live alias resolving the address to that record, or more records hold it than one
     identity has (VERIFIED_HOLDERS_MAX, a shared address to the reads); and the key of
     each address held so in any namespace of the reach, a record by its key only in a
-    namespace that holds its kind, the only ones a mention resolves through, read past
-    the process cache (`read_kind_namespaces`). A mention of it may name that record.
-    LoomServerError past KIND_NAMESPACES_MAX such namespaces, whose cut list may leave
-    out the other holder."""
+    namespace that holds its kind, the only ones a mention resolves through, every one of
+    them read past the process cache (`kind_namespace_pages`). A mention of it may name
+    that record. A record counts only as the reads that resolve a mention serve it: live,
+    or retired within the history window."""
+    days = settings.knowledge_entity_catalog_history_days
     planned = {(ns, address_key(org, address_of(kind, key))) for ns, kind, key in refs}
     targets = await entity_link_reads.alias_targets(
         org, sorted({k for _, k in keyed.values()}), reach, per_key=VERIFIED_HOLDERS_MAX + 1
@@ -311,7 +306,7 @@ async def _held_elsewhere(
     }
     named = {(ns, ref.kind, ref.key) for ns, a in keyed if (ref := parse_address(a))}
     # A record under an end's kind and key in the end's own namespace: point reads.
-    for r in await records_store.rows_of_refs(org, sorted(named - refs)):
+    for r in await records_store.rows_of_refs(org, sorted(named - refs), history_days=days):
         held.add((r.namespace, address_key(org, r.address)))
     anywhere = {k for _, k in held}
     # And in any namespace of the reach that holds the kind, on the sort key's prefix: one
@@ -322,16 +317,10 @@ async def _held_elsewhere(
     for _, kind, key in named:
         by_kind[kind].add(key)
     for kind, keys in sorted(by_kind.items()):
-        held_in, cut = await namespace_ontology.read_kind_namespaces(org, kind)
-        if cut:
-            raise LoomServerError(
-                f"the namespaces holding entity kind {kind} exceed "
-                f"{namespace_ontology.KIND_NAMESPACES_MAX}; nothing was erased"
-            )
-        nss = held_in if reach is None else sorted(set(held_in) & set(reach))
-        for ns, _, key in await records_store.refs_holding(
-            org, nss, kind, sorted(keys), per_key=per_key
-        ):
-            if (ns, kind, key) not in refs:
-                anywhere.add(address_key(org, address_of(kind, key)))
+        async for nss in namespace_ontology.kind_namespace_pages(org, kind, reach):
+            for ns, _, key in await records_store.refs_holding(
+                org, nss, kind, sorted(keys), per_key=per_key, history_days=days
+            ):
+                if (ns, kind, key) not in refs:
+                    anywhere.add(address_key(org, address_of(kind, key)))
     return held, anywhere

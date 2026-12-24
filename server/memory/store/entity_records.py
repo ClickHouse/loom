@@ -149,13 +149,13 @@ def person_refs_sql(*, user: bool, reach: bool) -> str:
     )
 
 
-# The records under some keys of one kind in some namespaces, in any version, on the sort
-# key's `(org, namespace, kind, key)` prefix: whom a person erasure's address may name by
-# its key besides the person. At most `{per_key}` of each key.
+# The records under some keys of one kind in some namespaces that a read serves, on the
+# sort key's `(org, namespace, kind, key)` prefix: whom a person erasure's address may name
+# by its key besides the person. At most `{per_key}` of each key.
 _HOLDING: Final = (
-    f"SELECT namespace, key FROM {TABLE} WHERE org = {{org:String}} AND {REACH_SQL} "
+    f"SELECT namespace, key FROM {TABLE} FINAL WHERE org = {{org:String}} AND {REACH_SQL} "
     "AND kind = {kind:String} AND key IN {keys:Array(String)} "
-    "GROUP BY namespace, key ORDER BY key, namespace LIMIT {per_key:UInt32} BY key"
+    f"AND {LIVE_WINDOW} ORDER BY key, namespace LIMIT {{per_key:UInt32}} BY key"
 )
 
 
@@ -477,14 +477,24 @@ async def person_refs(
 
 
 async def rows_of_refs(
-    org: str, refs: Sequence[RecordRef], *, ch: _CHClient | None = None
+    org: str,
+    refs: Sequence[RecordRef],
+    *,
+    history_days: int | None = None,
+    ch: _CHClient | None = None,
 ) -> list[EntityRecord]:
-    """The newest version of each record `(namespace, kind, key)` of `refs`: point reads
-    on the sort key, one per chunk of refs."""
+    """The newest version of each record `(namespace, kind, key)` of `refs`, with
+    `history_days` only those a read serves (`LIVE_WINDOW`): point reads on the sort key,
+    one per chunk of refs."""
     client = ch or _default_client()
+    params: dict[str, Any] = {"org": org}
+    sql = _BY_REFS
+    if history_days is not None:
+        sql += f" AND {LIVE_WINDOW}"
+        params["history_days"] = history_days
     out: list[EntityRecord] = []
     for part in ch_params.chunks(sorted(set(refs))):
-        rows = await client.query_all(_BY_REFS, params={"org": org, "refs": part})
+        rows = await client.query_all(sql, params={**params, "refs": part})
         out += (_record(r) for r in rows)
     return out
 
@@ -496,15 +506,22 @@ async def refs_holding(
     keys: Sequence[str],
     *,
     per_key: int,
+    history_days: int,
     ch: _CHClient | None = None,
 ) -> set[RecordRef]:
     """The records `(namespace, kind, key)` under each of `keys` of `kind` in
-    `namespaces`, in any version, at most `per_key` of each key. One read per chunk of
-    keys; none when there is no key or namespace."""
+    `namespaces` that a read serves (`LIVE_WINDOW`), at most `per_key` of each key. One
+    read per chunk of keys; none when there is no key or namespace."""
     if not keys or not namespaces:
         return set()
     client = ch or _default_client()
-    params = {"org": org, "reach": sorted(set(namespaces)), "kind": kind, "per_key": per_key}
+    params = {
+        "org": org,
+        "reach": sorted(set(namespaces)),
+        "kind": kind,
+        "per_key": per_key,
+        "history_days": history_days,
+    }
     out: set[RecordRef] = set()
     for part in ch_params.chunks(sorted(set(keys))):
         rows = await client.query_all(_HOLDING, params={**params, "keys": part})

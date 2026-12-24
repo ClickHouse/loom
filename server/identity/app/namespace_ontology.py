@@ -29,7 +29,7 @@ import logging
 import shlex
 import time
 from collections import Counter, defaultdict
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from functools import cached_property
@@ -1769,19 +1769,31 @@ async def kind_namespaces(org: str, kind: str) -> tuple[str, ...]:
     if hit is None:
         started, generation = time.monotonic(), _kind_namespaces.generation
         with sequential_reads():
-            hit = await read_kind_namespaces(org, kind)
+            names = await store.entity_kind_namespaces(org, kind, limit=KIND_NAMESPACES_MAX + 1)
+        hit = (tuple(names[:KIND_NAMESPACES_MAX]), len(names) > KIND_NAMESPACES_MAX)
         _kind_namespaces.put(key, hit, started=started, generation=generation)
     if hit[1]:
         degradations.partial("identity", "entity_namespaces_capped")
     return hit[0]
 
 
-async def read_kind_namespaces(org: str, kind: str) -> tuple[tuple[str, ...], bool]:
-    """The first KIND_NAMESPACES_MAX namespaces of `kind_namespaces`, read now, past the
-    process cache, and whether more hold the kind: for a decision, such as an erasure's,
-    that a stale or cut list must not steer. A failed read raises."""
-    names = await store.entity_kind_namespaces(org, kind, limit=KIND_NAMESPACES_MAX + 1)
-    return tuple(names[:KIND_NAMESPACES_MAX]), len(names) > KIND_NAMESPACES_MAX
+async def kind_namespace_pages(
+    org: str, kind: str, namespaces: Sequence[str] | None = None
+) -> AsyncIterator[tuple[str, ...]]:
+    """Every namespace of `kind_namespaces`, or of those among `namespaces`, read now,
+    past the process cache and with no cut, in pages of KIND_NAMESPACES_MAX by name: for
+    a decision, such as an erasure's, that a stale or cut list must not steer. A failed
+    read raises."""
+    after = ""
+    while True:
+        page = await store.entity_kind_namespaces(
+            org, kind, limit=KIND_NAMESPACES_MAX, after=after, namespaces=namespaces
+        )
+        if page:
+            yield tuple(page)
+        if len(page) < KIND_NAMESPACES_MAX:
+            return
+        after = page[-1]
 
 
 async def next_entity_namespace(

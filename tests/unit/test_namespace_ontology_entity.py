@@ -55,6 +55,8 @@ class EntityOntology(Ontology):
             if r["org"] == params["org"]
             and (r["kind"], r["name"], r["status"]) == ("entity_type", params["kind"], "accepted")
             and r["entity_spec"]
+            and r["namespace"] > params.get("after", "")
+            and r["namespace"] in params.get("reach", (r["namespace"],))
         )
         return [{"namespace": n} for n in names[: params["limit"]]]
 
@@ -225,19 +227,34 @@ async def test_the_namespaces_of_a_kind_are_cached_and_a_register_drops_them(
     assert len(table.ch.statements("AND entity_spec != ''")) == reads
 
 
-async def test_a_read_of_the_namespaces_of_a_kind_skips_the_cache_and_tells_a_cut_list(
+async def test_the_pages_of_the_namespaces_of_a_kind_skip_the_cache_and_cut_none(
     table: EntityOntology, fleet: list[int], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """What an erasure decides by: every call reads the table, and a list cut at
-    KIND_NAMESPACES_MAX says so."""
-    await _register(name="service", entity=SPEC)
-    await _register(namespace="ops", name="service", entity=SPEC)
-    assert await onto.kind_namespaces("acme", "service") == ("eng", "ops")
+    """What an erasure decides by: every call reads the table, page after page by name
+    until a short one, and given namespaces reads among them alone."""
+    for ns in ("eng", "ops", "sre"):
+        await _register(namespace=ns, name="service", entity=SPEC)
+    assert await onto.kind_namespaces("acme", "service") == ("eng", "ops", "sre")
     reads = len(table.ch.statements("AND entity_spec != ''"))
-    assert await onto.read_kind_namespaces("acme", "service") == (("eng", "ops"), False)
-    monkeypatch.setattr(onto, "KIND_NAMESPACES_MAX", 1)
-    assert await onto.read_kind_namespaces("acme", "service") == (("eng",), True)
-    assert len(table.ch.statements("AND entity_spec != ''")) == reads + 2
+    monkeypatch.setattr(onto, "KIND_NAMESPACES_MAX", 2)
+
+    async def pages(namespaces: list[str] | None = None) -> list[tuple[str, ...]]:
+        return [p async for p in onto.kind_namespace_pages("acme", "service", namespaces)]
+
+    assert await pages() == [("eng", "ops"), ("sre",)]
+    assert await pages(["sre", "ops", "qa"]) == [("ops", "sre")]
+    sent = table.ch.statements("AND entity_spec != ''")[reads:]
+    # each page past the last name read, the reach bound as its own list; a full page
+    # asks for one more
+    assert [(s.params.get("after"), s.params.get("reach")) for s in sent] == [
+        (None, None),
+        ("ops", None),
+        (None, ["ops", "qa", "sre"]),
+        ("sre", ["ops", "qa", "sre"]),
+    ]
+    assert "namespace > {after:String}" in sent[1].sql
+    assert "namespace IN {reach:Array(String)}" in sent[2].sql
+    assert "after" not in sent[0].sql and "reach" not in sent[0].sql
 
 
 def test_the_audit_keeps_a_digest_of_the_spec_never_its_patterns() -> None:

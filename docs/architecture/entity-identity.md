@@ -521,14 +521,16 @@ again on every run:
   alias holds it. The plan reads the live aliases of each address in every namespace the erasure
   reaches, by `alias_key`, the record under its kind and key in its own namespace, by the sort key,
   and the records under that kind and key in the other namespaces that hold the kind, the only ones
-  a mention resolves through, read from the ontology as the plan runs rather than from a process's
-  cache, on the sort key's prefix, up to one more namespace than the plan holds a key in. A mention
-  link names no namespace and resolves through every namespace its reader can read that holds its
-  kind, so the mention links of an address that is someone else's in any such namespace the erasure
-  reaches stay, wherever they are. Under a namespace admin's confirmation these reads stay in its
-  reach too: an address that only a record outside the scope also holds counts as the person's, so
-  its mention links in the scope go, though a reader of both namespaces would resolve them to that
-  record.
+  a mention resolves through, on the sort key's prefix, up to one more namespace than the plan holds
+  a key in. A record counts only as a mention resolves it, live or retired within the history
+  window. The namespaces that hold the kind are read from the ontology as the plan runs rather than
+  from a process's cache, every one of them, 100 at a time by name, and under a namespace admin's
+  confirmation only among the confirmation's namespaces. A mention link names no namespace and
+  resolves through every namespace its reader can read that holds its kind, so the mention links of
+  an address that is someone else's in any such namespace the erasure reaches stay, wherever they
+  are. Under a namespace admin's confirmation these reads stay in its reach too: an address that
+  only a record outside the scope also holds counts as the person's, so its mention links in the
+  scope go, though a reader of both namespaces would resolve them to that record.
 
 The step (`entity.erase_person` in a user saga, `speaker.entities` in a speaker saga, right after
 `speaker.decisions`) then deletes, in order: the mention links naming one of the addresses, both end
@@ -557,11 +559,11 @@ matched. A delete leaves out none, since what an earlier delete reached is gone,
 delete also takes an alias row of the person's whose owner-keyed copy is missing, which the delete
 by owner cannot read. Each delete binds at most 1,000 values per list, and every read and delete
 fits each list in one form field. A plan past 10,000 records, 10,000 joined records (by a key or a
-decision), 100,000 pair rows or 200,000 addresses, over a kind that more than 100 namespaces hold,
-or whose rows of decisions of others it keeps pass 1,000 or one form field, fails the step and
-deletes nothing. The step binds no legal hold: a held document's mention links of the person go with
-the rest. The plan is read from the records the step deletes last, so a release leg would have
-nothing left to find the held links by; the held document itself, and its text, stay.
+decision), 100,000 pair rows or 200,000 addresses, or whose rows of decisions of others it keeps
+pass 1,000 or one form field, fails the step and deletes nothing. The step binds no legal hold: a
+held document's mention links of the person go with the rest. The plan is read from the records the
+step deletes last, so a release leg would have nothing left to find the held links by; the held
+document itself, and its text, stay.
 
 A user erasure reaches every namespace of the org: a document anywhere may mention the person. A
 speaker erasure reaches every namespace under an org-wide confirmation, a namespace that holds

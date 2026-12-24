@@ -660,10 +660,7 @@ async def erase_entity_person(
     p = await entity_person_erasure.plan(org, contact_keys, user_id=user_id, namespaces=namespaces)
     rows = _dependents(p, contact_keys, namespaces)
     counts = await entity_steps.delete_entity_dependents(org, rows)
-    if spellings:
-        counts[entity_steps.PAIRS_TABLE] += await ledger_steps.scrub_entity_pairs_by_user(
-            org, spellings
-        )
+    scrubbed = await ledger_steps.scrub_entity_pairs_by_user(org, spellings) if spellings else 0
     left = {t: n for t, n in (await entity_steps.entity_dependents_left(org, rows)).items() if n}
     if left:
         raise BackendUnavailableError(
@@ -672,8 +669,13 @@ async def erase_entity_person(
     counts[entity_steps.RECORDS_TABLE] = await entity_steps.delete_entity_records_of(
         org, p.own, p.joined, contact_keys, user_id, namespaces
     )
-    log.info("erasure: %s entity rows of a person deleted %s", org, counts)
-    return sum(counts.values())
+    log.info(
+        "erasure: %s entity rows of a person deleted %s, pair rows scrubbed %d",
+        org,
+        counts,
+        scrubbed,
+    )
+    return sum(counts.values()) + scrubbed
 
 
 async def entity_person_residue(

@@ -602,6 +602,7 @@ P_KEPT: tuple[Kept, ...] = (
                 "document_drafts",
                 "entity_decisions",
                 "entity_pairs",
+                "entity_records",
                 "instance_transfer_orgs",
                 "knowledge_reports",
                 "knowledge_schema_checks",
@@ -648,6 +649,8 @@ P_KEPT: tuple[Kept, ...] = (
                 "conversation_embeddings",
             ),
             *_seq("erasure.store.steps_ledgers.scrub_entity_pairs_by_user", "entity_pairs"),
+            # the entity records the user's entity step finds them by, every version
+            *_seq("memory.app.entity_person_erasure.plan", "entity_records"),
             *_seq(
                 "erasure.store.steps_ledgers.scrub_schema_checks_by_user", "knowledge_schema_checks"
             ),
@@ -678,6 +681,7 @@ P_KEPT: tuple[Kept, ...] = (
                 "erasure.store.steps_item_links.delete_links_by_user",
                 "item_link_ends",
                 "item_links",
+                "link_target_checks",
             ),
             *_seq(
                 "erasure.store.steps_item_links.delete_whole_keys",

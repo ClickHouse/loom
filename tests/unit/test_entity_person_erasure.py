@@ -1,32 +1,34 @@
-"""What a person's erasure plans of the entity plane: their records, found by a person
-key any version held or by their user id; the records one hop joins to them, by a
-verified key held by one of theirs or an unrevoked `same`, and no second hop, judged
-over the holders the reads serve, a long-retired one left out, and a key many records
-share read no further than tells it shared; the addresses a mention of them names,
-declared aliases, every alias their records and decisions own, retracted ones too, and
-each mention a `same` tied to a record, never one only suggested, each in the namespace
-where it is theirs and none a record outside the plan also holds there, however many
-namespaces hold it, and the mention links only of those no one else holds in any
-namespace of the reach that holds their kind, those namespaces read past the process
-cache; a record's own address naming the pair rows of the record even where someone
-else's alias holds it, and keeping a stranger's `same` that ties the address, once a
-mention, to the stranger; and the owners of their alias rows. Under a reach every read
-binds it and nothing outside is planned; past a bound, the joined bound counted on the
-records a decision joins too, the pair bound on the rows read, the kept rows' on their
-width too, and past the namespaces a kind's read returns, the plan fails closed. Over
-clickhouse-local, the step then leaves none of the person's rows and every stranger's, a
-stranger's pair, alias and mention links naming the person's address of another
-namespace, an address of theirs a stranger shares, one a stranger's records hold in more
-namespaces than the read of other holders reaches, or a stranger's decision on the
-person's record address with the suggestion row it decided, among them, deletes the
-person's alias row whose owner-keyed copy is missing by its key, and counts each row it
-left once in each table."""
+"""What a person's erasure plans of the entity plane, and what its step leaves.
+
+The plan:
+- the person's records: those any version of which held a person key, or written under
+  their user id;
+- one hop from them, by a verified key or an unrevoked `same`, never a second, judged
+  over the holders the reads serve; a key many records share is read no further than
+  tells it shared;
+- the addresses a mention of them names: declared aliases, every alias their records and
+  decisions own, retracted ones too, and each mention a `same` tied to a record, never
+  one only suggested;
+- each address only in the namespace where it is theirs, and none that a record outside
+  the plan holds there, unless that record retired past the history window;
+- mention links only of the addresses no one else holds in any namespace of the reach
+  that holds their kind, every page of those namespaces read past the process cache;
+- a record's own address naming its pair rows where someone else's alias holds it, and a
+  stranger's `same` on it kept;
+- under a reach, every read binds it; past a bound, the plan fails closed.
+
+The step, over clickhouse-local: none of the person's rows left and every stranger's
+kept, the person's alias row whose owner-keyed copy is missing deleted by its key, and
+each row left counted once in each table.
+"""
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import functools
+from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from itertools import batched
 from pathlib import Path
 from typing import Any
 
@@ -176,6 +178,11 @@ class Plane:
             )
         )
 
+    @staticmethod
+    def _served(r: dict[str, Any], history_days: int) -> bool:
+        """Whether a read serves the record: live, or retired within the window as of T0."""
+        return r["retired_at"] is None or r["retired_at"] > T0 - timedelta(days=history_days)
+
     def _newest(self) -> dict[tuple[str, str, str], dict[str, Any]]:
         out: dict[tuple[str, str, str], dict[str, Any]] = {}
         for r in self.records:
@@ -228,11 +235,15 @@ class Plane:
             return rows[: limit + 1]
 
         async def rows_of_refs(
-            org: str, refs: Sequence[tuple[str, str, str]]
+            org: str, refs: Sequence[tuple[str, str, str]], *, history_days: int | None = None
         ) -> list[EntityRecord]:
             p.bound.append(("rows_of_refs", sorted({ns for ns, _, _ in refs})))
             newest = p._newest()
-            return [p._entity(newest[ref]) for ref in refs if ref in newest]
+            return [
+                p._entity(newest[ref])
+                for ref in refs
+                if ref in newest and (history_days is None or p._served(newest[ref], history_days))
+            ]
 
         async def by_match_keys(
             org: str,
@@ -246,12 +257,9 @@ class Plane:
             p.bound.append(("by_match_keys", list(namespaces)))
             p.history_days.append(history_days)
             p.per_key.append(limit)
-            window = T0 - timedelta(days=history_days)  # the window, as of T0
             out: dict[tuple[str, str], list[EntityRecord]] = {}
             for (ns, k, _), r in sorted(p._newest().items()):
-                if ns not in namespaces or k != kind:
-                    continue
-                if r["retired_at"] is not None and r["retired_at"] <= window:
+                if ns not in namespaces or k != kind or not p._served(r, history_days):
                     continue
                 for mk in set(r["match_keys"]) & set(match_keys):
                     held = out.setdefault((ns, mk), [])
@@ -270,23 +278,37 @@ class Plane:
                     out[(ns, k)] = sorted(canon)[:per_key]
             return out
 
-        async def read_kind_namespaces(org: str, kind: str) -> tuple[tuple[str, ...], bool]:
+        async def kind_namespace_pages(
+            org: str, kind: str, namespaces: Sequence[str] | None = None
+        ) -> AsyncIterator[tuple[str, ...]]:
+            p.bound.append(
+                ("kind_namespace_pages", None if namespaces is None else list(namespaces))
+            )
             held = sorted({r["namespace"] for r in p.records if r["kind"] == kind} - p.kindless)
-            cap = namespace_ontology.KIND_NAMESPACES_MAX
-            return tuple(held[:cap]), len(held) > cap
+            held = [ns for ns in held if namespaces is None or ns in namespaces]
+            for page in batched(held, namespace_ontology.KIND_NAMESPACES_MAX):
+                yield page
 
         async def kind_namespaces(org: str, kind: str) -> tuple[str, ...]:
             raise AssertionError("an erasure plan never reads the process cache")
 
         async def refs_holding(
-            org: str, namespaces: Sequence[str], kind: str, keys: Sequence[str], *, per_key: int
+            org: str,
+            namespaces: Sequence[str],
+            kind: str,
+            keys: Sequence[str],
+            *,
+            per_key: int,
+            history_days: int,
         ) -> set[tuple[str, str, str]]:
             p.bound.append(("refs_holding", list(namespaces)))
             p.holding_per_key.append(per_key)
             held = (
                 ref
-                for ref in p._newest()
-                if ref[0] in namespaces and ref[1:] in {(kind, k) for k in keys}
+                for ref, r in p._newest().items()
+                if ref[0] in namespaces
+                and ref[1:] in {(kind, k) for k in keys}
+                and p._served(r, history_days)
             )
             # ORDER BY key, namespace LIMIT per_key BY key
             out: set[tuple[str, str, str]] = set()
@@ -337,7 +359,7 @@ class Plane:
         monkeypatch.setattr(records_store, "rows_of_refs", rows_of_refs)
         monkeypatch.setattr(records_store, "by_match_keys", by_match_keys)
         monkeypatch.setattr(records_store, "refs_holding", refs_holding)
-        monkeypatch.setattr(namespace_ontology, "read_kind_namespaces", read_kind_namespaces)
+        monkeypatch.setattr(namespace_ontology, "kind_namespace_pages", kind_namespace_pages)
         monkeypatch.setattr(namespace_ontology, "kind_namespaces", kind_namespaces)
         monkeypatch.setattr(pairs_store, "decisions_among", decisions_among)
         monkeypatch.setattr(pairs_store, "pairs_naming", pairs_naming)
@@ -544,6 +566,26 @@ async def test_a_mention_link_goes_by_an_address_no_one_else_holds_in_the_reach(
     assert set(scoped.address_keys) == {plans.address_key(ORG, _addr(k)) for k in ("ada", "ada-2")}
 
 
+async def test_a_strangers_record_retired_past_the_window_holds_no_address(
+    plane: Plane, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stranger's `ada-2` in `ops` and their `ada-x` in `eng` retired past the history
+    window: no read that resolves a mention serves them, so neither holds Ada's address.
+    The mention links of `ada-2` go, and `ada-x`, an alias of Ada's record, is hers in
+    `eng`. A stranger's record retired within the window still holds `ada-3`."""
+    monkeypatch.setattr(plans.settings, "knowledge_entity_catalog_history_days", 30)
+    plane.record("ada", email="ada@example.com", aliases=[_addr("ada-x")])
+    plane.record("ada-2", email="ada@example.com")
+    plane.record("ada-3", email="ada@example.com")
+    plane.record("ada-2", ns="ops", retired_days_ago=90)
+    plane.record("ada-x", retired_days_ago=90)
+    plane.record("ada-3", ns="ops", retired_days_ago=10)
+    p = await plans.plan(ORG, _keys("ada@example.com"), user_id=None)
+    key = {k: plans.address_key(ORG, _addr(k)) for k in ("ada", "ada-2", "ada-3", "ada-x")}
+    assert p.address_keys == tuple(sorted(key[k] for k in ("ada", "ada-2", "ada-x")))
+    assert ("eng", key["ada-x"]) in p.end_keys
+
+
 async def test_a_record_in_a_namespace_that_no_longer_holds_its_kind_keeps_no_link(
     plane: Plane,
 ) -> None:
@@ -705,18 +747,29 @@ async def test_the_records_a_decision_joins_count_toward_the_joined_bound(
         await plans.plan(ORG, _keys("ada@example.com"), user_id=None)
 
 
-async def test_a_kind_more_namespaces_hold_than_the_read_returns_fails_closed(
+async def test_a_kind_more_namespaces_hold_than_one_page_is_read_in_full(
     plane: Plane, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The namespaces holding Ada's kind are read past the process cache, the first
-    KIND_NAMESPACES_MAX of them: one left out of the list may hold a stranger's record
-    keyed as one of her addresses, whose mention links would go with hers, so the plan
-    fails closed."""
+    """Ada's records are `ada` and `ada-2` in `eng`; `hr` holds the kind, and a stranger's
+    `ada-2` is in `ops`, past the first page of the namespaces holding the kind. Every
+    page is read, so the stranger keeps the mention links of `ada-2`. Under a reach the
+    read binds it, and a namespace outside is never read."""
     plane.record("ada", email="ada@example.com")
-    plane.record("ada", ns="ops")
+    plane.record("ada-2", email="ada@example.com")
+    plane.record("hr-1", ns="hr")
+    plane.record("ada-2", ns="ops")
     monkeypatch.setattr(namespace_ontology, "KIND_NAMESPACES_MAX", 1)
-    with pytest.raises(LoomServerError, match=f"kind {KIND} exceed 1; nothing was erased"):
-        await plans.plan(ORG, _keys("ada@example.com"), user_id=None)
+    p = await plans.plan(ORG, _keys("ada@example.com"), user_id=None)
+    assert p.address_keys == (plans.address_key(ORG, _addr("ada")),)
+    holding = [b for b in plane.bound if b[0] == "refs_holding"]
+    assert holding == [("refs_holding", [ns]) for ns in ("eng", "hr", "ops")]
+    plane.bound.clear()
+    await plans.plan(ORG, _keys("ada@example.com"), user_id=None, namespaces=["hr", "eng"])
+    assert ("kind_namespace_pages", ["eng", "hr"]) in plane.bound
+    assert [b for b in plane.bound if b[0] == "refs_holding"] == [
+        ("refs_holding", ["eng"]),
+        ("refs_holding", ["hr"]),
+    ]
 
 
 async def test_kept_rows_past_one_form_field_fail_closed(plane: Plane) -> None:
@@ -788,13 +841,14 @@ async def test_the_person_read_takes_every_version_and_binds_the_reach() -> None
 async def test_the_key_holders_read_takes_the_sort_key_prefix_and_bounds_each_key() -> None:
     ch = RecordingCH().on("FROM loom.entity_records", [{"namespace": "ops", "key": "ada"}])
     keys = ["ada", "a-l"]
-    got = await records_store.refs_holding(ORG, ["ops", "eng"], KIND, keys, per_key=3, ch=ch)  # type: ignore[arg-type]
-    assert got == {("ops", KIND, "ada")}
+    held = functools.partial(records_store.refs_holding, per_key=3, history_days=30, ch=ch)
+    assert await held(ORG, ["ops", "eng"], KIND, keys) == {("ops", KIND, "ada")}
     (stmt,) = ch.calls
-    assert "FINAL" not in stmt.sql
+    # the newest version of each record, as the reads that resolve a mention serve it
+    assert " FROM loom.entity_records FINAL WHERE " in stmt.sql
     assert (
         "WHERE org = {org:String} AND namespace IN {reach:Array(String)} "
-        "AND kind = {kind:String} AND key IN {keys:Array(String)} "
+        f"AND kind = {{kind:String}} AND key IN {{keys:Array(String)}} AND {records_store.LIVE_WINDOW} "
     ) in stmt.sql
     assert stmt.sql.endswith(" LIMIT {per_key:UInt32} BY key")
     assert stmt.params == {
@@ -802,11 +856,23 @@ async def test_the_key_holders_read_takes_the_sort_key_prefix_and_bounds_each_ke
         "reach": ["eng", "ops"],
         "kind": KIND,
         "per_key": 3,
+        "history_days": 30,
         "keys": sorted(keys),
     }
-    assert await records_store.refs_holding(ORG, [], KIND, keys, per_key=3, ch=ch) == set()  # type: ignore[arg-type]
-    assert await records_store.refs_holding(ORG, ["eng"], KIND, [], per_key=3, ch=ch) == set()  # type: ignore[arg-type]
+    assert await held(ORG, [], KIND, keys) == set()
+    assert await held(ORG, ["eng"], KIND, []) == set()
     assert len(ch.calls) == 1
+
+
+async def test_the_point_read_of_other_holders_takes_the_window_and_the_plans_does_not() -> None:
+    ch = RecordingCH().on("FROM loom.entity_records FINAL", [])
+    refs = [("eng", KIND, "ada")]
+    await records_store.rows_of_refs(ORG, refs, ch=ch)  # type: ignore[arg-type]
+    await records_store.rows_of_refs(ORG, refs, history_days=30, ch=ch)  # type: ignore[arg-type]
+    own, others = ch.calls
+    assert records_store.LIVE_WINDOW not in own.sql and "history_days" not in own.params
+    assert others.sql == f"{own.sql} AND {records_store.LIVE_WINDOW}"
+    assert others.params == {**own.params, "history_days": 30}
 
 
 async def test_the_alias_targets_read_keys_each_address_in_every_namespace_of_the_reach() -> None:
@@ -867,10 +933,13 @@ def _local(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
     ch = rows.kept(tmp_path, ddl("entity_records"), ddl("entity_pairs"))
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
 
-    async def read_kind_namespaces(org: str, kind: str) -> tuple[tuple[str, ...], bool]:
-        return ("eng", "hr", "ops", "sales"), False  # every namespace a case writes holds it
+    async def kind_namespace_pages(
+        org: str, kind: str, namespaces: Sequence[str] | None = None
+    ) -> AsyncIterator[tuple[str, ...]]:
+        every = ("eng", "hr", "ops", "sales")  # every namespace a case writes holds the kind
+        yield tuple(ns for ns in every if namespaces is None or ns in namespaces)
 
-    monkeypatch.setattr(namespace_ontology, "read_kind_namespaces", read_kind_namespaces)
+    monkeypatch.setattr(namespace_ontology, "kind_namespace_pages", kind_namespace_pages)
     return ch
 
 

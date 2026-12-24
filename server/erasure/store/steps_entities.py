@@ -1,31 +1,35 @@
-"""Erasure statements of a person's entity rows (docs/architecture/entity-identity.md#erasure):
-the mention links naming one of their addresses (`loom.item_links`, `loom.item_link_ends`)
-and the target check of each (`loom.link_target_checks`), the entity alias rows their
-records and decisions own or that are keyed by one of their addresses
-(`loom.address_aliases`, `loom.address_alias_owners`), the pair rows naming them
-(`loom.entity_pairs`) and their records (`loom.entity_records`). The plan that names the
-rows is `server.memory.app.entity_person_erasure`; the step that runs these in order is
-`server.erasure.app.saga_steps.erase_entity_person`.
+"""Erasure statements of a person's entity rows (docs/architecture/entity-identity.md#erasure).
+The plan that names the rows is `server.memory.app.entity_person_erasure`; the step that
+runs these in order is `server.erasure.app.saga_steps.erase_entity_person`.
 
-Each statement binds its values as parameters, at most DELETE_BATCH of them per list, each
-list one form field, and, under a reach, `namespace IN {reach}`; with no reach it covers
-every namespace of the org. An entity address names no namespace, so an alias or pair row
-goes only by an address in the namespace where the plan found it the person's, and the rows
-of someone else's decision the plan keeps, and its pair's suggestion row, stay; a mention
-link goes by the address alone, in any namespace, and only by an address the plan found no
-one else's in any namespace of the reach, since a mention resolves through every namespace
-its reader can read. No statement ORs two columns, which neither the sort key nor a skip
-index serves: each predicate over one column is a statement of its own. A count leaves out
-the rows an earlier predicate of its batch round matched on the same table, so it counts a
-row once unless its values fall in two rounds; a delete leaves out none, since the rows an
-earlier delete reached are gone and a row it could not reach is the later one's. An alias
-row goes by whole key from both alias tables (`steps_item_links.delete_whole_keys`), its
-keys read from the one whose sort key serves its predicate and deleted there last, so a cut
-run leaves rows where the read finds them again, and counted there: by owner, the
-owner-keyed copy, which the plan's read by owner reads too and the user step of the link
-tables deletes last; by alias key, `loom.address_aliases`, since the copy's sort key serves
-an alias key only within a whole namespace. An entity or decision owner is no document, so
-no hold filter binds the alias rows.
+Tables: the mention links naming one of the person's addresses (`loom.item_links`,
+`loom.item_link_ends`) and the target check of each (`loom.link_target_checks`); the entity
+alias rows their records and decisions own or that are keyed by one of their addresses
+(`loom.address_aliases`, `loom.address_alias_owners`); the pair rows naming them
+(`loom.entity_pairs`); and their records (`loom.entity_records`).
+
+Binding: each statement binds at most DELETE_BATCH values per list, each list one form
+field, and under a reach `namespace IN {reach}`; with no reach it covers every namespace of
+the org. No statement ORs two columns, which neither the sort key nor a skip index serves:
+each predicate over one column is a statement of its own.
+
+Namespaces: an alias or pair row goes only by an address in the namespace where the plan
+found it the person's, and the rows of someone else's decision the plan keeps, with its
+pair's suggestion row, stay. A mention link goes by the address alone, in any namespace,
+and only by one the plan found no one else's in any namespace of the reach, since a
+mention resolves through every namespace its reader can read.
+
+Alias rows go by whole key from both alias tables (`steps_item_links.delete_whole_keys`),
+the keys read from the table whose sort key serves the predicate and deleted there last, so
+a cut run leaves rows where the read finds them again: by owner, the owner-keyed copy; by
+alias key, `loom.address_aliases`, since the copy's sort key serves an alias key only
+within a whole namespace. An entity or decision owner is no document, so no hold filter
+binds them.
+
+Counts: a count leaves out the rows an earlier predicate of its batch round matched on the
+same table, so it counts a row once unless its values fall in two rounds. A delete leaves
+out none: the rows an earlier delete reached are gone, and a row it could not reach is the
+later one's.
 """
 
 from __future__ import annotations
