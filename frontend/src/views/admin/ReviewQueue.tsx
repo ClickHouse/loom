@@ -275,7 +275,7 @@ const QUEUE_TABS: Record<QueueTab, string> = {
   document_drafts: docsText("ui.review.tab"),
   duplicates: "Duplicates",
   definitions: "Definitions",
-  stewardship: "Stewardship",
+  stewardship: "Owners & review dates",
   schema_checks: "Schema checks",
   reports: "Reports",
   curator: "Curator",
@@ -290,7 +290,7 @@ const HOW_TO: Partial<Record<QueueTab, { title: string; steps: string[] }>> = {
   stewardship: {
     title: "Who can review an item?",
     steps: [
-      "An admin opens a shared memory’s More actions menu or a document’s row menu and chooses Stewardship.",
+      "An admin opens a shared memory’s More actions menu or a document’s row menu and chooses Owners & review dates.",
       "Choose a person with direct writer or admin access who can sign in, or an active group with members. Set a review interval of 30 to 730 days. The fallback steward covers existing assignments.",
       "A signed-in writer can choose Review from the item’s actions here. Confirm the content, ask for evidence or request a correction. A later edit calls for another review.",
     ],

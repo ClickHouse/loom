@@ -153,7 +153,7 @@ describe("the Stewardship tab", () => {
   it("reads on open", async () => {
     seed("admin");
     const { container } = render(<StewardshipPanel />);
-    const table = await screen.findByRole("table", { name: "Stewardship" });
+    const table = await screen.findByRole("table", { name: "Owners & review dates" });
     expect(listStewardship).toHaveBeenCalledTimes(1);
     expect(vi.mocked(listStewardship).mock.calls[0][0]).toEqual(SCOPE);
     expect(vi.mocked(listStewardship).mock.calls[0][1]).toMatchObject({ mine: false, problemsOnly: false, limit: 500 });
@@ -176,6 +176,7 @@ describe("the Stewardship tab", () => {
     expect(within(rows[2]).getByText("Item unavailable")).toBeVisible();
     expect(within(rows[2]).queryByText("No review recorded")).toBeNull();
     expect(within(rows[3]).getByText("No review recorded")).toBeVisible();
+    expect(within(rows[3]).getByText("First review due")).toBeVisible();
     expect(await axeViolations(container)).toEqual([]);
   });
 
@@ -198,7 +199,7 @@ describe("the Stewardship tab", () => {
   it("a viewer sees the rows and what each control needs", async () => {
     seed("viewer");
     render(<StewardshipPanel />);
-    const table = await screen.findByRole("table", { name: "Stewardship" });
+    const table = await screen.findByRole("table", { name: "Owners & review dates" });
     expect(within(table).getAllByRole("row")).toHaveLength(5);
     const change = screen.getByRole("button", { name: "Change" });
     expect(change).toHaveAttribute("aria-disabled", "true");
@@ -219,7 +220,7 @@ describe("the Stewardship tab", () => {
   it("sends Mine and Problems only to the server, and says when nothing matches", async () => {
     seed("writer");
     render(<StewardshipPanel />);
-    await screen.findByRole("table", { name: "Stewardship" });
+    await screen.findByRole("table", { name: "Owners & review dates" });
     vi.mocked(listStewardship).mockResolvedValue({ ...LIST, items: [] });
     const mine = screen.getByRole("button", { name: "Mine" });
     expect(mine).toHaveAttribute("aria-pressed", "false");
@@ -239,7 +240,7 @@ describe("the Stewardship tab", () => {
   it("an admin removes a steward and ends stewardship from the row's menu", async () => {
     seed("admin");
     render(<StewardshipPanel />);
-    await screen.findByRole("table", { name: "Stewardship" });
+    await screen.findByRole("table", { name: "Owners & review dates" });
     const pick = async (name: string) => {
       await userEvent.click(screen.getByRole("button", { name: "Actions for refund-window" }));
       await userEvent.click(await screen.findByRole("menuitem", { name }));
@@ -269,7 +270,7 @@ describe("the Stewardship tab", () => {
     });
     seed("admin");
     render(<StewardshipPanel />);
-    await screen.findByRole("table", { name: "Stewardship" });
+    await screen.findByRole("table", { name: "Owners & review dates" });
     await userEvent.click(screen.getByRole("button", { name: "Change" }));
     const box = await screen.findByRole("dialog", { name: "Fallback steward" });
     const steward = await within(box).findByRole("combobox", { name: "Steward" });
@@ -320,7 +321,7 @@ describe("the Stewardship tab", () => {
     expect(await screen.findByText("No stewards yet")).toBeVisible();
     // The app's drawer reports each of its writes through the store.
     act(() => useStore.getState().bumpMemoriesVersion());
-    expect(await screen.findByRole("table", { name: "Stewardship" })).toBeVisible();
+    expect(await screen.findByRole("table", { name: "Owners & review dates" })).toBeVisible();
     expect(listStewardship).toHaveBeenCalledTimes(2);
   });
 
@@ -345,7 +346,7 @@ describe("the Stewardship tab", () => {
     const retry = await screen.findByRole("button", { name: "Retry" });
     expect(screen.queryByText("No stewards yet")).toBeNull();
     await userEvent.click(retry);
-    expect(await screen.findByRole("table", { name: "Stewardship" })).toBeVisible();
+    expect(await screen.findByRole("table", { name: "Owners & review dates" })).toBeVisible();
   });
 
   it("distinguishes a fallback reviewer from an item assignment", async () => {
@@ -420,7 +421,7 @@ describe("the Stewardship tab", () => {
     window.history.replaceState(null, "", `${TAB}&target_kind=memory&target_key=refund-window&target_agent=support`);
     seed("admin");
     const { container } = render(<StewardshipPanel />);
-    const table = await screen.findByRole("table", { name: "Stewardship" });
+    const table = await screen.findByRole("table", { name: "Owners & review dates" });
     // The fifth item of the list leads; the others keep the list's order.
     expect(drawn(table)).toEqual([
       "refund-window",
@@ -450,7 +451,9 @@ describe("the Stewardship tab", () => {
     const mine = screen.getByRole("button", { name: "Mine" });
     await userEvent.click(mine);
     await waitFor(() => expect(listStewardship).toHaveBeenCalledTimes(2));
-    await waitFor(() => expect(screen.getByRole("table", { name: "Stewardship" })).not.toHaveAttribute("aria-busy"));
+    await waitFor(() =>
+      expect(screen.getByRole("table", { name: "Owners & review dates" })).not.toHaveAttribute("aria-busy"),
+    );
     expect(mine).toHaveFocus();
     expect(await axeViolations(container)).toEqual([]);
   });
@@ -465,7 +468,7 @@ describe("the Stewardship tab", () => {
     window.history.replaceState(null, "", `${TAB}&target_kind=document&target_key=refund-window`);
     seed("viewer");
     render(<StewardshipPanel />);
-    const table = await screen.findByRole("table", { name: "Stewardship" });
+    const table = await screen.findByRole("table", { name: "Owners & review dates" });
     const [first] = within(table).getAllByRole("row").slice(1);
     expect(first).toHaveAttribute("aria-current", "true");
     expect(within(first).getByText("Document")).toBeVisible();
@@ -478,7 +481,7 @@ describe("the Stewardship tab", () => {
     window.history.replaceState(null, "", `${TAB}&target_kind=memory&target_key=retired-key&target_agent=-`);
     seed("writer");
     render(<StewardshipPanel />);
-    const table = await screen.findByRole("table", { name: "Stewardship" });
+    const table = await screen.findByRole("table", { name: "Owners & review dates" });
     expect(await screen.findByText(GONE)).toBeVisible();
     // The list is shown as usual under the line.
     expect(drawn(table)).toEqual(ITEMS.map((i) => i.target_key));
@@ -496,7 +499,7 @@ describe("the Stewardship tab", () => {
     window.history.replaceState(null, "", `${TAB}&target_kind=memory&target_key=past-the-cut&target_agent=-`);
     seed("writer");
     render(<StewardshipPanel />);
-    const table = await screen.findByRole("table", { name: "Stewardship" });
+    const table = await screen.findByRole("table", { name: "Owners & review dates" });
     await waitFor(() => expect(table).not.toHaveAttribute("aria-busy"));
     expect(screen.getByText("The first 500 are listed.")).toBeVisible();
     expect(screen.queryByText(GONE)).toBeNull();
@@ -508,7 +511,7 @@ describe("the Stewardship tab", () => {
     window.history.replaceState(null, "", TAB);
     seed("writer");
     render(<StewardshipPanel />);
-    const table = await screen.findByRole("table", { name: "Stewardship" });
+    const table = await screen.findByRole("table", { name: "Owners & review dates" });
     expect(drawn(table)).toEqual(ITEMS.map((i) => i.target_key));
     expect(within(table).queryByText("Selected")).toBeNull();
     expect(screen.queryByText(GONE)).toBeNull();
@@ -540,7 +543,7 @@ describe("the stewardship item dialog", () => {
     await screen.findByText("Refunds within 30 days");
     await userEvent.click(screen.getByRole("button", { name: "More actions" }));
     return within(await screen.findByRole("menu", { name: "More actions" })).getByRole("menuitem", {
-      name: "Stewardship…",
+      name: "Owners & review dates…",
     });
   };
   const drawer = async (detail: MemoryDetail, onChanged?: () => void) => {
@@ -556,7 +559,7 @@ describe("the stewardship item dialog", () => {
     seed("admin");
     const changed = vi.fn();
     await userEvent.click(await drawer(SHARED, changed));
-    const box = await screen.findByRole("dialog", { name: "Stewardship · refund-window" });
+    const box = await screen.findByRole("dialog", { name: "Owner & review date · refund-window" });
     expect(await within(box).findByText("No steward is assigned. A namespace admin can assign one.")).toBeVisible();
     const target = { kind: "memory", key: "refund-window", agent: "support" };
     expect(vi.mocked(getStewardship).mock.calls[0].slice(0, 2)).toEqual([SCOPE, target]);
@@ -570,7 +573,9 @@ describe("the stewardship item dialog", () => {
         review_every_days: 90,
       }),
     );
-    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Stewardship · refund-window" })).toBeNull());
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "Owner & review date · refund-window" })).toBeNull(),
+    );
     // The drawer's own report of a write: the lists under it read again.
     expect(changed).toHaveBeenCalledTimes(1);
   });
@@ -584,10 +589,10 @@ describe("the stewardship item dialog", () => {
     seed("admin");
     const view = render(inspector("refund-window"));
     await userEvent.click(await entry());
-    expect(await screen.findByRole("dialog", { name: "Stewardship · refund-window" })).toBeVisible();
+    expect(await screen.findByRole("dialog", { name: "Owner & review date · refund-window" })).toBeVisible();
     view.rerender(inspector("payout-window"));
     await screen.findByText("Paid within 14 days");
-    expect(screen.queryByRole("dialog", { name: /^Stewardship · / })).toBeNull();
+    expect(screen.queryByRole("dialog", { name: /^Owner & review date · / })).toBeNull();
     expect(getStewardship).toHaveBeenCalledTimes(1);
   });
 
@@ -756,7 +761,7 @@ describe("the review", () => {
   /** The review dialog of refund-window, opened from its row's menu, once it shows `text`. */
   const open = async (text: string) => {
     render(<StewardshipPanel />);
-    await screen.findByRole("table", { name: "Stewardship" });
+    await screen.findByRole("table", { name: "Owners & review dates" });
     await userEvent.click(screen.getByRole("button", { name: "Actions for refund-window" }));
     await userEvent.click(await screen.findByRole("menuitem", { name: "Review…" }));
     const box = await screen.findByRole("dialog", { name: "Review · refund-window" });
@@ -1103,7 +1108,7 @@ describe("the review", () => {
       items: Object.keys(STATE_LABEL).map((state) => item(`k-${state}`, { state })),
     });
     const { container } = render(<StewardshipPanel />);
-    const table = await screen.findByRole("table", { name: "Stewardship" });
+    const table = await screen.findByRole("table", { name: "Owners & review dates" });
     expect(within(table).getByText("Overdue")).toBeVisible();
     expect(within(table).getByText("Up to date")).toBeVisible();
     expect(container.querySelector('[data-state="danger"], [data-state="success"]')).toBeNull();
@@ -1115,7 +1120,7 @@ describe("the review", () => {
     seed("admin");
     act(() => useStore.setState({ whoami: { ...person, is_service_account: true } }));
     render(<StewardshipPanel />);
-    await screen.findByRole("table", { name: "Stewardship" });
+    await screen.findByRole("table", { name: "Owners & review dates" });
     await userEvent.click(screen.getByRole("button", { name: "Actions for refund-window" }));
     const entry = await screen.findByRole("menuitem", { name: "Review…" });
     expect(entry).toHaveAttribute("aria-disabled", "true");
@@ -1135,7 +1140,7 @@ describe("the review", () => {
       useStore.setState({ identity, whoami: { authenticated: false }, myNamespaces: [], inspectedMemoryKey: null });
     });
     render(<StewardshipPanel />);
-    await screen.findByRole("table", { name: "Stewardship" });
+    await screen.findByRole("table", { name: "Owners & review dates" });
     await userEvent.click(screen.getByRole("button", { name: "Actions for refund-window" }));
     const entry = await screen.findByRole("menuitem", { name: "Review…" });
     expect(entry).toHaveAttribute("aria-disabled", "true");
@@ -1161,7 +1166,7 @@ describe("the review", () => {
         });
       });
       render(<StewardshipPanel />);
-      await screen.findByRole("table", { name: "Stewardship" });
+      await screen.findByRole("table", { name: "Owners & review dates" });
       await userEvent.click(screen.getByRole("button", { name: "Actions for refund-window" }));
       const entry = await screen.findByRole("menuitem", { name: "Review…" });
       expect(entry).not.toHaveAttribute("aria-disabled");
@@ -1174,7 +1179,7 @@ describe("the review", () => {
   it("a viewer sees what a review needs, and an unavailable item offers none", async () => {
     seed("viewer");
     render(<StewardshipPanel />);
-    await screen.findByRole("table", { name: "Stewardship" });
+    await screen.findByRole("table", { name: "Owners & review dates" });
     await userEvent.click(screen.getByRole("button", { name: "Actions for refund-window" }));
     const entry = await screen.findByRole("menuitem", { name: "Review…" });
     expect(entry).toHaveAttribute("aria-disabled", "true");
@@ -1204,11 +1209,11 @@ describe("the review", () => {
       ],
     });
     render(<StewardshipPanel />);
-    const table = await screen.findByRole("table", { name: "Stewardship" });
+    const table = await screen.findByRole("table", { name: "Owners & review dates" });
     const headers = within(table)
       .getAllByRole("columnheader")
       .map((h) => h.textContent);
-    expect(headers.slice(0, 6)).toEqual(["Item", "Steward", "State", "Last review", "Next review", "Problems"]);
+    expect(headers.slice(0, 6)).toEqual(["Item", "Review owner", "State", "Last review", "Next review", "Problems"]);
     const row = within(table).getByRole("row", { name: /refund-window/ });
     expect(row).toHaveTextContent("Due soon");
     expect(row).toHaveTextContent(/Confirmed, Dec 5, 2030/);

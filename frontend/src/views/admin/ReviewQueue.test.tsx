@@ -1133,7 +1133,7 @@ describe("ReviewQueue", () => {
     await userEvent.click(screen.getByRole("button", { name: "Browse" }));
     expect(tabNames()).toEqual([
       "Auto-resolved",
-      "Stewardship",
+      "Owners & review dates",
       "Schema checks",
       "Curator",
       "Conflicts",
@@ -1754,7 +1754,7 @@ describe("ReviewQueue", () => {
     expect(await screen.findByText("The steward's review of the item is overdue.", {}, WAIT)).toBeVisible();
     expect(vi.mocked(namespaceWorklist).mock.calls[0][1]).toMatchObject({ kinds: OTHER_KINDS, limit: 20 });
     await userEvent.click(screen.getByRole("button", { name: "Open refund_window in the Review queue" }));
-    await waitFor(() => selected(/Stewardship/), WAIT);
+    await waitFor(() => selected(/Owners & review dates/), WAIT);
   });
 
   // Fails when the Review queue stops counting the Slack channels that wait for their
@@ -2359,7 +2359,7 @@ describe("ReviewQueue", () => {
     seed("ns-a");
     render(<ReviewQueue />);
     await screen.findByText("value of city", {}, WAIT);
-    await openBrowse(/Stewardship/);
+    await openBrowse(/Owners & review dates/);
     expect(await screen.findByText("Your role on this namespace is still loading.", {}, WAIT)).toBeVisible();
     expect(listStewardship).not.toHaveBeenCalled();
     cleanup();
@@ -2370,7 +2370,7 @@ describe("ReviewQueue", () => {
     render(<ReviewQueue />);
     await screen.findByText("value of city", {}, WAIT);
     expect(listStewardship).not.toHaveBeenCalled();
-    await openBrowse(/Stewardship/);
+    await openBrowse(/Owners & review dates/);
     expect(await screen.findByText("No stewards yet", {}, WAIT)).toBeVisible();
     expect(listStewardship).toHaveBeenCalledTimes(1);
     expect(vi.mocked(listStewardship).mock.calls[0][0]).toEqual({ org: ORG, namespace: "ns-a" });
@@ -2387,7 +2387,7 @@ describe("ReviewQueue", () => {
     seed("ns-a", "writer");
     render(<ReviewQueue />);
     expect(await screen.findByText("No stewards yet", {}, WAIT)).toBeVisible();
-    selected(/Stewardship/);
+    selected(/Owners & review dates/);
     expect(listStewardship).toHaveBeenCalledTimes(1);
     expect(vi.mocked(listStewardship).mock.calls[0][0]).toEqual({ org: ORG, namespace: "ns-a" });
     // The address keeps the tab, so a reload opens it again.
@@ -2404,7 +2404,7 @@ describe("ReviewQueue", () => {
       seed("ns-a", role);
       render(<ReviewQueue />);
       await screen.findByText("value of city", {}, WAIT);
-      await openBrowse(/Stewardship/);
+      await openBrowse(/Owners & review dates/);
       expect(listSchemaChecks).not.toHaveBeenCalled();
       await openBrowse(/Schema checks/);
       if (role) {
@@ -2551,12 +2551,12 @@ describe("ReviewQueue", () => {
     seed("ns-a", "admin");
     render(<ReviewQueue />);
     await waitFor(() => expect(listStewardship).toHaveBeenCalledTimes(1), WAIT);
-    selected(/Stewardship/);
+    selected(/Owners & review dates/);
     // The keys are the page's: the address keeps them while the tab is open.
     expect(address()).toBe(`${QUEUE}?tab=stewardship&${item}`);
     await userEvent.click(screen.getByRole("button", { name: "To decide" }));
     expect(address()).toBe(`${QUEUE}?tab=conflicts`);
-    await openBrowse(/Stewardship/);
+    await openBrowse(/Owners & review dates/);
     expect(address()).toBe(`${QUEUE}?tab=stewardship`);
   });
 
@@ -4923,7 +4923,7 @@ describe("ReviewQueue", () => {
     seed("ns-a", "admin");
     render(<ReviewQueue />);
     const browse = within(await screen.findByRole("navigation", { name: "Browse the review queue" }));
-    for (const name of ["Conflicts", "Definitions", "Reports", "Stewardship", "Curator"]) {
+    for (const name of ["Conflicts", "Definitions", "Reports", "Owners & review dates", "Curator"]) {
       expect(browse.getByRole("button", { name })).toBeVisible();
     }
     await userEvent.click(browse.getByRole("button", { name: "Schema checks" }));

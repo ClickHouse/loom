@@ -481,6 +481,9 @@ export interface SkillSaveResponse {
   name: string;
   /** The revision stored, or the skill's latest when nothing was stored. */
   revision: number;
+  /** On an unchanged save the server returns the latest state and the checked files' hash. */
+  revision_state?: string;
+  content_sha256?: string;
   /** Every rule that refused the save: a package rule, or a bound of the namespace. */
   refusals: SkillNote[];
   current: SkillCurrent | null;

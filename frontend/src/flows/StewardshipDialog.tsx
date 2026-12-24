@@ -134,7 +134,7 @@ export function StewardshipDialog({
       await assignStewardship({ org, namespace }, target, change);
       onChanged?.();
       if (!mounted.current) return;
-      toast(forItem ? "Stewardship saved" : "Fallback steward saved", "ok");
+      toast(forItem ? "Owner and review date saved" : "Fallback steward saved", "ok");
       onClose();
     } catch (e) {
       if (!mounted.current) return;
@@ -152,7 +152,7 @@ export function StewardshipDialog({
     <Modal
       open
       onOpenChange={(open) => !open && !busy && onClose()}
-      title={target.kind === "namespace" ? "Fallback steward" : `Stewardship · ${targetName(target)}`}
+      title={target.kind === "namespace" ? "Fallback steward" : `Owner & review date · ${targetName(target)}`}
       description={
         forItem
           ? `Who answers for this ${noun}, and how often it is reviewed.`

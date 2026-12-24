@@ -12,7 +12,6 @@ import {
   getNamespace,
   getSkill,
   heldRevisions,
-  type NamespaceInfo,
   SKILL_NOTE_MAX,
   type SkillDetail,
   type SkillOperation,
@@ -23,7 +22,7 @@ import { toast } from "../../components/Toast";
 import { Alert, SectionHeading, Unavailable } from "../../components/ui";
 import { BusyButton } from "../../components/ui/BusyButton";
 import { Modal, ModalFooter } from "../../components/ui/Modal";
-import { ACCESS_LOADING } from "../../lib/callReason";
+import { personReason, ruleOf, type Rule } from "./publish";
 import { humanizeError } from "../../lib/errorWords";
 import { useAbortableEffect, useMounted } from "../../lib/hooks";
 import { notOverMcpLine } from "../../lib/skillWords";
@@ -32,7 +31,7 @@ import { useOpReason } from "../../lib/useOpReason";
 import { inline } from "../assistant/AnswerText";
 import { isAvailable } from "./EvidencePanel";
 import { ReachPanel } from "./ReachPanel";
-import { lineageLine, noPublisherLine, signInOff, singleUser, sourceLine, STAYS_DRAFT } from "./revision";
+import { lineageLine, noPublisherLine, singleUser, sourceLine } from "./revision";
 
 // The members and settings dialogs pull in their forms; each chunk loads on its first open.
 const MembersDialog = lazy(() => import("../../flows/MembersDialog").then((m) => ({ default: m.MembersDialog })));
@@ -51,20 +50,6 @@ export const hasDecision = (detail: SkillDetail) => detail.revision_state === "d
  *  or is gone, or the caller may not decide on it. */
 const ABOUT_THE_SKILL = new Set(["PRECONDITION_FAILED", "RESOURCE_NOT_FOUND", "AUTH_INSUFFICIENT"]);
 
-/** Why the caller is no person who can publish, or null: a publish is recorded under a
- *  signed-in person's own name, or as the single user of a server only this machine
- *  reaches, whose whoami carries no subject. */
-function personReason(whoami: WhoAmI | null, signInOffLine: string): string | null {
-  if (!whoami) return ACCESS_LOADING;
-  if (singleUser(whoami)) return null;
-  // The server's sentence for this draft when it answered one, so the page says it once.
-  if (signInOff(whoami)) return signInOffLine || STAYS_DRAFT;
-  if (!whoami.subject) return "Publishing needs an administrator signed in as a person.";
-  if (whoami.is_service_account !== false)
-    return "This token is a service account's. Publishing needs an administrator signed in as a person.";
-  return null;
-}
-
 /** The caller's own part in the revision: "author", "contributor" or null. Only the
  *  subject is compared here; the server also compares the caller's other names in the
  *  org's directory, and its answer says when a publish was the caller's own. */
@@ -74,19 +59,6 @@ function ownPart(whoami: WhoAmI | null, detail: SkillDetail): "author" | "contri
   const author = (detail.author ?? "").replace(/^(human|process):/, "").toLowerCase();
   if (author === me) return "author";
   return (detail.contributors ?? []).some((name) => name.toLowerCase() === me) ? "contributor" : null;
-}
-
-/** A namespace's review rule as the page read it: on, off, or null while unread, after a
- *  failed read, and from a server that answers no rule. */
-type Rule = "on" | "off" | null;
-
-/** The rule of a namespace.get answer: a namespace with no record holds none, and every
- *  stored word but `off` turns it on (server/memory/domain/review_policy.py). */
-function ruleOf(info: NamespaceInfo | null): Rule {
-  if (info === null) return "off";
-  const word = info.review_policy;
-  if (word === undefined || word === null) return null;
-  return word === "" || word === "off" ? "off" : "on";
 }
 
 /** Why the caller's own part in the revision (`part`) keeps them from publishing it, or
@@ -385,6 +357,10 @@ export function ReviewBar({
         </div>
       ) : (
         <>
+          <p className="m-0 text-sm wrap-anywhere">
+            Publish to <strong>{namespace}</strong>
+            {ownPublish || singleUser(whoami) ? " yourself. No second administrator is required." : "."}
+          </p>
           <ReachPanel namespace={namespace} />
           {servedNow && "error" in servedNow && (
             <p className="m-0 text-sm text-text-muted">
@@ -404,7 +380,7 @@ export function ReviewBar({
           {edited && (
             <Alert
               state="warning"
-              text={`Changed since it was forked from ${edited.namespace}/${edited.name}, revision ${edited.revision}. Review it as this namespace's own text.`}
+              text={`Changed since it was copied from ${edited.namespace}/${edited.name}, revision ${edited.revision}. Review it as this namespace's own text.`}
             />
           )}
           {unknown.length > 0 && (

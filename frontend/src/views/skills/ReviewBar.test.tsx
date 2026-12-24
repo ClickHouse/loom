@@ -1005,9 +1005,9 @@ describe("The decision bar", () => {
     const { container } = render(<Skills />);
     const decision = await bar();
     await waitFor(() => expect(live(publishButton(decision))).toBe(true));
-    const warning = within(decision).getByText(/^Changed since it was forked from/);
+    const warning = within(decision).getByText(/^Changed since it was copied from/);
     expect(warning).toHaveTextContent(
-      "Changed since it was forked from platform/deploy-notes, revision 5. Review it as this namespace's own text.",
+      "Changed since it was copied from platform/deploy-notes, revision 5. Review it as this namespace's own text.",
     );
     const publish = publishButton(decision) as HTMLElement;
     expect(warning.compareDocumentPosition(publish) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();

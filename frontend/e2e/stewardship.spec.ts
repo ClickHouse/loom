@@ -114,12 +114,12 @@ for (const width of [1400, 375]) {
     await expect(page.locator("main h1").first()).toBeVisible();
     // Stewardship is in the Browse group.
     await page.getByRole("button", { name: "Browse", exact: true }).click();
-    const tab = page.getByRole("tab", { name: "Stewardship", exact: true });
+    const tab = page.getByRole("tab", { name: "Owners & review dates", exact: true });
     await expect(tab).toBeVisible();
     // The register is read when the tab opens, not with the page.
     expect(reads).toBe(0);
     await tab.click();
-    const table = page.getByRole("table", { name: "Stewardship", exact: true });
+    const table = page.getByRole("table", { name: "Owners & review dates", exact: true });
     await expect(table.locator("tbody tr")).toHaveCount(4);
     expect(reads).toBe(1);
     await expect(page.getByText(/^In this namespace: 4 items under stewardship/)).toBeVisible();
@@ -136,7 +136,7 @@ for (const width of [1400, 375]) {
 
     // A row's key opens the item: its steward, its interval and who assigned it.
     await table.getByRole("button", { name: "refund-window", exact: true }).click();
-    const dialog = page.getByRole("dialog", { name: "Stewardship · refund-window", exact: true });
+    const dialog = page.getByRole("dialog", { name: "Owner & review date · refund-window", exact: true });
     await expect(dialog.getByText("every 180 days")).toBeVisible();
     await expect(dialog.getByText("by lead@example.com")).toBeVisible();
     expect(await sideways(page)).toBeLessThanOrEqual(0);
@@ -159,7 +159,7 @@ for (const width of [1400, 375]) {
       return route.fulfill({ json: { item: { ...LIST.items[3], state: "current" } } });
     });
     await page.goto("/admin/review_queue?tab=stewardship");
-    const table = page.getByRole("table", { name: "Stewardship", exact: true });
+    const table = page.getByRole("table", { name: "Owners & review dates", exact: true });
     await expect(table.locator("tbody tr")).toHaveCount(4);
 
     // An unavailable item has no content to read, so its menu offers no review.
@@ -228,7 +228,7 @@ test("a document's review shows what it covers and the coverage line, and record
     return route.fulfill({ json: { item: { ...DOCUMENT_ITEM, state: "current" } } });
   });
   await page.goto("/admin/review_queue?tab=stewardship");
-  const table = page.getByRole("table", { name: "Stewardship", exact: true });
+  const table = page.getByRole("table", { name: "Owners & review dates", exact: true });
   // The Item cell of a document shows its address and says what it is.
   const row = table.locator("tbody tr").filter({ hasText: DOCUMENT.source_uri });
   await expect(row.getByText("Document", { exact: true })).toBeVisible();

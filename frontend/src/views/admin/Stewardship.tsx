@@ -58,7 +58,7 @@ const LISTED = 500;
 
 const HEADERS = [
   { label: "Item" },
-  { label: "Steward" },
+  { label: "Review owner" },
   { label: "State" },
   { label: "Last review" },
   { label: "Next review" },
@@ -253,6 +253,10 @@ export function StewardshipPanel() {
   return (
     <div className="space-y-3">
       <p className="m-0 text-sm text-text-muted">{countsLine(list)}</p>
+      <p className="m-0 text-sm text-text-muted">
+        The owner checks the item for accuracy. Confirm the first review to start the interval. Editing the content
+        calls for another review.
+      </p>
       <div className="flex flex-wrap items-center gap-2 text-sm">
         <span>Fallback steward: {fallback ? stewardName(fallback) : "none"}</span>
         {list.fallback_problem && <Badge text={problemLabel(list.fallback_problem)} state="warning" size="sm" />}
@@ -302,7 +306,7 @@ export function StewardshipPanel() {
           description={
             assignReason
               ? "A namespace admin names a steward for a shared memory or a document."
-              : "Choose Stewardship from a shared memory or document’s menu. Assign a writer, admin or group and set a review interval. A fallback steward alone does not add items here."
+              : "Choose Owners & review dates from a shared memory or document’s menu. Assign a writer, admin or group and set a review interval. A fallback steward alone does not add items here."
           }
         />
       ) : (
@@ -310,7 +314,7 @@ export function StewardshipPanel() {
           <div ref={nav}>
             <div ref={box}>
               <Table
-                aria-label="Stewardship"
+                aria-label="Owners & review dates"
                 aria-busy={answered !== asked || undefined}
                 size="sm"
                 headers={HEADERS}
@@ -401,7 +405,14 @@ export function StewardshipPanel() {
                       overflowMode: "wrap",
                     },
                     {
-                      label: item.next_review_at ? <ListTime time={item.next_review_at} quiet /> : NONE_YET,
+                      label: item.next_review_at ? (
+                        <ListTime time={item.next_review_at} quiet />
+                      ) : item.state === "never_reviewed" && (item.review_every_days ?? 0) > 0 ? (
+                        "First review due"
+                      ) : (
+                        NONE_YET
+                      ),
+                      overflowMode: "wrap",
                     },
                     {
                       label: item.problem ? (

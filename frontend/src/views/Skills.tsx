@@ -199,7 +199,7 @@ function SkillList() {
   const [builtinOnly, setBuiltinOnly] = useState(false);
   // Which namespaces are read, which state a skill is in, and whether its latest revision
   // is a draft: each is sent with the read, so it covers what the server holds.
-  const [within, setWithin] = useState<(typeof SCOPES)[number]>("all_mine");
+  const [within, setWithin] = useState<(typeof SCOPES)[number]>("this");
   const [state, setState] = useState<(typeof STATE_FILTERS)[number]>("all");
   const [draftOnly, setDraftOnly] = useState(false);
   // Bumped by Clear filters: the search box empties with the filters.
@@ -317,11 +317,11 @@ function SkillList() {
   );
   const staleOf = (row: SkillRow): string[] =>
     stale?.scope === scope && row.namespace === identity.namespace ? (stale.codes[row.name] ?? []) : [];
-  const filtering = builtinOnly || within !== "all_mine" || state !== "all" || draftOnly || query !== "";
+  const filtering = builtinOnly || within !== "this" || state !== "all" || draftOnly || query !== "";
   const clearFilters = () => {
     setQuery("");
     setBuiltinOnly(false);
-    setWithin("all_mine");
+    setWithin("this");
     setState("all");
     setDraftOnly(false);
     setSearchBox((n) => n + 1);
@@ -385,12 +385,12 @@ function SkillList() {
     <>
       <Select
         value={within}
-        onSelect={(value) => setWithin(oneOf(SCOPES, value) ?? "all_mine")}
+        onSelect={(value) => setWithin(oneOf(SCOPES, value) ?? "this")}
         triggerProps={{ "aria-label": "Namespace" }}
         className="w-auto"
       >
-        <Select.Item value="all_mine">All my namespaces</Select.Item>
         <Select.Item value="this">{identity.namespace} only</Select.Item>
+        <Select.Item value="all_mine">All namespaces</Select.Item>
       </Select>
       <Select
         value={state}
@@ -403,7 +403,7 @@ function SkillList() {
         <Select.Item value="unpublished">{STATE_LABEL.unpublished}</Select.Item>
         <Select.Item value="archived">{STATE_LABEL.archived}</Select.Item>
       </Select>
-      <Checkbox label="Waiting for review" checked={draftOnly} onCheckedChange={(c) => setDraftOnly(c === true)} />
+      <Checkbox label="Has draft" checked={draftOnly} onCheckedChange={(c) => setDraftOnly(c === true)} />
       <Checkbox
         label="Built into this server"
         checked={builtinOnly}
@@ -442,7 +442,7 @@ function SkillList() {
       onSelect: () => setEditing({ namespace: row.namespace, name: row.name }),
     },
     {
-      label: "Fork to another namespace…",
+      label: "Copy to namespace…",
       icon: "share-network",
       reason: forkReason(
         row,
@@ -472,6 +472,9 @@ function SkillList() {
   return (
     <PageContainer>
       {header(true)}
+      <p className="mb-3 text-sm text-text-muted wrap-anywhere">
+        Publishing makes a skill available to sessions. It does not install files on a device or schedule a job.
+      </p>
       <ListToolbar label="Search and filters" count={count}>
         <ListToolbarSearch>
           <DraftSearch
@@ -519,7 +522,7 @@ function SkillList() {
             kind="empty"
             icon="puzzle-piece"
             title="No skills yet"
-            description={`A skill is a folder of instructions an agent loads by its description. The skills of your namespaces are listed here: the published ones, and the drafts where you can write.${signInOff(whoami) ? ` ${STAYS_DRAFT}` : ""}`}
+            description={`A skill is a folder of instructions an agent loads by its description. Choose All namespaces to find a skill elsewhere. You can copy a published skill into this namespace.${signInOff(whoami) ? ` ${STAYS_DRAFT}` : ""}`}
             action={offeredBelow ? { label: "New skill", onClick: newSkill } : undefined}
           />
         </div>
@@ -647,7 +650,13 @@ function SkillRows({
                 {row.name}
               </button>
               <span className="text-xs text-text-muted">
-                {row.kind === "builtin" ? "Built into this server" : <span className="font-mono">{row.namespace}</span>}
+                {row.kind === "builtin" ? (
+                  "Built into this server"
+                ) : (
+                  <span>
+                    Namespace <span className="font-mono">{row.namespace}</span>
+                  </span>
+                )}
               </span>
               {row.kind !== "builtin" && (
                 <>
@@ -659,7 +668,7 @@ function SkillRows({
                     />
                   )}
                   {/* Only where the read answered a draft: the page infers none. */}
-                  {row.open_draft && <Badge text="A draft waits" state="info" size="sm" />}
+                  {row.open_draft && <Badge text="Draft" state="info" size="sm" />}
                   <StaleBadges codes={staleOf?.(row) ?? []} />
                   {!!row.published_revision && (
                     <span className="text-xs text-text-muted">revision {row.published_revision}</span>
@@ -906,7 +915,11 @@ function SkillPage({ address }: { address: string }) {
         }
       >
         {detail && !team && <span className="text-xs text-text-muted">Built into this server</span>}
-        {detail && team && <span className="font-mono text-xs text-text-muted">{namespace}</span>}
+        {detail && team && (
+          <span className="text-xs text-text-muted">
+            Namespace <span className="font-mono">{namespace}</span>
+          </span>
+        )}
         <StaleBadges codes={staleCodes} />
       </PageHeader>
       <StaleMeanings codes={staleCodes} className="mb-3" />
@@ -914,7 +927,7 @@ function SkillPage({ address }: { address: string }) {
         <div className="mb-3">
           <Unavailable reason={at ? PAST_READ_ONLY : forkAgainReason}>
             <Button type="secondary" htmlType="button" iconLeft="share-network" onClick={() => setForkingAgain(true)}>
-              Fork the original's new revision
+              Copy the latest published revision
             </Button>
           </Unavailable>
         </div>
@@ -994,8 +1007,8 @@ function SkillPage({ address }: { address: string }) {
                   detail.open_draft?.revision === revision && (
                     <span className="block text-xs text-text-muted">
                       {detail.self_publish
-                        ? "Waits to be published. You can publish it."
-                        : "Waits for an administrator, signed in as a person, to publish it."}
+                        ? "You can publish this draft yourself."
+                        : "A signed-in administrator publishes this draft."}
                     </span>
                   )
                 )}
@@ -1032,7 +1045,7 @@ function SkillPage({ address }: { address: string }) {
               <SourceRow detail={detail} />
               {/* Where a forked revision's text came from, as the server answered it. */}
               {lineage && (
-                <MetaRow label="Fork">
+                <MetaRow label="Copy">
                   {lineage.lead}
                   {lineage.original && (
                     <>
