@@ -10,8 +10,12 @@ names. A table is a GFM table whose first row is its header. A cell holds one li
 inside it a paragraph, a line break, a list and a heading read as a space, and a table
 inside a cell reads as its text. A code block inside a row, and a `<main>` or `<article>`
 anywhere inside a table, make the table the page's layout: each row read before it is a
-line of its cells' texts, and from there on the table is read as blocks. Text inside a
-table but in no row is read as outside it, before the table.
+line of its cells' texts, and from there on the table is read as blocks. A code block in
+a row whose lines are numbers, each one more than the one before, is the line numbers a
+highlighter writes beside its code and leaves no text. As in a browser, the end of a
+region read inside a table it began outside of closes nothing, and the end of a layout
+table closes each region that began inside it. Text inside a table but in no row is
+read as outside it, before the table.
 
 What the text leaves out is counted by kind (`DROPPED_KINDS`): each element above that
 leaves no text, and each table inside a table cell (`table_in_cell`). An element inside
@@ -77,6 +81,8 @@ _IN_ROW = _BLOCKS.union(_HEADINGS, ("br", "li", "ol", "td", "th", "tr", "ul"))
 _BACKTICKS = re.compile(r"`+")
 # A code block's language, from a class of its `<pre>` or of the `<code>` inside it.
 _LANGUAGE = re.compile(r"language-([A-Za-z0-9_+-]{1,32})")
+# The first of a column of line numbers; a run of ten digits or more is none.
+_LINE_NUMBER = re.compile(r"[0-9]{1,9}")
 # The deepest indent of a list item, in lists around it. An item below it reads as one
 # at this depth, so the text grows with the page and not with the square of its depth.
 _MAX_INDENT = 8
@@ -92,7 +98,7 @@ class Converted(NamedTuple):
     dropped: tuple[tuple[str, int], ...]
 
 
-def _language(attrs: list[tuple[str, str | None]]) -> str:
+def _language_of(attrs: list[tuple[str, str | None]]) -> str:
     """The language a `language-<name>` class names, '' for none."""
     for name, value in attrs:
         if name == "class" and value:
@@ -100,6 +106,15 @@ def _language(attrs: list[tuple[str, str | None]]) -> str:
                 if match := _LANGUAGE.fullmatch(word):
                     return match.group(1)
     return ""
+
+
+def _line_numbers(code: str) -> bool:
+    """Whether the code block `code` is a column of line numbers: one number a line,
+    each one more than the line before."""
+    lines = [line.strip() for line in code.strip().splitlines()]
+    if not lines or not _LINE_NUMBER.fullmatch(lines[0]):
+        return False
+    return all(line == str(number) for number, line in enumerate(lines, int(lines[0])))
 
 
 def _table(rows: list[list[str]]) -> list[str]:
@@ -130,10 +145,12 @@ class _Converter(HTMLParser):
         # How many elements whose content is left out are open.
         self._skipped = 0
         self._in_head = self._in_body = False
-        # The text of the open `<title>`, and of the open `<pre>` with its language.
+        # The text of the open `<title>`, and of the open `<pre>` with its language and
+        # whether it began in a table row.
         self._title: list[str] | None = None
         self._pre: list[str] | None = None
         self._language = ""
+        self._pre_in_row = False
         # One number an open list: the last item's for an ordered list, -1 otherwise.
         self._lists: list[int] = []
         # How many tables are open; the rows of the outermost, its open row's cells (None
@@ -142,12 +159,14 @@ class _Converter(HTMLParser):
         self._rows: list[list[str]] = []
         self._cells: list[str] | None = None
         self._in_cell = False
+        # How many open tables are read as the page's layout.
+        self._layout = 0
         # What the text left out, by kind: on the page, and while each region was open.
         self._dropped: Counter[str] = Counter()
         self._dropped_in: dict[str, Counter[str]] = {name: Counter() for name in _REGIONS}
-        # Per region: how many are open, where the outermost began, and the line
-        # ranges of those that closed.
-        self._open = dict.fromkeys(_REGIONS, 0)
+        # Per region: the layout tables open around each open one, innermost last, where
+        # the outermost began, and the line ranges of those that closed.
+        self._open: dict[str, list[int]] = {name: [] for name in _REGIONS}
         self._began = dict.fromkeys(_REGIONS, 0)
         self._ranges: dict[str, list[tuple[int, int]]] = {name: [] for name in _REGIONS}
 
@@ -199,7 +218,7 @@ class _Converter(HTMLParser):
             if tag == "br":
                 self._pre.append("\n")
             elif tag == "code" and not self._language:
-                self._language = _language(attrs)
+                self._language = _language_of(attrs)
         elif tag == "table":
             if self._cells is not None:
                 # A cell holds one line: a table inside one is read as its text.
@@ -224,15 +243,16 @@ class _Converter(HTMLParser):
             self._break()
             if not self._open[tag]:
                 self._began[tag] = len(self._lines)
-            self._open[tag] += 1
+            self._open[tag].append(self._layout)
         elif tag == "pre":
-            if self._cells is not None:
+            self._pre_in_row = self._cells is not None
+            if self._pre_in_row:
                 # A GFM cell is one line, which a code block is not: the table around it
                 # is the page's layout.
                 self._unfold()
             self._break()
             self._pre = []
-            self._language = _language(attrs)
+            self._language = _language_of(attrs)
         elif self._cells is not None:
             if tag in _IN_ROW:
                 self._inline.append(" ")
@@ -293,6 +313,7 @@ class _Converter(HTMLParser):
         self._break()
         for row in self._rows:
             self._lines += [" ".join(filter(None, row)), ""]
+        self._layout += self._tables
         self._tables, self._rows = 0, []
 
     def _end_table(self) -> None:
@@ -321,22 +342,28 @@ class _Converter(HTMLParser):
             self._in_head = False
         elif self._pre is not None:
             if tag == "pre":
-                self._code("".join(self._pre))
+                code = "".join(self._pre)
+                # A highlighter writes a code block's line numbers in a row beside it.
+                if not (self._pre_in_row and _line_numbers(code)):
+                    self._code(code)
                 self._pre = None
         elif tag == "table":
             if self._tables:
                 self._end_table()
             else:
-                # A table read as the page's layout ends the block of its last cell.
+                # A table read as the page's layout ends the block of its last cell, and,
+                # as in a browser, each region that began inside it.
                 self._break()
+                self._layout = max(0, self._layout - 1)
+                for name in _REGIONS:
+                    while self._open[name] and self._open[name][-1] > self._layout:
+                        self._close(name)
         elif tag in _REGIONS:
-            # A region that opens inside a table unfolds it, so one open in a table began
-            # outside it: a browser reads its end there as none.
-            if self._open[tag] and not self._tables:
-                self._break()
-                self._open[tag] -= 1
-                if not self._open[tag]:
-                    self._ranges[tag].append((self._began[tag], len(self._lines)))
+            # A region that opens inside a table unfolds it, so the end of one closes it
+            # only where the open tables are the layout tables it began in: a browser
+            # reads its end inside a table it began outside of as none.
+            if self._open[tag] and self._open[tag][-1] == self._tables + self._layout:
+                self._close(tag)
         elif self._tables == 1 and tag == "tr":
             self._end_row()
         elif self._cells is not None:
@@ -355,6 +382,13 @@ class _Converter(HTMLParser):
         elif tag in _HEADINGS or tag in _BLOCKS:
             self._break()
             self._prefix = ""
+
+    def _close(self, tag: str) -> None:
+        """End the innermost open region `tag`; the end of the outermost ends its range."""
+        self._break()
+        self._open[tag].pop()
+        if not self._open[tag]:
+            self._ranges[tag].append((self._began[tag], len(self._lines)))
 
     def _code(self, code: str) -> None:
         """A code block as written, inside a fence longer than any run of backticks in it,

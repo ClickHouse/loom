@@ -495,9 +495,10 @@ parser, and the bounds below keep the text within a small multiple of the page's
 
 - **Region.** The text is that of the page's `<main>` elements, of its `<article>`
   elements when it has no `<main>`, and of its body otherwise. A region may open inside
-  a table, as on a page laid out in table cells (see the layout tables below). The end
-  tag of a region that opened outside a table closes nothing inside that table, as in a
-  browser.
+  a table, as on a page laid out in table cells (see the layout tables below). As in a
+  browser, the end tag of a region that opened outside a table closes nothing inside
+  that table, a layout table included, and the end of the table a region opened in
+  closes the region.
 - **Left out.** Scripts, styles, navigation, page headers and footers, asides, forms,
   images, `<svg>` and `<canvas>` drawings, and `<iframe>`, `<video>`, `<audio>`,
   `<object>` and `<embed>` elements leave no text, nor does an address a link points to.
@@ -519,7 +520,9 @@ parser, and the bounds below keep the text within a small multiple of the page's
   highlighter's line-numbered code and a page laid out in table cells are such tables.
   Each row read before that element is a line of its cells' texts, and from there on
   the table is read as outside a table: each `<pre>` is a fenced block with its
-  language, and each cell's text is apart from the one before it.
+  language, and each cell's text is apart from the one before it. A `<pre>` that opens
+  in a row and holds one number a line, each one more than the line before, is the line
+  numbers a highlighter writes beside its code: it leaves no text and is not counted.
 
 `Converted.dropped` counts what the text left out, by kind: each element the second item
 above names, by its tag (`img`, `script`, `svg` and the rest), and each table inside a
@@ -799,12 +802,11 @@ than 200, a 500 included, a body that is not `text/html` and a `Content-Type` ch
 set other than UTF-8, US-ASCII, ISO-8859-1 or Windows-1252 refuse with `protocol`; a
 body over `max_page_bytes` refuses with `too_large`. `to_markdown` gives the title, the
 text and the elements it left out ([HTML conversion](#html-conversion)). With
-`drop_leading_blockquote_prefix`, a quoted block at the top of a
-Markdown source, after blank lines and one level-one heading, whose first line starts
-with the prefix is removed with the blank lines after it, before the revision is taken.
-The conversion writes no `>` for a quote, so the rule never reads a page's HTML, and
-`_Config` refuses the prefix without `markdown_alternate`. The revision is the listed
-`<lastmod>`, and the
+`drop_leading_blockquote_prefix`, a quoted block at the top of a Markdown source, after
+blank lines and one level-one heading, whose first line starts with the prefix is
+removed with the blank lines after it, before the revision is taken. The conversion
+writes no `>` for a quote, so the rule never reads a page's HTML, and `_Config` refuses
+the prefix without `markdown_alternate`. The revision is the listed `<lastmod>`, and the
 SHA-256 of the text when the listing gave none. The document's media type is
 `text/markdown`. Its tags are `path:<segment>` for each of the first `path_tag_segments`
 segments of its path, in lower case, without a segment whose tag would be over 64

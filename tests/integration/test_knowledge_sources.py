@@ -239,6 +239,7 @@ def test_sync_now_and_remove_write_state_and_registry_rows(
         "next_due_at": "",
         "paused_until": "",
         "reader_stats": {},
+        "dropped_elements": {},
         "documents_seen": 0,
         "changed": 0,
         "removed": 0,

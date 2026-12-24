@@ -1979,15 +1979,16 @@ sync, for a reader that reports them.
 A worker reader that converts HTML, the sitemap reader and a mapping whose fetch is
 `text/html`, keeps headings, nested lists, code blocks and tables, and leaves out
 scripts, styles, navigation, images and embedded media
-([HTML conversion](../architecture/source-mapping.md#html-conversion)). Each commit of a
-turn carries what the conversion of the pages the turn fetched left out so far, by kind,
-and `knowledge.source.list` and `inspect` answer the last commit's counts as
-`sync.dropped_elements`, such as `{"script": 3, "img": 12}`. A page whose `<lastmod>` or
-revision did not change is not fetched, and counts nothing. A table inside a table cell
-counts as `table_in_cell`: the cell keeps its text. The map is empty for a turn that
-fetched no page or whose pages left nothing out, for a worker that does not count, and
-for a mirrored source, whose counts are shown to none. A commit that names a kind Loom
-does not count answers 422 and records nothing.
+([HTML conversion](../architecture/source-mapping.md#html-conversion)). Once the
+conversion of a page the turn fetched left an element out, each commit of the turn
+carries the turn's total so far, by kind, and `knowledge.source.list` and `inspect`
+answer the last commit's counts as `sync.dropped_elements`, such as
+`{"script": 3, "img": 12}`. A page whose `<lastmod>` or revision did not change is not
+fetched, and counts nothing. A table inside a table cell counts as `table_in_cell`: the
+cell keeps its text. The map is empty for a turn that fetched no page or whose pages
+left nothing out, for a worker that does not count, and for a mirrored source, whose
+counts are shown to none. A commit that names a kind Loom does not count answers 422 and
+records nothing.
 
 #### What a worker's field profile lets leave
 

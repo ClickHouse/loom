@@ -637,7 +637,7 @@ def shown(detail: dict[str, Any], *, version: int, interval: int, now: datetime)
         "removed": state.retired,
         "unconverted": sum(refused.values()),
         "unconverted_reasons": refused,
-        "reader_stats": reader_stats(detail),
+        "reader_stats": _counts(detail, "reader_stats"),
         "dropped_elements": _counts(detail, "dropped_elements"),
         "profile_changed": isinstance(detail.get(_PROFILE_CHANGED), dict),
         "fields": _fields(counts),
@@ -659,11 +659,6 @@ def reader_options(detail: dict[str, Any]) -> dict[str, Any] | None:
     before a turn reported them."""
     options = detail.get("reader_options")
     return options if isinstance(options, dict) else None
-
-
-def reader_stats(detail: dict[str, Any]) -> dict[str, int]:
-    """The counts the source's reader reported with the last turn that sent them."""
-    return _counts(detail, "reader_stats")
 
 
 def _counts(detail: dict[str, Any], key: str) -> dict[str, int]:
@@ -1041,7 +1036,6 @@ __all__ = [
     "parsed_time",
     "profile_noted",
     "reader_options",
-    "reader_stats",
     "shown",
     "silent",
     "source_freshness",

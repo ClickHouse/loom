@@ -190,7 +190,8 @@ def test_what_a_table_holds_in_no_row_keeps_its_blocks_before_the_table() -> Non
 def test_a_code_block_in_a_row_makes_the_table_the_pages_layout() -> None:
     """Fails when a code block inside a table cell, as a highlighter's line-numbered
     table sets one, loses its line breaks, its indentation or its language, or becomes
-    part of a GFM row; or when a row read before it loses its text."""
+    part of a GFM row; when the line numbers beside it are kept as a block; or when a row
+    read before it, or a code block of numbers that are no line numbers, loses its text."""
     numbered = (
         '<div class="highlight"><table class="lntable"><tr>'
         '<td class="lntd"><pre><code><span class="lnt">1\n</span>'
@@ -200,12 +201,8 @@ def test_a_code_block_in_a_row_makes_the_table_the_pages_layout() -> None:
         '<span class="line">    return 1\n</span></code></pre></td>'
         "</tr></table></div><p>After.</p>"
     )
-    assert to_markdown(numbered).text.split("\n") == [
-        "```",
-        "1",
-        "2",
-        "```",
-        "",
+    converted = to_markdown(numbered)
+    assert converted.text.split("\n") == [
         "```python",
         "def f():",
         "    return 1",
@@ -213,6 +210,17 @@ def test_a_code_block_in_a_row_makes_the_table_the_pages_layout() -> None:
         "",
         "After.",
     ]
+    assert converted.dropped == ()
+    # Numbers padded to one width, from the first line of an excerpt.
+    excerpt = (
+        '<table><tr><td class="linenos"><div><pre><span> 9</span>\n<span>10</span></pre>'
+        '</div></td><td class="code"><pre class="language-go">x := 1\ny := 2</pre></td>'
+        "</tr></table>"
+    )
+    assert to_markdown(excerpt).text == "```go\nx := 1\ny := 2\n```"
+    # Numbers that do not count up by one a line, and line numbers in no row, are code.
+    counts = "<table><tr><td><pre>1\n3</pre></td></tr></table><pre>1\n2</pre>"
+    assert to_markdown(counts).text == "```\n1\n3\n```\n\n```\n1\n2\n```"
 
     examples = (
         "<table><tr><th>Call</th><th>Example</th></tr>"
@@ -244,8 +252,9 @@ def test_a_code_block_in_a_row_makes_the_table_the_pages_layout() -> None:
 
 def test_a_region_inside_a_table_is_the_pages_text() -> None:
     """Fails when a `<main>` inside a table cell, on a page laid out in a table, is not
-    the region its text is taken from, when what it left out is not counted in it, or
-    when the end of a `<main>` read inside a table it began outside of closes it."""
+    the region its text is taken from, when what it left out is not counted in it, when
+    the end of a `<main>` read inside a table it began outside of closes it, or when the
+    end of the layout table a `<main>` began in does not."""
     laid_out = (
         "<body><table><tr><td>Sidebar <img src='/logo.png'></td><td><main><h1>Guide</h1>"
         "<p>Step <img src='/step.png'></p><ul><li>one</li></ul>"
@@ -265,9 +274,14 @@ def test_a_region_inside_a_table_is_the_pages_text() -> None:
     ]
     assert converted.dropped == (("img", 1),)
 
-    # A browser reads no end of a `<main>` inside a table it began outside of.
+    # A browser reads no end of a `<main>` inside a table it began outside of, a table
+    # read as the page's layout included, and ends one with the table it began in.
     unclosed = "<body><p>Before.</p><main><table><tr><td>x</td></tr></main><p>More.</p>"
     assert to_markdown(unclosed).text == "More.\n\n| x |\n| --- |"
+    in_layout = "<main><table><tr><td><pre>x</pre></main><p>Kept by a browser</p></td></tr></table>"
+    assert to_markdown(in_layout).text == "```\nx\n```\n\nKept by a browser"
+    ended = "<table><tr><td><main>Guide</td></tr></table><p>Footer note</p></main>"
+    assert to_markdown(ended).text == "Guide"
 
 
 def test_a_table_in_a_cell_reads_as_its_text_and_is_counted() -> None:
