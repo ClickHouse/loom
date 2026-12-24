@@ -2100,10 +2100,10 @@ org created before owner claims: a platform admin issues one with
   that address and mails it there; the row's address stays as it is. A resend of the reissue
   would name the version it moved, so a mail not taken answers the new version with
   `emailed` false, and the caller reissues again at it. An org admin of the org, or a
-  platform admin, reads the address with `org.owner.get`, which answers none for an org in
-  use with no row. Only an org admin changes it, with
-  `org.owner.set` on a token of the org its principal uses itself (`authz.org_reach`): a
-  platform admin of another org and a `*`, scoped or delegated token are refused, as is a
+  platform admin, reads the address with `org.owner.get`, which with no router answers none
+  for an org in use with no row and 404 for a name in no use. Only an org admin changes it,
+  with `org.owner.set` on a token of the org its principal uses itself (`authz.org_reach`):
+  a platform admin of another org and a `*`, scoped or delegated token are refused, as is a
   third-party client's session. The org's cell serves both, and the router takes the change
   only from the cell the org is placed on (404 for another) and only for an active or
   suspended org. No audit row holds the address, since `loom.audit_log` outlives the org:

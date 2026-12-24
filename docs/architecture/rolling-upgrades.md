@@ -17144,9 +17144,10 @@ in ClickHouse as before.
      request hash of a create that named an address differs from N's. N is the first release
      after 1.4, whose upgrade is a full stop, so no N-1 process serves on migration 403. A
      sign-up link verified on N-1 and posted again on N answers `ORG_EXISTS` in place of the
-     org, since N's request hash covers its email; its claim still redeems. The cells' copy
-     in `loom.orgs` gains no column. A rollback is the full stop's restore: N-1 reads no
-     address, and an unredeemed claim bound to one is reissued there. No gate holds the
+     org, since N's request hash covers its email; its claim still redeems. `emailed` has a
+     default on the wire, so a generated SDK of N decodes an answer N-1 gave. The cells'
+     copy in `loom.orgs` gains no column. A rollback is the full stop's restore: N-1 reads
+     no address, and an unredeemed claim bound to one is reissued there. No gate holds the
      rollout. `tests/unit/test_org_owner_email.py`,
      `tests/integration/test_org_owner_claims_ch.py` and
      `tests/integration/test_org_directory_pg.py` check N's side; the mixed-version gate

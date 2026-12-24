@@ -43,8 +43,6 @@ _CLAIM_TTL_MAX_S = 30 * 86400  # not a setting: org_owner_claim_ttl_hours' upper
 # A create of the build before owner claims names only the first four.
 _CREATE_KEYS = {"name", "display_name", "origin", "actor"}
 _CLAIM_KEYS = {"nonce", "owner_claim_sha256", "owner_claim_ttl_s"}
-# The org's owner address, which is not part of the owner claim.
-_OWNER_KEY = "owner_email"
 # `any_cell: true` says the first cell hands the owner the placed cell's host, so the org
 # may go to a later cell; a first cell of the build before sends no such key, and its
 # creates stay on the first cell.
@@ -138,7 +136,7 @@ class OrgRoutes:
 
     async def create(self, request: Request) -> JSONResponse:
         body = await self.body(request)
-        allowed = _CREATE_KEYS | _CLAIM_KEYS | {_ANY_CELL, _OWNER_KEY}
+        allowed = _CREATE_KEYS | _CLAIM_KEYS | {_ANY_CELL, "owner_email"}
         if body is None or not _CREATE_KEYS <= set(body) <= allowed:
             return _refused(400, "a create names name, display_name, origin and actor")
         any_cell = body.get(_ANY_CELL, False)
@@ -148,7 +146,7 @@ class OrgRoutes:
         shown = _text(body, "display_name", org_names.DISPLAY_NAME_MAX_BYTES)
         actor = _text(body, "actor", _ACTOR_MAX)
         nonce = body.get("nonce", "")
-        owner_email = _text(body, _OWNER_KEY, _EMAIL_MAX) if _OWNER_KEY in body else ""
+        owner_email = _text(body, "owner_email", _EMAIL_MAX) if "owner_email" in body else ""
         origin = body["origin"]
         try:
             claim = _claim(body)

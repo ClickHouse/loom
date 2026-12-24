@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from server.auth import authz, org_claims
+from server.auth import authz, local_orgs, org_claims
 from server.auth.context import current_auth
 from server.auth.self_signup import valid_signup_email
 from server.core import org_admins
@@ -46,8 +46,11 @@ async def handle_get(input: OrgOwnerGetInput) -> OrgOwner:
     try:
         row = await org_here(input.org, asked="the read")
     except NotFoundError:
-        # An org in use before it had a directory row has no address yet.
-        return OrgOwner(org=input.org, owner_email="")
+        # With no router an org in use before it had a directory row has no address yet;
+        # a router holds a row for every org in use.
+        if org_admins.local() and await local_orgs.in_use(input.org):
+            return OrgOwner(org=input.org, owner_email="")
+        raise
     return OrgOwner(org=input.org, owner_email=row["owner_email"])
 
 

@@ -22742,8 +22742,8 @@ export interface OrgClaimed {
   owner_claim: string;
   /** Where the owner posts the claim. */
   claim_url: string;
-  /** Whether the mail server took the owner claim's mail to `owner_email`: false for a call that named none, a resent create with no live claim to mail, and a reissu */
-  emailed: boolean;
+  /** Whether the claim was mailed to `owner_email`: false when none was named, a resent create had no live claim, or a reissue's mail failed (reissue at `version`). */
+  emailed?: boolean;
 }
 
 export interface OrgDeleteInput {

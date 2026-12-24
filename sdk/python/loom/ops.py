@@ -40135,7 +40135,7 @@ class OrgClaimed(TypedDict, total=False):
     deleted_at: NotRequired[Optional[str]]
     owner_claim: Required[str]
     claim_url: Required[str]
-    emailed: Required[bool]
+    emailed: NotRequired[bool]
 
 
 class OrgDeleteInput(TypedDict, total=False):

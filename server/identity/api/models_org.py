@@ -64,10 +64,9 @@ class OrgClaimed(Org):
     )
     claim_url: str = Field(description="Where the owner posts the claim.")
     emailed: bool = Field(
-        description="Whether the mail server took the owner claim's mail to `owner_email`: "
-        "false for a call that named none, a resent create with no live claim to mail, and a "
-        "reissue whose mail was not taken, whose new claim reached no one (reissue again at "
-        "`version`)."
+        default=False,
+        description="Whether the claim was mailed to `owner_email`: false when none was named, "
+        "a resent create had no live claim, or a reissue's mail failed (reissue at `version`).",
     )
 
 

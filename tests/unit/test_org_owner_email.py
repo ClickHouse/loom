@@ -21,6 +21,7 @@ from server.auth import local_orgs, org_claims
 from server.core.errors import (
     AuthInsufficientError,
     BackendUnavailableError,
+    NotFoundError,
     OrgExistsError,
     PreconditionFailedError,
     ValidationError,
@@ -428,26 +429,46 @@ async def test_with_no_router_the_row_keeps_the_address_until_its_tombstone(
     assert (await local_orgs.mark_deleted("acme"))["owner_email"] == ""
 
 
-async def test_with_no_router_an_org_with_no_row_has_no_owner_address(
-    tables: _Tables, mailer: _Mailer
+async def test_with_no_router_an_org_in_use_with_no_row_has_no_owner_address(
+    tables: _Tables, mailer: _Mailer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """An org in use before it had a row reads as having no address, not as missing."""
-    with acting_as(_org_admin()):
+    """An org in use before it had a row reads as having no address; a name in no use is
+    missing."""
+    in_use = AsyncMock(return_value=True)
+    monkeypatch.setattr(local_orgs, "in_use", in_use)
+    with acting_as(ADMIN):
         got = await org_owner.handle_get(OrgOwnerGetInput(org="acme"))
-    assert (got.org, got.owner_email) == ("acme", "")
+        assert (got.org, got.owner_email) == ("acme", "")
+        in_use.return_value = False
+        with pytest.raises(NotFoundError):
+            await org_owner.handle_get(OrgOwnerGetInput(org="no-such-org"))
     assert tables.inserts[local_orgs.TABLE] == []
 
 
+async def test_through_the_router_an_org_with_no_row_is_missing(
+    directory: _Directory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    in_use = AsyncMock(return_value=True)
+    monkeypatch.setattr(local_orgs, "in_use", in_use)
+    with acting_as(ADMIN), pytest.raises(NotFoundError):
+        await org_owner.handle_get(OrgOwnerGetInput(org="no-such-org"))
+    in_use.assert_not_called()
+
+
 @pytest.mark.parametrize("state", ["deleting", "deleted"])
-async def test_with_no_router_a_deleting_or_deleted_org_keeps_its_owner_address(
+async def test_with_no_router_an_owner_change_of_a_deleting_or_deleted_org_is_refused(
     tables: _Tables, mailer: _Mailer, state: str
 ) -> None:
     with acting_as(ADMIN):
         await handlers.handle_create(OrgCreateInput(name="acme", owner_email="ann@x.com"))
     [row] = tables.inserts[local_orgs.TABLE]
-    tables.inserts[local_orgs.TABLE].append({**row, "state": state, "version": 2})
+    # The deletion's tombstone blanks the address; a deleting row still holds it.
+    email = "" if state == "deleted" else "ann@x.com"
+    tables.inserts[local_orgs.TABLE].append(
+        {**row, "state": state, "version": 2, "owner_email": email}
+    )
     with acting_as(_org_admin()), pytest.raises(PreconditionFailedError, match=state) as refused:
         await org_owner.handle_set(OrgOwnerSetInput(org="acme", owner_email="new@x.com"))
     assert refused.value.extra["reason"] == "state"
     assert len(tables.inserts[local_orgs.TABLE]) == 2
-    assert (await local_orgs.get("acme"))["owner_email"] == "ann@x.com"
+    assert (await local_orgs.get("acme"))["owner_email"] == email
