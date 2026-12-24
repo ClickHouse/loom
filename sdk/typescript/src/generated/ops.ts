@@ -15464,7 +15464,7 @@ export interface VectorIvfStatus {
 }
 
 export interface ScopeWarning {
-  code: string;
+  code: "below_min_size" | "budget_share" | "org_share" | "part_budget" | "scoped_graph" | "cold_load" | "no_reference" | "one_cluster" | "default_not_built";
   text: string;
 }
 

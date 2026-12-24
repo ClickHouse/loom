@@ -29736,7 +29736,19 @@ class VectorIvfStatus(TypedDict, total=False):
 class ScopeWarning(TypedDict, total=False):
     "A fact of a scope's state worth reading, in one sentence."
 
-    code: Required[str]
+    code: Required[
+        Literal[
+            "below_min_size",
+            "budget_share",
+            "org_share",
+            "part_budget",
+            "scoped_graph",
+            "cold_load",
+            "no_reference",
+            "one_cluster",
+            "default_not_built",
+        ]
+    ]
     text: Required[str]
 
 

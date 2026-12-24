@@ -18,7 +18,7 @@ from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
 from server.core import instances
 from server.core.diagnostics import private_work
-from server.core.read_envelope import ReplyBudget, bind_budget
+from server.core.read_envelope import NO_BUDGET, ReplyBudget, bind_budget
 from server.memory.app import after_write, read_batch, receipt_commit
 from server.memory.app import read_receipts as rr
 from server.memory.app.receipt_commit import ReceiptsUnavailable, receipt_required
@@ -36,6 +36,8 @@ from tests.unit.test_read_receipts import (
 )
 
 SHA = "a" * 64
+# The reply budget a test's call runs under (`_budgeted`), unless it names another.
+_CALL_BUDGET = ReplyBudget(1_000, "call")
 # The commit through the client, which the `stored` fixture stands in for.
 _INSERT_COMMITTED = store.insert_committed
 _INPUT = SimpleNamespace(org="o", namespace="n", agent="codex")
@@ -361,24 +363,27 @@ def _keeping_catch_up(
 ) -> tuple[Any, list[bool]]:
     """The registered code.catch_up, receipts on and every process at the coverage gate,
     its read stood in by one that lists a decision of memory `k` and keeps the position
-    once the reply may leave (`keep`, given the input and the answer; by default it keeps
-    it); with the list of positions the default kept."""
+    once the reply may leave (`keep`, given the input and the answer; by default it marks
+    the answer remembered); with one entry per position it kept."""
     from server.code.api.models_history import CodeCatchUpOutput
     from server.operations.registry import OPERATIONS_BY_NAME
 
     moved: list[bool] = []
     ref = {"memory_key": "k", "namespace": "n"}
 
-    async def kept(_input: Any, out: Any) -> None:
+    async def kept(input: Any, out: Any) -> None:
         moved.append(True)
-        out.remembered = True
+        if keep is None:
+            out.remembered = True
+        else:
+            await keep(input, out)
 
     async def read(input: Any) -> Any:
         _note_k()
         out = CodeCatchUpOutput(
             groups=[{"module": "m", "prs": [{"pr_number": 1, "decisions": [ref]}]}]
         )
-        await rr.once_served(lambda: (keep or kept)(input, out))
+        await rr.once_served(lambda: kept(input, out))
         return out
 
     op = OPERATIONS_BY_NAME["code.catch_up"].handler
@@ -388,14 +393,14 @@ def _keeping_catch_up(
     return op, moved
 
 
-@pytest.mark.parametrize("budget", [False, True])
+@pytest.mark.parametrize("held", [None, "budget", "continued"])
 def test_a_catch_up_whose_position_write_lost_its_ack_commits_first_and_may_be_refused(
-    stored: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, budget: bool
+    stored: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, held: str | None
 ) -> None:
     """The position's insert lands and its acknowledgement is lost, in a call whose
     position is written before its receipts are committed: one the transport does not
     hold for a run record, or a held one under a reply budget or continuing a cut answer,
-    whose release keeps the position before the flush commits (`budget`). The call
+    whose release keeps the position before the flush commits (`held`). The call
     answers `write_failed`, so its answer says it kept nothing, and a bot's receipts
     commit first. When that commit is refused, the call answers 503 with the position
     moved, and a retry from it (`since="last"`) skips the pull requests the refused
@@ -421,12 +426,17 @@ def test_a_catch_up_whose_position_write_lost_its_ack_commits_first_and_may_be_r
             input, "o", "n", "path:a.py", 7, past_kept=True
         )
 
-    op, _ = _keeping_catch_up(monkeypatch, keep)
+    op, moved = _keeping_catch_up(monkeypatch, keep)
     monkeypatch.setattr(store, "insert_cursor", lost_ack)
     monkeypatch.setattr(store, "insert_committed", refused)
-    catch_up = CodeCatchUpInput(org="o", namespace="n", remember=True)
+    catch_up = CodeCatchUpInput(
+        org="o", namespace="n", remember=True, reply_offset=int(held == "continued")
+    )
     bot = auth_shapes("b1")["own"]
-    if budget:
+    if held is None:
+        with pytest.raises(ReceiptsUnavailable):
+            _read(bot, op, catch_up)
+    else:
 
         async def go() -> None:
             with rr.holding() as release:
@@ -436,10 +446,8 @@ def test_a_catch_up_whose_position_write_lost_its_ack_commits_first_and_may_be_r
             with pytest.raises(ReceiptsUnavailable):
                 await rr.flush_deferred(answer.model_dump(mode="json"))
 
-        _budgeted(bot, go)
-    else:
-        with pytest.raises(ReceiptsUnavailable):
-            _read(bot, op, catch_up)
+        _budgeted(bot, go, _CALL_BUDGET if held == "budget" else NO_BUDGET)
+    assert moved == [True]
     [out] = answers
     assert (out.remembered, out.remember_cause) == (False, "write_failed")
     assert [(r["item_key"], r["version"]) for r in landed] == [("path:a.py", 7)]
@@ -804,10 +812,13 @@ def _memory_op(*keys: str) -> Any:
     return rr.records_receipts(items)(handler)
 
 
-def _budgeted(auth: AuthInfo, go: Callable[[], Any]) -> None:
+def _budgeted(auth: AuthInfo, go: Callable[[], Any], budget: ReplyBudget = _CALL_BUDGET) -> None:
+    """Run `go` as `auth` the way the transport runs a call it may cut: under `budget` and
+    holding each receipted answer for the flush (`deferring`)."""
+
     async def run() -> None:
         set_current_auth(auth)
-        with bind_budget(ReplyBudget(1_000, "call")), rr.deferring():
+        with bind_budget(budget), rr.deferring():
             await go()
         await after_write.drain()
 

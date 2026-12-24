@@ -1185,7 +1185,6 @@ NOT_CONTENT: dict[str, str] = {
     "server.knowledge.api.models_vector_search:ScopeStatus.detail": "server_text",
     "server.knowledge.api.models_vector_search:ScopeStatus.refused": "server_text",
     "server.knowledge.api.models_vector_search:ScopeStatus.scope": "id",
-    "server.knowledge.api.models_vector_search:ScopeWarning.code": "enum",
     "server.knowledge.api.models_vector_search:ScopeWarning.text": "server_text",
     "server.knowledge.api.models_vector_search:VectorIvfStatus.band_held_by": "config",
     "server.knowledge.api.models_vector_search:VectorIvfStatus.clusters_capped_by": "enum",
