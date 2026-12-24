@@ -274,11 +274,11 @@ it (`denied_in`). `search.query` refuses such a count the same way, before any s
 runs. Each denying namespace gets an audit row `knowledge.person_grouping_refused`
 naming the operation and the fields, never a person; a request with another fault, such
 as an unknown facet field, gets that refusal and leaves no row. A filter on one person
-(`facets: {"assignee": "<address>"}`), unless the field's class is hidden from you (403
-`field_class_not_granted`), an aggregate over the field and counts over every other field
-still work. A filter on a hidden field is refused before the person-grouping check, so
-its 403 writes no person-grouping audit row. A count or group-by over a person field
-whose namespaces' setting cannot be read answers 503 `OVERLOADED` (`retry_after_s` 1).
+(`facets: {"assignee": "<address>"}`), an aggregate over the field and counts over every
+other field still work. A filter on a field whose class is hidden from you is refused 403
+`field_class_not_granted` before the person-grouping check and writes no audit row. A
+count or group-by over a person field whose namespaces' setting cannot be read answers
+503 `OVERLOADED` (`retry_after_s` 1).
 
 An administrator of the namespace sets it through `namespace.register`, and an
 administrator of a collection through `collection.settings_set`. A call that sends the
