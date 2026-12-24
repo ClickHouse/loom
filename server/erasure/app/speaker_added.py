@@ -196,13 +196,6 @@ async def person_record(org: str, preview_id: str) -> PersonRecord | None:
 # ============================================================
 
 
-async def _readable(org: str, ns: str) -> bool | None:
-    """Whether the current caller reads the rows of `ns` itself: never a mirror, a code
-    store or a derived shadow, whose rows a caller reads through its target alone; None
-    when a grant that decides it could not be read."""
-    return False if is_reserved_name(ns) else await authz.row_reach(org, ns, Role.VIEWER)
-
-
 _GRANTS_UNREAD: Final = (
     "A grant that decides whether you may read a row added from the identifier search "
     "could not be read; nothing was stored. Send the same request again."
@@ -212,13 +205,18 @@ _GRANTS_UNREAD: Final = (
 async def _reads(
     org: str, namespaces: Iterable[str], *, refuse_unread: bool = False
 ) -> dict[str, bool]:
-    """namespace -> `_readable`, asked once a namespace: what the resolver reads, and
-    what a listing or a receipt shows of a row. A namespace whose grant could not be read
-    is not read, and the answer says rows went unchecked: the request is the server's
-    failure (`fail_closed`) and its `degraded` notes say so. With `refuse_unread` (a
+    """namespace -> whether the current caller reads the rows of `namespace` itself,
+    asked once a namespace: what the resolver reads, and what a listing or a receipt shows
+    of a row. Never a mirror, a code store or a derived shadow, whose rows a caller reads
+    through its target alone. A namespace whose grant could not be read is not read, and
+    the answer says rows went unchecked: the request is the server's failure
+    (`fail_closed`) and its `degraded` notes say so. With `refuse_unread` (a
     confirmation, which must judge every row) a retryable BackendUnavailableError
     `grants_unread` instead."""
-    verdicts = {ns: await _readable(org, ns) for ns in sorted(set(namespaces))}
+    verdicts = {
+        ns: False if is_reserved_name(ns) else await authz.row_reach(org, ns, Role.VIEWER)
+        for ns in sorted(set(namespaces))
+    }
     if None in verdicts.values():
         if refuse_unread:
             raise BackendUnavailableError(_GRANTS_UNREAD, reason="grants_unread", retryable=True)
@@ -602,7 +600,8 @@ async def carried(org: str, erasure_id: str, after: speaker_items.After, room: i
     than 89 days ago, whose every namespace the caller administers, as at most `room`
     pages: a call resolves no more pages than its own `added_rows` may hold, so a large
     erasure is carried over calls (`carry_call`). ValidationError otherwise, one answer
-    for each case, so an id never shows whether it exists."""
+    for each case, so an id never shows whether it exists: a namespace whose grant could
+    not be read refuses too, the request marked the server's failure (`row_in_scope`)."""
     row = await erasure_ledger.fetch_request_status(erasure_id)
     if (
         row is None
@@ -614,7 +613,7 @@ async def carried(org: str, erasure_id: str, after: speaker_items.After, room: i
         raise ValidationError(_NOT_CARRIED, reason="erasure_not_found")
     scope = parse_speaker_scope(str(row["scope_value"]))
     for ns in scope.namespaces:
-        if not await authz.row_in_scope(org, ns, Role.ADMIN, hides_answer=False):
+        if not await authz.row_in_scope(org, ns, Role.ADMIN):
             raise ValidationError(_NOT_CARRIED, reason="erasure_not_found")
     documents: dict[str, list[str]] = defaultdict(list)
     memories: dict[str, list[str]] = defaultdict(list)
@@ -976,8 +975,9 @@ async def require_rollout(kept: int, left_out: Sequence[str]) -> None:
 async def may_erase_outside(org: str, namespace: str, *, org_wide: bool) -> bool:
     """Whether a request may erase an added row of a namespace its preview did not
     search: only an org-wide caller may, in a namespace it administers, a restricted one
-    only with its grant."""
-    return org_wide and await authz.row_in_scope(org, namespace, Role.ADMIN, hides_answer=False)
+    only with its grant. A grant that could not be read answers no, the request marked
+    the server's failure (`row_in_scope`)."""
+    return org_wide and await authz.row_in_scope(org, namespace, Role.ADMIN)
 
 
 _NOT_YOURS: Final = (

@@ -262,7 +262,11 @@ def speaker_request_from_preview(
     request the erasure answers: the erasure takes it and resolves it when it finishes.
     `added_left_out` holds NS/KEY tokens of rows added from the identifier search that the
     erasure leaves, besides those the answer and the saved request carry; every other row
-    the preview recorded as added is erased by its label. With added rows, `answer` is the
+    the preview recorded as added is erased by its label. Leaving out a row the erasure
+    does not change (`covered_by_selection`, `matched_name_only`, `not_erased_outside`)
+    changes nothing: a covered document goes or stays with the preview's selection, so
+    leave it out there (`--skip-document` does both) and preview again, since this body's
+    selection is the answer's. With added rows, `answer` is the
     first call's, which names the namespaces, with the `preview_sha256` of the last call
     that added pages to its record: a call with `preview_id` answers `namespaces` [], and
     one that only lists a later page (`added_cursor`) answers `preview_sha256` ''.

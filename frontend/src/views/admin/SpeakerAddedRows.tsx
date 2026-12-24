@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
-import type { FormKind, SpeakerAddedRow, SpeakerPreview } from "../../api/speakerErasure";
+import { CHANGED_LABELS, type FormKind, type SpeakerAddedRow, type SpeakerPreview } from "../../api/speakerErasure";
 import { type AddedRowsPage, parseAddedFile, searchCommands } from "../../lib/addedRows";
 import { errorLine } from "../../lib/errorWords";
 import { toast } from "../../components/Toast";
@@ -12,6 +12,9 @@ import { Alert } from "../../components/ui";
 const ROWS_SHOWN = 50;
 
 export const COPIED = "Search commands copied";
+
+/** Beside a document covered by the preview's selection, which goes or stays with it. */
+export const COVERED_LINE = "To leave it out, leave the document out of the preview's selection.";
 
 /** How a line of a repository's kept head writes the person, as the CLI words it. */
 export const FORM_WORDS: Record<FormKind, string> = {
@@ -205,8 +208,16 @@ function AddedRowItem({
   const token = addedToken(row);
   return (
     <li className="space-y-1">
-      <Checkbox label={`Leave ${token}: ${row.words}`} checked={left} disabled={busy} onCheckedChange={onLeaveOut} />
+      {/* A row the erasure does not change offers no leave-out, which would change nothing. */}
+      {CHANGED_LABELS.has(row.label) ? (
+        <Checkbox label={`Leave ${token}: ${row.words}`} checked={left} disabled={busy} onCheckedChange={onLeaveOut} />
+      ) : (
+        <p>
+          {token}: {row.words}
+        </p>
+      )}
       <div className="ml-6 space-y-0.5 text-xs">
+        {row.label === "covered_by_selection" && row.kind === "document" && <p>{COVERED_LINE}</p>}
         {row.held && <p>On legal hold: erased when the hold is released.</p>}
         {row.value_withheld && <p>A high-sensitivity memory: matched by its key, its value not shown.</p>}
         {row.lines.map((l) => (

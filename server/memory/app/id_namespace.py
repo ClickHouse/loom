@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING
 from uuid import UUID
 
@@ -55,34 +55,49 @@ async def namespace_named(org: str, namespace: str, role: Role = Role.VIEWER) ->
 
 
 async def _one_reached(org: str, namespaces: Sequence[str], role: Role) -> str | None:
-    """The one of `namespaces` the caller reaches with `role`, noted for the call's ledger
-    row (`request_work.note_row_namespace`); None when it reaches none or several, or,
-    noted as the server's failure, when a grant could not be read."""
-    from server.auth.authz import row_reach
-    from server.auth.fail_closed import note_answered_unverified
+    """The one of `namespaces` the caller reaches with `role` (`_only_reached`), noted for
+    the call's ledger row (`request_work.note_row_namespace`)."""
     from server.core import request_work
 
-    reachable: list[str] = []
-    for ns in namespaces:
-        verdict = await row_reach(org, ns, role)
-        if verdict is None:
-            note_answered_unverified()
-            return None
-        if verdict:
-            reachable.append(ns)
-    if len(reachable) != 1:
+    reached = _only_reached(namespaces, await _verdicts(org, namespaces, role))
+    if reached is not None:
+        request_work.note_row_namespace(org, reached)
+    return reached
+
+
+async def _verdicts(org: str, namespaces: Sequence[str], role: Role) -> dict[str, bool | None]:
+    """Each of `namespaces` -> whether the caller reaches it with `role`, None when its
+    grant could not be read, which is noted as the server's failure."""
+    from server.auth.authz import row_reach
+    from server.auth.fail_closed import note_answered_unverified
+
+    verdicts = {ns: await row_reach(org, ns, role) for ns in namespaces}
+    if None in verdicts.values():
+        note_answered_unverified()
+    return verdicts
+
+
+def _only_reached(holders: Sequence[str], verdicts: Mapping[str, bool | None]) -> str | None:
+    """The one of `holders` the verdicts reach; None when they reach none or several, or
+    when a holder's grant could not be read: choosing past it could pick the wrong one."""
+    if any(verdicts[ns] is None for ns in holders):
         return None
-    request_work.note_row_namespace(org, reachable[0])
-    return reachable[0]
+    reached = [ns for ns in holders if verdicts[ns]]
+    return reached[0] if len(reached) == 1 else None
 
 
 async def without_soft_deleted(org: str, holders: Sequence[str]) -> list[str]:
     """`holders` without the namespaces `namespace.delete` soft-deleted, which hold no
     memory id: an op by id names no namespace, and only a call that names a soft-deleted
     one reaches it, so deleting a restored copy leaves its ids to the namespace it was
-    taken from. None of them, logged and noted as the server's failure, when the directory
-    cannot be read: a holder kept on a guess could be the deleted copy. An id nobody
-    holds reads no directory."""
+    taken from. None of them when the directory cannot be read (`_live_holders`): a holder
+    kept on a guess could be the deleted copy."""
+    return await _live_holders(org, holders) or []
+
+
+async def _live_holders(org: str, holders: Sequence[str]) -> list[str] | None:
+    """`without_soft_deleted`'s answer, None, logged and noted as the server's failure,
+    when the directory cannot be read. An id nobody holds reads no directory."""
     from server.auth.fail_closed import note_answered_unverified
 
     if not holders:
@@ -98,7 +113,7 @@ async def without_soft_deleted(org: str, holders: Sequence[str]) -> list[str]:
             type(e.__cause__ or e).__name__,
         )
         note_answered_unverified()
-        return []
+        return None
     return [ns for ns in holders if ns not in gone]
 
 
@@ -114,17 +129,20 @@ async def soft_deleted(org: str) -> frozenset[str]:
 async def namespaces_for_ids(
     org: str, memory_ids: Sequence[str], role: Role = Role.VIEWER
 ) -> tuple[dict[str, str], bool]:
-    """`namespace_for_id`'s rule for many ids at once: (memory id as given -> the one
-    namespace holding a live head of it that the caller reaches with `role`, soft-deleted
-    ones left out, whether a holder's grant or the directory could not be read). An id it
-    reaches in none or several namespaces, or whose holder's grant could not be read, is
-    absent, one answer for each, and every id is absent when the directory could not be
-    read; the flag lets a caller that answers many ids say some went unchecked, naming
-    none. One read of the heads (`LIVE_HEADS_IDS_MAX` ids at most, read current), and
-    each namespace's reach asked once."""
+    """Many ids resolved at once, each by `one_reached_holder`'s rule over the namespaces
+    holding a live head of it, with no namespace noted for the call's ledger row: (memory
+    id as given -> the one the caller reaches with `role`; whether a holder's grant or the
+    directory could not be read). Unlike `namespace_for_id`, a holder is answered under
+    the name its head is stored under: an id held in a derived shadow answers the shadow's
+    reserved name, never its target's, so a caller that takes only its own rows answers
+    it as missing (`naming.is_reserved_name`). An id reached in none or several
+    namespaces, or whose holder's grant could not be read, is absent, one answer for each;
+    when the directory could not be read every id is absent, logged as
+    `without_soft_deleted` logs it. Either failure is noted as the server's, and the flag
+    lets a caller that answers many ids say some went unchecked, naming none. One read of
+    the heads (`LIVE_HEADS_IDS_MAX` ids at most, read current), and each namespace's reach
+    asked once."""
     import server.memory.store as memory_repo
-    from server.auth.authz import row_reach
-    from server.auth.fail_closed import note_answered_unverified
 
     canonical: dict[str, str] = {}  # each spelling given -> the id its heads carry
     for given in memory_ids:
@@ -136,27 +154,16 @@ async def namespaces_for_ids(
     for head in await memory_repo.live_heads(org, sorted(set(canonical.values())), strong=True):
         if head.tombstoned_at is None:
             holders.setdefault(head.memory_id, set()).add(head.namespace)
-    if holders:
-        try:
-            gone = await soft_deleted(org)
-        except BackendUnavailableError:
-            note_answered_unverified()
-            return {}, True
-        holders = {mid: found - gone for mid, found in holders.items()}
-    verdicts: dict[str, bool | None] = {}
-    for ns in sorted({ns for found in holders.values() for ns in found}):
-        verdicts[ns] = await row_reach(org, ns, role)
-    unverified = None in verdicts.values()
-    if unverified:
-        note_answered_unverified()
+    live = await _live_holders(org, sorted({ns for found in holders.values() for ns in found}))
+    if live is None:
+        return {}, True
+    verdicts = await _verdicts(org, live, role)
     held: dict[str, str] = {}
     for memory_id, found in holders.items():
-        if any(verdicts[ns] is None for ns in found):
-            continue
-        reachable = [ns for ns in found if verdicts[ns]]
-        if len(reachable) == 1:
-            held[memory_id] = reachable[0]
-    return {given: held[mid] for given, mid in canonical.items() if mid in held}, unverified
+        if (ns := _only_reached(sorted(found & verdicts.keys()), verdicts)) is not None:
+            held[memory_id] = ns
+    found_ids = {given: held[mid] for given, mid in canonical.items() if mid in held}
+    return found_ids, None in verdicts.values()
 
 
 async def heads_with_admission(

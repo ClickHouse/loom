@@ -1098,9 +1098,16 @@ them from the search's file, and an added row in a namespace the preview did not
 takes only itself and the derived records quoting the person there.
 
 The request leaves a row with `added_left_out` (NS/ADDRESS or NS/memory_id); every other
-recorded row is changed as its label says. A leave-out only narrows, so it is not hashed;
-one that names no recorded row is refused 422 `preview_mismatch`. `prepare` reads each
-kept `erased_whole` or `matched_item` row's current text again and refuses 409
+recorded row is changed as its label says. A leave-out only narrows, so it is not
+hashed; one that names no recorded row is refused 422 `preview_mismatch`. A leave-out of
+a row whose label changes nothing (any outside `added_rows.ERASING`) is accepted and
+changes nothing: a `covered_by_selection` document goes or stays with the selection. So
+the CLI's `--skip-document` also leaves an added document out of the selection when its
+namespace is one the preview searches, as a selection naming another is refused 422: one
+the preview names, or under `["*"]` one the saved answer answered. An `["*"]` preview
+whose answer covers a document a token leaves out runs again with it left out of the
+selection. The dashboard shows no leave-out on such a row. `prepare` reads each kept
+`erased_whole` or `matched_item` row's current text again and refuses 409
 `preview_stale`, naming it in `added_rows`, when a line the preview showed is no longer
 in it; a row deleted since is not stale. A kept row the list leaves out for the
 confirming caller, such as one another admin added through `preview_id` that carries a
@@ -1109,11 +1116,11 @@ or not: a confirmation erases no row its caller cannot see, and that caller coul
 leave the row out, since `added_left_out` names a row by a key it is never given. The
 caller previews again, and its own preview records only rows it reads. When a grant that
 decides whether the caller is shown a kept row could not be read, `prepare` refuses 503
-`BACKEND_UNAVAILABLE` `grants_unread`, retryable, rather than `preview_stale`. A namespace
-the preview did not search where a kept row needs an entry (the person's item, or a
-synced document erased whole) counts toward `erasure_keep_out_max_entries`, and at the
-limit `prepare` refuses 409 `suppressions_full` naming it; an erased memory or upload
-needs no entry.
+`BACKEND_UNAVAILABLE` `grants_unread`, retryable, rather than `preview_stale`. A
+namespace the preview did not search where a kept row needs an entry (the person's item,
+or a synced document erased whole) counts toward `erasure_keep_out_max_entries`, and at
+the limit `prepare` refuses 409 `suppressions_full` naming it; an erased memory or
+upload needs no entry.
 
 `prepare` keeps the hash of the rows the erasure changes in the stored scope
 (`added_sha256`). `speaker.suppress` copies the record's person row and added rows under

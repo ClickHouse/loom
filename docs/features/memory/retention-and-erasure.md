@@ -1867,8 +1867,12 @@ whose current text names the person on no line is not added. A file that holds n
 answer, or a value that is neither a `knowledge.grep` nor a `memory.list` answer, is
 refused with the same words in the CLI and the dashboard. Leave a row out with
 `--skip-document NS/ADDRESS` or `NS/MEMORY_ID` as its line ends (a token that names no
-added row is refused, nothing saved; one that names a document the preview lists and the
-search also found leaves it out of both lists), or its checkbox on the tab. An org-wide
+added row is refused, nothing saved), or its checkbox on the tab. Leaving out a row the
+erasure leaves anyway changes nothing, so the tab shows no checkbox on one; a row covered
+by the preview's selection goes or stays with its document: the token leaves that
+document out of the selection too (an `--all-namespaces` preview, whose answer alone
+shows which namespaces it searches, runs again to do so), and on the tab you leave the
+document out in the preview's own list. An org-wide
 admin's erasure also erases added rows in namespaces the preview did not search that the
 admin administers; the receipt names them, and a confirmation by a caller who may not
 erase one of those namespaces is refused. The list of added rows shows only the rows you

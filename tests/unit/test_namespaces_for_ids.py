@@ -2,10 +2,12 @@
 namespace holding a live head of it that the caller reaches, by one read of the heads
 and one reach check a namespace; an id in none, in several, or behind a grant that could
 not be read answers nothing, as `memory.get_by_id` does, and a grant that could not be
-read is reported without naming its id. A page of added documents names its namespace."""
+read is reported without naming its id; a derived shadow's head is answered under the
+shadow's own name. A page of added documents names its namespace."""
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Sequence
 from datetime import UTC, datetime
 
@@ -15,6 +17,7 @@ import pytest
 import server.auth.authz as authz
 import server.auth.fail_closed as fail_closed
 import server.memory.store as memory_repo
+from server.core import naming
 from server.core.errors import BackendUnavailableError
 from server.erasure.api.models_speaker import AddedRowsPage
 from server.memory.app import id_namespace
@@ -95,12 +98,29 @@ async def test_an_id_in_a_namespace_the_caller_does_not_reach_answers_as_missing
     assert await id_namespace.namespaces_for_ids("acme", [C]) == ({}, True)
 
 
-async def test_a_soft_deleted_holder_is_left_out(
+async def test_a_shadow_holder_is_answered_under_its_own_name(
     calls: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Unlike `namespace_for_id`, which answers a shadow's head as its target's: the id
+    is answered under the shadow's reserved name, which a caller taking only its own rows
+    answers as missing, and the caller's reach is asked of that name."""
+    shadow = naming.shadow_of("eng")
+
+    async def live_heads(org: str, ids: Sequence[str], **kw: object) -> list[IdHead]:
+        return [IdHead(shadow, C, None, "active", False)]
+
+    monkeypatch.setattr(memory_repo, "live_heads", live_heads)
+    monkeypatch.setitem(REACH, shadow, True)
+    assert await id_namespace.namespaces_for_ids("acme", [C]) == ({C: shadow}, False)
+    assert f"reach:{shadow}:viewer" in calls
+
+
+async def test_a_soft_deleted_holder_is_left_out(
+    calls: list[str], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     """As `namespace_for_id` answers it: a soft-deleted copy holds no id, so B, held in
     `eng` and a deleted `ops`, is `eng`'s; a directory that could not be read answers no
-    id, and the caller is told."""
+    id, is logged as `without_soft_deleted` logs it, and the caller is told."""
 
     async def ops_deleted(org: str) -> frozenset[str]:
         return frozenset({"ops"})
@@ -112,8 +132,11 @@ async def test_a_soft_deleted_holder_is_left_out(
         raise BackendUnavailableError("directory down")
 
     monkeypatch.setattr(id_namespace, "soft_deleted", unread)
-    assert await id_namespace.namespaces_for_ids("acme", [A]) == ({}, True)
+    with caplog.at_level(logging.WARNING, logger=id_namespace.__name__):
+        assert await id_namespace.namespaces_for_ids("acme", [A]) == ({}, True)
     assert "unverified" in calls
+    (line,) = caplog.messages
+    assert "acme" in line and "BackendUnavailableError" in line
 
 
 def test_a_page_of_documents_names_its_namespace() -> None:

@@ -46,7 +46,7 @@ import asyncio
 import json
 import os
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Final
 
 from loom import cli_erasure_saga, cli_erasure_suppressions, cli_output
@@ -245,7 +245,9 @@ def _earlier(answer: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]
 def _skip(token: str) -> tuple[str, str]:
     ns, sep, address = token.partition("/")
     if not sep or not ns or not address:
-        raise ValueError(f"--skip-document {token!r}: give NS/ADDRESS as a document line ends")
+        raise ValueError(
+            f"--skip-document {token!r}: give NS/ADDRESS or NS/MEMORY_ID as its line ends"
+        )
     return ns, address
 
 
@@ -311,8 +313,10 @@ def build_request(args: argparse.Namespace) -> dict[str, Any]:
         )
     pages: list[dict[str, Any]] = []
     left_out: list[str] = []
+    answered: set[str] = set()
     if args.from_preview:
         answer = saved.get("answer") or {}
+        answered = _answered(answer)
         pages = _carried_pages(answer)
         left_out = list((saved.get("request") or {}).get("added_left_out") or [])
         body["carried_notes"] = [
@@ -320,21 +324,40 @@ def build_request(args: argparse.Namespace) -> dict[str, Any]:
         ]
     if args.add_rows:
         pages += read_added_file(args.add_rows)
+    # The namespaces the preview searches, as far as they are known before its answer:
+    # those it names, or under ["*"] those the saved answer answered.
+    searched = answered if "*" in named else named
+    body["added_rows"] = pages
+    body["added_left_out"] = _skipped(
+        args.skip_document, pages, searched, left_out, body["selection"]
+    )
+    return body
+
+
+def _skipped(
+    tokens: Sequence[str],
+    pages: Sequence[Mapping[str, Any]],
+    searched: Collection[str],
+    left_out: list[str],
+    selection: dict[str, dict[str, list[str]]],
+) -> list[str]:
+    """`left_out` with each of `tokens` that names an added row; each that names a
+    document is left out of `selection` too, but for an added document of a namespace
+    `searched` does not hold."""
     documents, memories = _added_keys(pages)
-    for token in args.skip_document:
+    for token in tokens:
         ns, key = _skip(token)
         added = (ns, key) in documents
         if added or key in memories:
             left_out = _added(left_out, [token])
         # A document the preview finds itself and the search file also holds is listed as
         # covered by its selection, which only a selection leave-out reaches: an added
-        # document of a namespace this preview searches is left out of both. A memory id
-        # names no document.
-        if key not in memories and (not added or "*" in named or ns in named):
-            body["selection"].setdefault(ns, {})[key] = []
-    body["added_rows"] = pages
-    body["added_left_out"] = left_out
-    return body
+        # document of a namespace the preview searches is left out of both (`run` previews
+        # again with one only the answer shows covered). A selection naming a namespace
+        # the preview does not search is refused, and a memory id names no document.
+        if key not in memories and (not added or ns in searched):
+            selection.setdefault(ns, {})[key] = []
+    return left_out
 
 
 def _carried_pages(answer: Mapping[str, Any]) -> list[dict[str, Any]]:
@@ -359,6 +382,30 @@ def _added_keys(pages: Sequence[Mapping[str, Any]]) -> tuple[set[tuple[str, str]
         documents.update((ns, str(a)) for a in p.get("documents") or [])
         memories.update(str(m) for m in p.get("memories") or [])
     return documents, memories
+
+
+def _answered(answer: Mapping[str, Any]) -> set[str]:
+    """The namespaces an answer searched: each of its blocks'."""
+    return {str(b.get("namespace")) for b in answer.get("namespaces") or []}
+
+
+def _covered_skips(
+    tokens: Sequence[str], body: Mapping[str, Any], answer: Mapping[str, Any]
+) -> list[tuple[str, str]]:
+    """The documents of `tokens` that the answer adds as covered by its selection, in a
+    namespace it searched, while the selection sent keeps them: a leave-out of such an
+    added row alone changes nothing."""
+    covered = {
+        (str(r.get("namespace")), str(r.get("key")))
+        for r in answer.get("added_rows") or []
+        if r.get("kind") == "document" and r.get("label") == "covered_by_selection"
+    }
+    searched, selection = _answered(answer), body.get("selection") or {}
+    return [
+        (ns, key)
+        for ns, key in map(_skip, tokens)
+        if (ns, key) in covered and ns in searched and key not in selection.get(ns, {})
+    ]
 
 
 # ============================================================
@@ -1109,6 +1156,13 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
         return 2
     try:
         answer, server, org = asyncio.run(_call(args, base_url, body))
+        if covered := _covered_skips(args.skip_document, body, answer):
+            # Under ["*"] an answer is what shows the namespaces searched: the preview runs
+            # again with each document a token leaves out that it covers left out of its
+            # selection too.
+            for ns, key in covered:
+                body["selection"].setdefault(ns, {})[key] = []
+            answer, server, org = asyncio.run(_call(args, base_url, body))
     except NotAppliedError as e:
         cli_output.report("erasure", e, args)
         return 1

@@ -413,7 +413,7 @@ def ledger(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     async def fetch(erasure_id: str) -> dict[str, Any] | None:
         return state["row"] if erasure_id == ERASURE else None
 
-    async def in_scope(org: str, ns: str, role: Any, *, hides_answer: bool) -> bool:
+    async def in_scope(org: str, ns: str, role: Any, **_: Any) -> bool:
         return ns in state["admin"]
 
     copy = [

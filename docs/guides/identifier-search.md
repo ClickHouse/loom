@@ -124,15 +124,18 @@ reads each document and memory again and lists it with the lines that name the p
 now and what an erasure does with it: erased whole, only the person's units removed, a
 repository's document kept at its current text with the versions below it purged, or
 left. A key you cannot read or that does not exist is answered "not found, or not
-readable by you", as is a labelled row, which an erasure reaches through the sources it
+readable by you", as is a derived row stored apart from its namespace's own rows (one
+written from reads of other namespaces), which an erasure reaches through the sources it
 was derived from; a row whose current text names the person on no line is not added. A
 file that holds no search answer is refused before anything is sent.
 
 Leave out a row that is not about the person with `--skip-document NS/ADDRESS` or
 `--skip-document NS/MEMORY_ID` as its line ends, or its checkbox on the dashboard. A
 memory is listed under the namespace that holds it, and a token that names no added row
-is refused with nothing saved. A document the preview lists and the search also found is
-left out of both lists by the one token. Then erase as for any person erasure:
+is refused with nothing saved. A row covered by the preview's selection goes or stays
+with its document: the token leaves that document out of the selection too, and the
+dashboard shows no checkbox on such a row, so leave the document out of the preview's
+own list there. Then erase as for any person erasure:
 
 ```bash
 loom erasure speaker erase --preview-file ana.json --reference PRIV-4411 --confirm erase

@@ -14,7 +14,7 @@ import { ApiError } from "../../lib/errors";
 import { ROLLOUT_LINE } from "../../lib/errorWords";
 import { axeViolations } from "../../test/axe";
 import { NO_ANSWERS, searchCommands } from "../../lib/addedRows";
-import { COPIED } from "./SpeakerAddedRows";
+import { COPIED, COVERED_LINE } from "./SpeakerAddedRows";
 import {
   GROUP_PAGE,
   NOT_ADDED_YET,
@@ -1816,6 +1816,28 @@ describe("rows found by search", () => {
     await userEvent.click(screen.getByRole("button", { name: "Erase" }));
     const [, body] = vi.mocked(requestSpeakerErasure).mock.calls[0];
     expect(JSON.parse(body.scope_value).added_left_out).toEqual(["wiki/notes/a.md"]);
+  });
+
+  // Fails when a row the preview's selection covers offers a leave-out, which would leave
+  // nothing out, or a carried one on it is counted as a row left out.
+  it("offers no leave-out on a covered row and counts none", async () => {
+    const covered = added({ key: "notes/b.md", label: "covered_by_selection", not_searched: false });
+    vi.mocked(speakerPreview).mockResolvedValueOnce({
+      ...searchable(),
+      added_rows: [added(), { ...covered, words: "covered by this preview's selection" }],
+      added_rows_total: 2,
+      added_left_out: ["wiki/notes/a.md", "wiki/notes/b.md"],
+    });
+    render(<SpeakerErasure onBack={() => undefined} start={{ namespaces: ["eng"], fromErasure: "e-0" }} />);
+    await preview();
+    expect(await screen.findByRole("checkbox", { name: /Leave wiki\/notes\/a.md/ })).toBeChecked();
+    expect(screen.queryByRole("checkbox", { name: /Leave wiki\/notes\/b.md/ })).toBeNull();
+    expect(screen.getByText("wiki/notes/b.md: covered by this preview's selection")).toBeInTheDocument();
+    expect(screen.getByText(COVERED_LINE)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Continue" }));
+    expect(
+      screen.getByText("2 rows added from the identifier search are changed as each label says, less 1 row left out."),
+    ).toBeInTheDocument();
   });
 
   // Fails when a leave-out of an earlier record reaches the request of a preview of other

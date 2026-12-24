@@ -7,6 +7,7 @@ import { Table } from "@clickhouse/click-ui/Table";
 import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import {
+  CHANGED_LABELS,
   CHAT_KIND,
   MAX_ADDED_PAGES,
   SPEAKER_PREVIEW_MS,
@@ -345,7 +346,9 @@ export function confirmSummary(answer: SpeakerPreview, choices: Choices, addedLe
   }
   const added = answer.added_rows_total ?? 0;
   if (added > 0) {
-    const left = addedLeftOut.length;
+    // A leave-out carried onto a listed row the erasure does not change leaves nothing out.
+    const unchanged = new Set((answer.added_rows ?? []).filter((r) => !CHANGED_LABELS.has(r.label)).map(addedToken));
+    const left = addedLeftOut.filter((t) => !unchanged.has(t)).length;
     lines.push(
       `${plural(added, "row added from the identifier search is", "rows added from the identifier search are")} changed as ${added === 1 ? "its" : "each"} label says` +
         (left > 0 ? `, less ${plural(left, "row", "rows")} left out.` : "."),
