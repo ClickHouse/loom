@@ -115,7 +115,14 @@ describe("a GitHub add's body", () => {
       "Turning pull requests off removes 1 stored pull request of acme/api and their links. Turning them back on reads them again.",
     );
     expect(pullsOffLine("acme/api", 1200)).toContain("removes 1,200 stored pull requests of acme/api");
-    const state = { repository: "acme/api", documents: 4, backfill_stamp: "2026-03-01T10:00:00Z" };
+    const state = {
+      repository: "acme/api",
+      status: "ok",
+      reason: "",
+      reset_at: "",
+      documents: 4,
+      backfill_stamp: "2026-03-01T10:00:00Z",
+    };
     expect(pullsStatusLine({ ...state, pulls_status: "backfilling" })).toBe(
       "Reading the earlier pull requests over the next passes (listed from 2026-03-01 on).",
     );

@@ -2,7 +2,8 @@
 lists among its issues apart, and a pull request's detail query answers its facts, labels,
 reviews and comments, its older comments read a page at a time as an issue's are, until
 the bodies read, its reviews' included, reach the byte bound; a repository GitHub answers
-null for is no missing pull request. Every request goes through
+null for is no missing pull request, and a query that fails with a server error is asked
+again smaller as the policy allows. Every request goes through
 `tests.unit.github_issues_fake.FakeGitHub`, inside the unit suite's draw scope. Every pull
 request is made up here."""
 
@@ -14,7 +15,8 @@ from typing import Any
 import httpx
 import pytest
 
-from server.clients import github_issues
+from server.clients import github_issues, page_step
+from tests.unit.clock_fake import ManualClock
 from tests.unit.github_issues_fake import APP_ID, INSTALLATION, TOKEN, FakeGitHub, at, pem
 
 REPO = "acme/api"
@@ -119,3 +121,24 @@ async def test_a_repository_github_answers_null_for_is_no_missing_pull_request(
     with pytest.raises(github_issues.VendorError, match="repository_unreadable") as raised:
         await github_issues.pull_detail(_inst(), REPO, 12, max_bytes=100)
     assert not isinstance(raised.value, github_issues.NotFound)
+
+
+async def test_a_failing_detail_is_asked_again_smaller_as_the_policy_allows(
+    fake: FakeGitHub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = ManualClock()
+    monkeypatch.setattr(page_step, "_sleep", clock.async_sleep)
+    fake.issue(REPO, 12, updated=40, pull_request=True)
+    for n in range(120):
+        fake.comment(REPO, 12, body=f"{n:03d}", minute=n)
+    fake.queue("/graphql", httpx.Response(502))
+    policy = page_step.StepPolicy(floor=1, retries=6)
+    node = await github_issues.pull_detail(_inst(), REPO, 12, max_bytes=10**6, policy=policy)
+    assert [c["body"] for c in node["comments"]["nodes"]] == [f"{n:03d}" for n in range(120)]
+    sizes = [json.loads(r.content)["variables"]["last"] for r in fake.requests]
+    # The detail answered at 50; its older comment page is asked at the full size again.
+    assert sizes == [100, 50, 100] and clock.sleeps == [1]
+    # By default a failing page is stuck at once.
+    fake.queue("/graphql", httpx.Response(502))
+    with pytest.raises(page_step.PageStuck):
+        await github_issues.pull_detail(_inst(), REPO, 12, max_bytes=100)

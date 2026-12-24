@@ -260,7 +260,7 @@ async def test_an_issue_of_a_repository_named_pull_reads_present(
 ) -> None:
     named = "acme/pull"
     hub.repo(named)
-    states.repositories[named] = {"repo_id": hub.repos[named].repo_id}
+    states.repositories[named] = {"repo_id": hub.repos[named].repo_id, "private": False}
     hub.issue(named, 12, updated=10)
     got = await _read(key, github.address(named, 12), src=_source(items=[_item(named)]))
     assert isinstance(got, ItemRead) and (got.state, got.title) == ("present", "#12 Issue 12")

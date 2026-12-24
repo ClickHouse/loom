@@ -13,6 +13,7 @@ import copy
 import dataclasses
 import json
 import logging
+import time
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -20,6 +21,7 @@ from typing import Any
 import httpx
 import pytest
 
+from server.clients import page_step
 from server.code.app.index.pass_budget import PassBudget
 from server.core.datetimes import utc_now
 from server.core.errors import ChecksRequiredError, ValidationError
@@ -29,6 +31,7 @@ from server.knowledge.domain import sources as domain
 from server.knowledge.domain.document_gate import HeldDocument
 from server.knowledge.domain.kinds import github
 from server.knowledge.domain.source_fields import DOCUMENT_ID_KEY
+from tests.unit.clock_fake import ManualClock
 from tests.unit.github_issues_fake import READ_ONLY, FakeGitHub, at
 from tests.unit.test_knowledge_source_sync import _detail, _World
 from tests.unit.test_knowledge_source_sync import world as world  # the fixture
@@ -461,10 +464,12 @@ def test_a_refused_credential_ends_the_pass_with_an_error_and_reports_nothing_go
                 "errors": [{"type": "NOT_FOUND", "path": ["repository"]}],
             },
         ),
+        # A server error: the pass asks each page once, so the page is stuck at once.
+        httpx.Response(502),
     ],
-    ids=["forbidden", "repository_unreadable"],
+    ids=["forbidden", "repository_unreadable", "server_error"],
 )
-def test_a_read_refused_for_its_repository_is_skipped_never_gone(
+def test_a_read_refused_or_failing_is_skipped_never_gone(
     world: _World, hub: FakeGitHub, monkeypatch: pytest.MonkeyPatch, answer: httpx.Response
 ) -> None:
     [uri] = _pulls_due(world, hub, 2)
@@ -474,6 +479,27 @@ def test_a_read_refused_for_its_repository_is_skipped_never_gone(
     [result] = results
     assert (result.skipped, result.gone, _handled(result)) == (1, [], 1)
     assert uri in world.docs and _removals(world) == {}
+
+
+def test_a_pull_request_whose_detail_keeps_failing_waits_unwritten(
+    world: _World, hub: FakeGitHub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = ManualClock()
+    monkeypatch.setattr(page_step, "_sleep", clock.async_sleep)
+    monkeypatch.setattr(page_step, "_clock", lambda: time.monotonic() + clock.t)
+    _items(world, pulls=True)
+    hub.permissions = dict(READS_PULLS)
+    hub.issue(API, 2, updated=11, pull_request=True)
+    for _ in range(7):
+        hub.queue("/graphql", httpx.Response(503))
+    _sync()
+    # Asked again smaller down to the floor, then left to wait: a copy with fewer
+    # comments would replace the stored one.
+    assert hub.pull_numbers() == [2] * 7 and clock.sleeps == [1, 2, 4, 8, 16, 16]
+    assert PULL not in world.docs
+    assert _detail(world)["file_waits"][github.file_id(API, 2)][2] == "comments_stuck"
+    _sync()
+    assert PULL in world.docs
 
 
 def test_an_ignored_commenter_on_a_pull_request_is_counted_in_its_repositorys_line(

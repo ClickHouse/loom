@@ -1188,7 +1188,9 @@ async def _write(
 def _comments_stuck(f: dict[str, Any], result: sync.TurnResult, e: page_step.PageStuck) -> str:
     """An item whose comment page still failed once asked smaller waits unwritten: a copy
     with fewer comments would replace the stored one. The wait holds the stamp below the
-    item's change, and the turn asks each later page once."""
+    item's change, and the turn asks each later page once. Its detail is `e`'s text,
+    Loom-written (the page, its size, its tries and its last status), with nothing of the
+    answer."""
     result.page_stuck = True
     return sync.wait(f, result, "comments_stuck", str(e))
 

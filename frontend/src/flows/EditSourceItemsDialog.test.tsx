@@ -502,7 +502,17 @@ describe("a GitHub source's edit", () => {
       items: [held],
       sync: {
         ...GITHUB.sync!,
-        repositories: [{ repository: "acme/api", documents: 10, pull_documents: 3, pulls_status: "ok" }],
+        repositories: [
+          {
+            repository: "acme/api",
+            status: "ok",
+            reason: "",
+            reset_at: "",
+            documents: 10,
+            pull_documents: 3,
+            pulls_status: "ok",
+          },
+        ],
       },
     });
     const pulls = screen.getByRole("switch", { name: "Pull requests of acme/api" });
@@ -523,7 +533,17 @@ describe("a GitHub source's edit", () => {
       items: [{ type: "repository", id: "acme/api", owner: "acme", name: "api", pulls: true }],
       sync: {
         ...GITHUB.sync!,
-        repositories: [{ repository: "acme/api", documents: 4, pull_documents: 0, pulls_status: "missing_permission" }],
+        repositories: [
+          {
+            repository: "acme/api",
+            status: "ok",
+            reason: "",
+            reset_at: "",
+            documents: 4,
+            pull_documents: 0,
+            pulls_status: "missing_permission",
+          },
+        ],
       },
     });
     expect(screen.getByRole("switch", { name: "Pull requests of acme/api" })).toHaveAccessibleDescription(

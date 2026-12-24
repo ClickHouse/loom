@@ -169,9 +169,6 @@ export interface KnowledgeSourceSync {
   checks_held?: HeldDocument[];
   /** How many files a suite holds, the ones `checks_held` does not list included. */
   checks_held_total?: number;
-  /** github only: each repository the source has read, as its sync passes left it, by
-   *  name. Absent from an older server. */
-  repositories?: KnowledgeSourceRepositoryState[];
   /** How many values the source's documents hold aside, counted to 201; null for a
    *  source whose copies are in a mirror or when the count could not be read, absent
    *  from an older server. */
@@ -363,8 +360,14 @@ export interface KnowledgeSourceRepositoryState {
   stuck_size?: number;
   /** With rate_limited: when its reads go on, ISO UTC. */
   reset_at: string;
-  /** Its issues the source stores. */
+  /** Its issues and pull requests the source stores. */
   documents: number;
+  /** The pull requests among them. Absent from an older server, as are the fields below. */
+  pull_documents?: number;
+  /** "" while its item does not read pull requests. */
+  pulls_status?: "ok" | "backfilling" | "deferred" | "missing_permission" | "";
+  /** Where the listing that reads the earlier pull requests goes on from, ISO UTC. */
+  backfill_stamp?: string;
 }
 
 /** Under a repository whose listing is stuck at a page: what Loom does, and what to do. */
@@ -1349,19 +1352,6 @@ export interface KnowledgeSourceRepository {
   id: number;
   private: boolean;
   installed: boolean;
-}
-
-/** A github source's repository as its sync passes left it: its stored copies, the pull
- *  requests among them, and how the reading of its pull requests stands. The pull request
- *  fields are absent from an older server. */
-export interface KnowledgeSourceRepositoryState {
-  repository: string;
-  documents: number;
-  pull_documents?: number;
-  /** "" while its item does not read pull requests. */
-  pulls_status?: "ok" | "backfilling" | "deferred" | "missing_permission" | "";
-  /** Where the listing that reads the earlier pull requests goes on from, ISO UTC. */
-  backfill_stamp?: string;
 }
 
 /** What turning a repository's pull requests off removes: its `n` stored pull requests and

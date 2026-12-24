@@ -555,7 +555,15 @@ async def comments(
     the failure again, and a page that answered only smaller is not counted against
     MAX_COMMENT_PAGES, so a failure never leaves out a comment a read without it reads."""
     pages, total = await _comment_pages(
-        inst, full_name, number, "issue", before=None, read=0, max_bytes=max_bytes, policy=policy
+        inst,
+        full_name,
+        number,
+        "issue",
+        before=None,
+        read=0,
+        max_bytes=max_bytes,
+        policy=policy,
+        pages_left=MAX_COMMENT_PAGES,
     )
     ordered = [n for page in reversed(pages) for n in page]
     return ordered, max(total, len(ordered))
@@ -571,12 +579,12 @@ async def _comment_pages(
     read: int,
     max_bytes: int,
     policy: page_step.StepPolicy,
-    pages_left: int = MAX_COMMENT_PAGES,
+    pages_left: int,
     size: int = PAGE_SIZES[0],
 ) -> tuple[list[list[dict[str, Any]]], int]:
     """The pages of `parent`'s comments before the cursor `before`, newest page first, and
-    how many it has, read as `comments` reads them; `read` is the bytes already read of
-    it, and `size` the first page's size."""
+    how many it has, read as `comments` reads them, `pages_left` of them at most; `read`
+    is the bytes already read of it, and `size` the first page's size."""
     owner, name = github_values.repository(full_name).split("/")
     pages: list[list[dict[str, Any]]] = []
     total = 0
