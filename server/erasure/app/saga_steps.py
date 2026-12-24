@@ -2617,9 +2617,10 @@ async def _step_drop_transfers_of_session(org: str, namespace: str, session_id: 
 # names are those the namespace and user scopes use for the same tables, so a census row
 # has one owner name in every scope. A session's raw turns are ClickHouse's under either
 # authority, but for its deferred extraction requests, which under the Postgres authority
-# are jobs. That authority's own steps come first: the jobs' fences them, so no run of the
-# session's requests writes after it, and the thread and message heads' wait out the
-# heads' publications, so `conversations.tombstone` finds every row they land.
+# are jobs. Only that authority's fencing steps, of the jobs, the thread heads and the
+# message heads, come first: the jobs' step fences the session's requests, so no run of
+# them writes after it, and the heads' steps wait out the heads' publications, so
+# `conversations.tombstone` finds every row they land.
 SESSION_STEPS: tuple[SessionStep, ...] = (
     ("pg_cell_jobs.delete", pg_steps.delete_pg_cell_jobs_by_session),
     ("pg_threads.delete", pg_steps.delete_pg_threads_by_session),

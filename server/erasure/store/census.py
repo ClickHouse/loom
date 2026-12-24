@@ -2002,8 +2002,8 @@ async def _pg_registry_count(where: str, *args: Any) -> int:
 
 def _pg_census(scope_type: str) -> dict[str, str]:
     """The Postgres authority's substrates a scope counts, only under that authority: a
-    session's raw turns are ClickHouse's but for its extraction jobs, and its thread head
-    is in Postgres. A speaker census counts its own (`speaker_saga.speaker_residue`)."""
+    session's are `steps_pg.PG_SESSION`. A speaker census counts its own
+    (`speaker_saga.speaker_residue`)."""
     if scope_type == "speaker":
         return {}
     return pg_census(scope_type) if pg.enabled() else {}
