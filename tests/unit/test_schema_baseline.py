@@ -19,6 +19,7 @@ from server.insights.domain.audit_chain import AUDIT_CHAIN_MIGRATION
 from server.knowledge.domain.derived_rules import DERIVED_RULES_MIGRATION
 from server.knowledge.domain.item_links import SERVED_TEXT_MIGRATION
 from server.knowledge.domain.link_checks import LINK_CHECKS_MIGRATION
+from server.knowledge.domain.media import SOURCE_MEDIA_MIGRATION
 from server.knowledge.domain.recording_scope import (
     RECORDING_AUDIENCE_MIGRATION,
     RECORDING_CONTENT_MIGRATION,
@@ -499,7 +500,8 @@ def test_the_journal_files() -> None:
         "401_org_identity.sql",
         "402_recording_audience_gate.sql",
         "403_speaker_outside_rows.sql",
-        "404_search_trace_query_class.sql",
+        "404_source_media_gate.sql",
+        "405_search_trace_query_class.sql",
     ]
 
 
@@ -527,6 +529,7 @@ def test_the_gate_constants_name_their_files() -> None:
     assert (MIGRATIONS / f"{RECORDING_CONTENT_MIGRATION}_recording_content_gate.sql").is_file()
     assert (MIGRATIONS / f"{ONTOLOGY_LAYER_MIGRATION}_ontology_layer_gate.sql").is_file()
     assert (MIGRATIONS / f"{RECORDING_AUDIENCE_MIGRATION}_recording_audience_gate.sql").is_file()
+    assert (MIGRATIONS / f"{SOURCE_MEDIA_MIGRATION}_source_media_gate.sql").is_file()
 
 
 def test_the_catalogue_index_constant_names_its_file() -> None:

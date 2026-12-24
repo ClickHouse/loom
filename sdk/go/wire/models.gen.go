@@ -14302,6 +14302,8 @@ type KnowledgeSourceSync struct {
 	NoTranscript                  Optional[int64]                     `json:"no_transcript,omitempty"`
 	StoreDeleted                  Optional[int64]                     `json:"store_deleted,omitempty"`
 	StoreDeletedHeld              Optional[int64]                     `json:"store_deleted_held,omitempty"`
+	PendingTranscription          Optional[int64]                     `json:"pending_transcription,omitempty"`
+	TranscriptionCodes            Optional[[]string]                  `json:"transcription_codes,omitempty"`
 	Revocation                    Optional[KnowledgeSourceRevocation] `json:"revocation,omitempty"`
 	DocumentsSeen                 *int64                              `json:"documents_seen,omitempty"`
 	Changed                       *int64                              `json:"changed,omitempty"`
