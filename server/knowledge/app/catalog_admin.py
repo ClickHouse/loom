@@ -813,14 +813,14 @@ async def _mail_context(
     """The mail fields of `src` after a call that sends `sent`, merged and checked first,
     so BAD_CONFIG `mail_shape` or a 422 of the sent list reads no store; then the sync
     state's mailbox entries and the facts about the mailboxes kept, read past every
-    committed write."""
+    committed write (503 when a person store cannot be read)."""
     before = mail_guard.stored_config(stored["mail"] if stored else "")
     after = mail_guard.config_after(before, sent, at=utc_now())
     return MailContext(
         before,
         after,
         await mail_guard.stored_entries_of(src),
-        await mail_guard.facts_for(src.org, after.mailboxes),
+        await mail_guard.require_facts(src.org, after.mailboxes),
     )
 
 

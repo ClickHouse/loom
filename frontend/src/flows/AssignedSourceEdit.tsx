@@ -73,6 +73,7 @@ import {
   mailboxRefusals,
   mailFields,
   MailSourceFields,
+  mailUnapplied,
   type MailDraft,
 } from "./MailSourceDialog";
 import { CancelButton, DialogFrame, ErrorNote } from "./TaskDialogFrame";
@@ -974,9 +975,11 @@ export function AssignedSourceCreate({
       const out = await previewAssignment({ org, namespace }, body, { signal: running.signal });
       if (running.signal.aborted) return;
       const rule = accessRuleWords(out.access_rule, noun);
-      // A refused mailbox is not saved: the review names each one and its rule.
+      // A refused mailbox is not saved: the review names each one and its rule. Nor is a
+      // mail source a server a release behind would take as a plain one.
       const refusedMailbox = anyRefused(out.mailboxes);
-      const savable = out.created && rule.stated && !refusedMailbox;
+      const unapplied = mailUnapplied(body, out);
+      const savable = out.created && rule.stated && !refusedMailbox && !unapplied;
       setShown({
         key: reviewKey,
         body,
@@ -992,6 +995,7 @@ export function AssignedSourceCreate({
                 ASSIGN_WORDS.named(out.item_count, listed),
                 ...mailboxLines(out.mailboxes),
                 ...(refusedMailbox ? [MAIL_WORDS.refused] : []),
+                ...(unapplied ? [MAIL_WORDS.unapplied] : []),
               ],
         savable,
         bounds: boundsOf(out),
@@ -1036,7 +1040,10 @@ export function AssignedSourceCreate({
       const out = await assignSource({ org, namespace }, sent);
       if (!mounted.current) return;
       const saved = out.name || sent.name;
-      if (out.created) toast(ASSIGN_WORDS.assigned(saved, sent.worker_subject, sent.paused), "ok");
+      // A server a release behind took the mail fields as unknown: the source it made reads
+      // its items with no guard, which the admin must hear until they dismiss it.
+      if (mailUnapplied(sent, out)) toast(MAIL_WORDS.unappliedSaved(saved), "error", { stays: true });
+      else if (out.created) toast(ASSIGN_WORDS.assigned(saved, sent.worker_subject, sent.paused), "ok");
       // The same assignment was made between the review and the save.
       else toast(out.changed ? ASSIGN_WORDS.assignedMeanwhile(saved) : UNCHANGED, "info");
       onAssigned?.(saved, to, true);

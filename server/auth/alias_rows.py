@@ -232,11 +232,13 @@ async def held_by_accounts(org: str, forms: Collection[str]) -> set[str]:
 
 async def released_by_accounts(org: str, forms: Collection[str]) -> set[str]:
     """Those of `forms` (lower-cased) a released account of `org` keeps from the login a
-    release cleared (`released_aliases`, its handle and email): beside `held_by_accounts`,
-    what the personal-mailbox guard of a mail source counts as a person's. An account's
-    login changes only by a release, so the two reads hold every address an account held.
-    One decision statement on the head of the memory authority, read past another
-    replica's write; raises when it cannot be read."""
+    release cleared (`released_aliases`): beside `held_by_accounts`, what the
+    personal-mailbox guard of a mail source counts as a person's. A release keeps the
+    handle and email of an account that has a sign-in email (`account_ties.kept_aliases`),
+    and no other write changes either, so the two reads hold every address such an account
+    held; a handle cleared from an account with no sign-in email is not kept. One decision
+    statement on the head of the memory authority, read past another replica's write;
+    raises when it cannot be read."""
     wanted = sorted({f.lower() for f in forms if f})
     if not wanted:
         return set()

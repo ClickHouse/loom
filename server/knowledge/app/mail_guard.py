@@ -9,7 +9,8 @@ address: the provisioning store's users in any state, the account registry's log
 and verified emails with those a released account keeps, the org identity source's people
 in any state (the read `org_identity.known_address` makes), the alias rows in any state,
 the address history and the erasure keep-out entries. A store that cannot be read refuses
-every mailbox; nothing is admitted on a partial read.
+a call that sends mail fields with a retryable 503 and withholds every mailbox at a claim;
+nothing is admitted on a partial read.
 
 The sync state keeps, per mailbox, the evidence the worker last reported, the verdict of
 the last commit and whether that commit read every person store (`mail_mailboxes`), never
@@ -29,7 +30,7 @@ from server.auth.pg_scim import CELL
 from server.core import governance_journal
 from server.core.ch import sequential_reads
 from server.core.datetimes import utc_now
-from server.core.errors import ValidationError
+from server.core.errors import OverloadedError, ValidationError
 from server.core.governance_fields import Effect
 from server.erasure.app import speaker_entries
 from server.knowledge.api.models_source_worker import (
@@ -66,6 +67,7 @@ FEATURE: Final = "mail_sources"
 STATE_KEY: Final = "mail_mailboxes"  # the sync state's per-mailbox entries
 JOURNAL_KIND: Final = "mailbox_attestations"
 REFUSED_PREFIX: Final = "mailbox_refused:"
+FACTS_RETRY_S: Final = 5  # a call's retry when a person store could not be read
 
 
 async def require_fleet() -> None:
@@ -108,6 +110,22 @@ async def facts_for(org: str, addresses: Collection[str]) -> Facts:
     found |= {by_hash[h] for o, h in recorded if o == org and h in by_hash}
     found |= {cell[h] for o, h in recorded if o == CELL and h in cell}
     return Facts(frozenset(address_hash(org, f) for f in found & set(forms)))
+
+
+async def require_facts(org: str, addresses: Collection[str]) -> Facts:
+    """`facts_for` for a call that sends mail fields (the assignment, its preview, the
+    update): 503 OVERLOADED `person_stores_unread` when a store cannot be read, so the call
+    decides and writes nothing and can be retried. A claim withholds every mailbox
+    instead."""
+    facts = await facts_for(org, addresses)
+    if not facts.readable:
+        raise OverloadedError(
+            "could not read every store of people's addresses to check the mailboxes; "
+            f"nothing was written. Retry in {FACTS_RETRY_S} s.",
+            retry_after_s=FACTS_RETRY_S,
+            reason="person_stores_unread",
+        )
+    return facts
 
 
 # -- the stored evidence ------------------------------------------------------------------------

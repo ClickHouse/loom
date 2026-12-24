@@ -16121,7 +16121,7 @@ export interface KnowledgeSourceWorkerAssignInput {
   owner_webhook?: string | null;
   /** Of a `table` or `push` source: its documents are produced from Loom reads, so an entry that sends neither labels nor derived_from_run is refused; null keeps the */
   derived?: boolean | null;
-  /** `email_thread`: the source is a mail source, which reads the mailboxes `mailboxes` names, each thread as one document. Sent with mailboxes; taken only once ever */
+  /** `email_thread`: the source is a mail source, which names the mailboxes it reads in `mailboxes`, each thread one document. Sent with mailboxes; taken only once e */
   shape?: "email_thread" | null;
   /** The mailboxes or list archives a mail source reads, 1 to the deployment's LOOM_KNOWLEDGE_MAIL_MAILBOXES_PER_SOURCE_MAX, each an email address. A mailbox whose a */
   mailboxes?: string[] | null;
@@ -16197,7 +16197,7 @@ export interface KnowledgeSourceWorkerAssignPreviewInput {
   owner_webhook?: string | null;
   /** Of a `table` or `push` source: its documents are produced from Loom reads, so an entry that sends neither labels nor derived_from_run is refused; null keeps the */
   derived?: boolean | null;
-  /** `email_thread`: the source is a mail source, which reads the mailboxes `mailboxes` names, each thread as one document. Sent with mailboxes; taken only once ever */
+  /** `email_thread`: the source is a mail source, which names the mailboxes it reads in `mailboxes`, each thread one document. Sent with mailboxes; taken only once e */
   shape?: "email_thread" | null;
   /** The mailboxes or list archives a mail source reads, 1 to the deployment's LOOM_KNOWLEDGE_MAIL_MAILBOXES_PER_SOURCE_MAX, each an email address. A mailbox whose a */
   mailboxes?: string[] | null;

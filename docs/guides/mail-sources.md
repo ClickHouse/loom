@@ -55,13 +55,16 @@ Each mailbox is decided by the first rule that holds:
   sub-address, is looked up in each store that holds or held a person's address: the
   provisioning (SCIM) users in any state, deleted ones included; the account registry's
   sign-in handles in any state, its verified emails, and the handle and email a released
-  account keeps; the org identity source's people in any state;
-  the alias rows in any state; the address history; and the erasure keep-out entries of an
-  erased person. No attestation and no acknowledgement admits such a mailbox. When any of
-  these stores cannot be read, every mailbox is refused `mailbox_evidence_missing` and
-  nothing is admitted on a partial read. An account's sign-in changes only by a release,
-  which keeps the handle and email it cleared, so an address an account held stays
-  refused.
+  account keeps; the org identity source's people in any state; the alias rows in any
+  state; the address history; and the erasure keep-out entries of an erased person. No
+  attestation and no acknowledgement admits such a mailbox. An account with a sign-in
+  email changes its handle and email only by a release, which keeps both, so an address
+  such an account held stays refused. A handle that an account with no sign-in email
+  loses, by a release or by a new owner, is not kept.
+- **A store that cannot be read.** The assignment, its preview and the update answer 503
+  `OVERLOADED` (`person_stores_unread`, `retry_after_s` 5) and write nothing. A claim
+  withholds every mailbox as refused `mailbox_evidence_missing`. Nothing is admitted on a
+  partial read.
 - **`credential_too_wide`.** A credential that reaches more than the named mailboxes is
   always refused. One whose reach cannot be checked (the provider cannot scope it, or the
   mapping reports no scope) is refused until a person admin acknowledges it; the mailboxes
@@ -111,13 +114,14 @@ arrives; its mapped reader reads no thread by mailbox, so `withheld` does not ch
 documents the mapping's listing reads. The turn's last commit reports the evidence
 (`mailbox_evidence`). A mapped reader whose mapping has no `mailboxes` block reports none
 of them, so each is `mailbox_unmapped`; a reader that reads no mailbox evidence, such as a
-table or push profile, sends none, and each mailbox stays `mailbox_pending`. An evidence read that fails for every mailbox at once (a timeout, a
-rate limit, a tool whose definition changed) ends the turn with its error before any
-document is read, and the server keeps the evidence it holds. A mailbox the report
-leaves out is `mailbox_unmapped`; one whose read failed (`failed`) keeps the evidence the
-server holds. A mailbox's evidence and verdict are kept in the source's sync state, never
-a person's address. When that commit could not read every person store, the state says
-so, and list and inspect show the verdict it stored until a commit reads them all.
+table or push profile, sends none, and each mailbox stays `mailbox_pending`. An evidence
+read that fails for every mailbox at once (a timeout, a rate limit, a tool whose
+definition changed) ends the turn with its error before any document is read, and the
+server keeps the evidence it holds. A mailbox the report leaves out is
+`mailbox_unmapped`; one whose read failed (`failed`) keeps the evidence the server holds.
+A mailbox's evidence and verdict are kept in the source's sync state, never a person's
+address. When that commit could not read every person store, the state says so, and list
+and inspect show the verdict it stored until a commit reads them all.
 
 ## Attestations and the acknowledgement
 

@@ -4,10 +4,11 @@
  * admin's attestation of its purpose and owning team. The review answers each mailbox's
  * verdict in the server's words: read, waiting for the worker's evidence, or refused with
  * the rule that refused it; the source's card lists each mailbox with the same text once a
- * pass reported its evidence (`MailboxList`). A mailbox whose address is or was any person's, or that the
- * worker reports as a user mailbox, is refused, and no attestation reads it; the save of a
- * refused mailbox is refused with each one's text. The texts are the server's
- * (`sdk/testdata/refusals/mail_guard.json`), never written here.
+ * pass reported its evidence (`MailboxList`). A mailbox whose address is or was any
+ * person's, or that the worker reports as a user mailbox, is refused, and no attestation
+ * reads it; the save of a refused mailbox is refused with each one's text. A server a
+ * release behind answers no verdicts, and the review saves nothing it answered. The texts
+ * are the server's (`sdk/testdata/refusals/mail_guard.json`), never written here.
  */
 import { useId } from "react";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
@@ -41,7 +42,14 @@ export const MAIL_WORDS = {
   ackNote:
     "Only when the provider cannot scope the credential to these mailboxes. A credential that reaches more is still refused.",
   refused: "Remove or change each refused mailbox before saving.",
+  unapplied:
+    "The server that answered does not read mail sources yet, so no guard would check these mailboxes. Try again once every Loom process runs this release.",
+  unappliedSaved: (name: string) =>
+    `${name} was assigned without its mailboxes: the server that took the save does not read mail sources yet, so no guard checks it. Pause or remove the source, then assign it again once every Loom process runs this release.`,
 } as const;
+
+// The mail fields, which a server a release behind names in `ignored_args`.
+const MAIL_FIELDS = new Set(["shape", "mailboxes", "mailbox_attestations", "mailbox_credential_ack"]);
 
 /** What the mail fields hold: off for a source of documents. */
 export interface MailDraft {
@@ -116,6 +124,16 @@ export function MailboxList({ mailboxes }: { mailboxes: MailboxVerdict[] }) {
       ))}
     </ul>
   );
+}
+
+/** Whether an answer to `sent`'s mail fields comes from a server a release behind: it
+ *  answers no `mailboxes` and names the fields it ignored, so no guard reads the source. */
+export function mailUnapplied(
+  sent: Partial<SourceAssignment>,
+  out: { mailboxes?: MailboxVerdict[]; ignored_args?: string[] },
+): boolean {
+  if (sent.shape === undefined) return false;
+  return !out.mailboxes || (out.ignored_args ?? []).some((f) => MAIL_FIELDS.has(f));
 }
 
 /** Whether the guard refuses any mailbox an answer names. */

@@ -802,7 +802,7 @@ def draw_scope() -> Iterator[DrawScope]:
 
 @pytest.fixture(autouse=True)
 def _no_address_history(request: pytest.FixtureRequest) -> Iterator[None]:
-    """A provisioning write records the addresses its user row names in
+    """A provisioning write records each address it drops from its user row in
     `loom.person_address_history` (`person_addresses.record`), and a mail source's guard
     reads it (`held`). The unit fakes hold no history: each record is dropped and each read
     finds none, unless a test is marked `address_history`. No `monkeypatch`, as above."""

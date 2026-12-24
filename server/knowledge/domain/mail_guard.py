@@ -15,13 +15,13 @@ evidence comes. Each refusal names its rule, never a person (docs/guides/mail-so
 
 from __future__ import annotations
 
-import hashlib
 import json
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Final, Literal
 
 from server.core.errors import BadConfigError, ValidationError
+from server.core.hashing import sha256_value
 from server.core.keyed_hash import CONTACT_RE
 from server.knowledge.domain.org_identity import address_hash
 
@@ -144,7 +144,7 @@ class MailboxEvidence:
         """The evidence's hash, its report time left out, so a pass that reports the same
         evidence keeps it."""
         body = {k: v for k, v in self.as_json().items() if k != "reported_at"}
-        return hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
+        return sha256_value(body)
 
 
 @dataclass(frozen=True, slots=True)

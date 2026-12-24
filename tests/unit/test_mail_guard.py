@@ -596,6 +596,38 @@ async def test_assign_waits_for_every_process_to_read_mail_sources(
     assert registry.written == [] and writes.order == [] and asked == []
 
 
+def _unread(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def facts_for(org: str, boxes: Any) -> Facts:
+        return UNREADABLE
+
+    monkeypatch.setattr(mail_guard, "facts_for", facts_for)
+
+
+def _store_unread(e: pytest.ExceptionInfo[OverloadedError]) -> None:
+    """A retryable 503 that sends nobody to an attestation, which could not help."""
+    assert e.value.extra == {"retry_after_s": 5, "reason": "person_stores_unread"}
+    assert "attest" not in str(e.value)
+
+
+async def test_assign_and_its_preview_answer_a_retry_when_a_person_store_is_unread(
+    registry: _Registry, writes: _Writes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a person store that cannot be read refuses the call as missing evidence,
+    a 422 a client does not retry, or when anything is written."""
+    _unread(monkeypatch)
+    for call, body in (
+        (assigned.handle_knowledge_source_worker_assign, _mail_body()),
+        (
+            assigned.handle_knowledge_source_worker_assign_preview,
+            KnowledgeSourceWorkerAssignPreviewInput(**_mail_body().model_dump(exclude_unset=True)),
+        ),
+    ):
+        with _caller(person=False), pytest.raises(OverloadedError) as e:
+            await call(body)  # type: ignore[operator]
+        _store_unread(e)
+    assert registry.written == [] and writes.order == []
+
+
 async def test_the_preview_answers_every_verdict_and_writes_nothing(
     registry: _Registry, writes: _Writes, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -821,3 +853,16 @@ async def test_update_takes_an_attestation_only_from_a_person(mail_world: CardWo
         )
     assert e.value.extra["refused_action"] == "mailbox_attestation"
     assert mail_world.written() == [] and mail_world.order == []  # type: ignore[attr-defined]
+
+
+@pytest.mark.source_controls
+async def test_update_answers_a_retry_when_a_person_store_is_unread(
+    mail_world: CardWorld,
+) -> None:
+    w: Any = mail_world
+    _store_mail(mail_world, _config(A), **{A: _evidence("shared")})
+    w.facts = UNREADABLE
+    with pytest.raises(OverloadedError) as e:
+        await catalog_admin.update_card(mail_world.sources["team-chat"], update(mailboxes=[A]))
+    _store_unread(e)
+    assert mail_world.written() == [] and w.order == []

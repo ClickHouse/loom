@@ -6,19 +6,27 @@ hard-deleted owner) or an erased person's keep-out entry holds is refused at ass
 mailbox converted from a user mailbox at the update and the pass after its evidence, and a
 person found after registration at the next pass. An attestation or an acknowledgement from
 a service token over HTTP, or from a person's token over MCP, is refused 403 `person_only`
-and writes nothing."""
+and writes nothing. Under the Postgres authority, the guard reads each person store that
+authority holds (the SCIM users, the accounts and the alias rows) from its head."""
 
 from __future__ import annotations
 
 import json
 import uuid
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
+import pytest
 
+from server.auth import alias_rows, scim
+from server.core import pg
 from server.erasure.domain.person_hash import person_hash
+from server.knowledge.app import mail_guard
 from server.knowledge.domain import mail_guard as rules
-from tests.integration._resources import seed_namespaces, unique_org
+from server.knowledge.domain.org_identity import address_hash
+from tests.integration import _in_process
+from tests.integration._resources import register_rows, seed_namespaces, unique_org
 from tests.integration.test_source_worker_turn_ch import DIGEST, HOME, HOST, POLL, WORKER, _post
 
 NAME = "help-desk"
@@ -366,3 +374,59 @@ def test_an_attestation_only_a_person_gives_over_http(
     (box,) = preview.json()["mailboxes"]
     assert (box["address"], box["purpose"]) == (shared, "Support queue")
     assert _card_mail(ch_client, org) == before
+
+
+async def test_under_the_postgres_authority_each_person_store_is_read_on_its_head() -> None:
+    """Fails when, under the Postgres authority, the guard misses an address that only one
+    store holds: an org's own SCIM user, by its email or by an entry's address; an
+    account's login handle or its verified email; the spelling a released account keeps; a
+    pending or a removed alias. Or when it counts an address none of them holds. Each read is
+    the statement `server/auth/pg_scim.py`, `server/auth/pg_alias_rows.py` and the
+    registry's head run on a real Postgres."""
+    pg.enabled() or pytest.skip("the Postgres authority's SCIM users, accounts and alias rows")
+    async with _in_process.stores() as ch:
+        org = unique_org("mg-pg")
+        user, entry, handle, verified, released, pending, removed, free = (
+            _box(n) for n in ("user", "entry", "lee", "lee-mail", "gone", "desk", "old", "free")
+        )
+        # The email keys the user's id; the entry is found among its addresses alone.
+        await scim.create(
+            user, user, active=True, emails=[{"value": entry, "type": "work"}], org=org
+        )
+        now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
+        account = {"password_hash": "", "description": "", "tags": [], "visibility": "private"}
+        await register_rows(
+            ch,
+            [
+                {
+                    **account,
+                    "org": org,
+                    "namespace": "home-lee",
+                    "owner_email": handle,
+                    "contact_email": verified,
+                    "active": True,
+                    "created_at": now,
+                    "updated_at": now,
+                },
+                {
+                    **account,
+                    "org": org,
+                    "namespace": "home-gone",
+                    "owner_email": "",
+                    "contact_email": "",
+                    "released_aliases": [released],
+                    "active": False,
+                    "created_at": now,
+                    "updated_at": now,
+                },
+            ],
+        )
+        await alias_rows.claim(org, handle, pending, entered_by="ops")
+        await alias_rows.claim(org, handle, removed, entered_by="ops")
+        await alias_rows.remove(org, handle, removed)
+
+        held = (user, entry, handle, verified, released, pending, removed)
+        facts = await mail_guard.facts_for(org, [*held, free])
+        assert facts.readable
+        found = {a for a in (*held, free) if address_hash(org, a) in facts.person_hashes}
+        assert found == set(held)

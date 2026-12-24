@@ -677,16 +677,16 @@ async def _mail(
     plan: _Plan, stored: CardRow | None, sent: Mapping[str, Any], *, write: bool
 ) -> _Mail:
     """The mail fields `sent` merged over the card `stored` and each mailbox decided on its
-    stored evidence (none for a source the assignment makes) and fresh facts; for a
-    `write`, the 422 of a refused mailbox and the journal records. Nothing for no mail
-    field."""
+    stored evidence (none for a source the assignment makes) and fresh facts, 503 when a
+    person store cannot be read; for a `write`, the 422 of a refused mailbox and the
+    journal records. Nothing for no mail field."""
     if not sent:
         return _Mail({}, [], [], None)
     row = plan.row
     before = mail_guard.stored_config(stored["mail"] if stored else "")
     after = mail_guard.config_after(before, sent, at=utc_now())
     entries = {} if plan.created else await mail_guard.stored_entries_of(row)
-    facts = await mail_guard.facts_for(row.org, after.mailboxes)
+    facts = await mail_guard.require_facts(row.org, after.mailboxes)
     verdicts = mail_guard.decide_all(row.org, after, entries, facts)
     shown = mail_guard.shown(after, entries, verdicts)
     if not write:

@@ -2760,8 +2760,8 @@ _MAILBOXES = (
     "The mailboxes or list archives a mail source reads, 1 to the deployment's "
     "LOOM_KNOWLEDGE_MAIL_MAILBOXES_PER_SOURCE_MAX, each an email address. A mailbox whose "
     "address is or was any person's, or that the worker reports as a user mailbox, is "
-    "refused 422 (`personal_mailbox`), and one with no evidence yet is stored and read once "
-    "the worker reports its evidence. A new list replaces the stored one, and an "
+    "refused 422 (`personal_mailbox`), and one with no evidence yet is stored and pending "
+    "until the worker reports its evidence. A new list replaces the stored one, and an "
     "attestation of an address it drops is withdrawn. null keeps them."
 )
 
@@ -2814,8 +2814,9 @@ class KnowledgeSourceMailbox(BaseModel):
     """One mailbox a mail source names, with the guard's verdict."""
 
     address: str
-    # `ok`: read; `pending`: stored and withheld until the worker reports evidence that
-    # admits it; `refused`: withheld, its threads stop syncing and the copies kept stay.
+    # `ok`: admitted; `pending`: stored, and each claim names it withheld until the worker
+    # reports evidence that admits it; `refused`: each claim names it withheld, and the
+    # copies kept stay.
     verdict: Literal["ok", "pending", "refused"]
     # The pending or refused rule; '' when ok. Never names a person.
     rule: str = ""
@@ -4877,8 +4878,8 @@ class WorkerAssignFields(BaseModel):
     )
     shape: Literal["email_thread"] | None = Field(
         None,
-        description="`email_thread`: the source is a mail source, which reads the mailboxes "
-        "`mailboxes` names, each thread as one document. Sent with mailboxes; taken only "
+        description="`email_thread`: the source is a mail source, which names the mailboxes "
+        "it reads in `mailboxes`, each thread one document. Sent with mailboxes; taken only "
         "once every live process reads mail sources (503 OVERLOADED `rollout_incomplete`).",
     )
     mailboxes: list[str] | None = Field(None, max_length=MAILBOXES_MAX, description=_MAILBOXES)

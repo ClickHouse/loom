@@ -1,12 +1,15 @@
 // A mail source from Add a source's worker-subject form: "Mailbox or list archive" sends the
 // shape, the mailboxes and each attestation typed; the review shows each mailbox's verdict
 // in the server's words and saves no refused mailbox; a refused save names each refused
-// mailbox; and after a pass the source's card lists each mailbox with its evidence's text.
+// mailbox; a server a release behind, which answers no verdicts, gets no save the review
+// would describe as guarded; and after a pass the source's card lists each mailbox with its
+// evidence's text.
 // The texts come from the server's own table (sdk/testdata/refusals/mail_guard.json), never
 // from this file.
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { post } from "../api";
+import { toast } from "../components/Toast";
 import { ApiError } from "../lib/errors";
 import type { KnowledgeSourceDetail, SourceCaller } from "../lib/knowledgeSources";
 import { useStore } from "../lib/state";
@@ -14,12 +17,16 @@ import { axeViolations } from "../test/axe";
 import { repositoryText } from "../test/opNames";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";
 import { AddSourceDialog } from "./KnowledgeSourceDialog";
-import { mailboxesOf, mailFields, MAIL_WORDS, type MailDraft } from "./MailSourceDialog";
+import { mailboxesOf, mailFields, mailUnapplied, MAIL_WORDS, type MailDraft } from "./MailSourceDialog";
 import { SourceDetailsDialog } from "./SourceDetailsDialog";
 
 vi.mock("../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api")>()),
   post: vi.fn(),
+}));
+vi.mock("../components/Toast", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../components/Toast")>()),
+  toast: vi.fn(),
 }));
 
 const NS = { org: "acme", namespace: "support" };
@@ -199,6 +206,47 @@ describe("a mail source from Add a source", () => {
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent(texts.join(" "));
   });
+
+  // A plan as a server a release behind answers it: no verdicts, the mail fields named as
+  // ignored.
+  const behind = () => ({
+    name: "help",
+    source_id: "s-1",
+    created: true,
+    changed: true,
+    access_rule: { reader_policy: "collection_wide", stores_copy: true, later_matches: false },
+    stores_copy: true,
+    includes_later_matches: false,
+    item_count: 1,
+    ignored_args: ["shape", "mailboxes"],
+  });
+
+  // Fails when a review a server a release behind answered can be saved: that server would
+  // make a plain worker source that no guard reads.
+  it("saves nothing a server that does not read mail sources reviewed", async () => {
+    serve(behind);
+    await mailForm();
+    await review();
+    expect(await screen.findByText(MAIL_WORDS.unapplied)).toBeInTheDocument();
+    expect(saveButton()).toBeDisabled();
+    expect(sent(ASSIGN)).toEqual([]);
+  });
+
+  // Fails when a save a server a release behind took is reported as assigned, which tells
+  // the admin the guard reads a source it does not.
+  it("says a save that took no mailbox was not guarded", async () => {
+    serve(
+      () => ({ ...behind(), ignored_args: [], mailboxes: [{ ...verdicts()[0], verdict: "pending" }] }),
+      () => ({ name: "help", source_id: "s-1", created: true, changed: true, ignored_args: ["shape", "mailboxes"] }),
+    );
+    await mailForm();
+    type(text(MAIL_WORDS.mailboxes), SHARED);
+    await review();
+    await waitFor(() => expect(saveButton()).toBeEnabled());
+    fireEvent.click(saveButton());
+    await waitFor(() => expect(toast).toHaveBeenCalled());
+    expect(vi.mocked(toast).mock.calls).toEqual([[MAIL_WORDS.unappliedSaved("help"), "error", { stays: true }]]);
+  });
 });
 
 describe("a mail source's card", () => {
@@ -336,5 +384,13 @@ describe("the mail fields", () => {
       mailbox_credential_ack: true,
     });
     expect(mailboxesOf(` ${SHARED} \n\n${SHARED.toUpperCase()}`)).toEqual([SHARED]);
+  });
+
+  it("tell an answer that ignored the mail fields from one that took them", () => {
+    const mail = { shape: "email_thread" as const, mailboxes: [SHARED] };
+    expect(mailUnapplied({}, {})).toBe(false);
+    expect(mailUnapplied(mail, {})).toBe(true);
+    expect(mailUnapplied(mail, { mailboxes: [], ignored_args: ["mailbox_credential_ack"] })).toBe(true);
+    expect(mailUnapplied(mail, { mailboxes: [], ignored_args: ["paused"] })).toBe(false);
   });
 });

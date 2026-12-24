@@ -760,8 +760,10 @@ export interface AssignmentPreview {
   readers?: number;
   preview_sha256?: string;
   /** Of a call that sends a mail field: each mailbox with the verdict decided now, as the
-   *  assignment would answer it. */
+   *  assignment would answer it. Absent from a server a release behind, which names the
+   *  mail fields in `ignored_args`. */
   mailboxes?: MailboxVerdict[];
+  ignored_args?: string[];
 }
 
 export interface AssignmentSaved {
@@ -769,8 +771,10 @@ export interface AssignmentSaved {
   source_id: string;
   created: boolean;
   changed: boolean;
-  /** Of a call that sends a mail field: each mailbox with the verdict decided now. */
+  /** Of a call that sends a mail field: each mailbox with the verdict decided now. Absent
+   *  from a server a release behind, which names the mail fields in `ignored_args`. */
   mailboxes?: MailboxVerdict[];
+  ignored_args?: string[];
   /** How the call switched who reads the copies; "" for no switch. */
   switch?: "" | "narrow" | "widen";
 }
