@@ -439,7 +439,9 @@ describe("Undo", () => {
   // Fails when a server from before the undo mode, which refuses the dry run as a call with
   // no mode, shows its refusal instead of the not-applied line.
   it("shows an undo a server from before the mode refuses as not applied", async () => {
-    answers = [[422, { code: "MODE_REQUIRED", message: "a dry run needs upload_ids", modes: ["dry_run", "cancel_job"] }]];
+    answers = [
+      [422, { code: "MODE_REQUIRED", message: "a dry run needs upload_ids", modes: ["dry_run", "cancel_job"] }],
+    ];
     const { onChanged } = show([DONE]);
     const user = userEvent.setup();
     await user.click(screen.getByRole("button", { name: UNDO }));

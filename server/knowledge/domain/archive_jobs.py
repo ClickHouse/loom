@@ -116,6 +116,8 @@ ARCHIVE_WORDS: Final[Mapping[str, Mapping[str, str]]] = {
         "not_in_channel": (
             "The app is not in this channel; add it to the channel, then import again"
         ),
+        "channel_public": "Public channel, never read by a source of private channels",
+        "not_a_channel": "Group direct message, never read by a source of private channels",
         "state_unreadable": "The channel's state could not be read; import again later",
         "conversation_not_read": "Direct or group conversation, never read",
         "excluded": "On the source's exclusion list",
@@ -125,6 +127,7 @@ ARCHIVE_WORDS: Final[Mapping[str, Mapping[str, str]]] = {
         "answer_app_post": "Posted by the assistant app, never stored",
         "secret_refused": "Refused by secret screening",
         "member_too_large": "A day file over the size limit, not read",
+        "too_large": "A thread or day with more messages than one document holds, not written",
         "root_not_in_archive": "A reply whose thread starts outside the export",
         "source_full": (
             "The source reached its document limit; ask an operator to raise it, then import again"
@@ -144,6 +147,14 @@ ARCHIVE_WORDS: Final[Mapping[str, Mapping[str, str]]] = {
         ),
         "follow_capped": "Over the source's channel limit; free a channel, then import again",
         "overlap": "Another source reads this channel; import through that source",
+        "proposed": (
+            "Offered to the source, waiting for an admin to confirm it; confirm it, then import "
+            "again"
+        ),
+        "awaiting_member": (
+            "Confirmed, waiting for a person to add the app or for a place under the source's "
+            "channel limit; import again once the source reads it"
+        ),
     },
     "errors": {
         "archive_wrong_workspace": (
@@ -203,6 +214,9 @@ ARCHIVE_WORDS: Final[Mapping[str, Mapping[str, str]]] = {
         "screen_unavailable": f"Waiting for secret screening to be available; {_RESUMES}",
         "participants_unreadable": (
             f"Waiting to read the messages' authors from the workspace; {_RESUMES}"
+        ),
+        "state_unreadable": (
+            f"Waiting to read the state of the channel the import stopped in; {_RESUMES}"
         ),
         "publication_pending": f"Waiting for recent changes to be published; {_RESUMES}",
     },

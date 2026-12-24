@@ -416,8 +416,8 @@ function UndoStep({
         }}
       >
         <p className="text-sm">
-          Undo removes {count(undo.documents, "document")} this import wrote. Documents live sync rewrote since stay.
-          To bring them back, import the archive again.
+          Undo removes {count(undo.documents, "document")} this import wrote. Documents live sync rewrote since stay. To
+          bring them back, import the archive again.
         </p>
         <TextField
           label={

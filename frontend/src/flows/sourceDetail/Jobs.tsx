@@ -46,7 +46,9 @@ export function Jobs({
   if (!backfill && jobs?.length === 0) return <p className="text-sm text-text-muted">{JOBS_EMPTY}</p>;
   return (
     <div className="space-y-4">
-      {backfill && <Backfill place={place} name={detail.name} derivation={detail.derivation} onChanged={onDerivation} />}
+      {backfill && (
+        <Backfill place={place} name={detail.name} derivation={detail.derivation} onChanged={onDerivation} />
+      )}
       {jobs === undefined ? (
         <p className="text-sm text-text-muted">{IMPORTS_NOT_REPORTED}</p>
       ) : (
