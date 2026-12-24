@@ -1210,7 +1210,7 @@ for (const width of [1400, 375]) {
       await page.getByRole("button", { name: "design-docs", exact: true }).click();
       await page.getByRole("dialog", { name: "design-docs" }).getByRole("button", { name: "Edit card…" }).click();
       const card = page.getByRole("dialog", { name: "Edit card: design-docs" });
-      await expect(card.getByLabel("Description")).toHaveValue("Design notes.");
+      await expect(card.getByLabel("Description", { exact: true })).toHaveValue("Design notes.");
       expect(await violations(page)).toEqual([]);
     });
 
