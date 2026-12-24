@@ -18442,7 +18442,7 @@ in ClickHouse as before.
      `tests/unit/test_forget_and_switch.py` checks N's side, and the mixed-version gate
      does not check this rule.
 
-776. **Field classes are written once every replica masks them**
+777. **Field classes are written once every replica masks them**
      (`393_grant_field_classes.sql` and `pg_migrations/160_grant_field_classes.sql`;
      `field_classes.FIELD_CLASSES_MIGRATION`). N masks the values of a facet field a
      source profile declares with a class, and reads the classes a grant lists from the
@@ -18692,7 +18692,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   build names `field_classes` in `ignored_args`; once the base build stops, this build
   writes a class and a role change it writes keeps it, and once the base build serves
   again a grant it revokes and writes again lists no class (`grant_field_classes_across`,
-  rule 776; skipped where the base build has the column);
+  rule 777; skipped where the base build has the column);
 - a report filed through this build that cites a schema check's result is served by
   this build with the reference, and this build takes more evidence on it; a base build
   that does not know the reference kind serves the report without the reference and
