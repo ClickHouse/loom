@@ -28156,6 +28156,15 @@ type StoreCheck struct {
 	Error          *string          `json:"error,omitempty"`
 }
 
+// StoreHealth is a model used by Loom operations.
+type StoreHealth struct {
+	Items                Optional[map[string]int64]   `json:"items,omitempty"`
+	IdsFollowAddresses   Optional[int64]              `json:"ids_follow_addresses,omitempty"`
+	Columns              Optional[map[string]float64] `json:"columns,omitempty"`
+	Links                Optional[map[string]int64]   `json:"links,omitempty"`
+	UnreadableNamespaces *int64                       `json:"unreadable_namespaces,omitempty"`
+}
+
 // StoreSpec is a model used by Loom operations.
 type StoreSpec struct {
 	ReadNamespaces []string                        `json:"read_namespaces"`
@@ -29340,6 +29349,7 @@ type TrackerLinksOutput struct {
 	Record             *map[string]json.RawMessage   `json:"record,omitempty"`
 	ComputedAt         *string                       `json:"computed_at,omitempty"`
 	TrackerUnavailable *bool                         `json:"tracker_unavailable,omitempty"`
+	Edges              Optional[[]GraphEdge]         `json:"edges,omitempty"`
 }
 
 // TrackerReleaseInput is the request to tracker.release.
@@ -29467,6 +29477,7 @@ type TrackerSourceCheckOutput struct {
 	IDNote        *string                     `json:"id_note,omitempty"`
 	DanglingEdges Optional[DanglingEdges]     `json:"dangling_edges,omitempty"`
 	Store         *string                     `json:"store,omitempty"`
+	Health        Optional[StoreHealth]       `json:"health,omitempty"`
 }
 
 // TrackerSourceInspectInput is the request to tracker.source.inspect.

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from datetime import datetime
-from typing import Annotated, Any, ClassVar, Literal
+from typing import Annotated, Any, ClassVar, Final, Literal
 
 from pydantic import (
     AwareDatetime,
@@ -184,9 +184,12 @@ from server.settings.catalog import DERIVED_FROM_CEILING, FETCH_ITEMS_CEILING, R
 
 # The other namespaces a read names, each checked as a read of its own: refused when
 # unreadable by `knowledge.search` and `knowledge.list` (`readable_namespaces`), left out
-# and counted by `search.query` (`readable_named`).
+# and counted by `search.query` (`readable_named`). At most `NAMED_NAMESPACES_MAX`.
+# not a setting: the wire bound of an input list, which the SDKs and the op schema state
+NAMED_NAMESPACES_MAX: Final = 100
 NamedNamespaces = Annotated[
-    list[Annotated[str, Field(min_length=1, max_length=256)]], Field(max_length=100)
+    list[Annotated[str, Field(min_length=1, max_length=256)]],
+    Field(max_length=NAMED_NAMESPACES_MAX),
 ]
 
 # The worst state of the code a knowledge section describes, as a hit or a cited chunk

@@ -6491,6 +6491,9 @@ type StillHeld = wire.StillHeld
 // StoreCheck is a model used by Loom operations.
 type StoreCheck = wire.StoreCheck
 
+// StoreHealth is a model used by Loom operations.
+type StoreHealth = wire.StoreHealth
+
 // StoreSpec is a model used by Loom operations.
 type StoreSpec = wire.StoreSpec
 

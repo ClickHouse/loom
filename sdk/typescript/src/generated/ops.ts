@@ -27860,6 +27860,7 @@ export interface TrackerLinksOutput {
   record?: Record<string, unknown>;
   computed_at?: string;
   tracker_unavailable?: boolean;
+  edges?: GraphEdge[] | null;
 }
 
 export interface TrackerReleaseInput {
@@ -28037,6 +28038,14 @@ export interface DanglingEdges {
   note?: string;
 }
 
+export interface StoreHealth {
+  items?: Record<string, number> | null;
+  ids_follow_addresses?: number | null;
+  columns?: Record<string, number> | null;
+  links?: Record<string, number> | null;
+  unreadable_namespaces?: number;
+}
+
 export interface TrackerSourceCheckOutput {
   name: string;
   database?: string;
@@ -28049,6 +28058,7 @@ export interface TrackerSourceCheckOutput {
   id_note?: string;
   dangling_edges?: DanglingEdges | null;
   store?: "external" | "loom";
+  health?: StoreHealth | null;
 }
 
 export interface TrackerSourceInspectInput {

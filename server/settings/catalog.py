@@ -9131,7 +9131,8 @@ class TrackerSettings(BaseModel):
     # source, and a source named by namespaces of two orgs, do not serve (one error line,
     # never a guess).
     tracker_sources_json: Annotated[str, JsonObject] = ""
-    # Seconds tracker.source_check waits for a source's contract check.
+    # Seconds tracker.source_check waits for a source's contract check, and on a binding
+    # over Loom's store for each of its health statements.
     tracker_source_check_timeout_s: Annotated[float, LIVE] = Field(default=8.0, gt=0)
     # Seconds Loom waits to connect to a tracker source's ClickHouse. Read when a source's
     # client is built, which is kept per credential.

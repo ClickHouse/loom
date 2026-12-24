@@ -148435,6 +148435,8 @@ pub struct TrackerLinksOutput {
     pub computed_at: String,
     #[serde(default = "default_tracker_links_output_tracker_unavailable")]
     pub tracker_unavailable: bool,
+    #[serde(default = "default_tracker_links_output_edges")]
+    pub edges: Option<Vec<GraphEdge>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -149527,6 +149529,21 @@ pub enum TrackerSourceCheckOutputStore {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct StoreHealth {
+    #[serde(default = "default_store_health_items")]
+    pub items: Option<std::collections::HashMap<String, Integer>>,
+    #[serde(default = "default_store_health_ids_follow_addresses")]
+    pub ids_follow_addresses: Option<Integer>,
+    #[serde(default = "default_store_health_columns")]
+    pub columns: Option<std::collections::HashMap<String, f64>>,
+    #[serde(default = "default_store_health_links")]
+    pub links: Option<std::collections::HashMap<String, Integer>>,
+    #[serde(default = "default_store_health_unreadable_namespaces")]
+    pub unreadable_namespaces: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct TrackerSourceCheckOutput {
     pub name: String,
     #[serde(default = "default_tracker_source_check_output_database")]
@@ -149549,6 +149566,8 @@ pub struct TrackerSourceCheckOutput {
     pub dangling_edges: Option<DanglingEdges>,
     #[serde(default = "default_tracker_source_check_output_store")]
     pub store: TrackerSourceCheckOutputStore,
+    #[serde(default = "default_tracker_source_check_output_health")]
+    pub health: Option<StoreHealth>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -174545,6 +174564,9 @@ fn default_tracker_links_output_computed_at() -> String {
 fn default_tracker_links_output_tracker_unavailable() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
+fn default_tracker_links_output_edges() -> Option<Vec<GraphEdge>> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_tracker_release_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -174689,6 +174711,24 @@ fn default_tracker_source_check_output_dangling_edges() -> Option<DanglingEdges>
 }
 fn default_tracker_source_check_output_store() -> TrackerSourceCheckOutputStore {
     serde_json::from_str("\"external\"").expect("schema default")
+}
+fn default_store_health_items() -> Option<std::collections::HashMap<String, Integer>> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_store_health_ids_follow_addresses() -> Option<Integer> {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_store_health_columns() -> Option<std::collections::HashMap<String, f64>> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_store_health_links() -> Option<std::collections::HashMap<String, Integer>> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_store_health_unreadable_namespaces() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_tracker_source_check_output_health() -> Option<StoreHealth> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_tracker_source_inspect_output_tables() -> Vec<std::collections::HashMap<String, Value>> {
     serde_json::from_str("[]").expect("schema default")
