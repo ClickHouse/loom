@@ -142,9 +142,9 @@ async def tree_producers(repo: object, org: str, ns: str) -> list[str]:
 def tree_scope(cfg: RepoConfig) -> str:
     """A digest of the entry settings that decide which paths `commit_producers` reads: its
     prefixes, its ignore file's name and its denylist before a commit's own files add to it."""
-    from server.code.app.index.denylist import denylist_for
+    from server.code.app.index.denylist import denylist_for, ignore_name
 
-    scope = [list(cfg.path_prefixes), cfg.ignore_file, dataclasses.astuple(denylist_for(cfg))]
+    scope = [list(cfg.path_prefixes), ignore_name(cfg), dataclasses.astuple(denylist_for(cfg))]
     return hashlib.sha256(json.dumps(scope).encode()).hexdigest()[:16]
 
 

@@ -241,6 +241,18 @@ def test_the_published_tree_answers_only_for_the_head_and_scope_it_names() -> No
     assert pi.published_tree(state(f"{a}:{scope}:go;{b}:other:clang"), cfg) is None
 
 
+def test_the_published_tree_answers_for_each_spelling_of_the_ignore_file() -> None:
+    """`./.loomignore` is the file `.loomignore`: an entry that changes one for the other
+    reads the same paths, so its published tree still answers. Another file's does not."""
+    head = "b" * 40
+    row = f"{head}:{pi.tree_scope(_Entry(ignore_file='.loomignore'))}:go"
+    state = {"git_head": {"value": head}, pi.TREE_KEY: {"value": row}}
+    for spelling in ("./.loomignore", "x/../.loomignore", ".loomignore"):
+        assert pi.published_tree(state, _Entry(ignore_file=spelling)) == ["go"]
+    for other in ("", "sub/.loomignore"):
+        assert pi.published_tree(state, _Entry(ignore_file=other)) is None
+
+
 @pytest.mark.asyncio
 async def test_the_commit_walk_publishes_each_tree_before_its_head(
     monkeypatch: pytest.MonkeyPatch,
