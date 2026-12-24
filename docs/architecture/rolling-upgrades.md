@@ -18123,7 +18123,7 @@ in ClickHouse as before.
      names, and `tests/unit/test_code_jvm_imports.py` and `tests/unit/test_scip_jvm.py` the
      JVM scopes; the mixed-version gate does not check this rule.
 
-767. **Field classes are written once every replica masks them**
+768. **Field classes are written once every replica masks them**
      (`390_grant_field_classes.sql` and `pg_migrations/157_grant_field_classes.sql`;
      `field_classes.FIELD_CLASSES_MIGRATION`). N masks the values of a facet field a
      source profile declares with a class, and reads the classes a grant lists from the
@@ -18367,7 +18367,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   build names `field_classes` in `ignored_args`; once the base build stops, this build
   writes a class and a role change it writes keeps it, and once the base build serves
   again a grant it revokes and writes again lists no class (`grant_field_classes_across`,
-  rule 767; skipped where the base build has the column);
+  rule 768; skipped where the base build has the column);
 - a report filed through this build that cites a schema check's result is served by
   this build with the reference, and this build takes more evidence on it; a base build
   that does not know the reference kind serves the report without the reference and
