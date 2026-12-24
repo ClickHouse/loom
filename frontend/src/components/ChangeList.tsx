@@ -65,7 +65,7 @@ const EVERY = "*";
  * The keys that changed after a record time: a filter row that ends the period on a day
  * and keeps the list to one agent, the count of each kind for the whole window as chips
  * that keep the rows to the kinds pressed, then one row a key with its kind, when the
- * change took effect and who wrote the text its newest version holds. A deleted key's row
+ * change took effect and the writer its newest version stores. A deleted key's row
  * names the writer of the version that was removed, which is why the name is labelled
  * `written by`: the audit log names who deleted it. No row shows a text; a key opens its
  * memory with the change's two versions ticked for a comparison. The coverage sentence

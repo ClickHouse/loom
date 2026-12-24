@@ -26,7 +26,7 @@ interface Side {
   version: string;
   /** The version read by `memory.get` with `version`, under that read's guards. */
   read: MemoryDetail;
-  /** The version's history row: who wrote its text, its source and the period it stood for. */
+  /** The version's history row: the writer it stores, its source and the period it stood for. */
   row: MemoryHistoryEntry | null;
 }
 
@@ -50,7 +50,7 @@ function heldFor(row: MemoryHistoryEntry | null, at: TimeWords): string {
   return `held ${at(start)} to ${end ? at(end) : "now"}`;
 }
 
-/** Who wrote a version's text, when the version was recorded, from what source and how long
+/** The writer a version stores, when the version was recorded, from what source and how long
  *  it stood. A label that is the written time already says when. A delete stores the writer
  *  of the version it removed, not who deleted it, so its header names no one. */
 function header(side: Side, label: string, at: TimeWords): string {
@@ -68,7 +68,7 @@ function sideLabel(side: Side, listed: string | null, fallback: string): string 
 }
 
 /**
- * Two versions of one memory side by side: for each, who wrote its text, when it was
+ * Two versions of one memory side by side: for each, the writer it stores, when it was
  * recorded, its source and the period it stood for, then the difference of the two texts.
  * Each text is read by its version with `memory.get`, so a redacted, deleted or withheld
  * version shows why it has no text. A version the loaded history does not hold is read

@@ -232,12 +232,12 @@ the newest revisions; the Python client raises on that answer.
 writer it stores after `written by`, the period it stood for and, for a rejected
 revision, `rejection reason:` and the reason on the same line; `--json` prints the
 answer with `rejection_reason`. `--diff A B` reads the two versions and prints when
-each was recorded, who wrote its text and a unified diff of their texts, or says which
-side is redacted or withheld. In the dashboard, a memory's **History** shows the reason
-under a rejected version. Tick **Compare** on two versions there: each is read by its
-version, and the drawer shows who wrote its text, when it was recorded, its source and
-the period it stood for, then the difference of the two texts, or why a side has none.
-A delete's side names no writer.
+each was recorded, the writer it stores after `written by` and a unified diff of their
+texts, or says which side is redacted or withheld. In the dashboard, a memory's
+**History** shows the reason under a rejected version. Tick **Compare** on two versions
+there: each is read by its version, and the drawer shows the writer it stores, when it
+was recorded, its source and the period it stood for, then the difference of the two
+texts, or why a side has none. A delete's side names no writer.
 
 A tombstone is a version too, so a delete shows in history. Its `actor` is the writer of
 the version it removed: [the audit log names who removed it](#who-removed-a-memory).
@@ -501,20 +501,39 @@ and, to find one caller's removals, on `actor`.
 | `blacklist.add` with `sweep`                                                         | `blacklist.add`         | the pattern's length, and no key                                                                     |
 | Another op that deletes (`memory.move`, `memory.dedup_resolve`, `conflicts.resolve`) | the op name             | the naming fields of its input                                                                       |
 
-A request to forget writes one row for each key it removed. The row's `actor` is the
-subject that the row of a `memory.delete` call names for the same principal, so one
-`actor` filter finds a principal's `memory.delete` calls and the requests to forget in
-the windows they sent, queued ones included. A queued window is extracted later, with no
-token: its row names the principal the window was queued under, has the time of the
-extraction and no request id, and says so with `queued: true`. A window with no
-principal behind it names the one user of a single-user server that only its own
-machine reaches. Anywhere else it names `anonymous` in a request,
-`process:extraction-worker` when it comes from the queue, and `process:loom` when one
-of Loom's workers replays a session on its own.
+A request to forget writes one row for each key it removed. `memory.set_from_messages`
+has no audit row of its own and the row of its bulk write names the keys it wrote, so
+only these rows say who removed a key. The row's `actor` is the subject that the row of
+a `memory.delete` call names for the same principal, so one `actor` filter finds a
+principal's `memory.delete` calls and the requests to forget in the windows they sent,
+queued ones included. A queued window is extracted later, with no token: its row names
+the principal the window was queued under, has the time of the extraction and no request
+id, and says so with `queued: true`. A window with no principal behind it, sent in a
+request or extracted from the queue, names the one user of a single-user server that
+only its own machine reaches. Anywhere else it names `anonymous` in a request and
+`process:extraction-worker` when it comes from the queue. A session that one of Loom's
+workers replays on its own names `process:loom` on every server: no request and no
+queued window stands behind it.
 
-A row with `outcome: unconfirmed` is a delete that raised. Its tombstone may have
-landed, and the next attempt of the window then finds no row to remove and writes no
-audit row: `memory.history` of the key shows whether it was removed.
+In two cases the `actor` is not the one a `memory.delete` call of the same caller
+names:
+
+- On a single-user server the row of a queued window names the server's one user
+  whatever address its request arrived on. A window extracted inside a request that
+  arrived on an address other than loopback names `anonymous`.
+- A service account whose subject is the name of one of Loom's own pipeline actors
+  (subject `consolidation`, which reads as `process:consolidation`) is named on a
+  queued window's row as that process, `process:<name>`, so an exact `actor` filter on
+  its subject misses those rows.
+
+A delete that Loom refuses leaves no row: a locked memory, a memory only a person may
+delete and, in a window that declares a `source_class`, a row revised since the window
+read it are refused before a tombstone is written, so the key was not removed. A row
+with `outcome: unconfirmed` is a delete that failed or was cancelled. Its tombstone may
+have landed, and the next attempt of the window then finds no row to remove and writes
+no audit row: `memory.history` of the key shows whether it was removed. A queued window
+that fails is retried, and a delete that fails again leaves another such row, so a key
+can have one row with `outcome: unconfirmed` for each attempt.
 
 A row that names no key is matched to its deletes by time: `memory.changes` with
 `kinds: ["deleted"]` over a window that ends at the row's time lists them. Under the

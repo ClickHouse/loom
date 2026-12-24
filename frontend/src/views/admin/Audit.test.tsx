@@ -276,6 +276,22 @@ describe("Audit rows", () => {
     expect(screen.queryByText(/object Object/)).toBeNull();
   });
 
+  // Fails when a delete that failed or was cancelled reads as a memory that was deleted:
+  // its row says the outcome is unconfirmed, and the memory may still be there.
+  it("says a delete was tried when its row's outcome is unconfirmed", async () => {
+    const forgotten = { memory_key: "user_salary", via: "memory.set_from_messages" };
+    expect(summarize("memory.delete", forgotten)).toBe('Deleted memory "user_salary"');
+    expect(summarize("memory.delete", { ...forgotten, outcome: "unconfirmed" })).toBe(
+      'Tried to delete memory "user_salary". Outcome unconfirmed',
+    );
+    vi.mocked(api.listAuditLog).mockResolvedValueOnce({
+      rows: [row("alice", JSON.stringify({ ...forgotten, outcome: "unconfirmed" }), "memory.delete")],
+    });
+    render(<Audit />);
+    expect(await screen.findByText('Tried to delete memory "user_salary". Outcome unconfirmed')).toBeTruthy();
+    expect(screen.queryByText(/^Deleted memory/)).toBeNull();
+  });
+
   it("says when Loom retired memories on its own, and when one was restored", async () => {
     vi.mocked(api.listAuditLog).mockResolvedValueOnce({
       rows: [

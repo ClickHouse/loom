@@ -1096,6 +1096,37 @@ async def test_a_queued_request_to_forget_is_audited_when_its_window_is_replayed
     assert _forget_audit(capture_env.ch) == (actor, {**_FORGOTTEN, "queued": True})
 
 
+async def test_a_request_to_forget_in_a_workers_own_replay_is_audited_as_loom(
+    replay_env: Any, stored_rows: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a request to forget that a worker's own replay of a session lands is
+    audited under a single-user server's user: the replay runs outside any request and
+    replays no window the user queued, so the row names Loom's own process, as on a
+    server with sign-in."""
+    from server.auth import single_user
+    from server.llm import customer
+    from server.memory.api.models_bulk import _Message
+    from server.memory.app.observe_replay import _extract_replay
+    from server.memory.domain.provenance import pipeline_actor
+
+    monkeypatch.setattr(single_user, "single_user_subject", lambda: "you")
+    stored_rows.rows = [
+        {"memory_key": "user_journal", "value": "User keeps a journal", "scope": ""}
+    ]
+    said = _Message(role="user", content=_FORGET_TURNS[0][1])
+    # As `observe_extract._distill_session` runs it: no stage, the turns' person as owner.
+    with (
+        customer.for_org("o", namespace="n", subject="a", user_id="u1"),
+        pipeline_actor("", session_owner="human:u1"),
+    ):
+        await _extract_replay(_SESSION, [said], "2026-09-12")
+    assert _deleted(stored_rows) == [("o", "n", "*", "u1", "-", "user_journal")]
+    deletes = [r for r in replay_env.ch.inserted("audit_log") if r["event_type"] == "memory.delete"]
+    assert [(r["actor"], json.loads(r["subject"])) for r in deletes] == [
+        ("process:loom", _FORGOTTEN)
+    ]
+
+
 async def test_a_request_to_forget_keeps_what_the_user_said_instead_under_none(
     no_llm: Any, capture_env: Any, stored_rows: Any
 ) -> None:

@@ -120,13 +120,12 @@ lists every agent's, user's and session's keys the token may read; `--agent`,
 `written by` the writer it stores, its status, the world-time period it holds for with
 where its start came from, `amended` for a correction of a past period, when and why it
 was redacted, why its text is withheld, the record-time period it stood for and, for a
-rejected revision, the reason given). The writer is who wrote the text the revision
-holds: a `deleted` revision names the writer of the version it removed, and the audit
-log names who removed it. `--since` and `--until` keep the revisions recorded in that
-period.
+rejected revision, the reason given). The writer is the one the revision stores: a
+`deleted` revision names the writer of the version it removed, and the audit log names
+who removed it. `--since` and `--until` keep the revisions recorded in that period.
 `--diff A B` reads the two versions with `memory.get`, prints when each was recorded
-and who wrote its text, and a unified diff of the two texts, or says which side is
-redacted or withheld.
+and, after `written by`, the writer it stores, and a unified diff of the two texts, or
+says which side is redacted or withheld.
 
 `loom history restore` writes an earlier version of a key back as a new version, with
 `memory.update_by_id`. It prints what it would do and sends nothing until `--apply`:
@@ -1158,9 +1157,9 @@ def render_counts(counts: Mapping[str, Any]) -> str:
 
 
 def _written_by(row: Mapping[str, Any]) -> str:
-    """The writer a change or a revision stores, labelled as what it is: who wrote the
-    text. On a `deleted` line that is the writer of the removed version, and a bare name
-    there would read as who deleted it."""
+    """The writer a change or a revision stores, labelled as what it is. On a `deleted`
+    line that is the writer of the removed version, and a bare name there would read as
+    who deleted it."""
     return f"written by {_line(row.get('actor') or '-')}"
 
 
@@ -1244,10 +1243,9 @@ def versions_request(args: argparse.Namespace) -> dict[str, Any]:
 
 def render_version(row: Mapping[str, Any]) -> str:
     """One revision on one line: its version, when it was recorded, the writer it stores
-    (who wrote the text it holds, so a delete's is the removed version's), its status,
-    the marks it has (its world-time period, an amended period, a redaction,
-    withheld text), the record-time period it stood for and, where the server answers
-    one, why it was rejected."""
+    (a delete's is the removed version's), its status, the marks it has (its world-time
+    period, an amended period, a redaction, withheld text), the record-time period it
+    stood for and, where the server answers one, why it was rejected."""
     held = row.get("held_for") or {}
     period = f"held {_line(held.get('start') or '')} to {_line(held.get('end') or 'now')}"
     status = "deleted" if row.get("tombstoned_at") else row.get("status") or ""
@@ -1267,14 +1265,14 @@ def render_version(row: Mapping[str, Any]) -> str:
 
 
 def _side(answer: Mapping[str, Any], version: int) -> tuple[str, str | None]:
-    """One side of a diff: the line that says when the revision was recorded and who
-    wrote its text, and the text, or None with the reason on the line when the read
-    serves none."""
+    """One side of a diff: the line that says when the revision was recorded and the
+    writer it stores, and the text, or None with the reason on the line when the read
+    serves none. A read by version finds no revision in the record of a delete, so that
+    side names no writer."""
     head = f"version {version}"
     if not answer.get("found"):
         return f"{head}: no such revision", None
-    recorded, actor = answer.get("recorded_at") or "", answer.get("actor") or "-"
-    head += f"  recorded {_line(recorded)}  by {_line(actor)}"
+    head += f"  recorded {_line(answer.get('recorded_at') or '')}  {_written_by(answer)}"
     if answer.get("withheld"):
         return f"{head}  (text withheld: {_line(answer['withheld'])})", None
     if answer.get("verdict") == "redacted":
@@ -1284,7 +1282,7 @@ def _side(answer: Mapping[str, Any], version: int) -> tuple[str, str | None]:
 
 
 def render_diff(a: Mapping[str, Any], b: Mapping[str, Any], versions: tuple[int, int]) -> str:
-    """When each of two revisions was recorded and who wrote its text, then a unified
+    """When each of two revisions was recorded and the writer it stores, then a unified
     diff of their texts.
     A side with no text to serve says why, and no diff is printed."""
     (head_a, text_a), (head_b, text_b) = _side(a, versions[0]), _side(b, versions[1])

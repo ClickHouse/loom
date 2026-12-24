@@ -9,7 +9,7 @@ import { MemoryInspector } from "./MemoryInspector";
 import { RevisionCompare, versionInstant } from "./RevisionCompare";
 
 // Two versions ticked in History are compared: each is read by its version with
-// memory.get, each header names who wrote its text, when, its source and the period it
+// memory.get, each header names the writer it stores, when, its source and the period it
 // stood for, and the two texts are shown as a difference.
 
 const V1 = "1893400000000000000";

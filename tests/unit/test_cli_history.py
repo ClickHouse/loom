@@ -446,9 +446,9 @@ def test_versions_diff_command(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """`versions` prints one line a revision with the writer it stores, labelled, and
-    the period it stood for; `--diff` reads the two versions and prints who wrote each
-    text and a unified diff, or says which side has no text to serve instead of printing
-    one."""
+    the period it stood for; `--diff` reads the two versions and prints the writer each
+    stores, labelled the same way, and a unified diff, or says which side has no text to
+    serve instead of printing one. The side of a delete's record names no writer."""
     older, newer = 1893400000000000000, 1893488400000000000
     row = {
         "version": newer,
@@ -463,10 +463,13 @@ def test_versions_diff_command(
     a = {**ANSWER, "value": "ship on Monday\nafter the freeze", "actor": "agent:bot"}
     b = {**ANSWER, "actor": "human:ana"}
     hidden = {**b, "value": None, "verdict": "redacted"}
+    # What a read by version answers for the record of a delete: no revision, no writer.
+    deleted = {"found": False, "verdict": "no_recorded_assertion", "coverage": COVERAGE}
+    replies = [a, b, a, hidden, deleted, b]
     wire = _wired(
         monkeypatch,
         tmp_path,
-        _Ops(history=[{"rows": [row, before], "next_cursor": "c-2"}], get=[a, b, a, hidden]),
+        _Ops(history=[{"rows": [row, before], "next_cursor": "c-2"}], get=replies),
     )
     code, out, err = _run_history(
         capsys, "versions", "deploy/window", "--since", "2029-12-01", "--limit", "2"
@@ -490,8 +493,8 @@ def test_versions_diff_command(
         ("get", newer, "bot"),
     ]
     assert out.splitlines() == [
-        f"version {older}  recorded 2029-12-30T10:00:00Z  by agent:bot",
-        f"version {newer}  recorded 2029-12-30T10:00:00Z  by human:ana",
+        f"version {older}  recorded 2029-12-30T10:00:00Z  written by agent:bot",
+        f"version {newer}  recorded 2029-12-30T10:00:00Z  written by human:ana",
         f"--- version {older}",
         f"+++ version {newer}",
         "@@ -1,2 +1,2 @@",
@@ -501,9 +504,14 @@ def test_versions_diff_command(
     ]
     code, out, _ = _run_history(capsys, *diff)
     assert code == 0 and out.splitlines()[1] == (
-        f"version {newer}  recorded 2029-12-30T10:00:00Z  by human:ana  (redacted)"
+        f"version {newer}  recorded 2029-12-30T10:00:00Z  written by human:ana  (redacted)"
     )
     assert "@@" not in out and "ship on Monday" not in out
+    code, out, _ = _run_history(capsys, *diff)
+    assert code == 0 and out.splitlines() == [
+        f"version {older}: no such revision",
+        f"version {newer}  recorded 2029-12-30T10:00:00Z  written by human:ana",
+    ]
 
 
 def test_versions_prints_why_a_revision_was_rejected(

@@ -17951,7 +17951,8 @@ in ClickHouse as before.
      form, no statement): on N a request to forget that `memory.set_from_messages` lands
      writes one `memory.delete` audit row for each key it removed, naming who asked, the
      key and `via`, with `queued` for a window replayed from the queue and an
-     `unconfirmed` outcome for a key whose delete raised. N-1 writes none: under the
+     `unconfirmed` outcome for a key whose delete failed or was cancelled. A delete the
+     server refused wrote no tombstone and leaves no row. N-1 writes none: under the
      ClickHouse authority a key it removes this way has no audit row. A window is
      extracted by the build of the replica that takes it, so a removal has its row only
      where a replica on N extracted the window, which is every window once every replica

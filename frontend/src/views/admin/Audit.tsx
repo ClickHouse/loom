@@ -139,6 +139,8 @@ export function summarize(event_type: string, subject: Record<string, unknown>, 
     }
     case "memory.delete": {
       const key = s("memory_key");
+      // A delete that failed or was cancelled: the memory may or may not be gone.
+      if (s("outcome") === "unconfirmed") return `Tried to delete memory "${key}". Outcome unconfirmed`;
       const reason = s("reason");
       return reason ? `Deleted "${key}" — ${reason}` : `Deleted memory "${key}"`;
     }

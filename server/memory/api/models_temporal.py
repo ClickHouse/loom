@@ -214,10 +214,10 @@ class _MemoryHistoryRow(BaseModel):
     redacted_at: datetime | None = None
     redaction_reason: Annotated[str, CONTENT] = ""
     content_sha256: str = ""
-    # Who wrote the value this version holds, as stored. A version that changes only the
-    # row's state (a lock, an unpin, an attestation, a restore, a delete) carries the
-    # writer of the version it was written over: a delete's is the writer of the removed
-    # version, and the audit log names who deleted it.
+    # The writer this version stores. A version that changes only the row's state (a
+    # lock, an unpin, an attestation, a restore, a delete) carries the writer of the
+    # version it was written over: a delete's is the writer of the removed version, and
+    # the audit log names who deleted it.
     actor: str = ""
     source_class: str = ""
     # The writer agent of this version: a namespace-wide
@@ -340,10 +340,10 @@ class MemoryChange(BaseModel):
     # When the change took effect: the time a judged retirement names, else
     # `recorded_after`.
     changed_at: datetime
-    # The writer, class and trace the after version stores. `actor` is who wrote the value
-    # that version holds: a version that changes only the row's state carries the writer
-    # of the version it was written over. For a `deleted` change it is the writer of the
-    # removed version; the audit log (`audit.list`) names who removed it.
+    # The writer, class and trace the after version stores. A version that changes only
+    # the row's state carries the writer of the version it was written over: for a
+    # `deleted` change `actor` is the writer of the removed version, and the audit log
+    # (`audit.list`) names who removed it.
     actor: str = ""
     source_class: str = ""
     source_trace: str = ""

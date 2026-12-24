@@ -9,10 +9,13 @@ extractor output observed on a real model (bench/forget_switch_eval.py).
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
+from functools import partial
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from fastapi import HTTPException
 
 import server.memory.app.handlers as memory_handlers
 import server.memory.app.pipeline as mp
@@ -20,6 +23,7 @@ import server.memory.store as memory_store
 from server.auth import single_user
 from server.auth.context import current_auth_var
 from server.auth.jwt import AuthInfo
+from server.code.app import member_writes
 from server.core.errors import BackendUnavailableError, PreconditionFailedError
 from server.core.logging_config import request_id_var
 from server.memory.app import bulk_set as bulk_set_mod
@@ -27,7 +31,10 @@ from server.memory.app import pipeline_state as pipeline_state
 from server.memory.app import private_echo
 from server.memory.domain import extracted_facts as extracted
 from server.memory.domain import forget_requests as forget
+from server.memory.domain import lock
+from server.memory.domain.protection import MemoryProtectedError
 from server.memory.domain.provenance import pipeline_actor
+from server.memory.store import refusals as stored_refusals
 from server.observability import audit
 from server.operations.base import Role
 
@@ -272,14 +279,15 @@ async def test_an_imported_request_to_forget_leaves_a_row_revised_since_its_read
     monkeypatch,
 ) -> None:
     """Fails when the 409 of a delete at a version that moved since the read escapes
-    and fails the extraction, or the key is counted as forgotten: the row no longer
-    holds what the session stored before the request."""
+    and fails the extraction, or the key is counted as forgotten or leaves an audit
+    row: the row no longer holds what the session stored before the request."""
     store: dict[str, Any] = {}
     said = [("user", "I earn $120k a year")]
     await _write(
         monkeypatch, said, [], [SAID_SALARY], source_class="imported", session_id="s1", store=store
     )
     states: list[Any] = []
+    audited: list[dict[str, Any]] = []
     second = await _write(
         monkeypatch,
         [("user", "please forget my salary")],
@@ -290,9 +298,11 @@ async def test_an_imported_request_to_forget_leaves_a_row_revised_since_its_read
         session_id="s1",
         store=store,
         revised=True,
+        audited=audited,
     )
     assert second == ({}, []) and set(store) == {"user_salary"}
     assert (states[0].forgotten, states[0].forgotten_keys) == (0, [])
+    assert audited == []  # the 409 refused the delete: no key was removed, so none is audited
 
 
 @pytest.mark.asyncio
@@ -470,17 +480,24 @@ async def test_an_imported_request_to_forget_is_audited_under_the_identity_it_de
 @pytest.mark.asyncio
 @pytest.mark.parametrize("declared", [False, True], ids=["any-session", "own-session"])
 @pytest.mark.parametrize(
-    "failure", [BackendUnavailableError, asyncio.CancelledError], ids=["error", "cancel"]
+    "failure",
+    [
+        partial(BackendUnavailableError, "the store did not answer"),
+        asyncio.CancelledError,
+        partial(HTTPException, status_code=503, detail="the store did not answer"),
+    ],
+    ids=["error", "cancel", "http-503"],
 )
 async def test_a_delete_that_raises_is_audited_as_unconfirmed(
-    monkeypatch, failure: type[BaseException], declared: bool
+    monkeypatch, failure: Callable[[], BaseException], declared: bool
 ) -> None:
-    """Fails when a delete that raises leaves no audit row for its key, or drops the row
-    of a key removed before it. A delete can raise once its tombstone is in, as the fake's
-    does, and the window's retry then finds no live row and audits nothing: the row says
-    `outcome: unconfirmed`. A key with no live row is not audited, and the failure
-    propagates. Both forms of the request are checked: the one that deletes under any
-    session, and a declared window's, which deletes its own session's rows."""
+    """Fails when a delete that fails or is cancelled leaves no audit row for its key, or
+    drops the row of a key removed before it. Such a delete can raise once its tombstone
+    is in, as the fake's does, and the window's retry then finds no live row and audits
+    nothing: the row says `outcome: unconfirmed`. A key with no live row is not audited,
+    and the failure propagates. Both forms of the request are checked: the one that
+    deletes under any session, and a declared window's, which deletes its own session's
+    rows."""
     live = {"b_removed", "c_fails"}
 
     async def get_by_key(identity: Any, key: str, **_kw: Any) -> Any:
@@ -490,7 +507,7 @@ async def test_a_delete_that_raises_is_audited_as_unconfirmed(
         tombstoned = inp.memory_key in live
         live.discard(inp.memory_key)
         if inp.memory_key == "c_fails":
-            raise failure("the store did not answer")
+            raise failure()
         return SimpleNamespace(tombstoned=tombstoned)
 
     audited: list[dict[str, Any]] = []
@@ -503,7 +520,7 @@ async def test_a_delete_that_raises_is_audited_as_unconfirmed(
         org="dev", namespace="ns", **where, source_class="imported" if declared else None
     )
     retire = mp._retire_own_session_rows if declared else mp._retire_forgotten
-    with pytest.raises(failure):
+    with pytest.raises(type(failure())):
         await retire(state, {"a_gone", "b_removed", "c_fails"})
     assert live == set()  # the failing delete's tombstone is in
     assert audited == [
@@ -513,6 +530,181 @@ async def test_a_delete_that_raises_is_audited_as_unconfirmed(
             _subject("c_fails", **where, outcome="unconfirmed"),
         )
     ]
+
+
+def _locked(mode: str) -> Callable[[str], None]:
+    """Raises the 423 the delete handler raises for a key under a lock of `mode`."""
+
+    def refuse(key: str) -> None:
+        row = SimpleNamespace(memory_key=key, lock_mode=mode)
+        lock.assert_unlocked(row, "delete", op="memory.delete")
+
+    return refuse
+
+
+def _another_members(key: str) -> None:
+    """Raises the 403 the delete handler raises for a call the member rule admitted, on a
+    row another principal wrote."""
+    admitted = member_writes._member_write.set(True)
+    try:
+        row = SimpleNamespace(memory_key=key, namespace="ns", actor="human:bob")
+        member_writes.assert_own_row(row, op="memory.delete")
+    finally:
+        member_writes._member_write.reset(admitted)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("declared", [False, True], ids=["any-session", "own-session"])
+@pytest.mark.parametrize(
+    ("refuse", "status"),
+    [(_locked("read_only"), 423), (_locked("no_delete"), 423), (_another_members, 403)],
+    ids=["read-only-lock", "no-delete-lock", "member-rule"],
+)
+async def test_a_delete_refused_before_its_write_leaves_no_audit_row(
+    monkeypatch, refuse: Callable[[str], None], status: int, declared: bool
+) -> None:
+    """Fails when a delete the handler refuses leaves an audit row: the 423 of a lock and
+    the 403 of the member rule are raised before the tombstone is written, so the key is
+    still live, and a row with `outcome: unconfirmed` would say it may be gone. The
+    refusal propagates, and the key removed before it keeps its row. Both forms of the
+    request are checked."""
+    live = {"b_removed", "c_refused"}
+
+    async def get_by_key(identity: Any, key: str, **_kw: Any) -> Any:
+        return SimpleNamespace(source_class="imported", version=1) if key in live else None
+
+    async def delete(inp: Any, *, expected_version: int | None = None) -> Any:
+        if inp.memory_key == "c_refused":
+            refuse(inp.memory_key)
+        tombstoned = inp.memory_key in live
+        live.discard(inp.memory_key)
+        return SimpleNamespace(tombstoned=tombstoned)
+
+    audited: list[dict[str, Any]] = []
+    _audit_rows(monkeypatch, audited)
+    monkeypatch.setattr(memory_handlers, "handle_memory_delete", delete)
+    monkeypatch.setattr(memory_store, "get_by_key", get_by_key)
+    monkeypatch.setattr(single_user, "single_user_subject", lambda: "")  # a server with sign-in
+    where = {"agent": "a", "session_id": "s1"} if declared else {}
+    state = pipeline_state.WorkflowState(
+        org="dev", namespace="ns", **where, source_class="imported" if declared else None
+    )
+    retire = mp._retire_own_session_rows if declared else mp._retire_forgotten
+    with pytest.raises(HTTPException) as refused:
+        await retire(state, {"a_gone", "b_removed", "c_refused"})
+    assert refused.value.status_code == status
+    assert live == {"c_refused"}  # the refused delete wrote nothing
+    assert audited == [_forgotten("process:loom", _subject("b_removed", **where))]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("refusal", "declared"),
+    [
+        # The write's own refusal check, which runs before the tombstone is sent.
+        (stored_refusals._refused, False),
+        (stored_refusals._refused, True),
+        # A 409 where no version was named: the step that names one reads it as a row
+        # revised since its read, and goes on.
+        (partial(PreconditionFailedError, "the row changed since it was read"), False),
+    ],
+    ids=["422-any-session", "422-own-session", "409-any-session"],
+)
+async def test_a_refusal_raised_as_one_of_looms_errors_leaves_no_audit_row(
+    monkeypatch, refusal: Callable[[], Exception], declared: bool
+) -> None:
+    """Fails when only a fastapi refusal is read as one: a delete refused with one of
+    Loom's own errors of a 4xx status wrote no tombstone either, so it leaves no row,
+    and the refusal propagates."""
+
+    async def get_by_key(identity: Any, key: str, **_kw: Any) -> Any:
+        return SimpleNamespace(source_class="imported", version=1)
+
+    async def delete(inp: Any, *, expected_version: int | None = None) -> Any:
+        raise refusal()
+
+    audited: list[dict[str, Any]] = []
+    _audit_rows(monkeypatch, audited)
+    monkeypatch.setattr(memory_handlers, "handle_memory_delete", delete)
+    monkeypatch.setattr(memory_store, "get_by_key", get_by_key)
+    where = {"agent": "a", "session_id": "s1"} if declared else {}
+    state = pipeline_state.WorkflowState(
+        org="dev", namespace="ns", **where, source_class="imported" if declared else None
+    )
+    retire = mp._retire_own_session_rows if declared else mp._retire_forgotten
+    with pytest.raises(type(refusal())) as refused:
+        await retire(state, {"user_salary"})
+    assert 400 <= refused.value.status_code < 500
+    assert audited == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("declared", [False, True], ids=["any-session", "own-session"])
+async def test_a_protected_key_leaves_no_audit_row_and_the_window_goes_on(
+    monkeypatch, declared: bool
+) -> None:
+    """Fails when a key only a person may delete leaves an audit row, stops the window,
+    or is missing from `skipped_protected`: its delete was refused and nothing was
+    removed, and the key after it is removed and audited."""
+    live = {"a_protected", "b_removed"}
+
+    async def get_by_key(identity: Any, key: str, **_kw: Any) -> Any:
+        return SimpleNamespace(source_class="imported", version=1) if key in live else None
+
+    async def delete(inp: Any, *, expected_version: int | None = None) -> Any:
+        if inp.memory_key == "a_protected":
+            raise MemoryProtectedError(inp.memory_key, "pin", "delete", memory_id="m1", version=1)
+        live.discard(inp.memory_key)
+        return SimpleNamespace(tombstoned=True)
+
+    audited: list[dict[str, Any]] = []
+    _audit_rows(monkeypatch, audited)
+    monkeypatch.setattr(memory_handlers, "handle_memory_delete", delete)
+    monkeypatch.setattr(memory_store, "get_by_key", get_by_key)
+    monkeypatch.setattr(single_user, "single_user_subject", lambda: "")  # a server with sign-in
+    where = {"agent": "a", "session_id": "s1"} if declared else {}
+    state = pipeline_state.WorkflowState(
+        org="dev", namespace="ns", **where, source_class="imported" if declared else None
+    )
+    retire = mp._retire_own_session_rows if declared else mp._retire_forgotten
+    removed = await retire(state, {"a_protected", "b_removed"})
+    assert removed == ({"b_removed"} if declared else 1)
+    assert live == {"a_protected"} and state.skipped_protected == ["a_protected"]
+    assert audited == [_forgotten("process:loom", _subject("b_removed", **where))]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["human:bob", "process:extraction-worker"])
+@pytest.mark.parametrize("queued", [False, True], ids=["in-a-call", "queued"])
+async def test_a_token_outranks_the_stage_on_the_row_of_a_request_to_forget(
+    monkeypatch, stage: str, queued: bool
+) -> None:
+    """Fails when a window sent under a token while a pipeline stage is bound names the
+    stage's principal, or the stage itself: the token's subject is who asked, as on the
+    row the transport writes for that caller's own `memory.delete` call."""
+
+    async def delete(inp: Any) -> Any:
+        return SimpleNamespace(tombstoned=True)
+
+    audited: list[dict[str, Any]] = []
+    _audit_rows(monkeypatch, audited)
+    monkeypatch.setattr(memory_handlers, "handle_memory_delete", delete)
+    state = pipeline_state.WorkflowState(org="dev", namespace="ns", agent="a", queued=queued)
+    caller = AuthInfo(
+        subject="alice",
+        org="dev",
+        namespaces=("ns",),
+        roles=(Role.WRITER,),
+        is_service_account=False,
+    )
+    bound = current_auth_var.set(caller)
+    try:
+        with pipeline_actor(stage):
+            assert await mp._retire_forgotten(state, {"user_salary"}) == 1
+    finally:
+        current_auth_var.reset(bound)
+    marks = {"queued": True} if queued else {}
+    assert audited == [_forgotten("alice", _subject("user_salary", **marks))]
 
 
 @pytest.mark.asyncio
@@ -528,8 +720,12 @@ async def test_a_delete_that_raises_is_audited_as_unconfirmed(
         # A queue item with no enqueuer: the single user, else the queue's own worker.
         ("process:extraction-worker", True, "", "you", "you"),
         ("process:extraction-worker", True, "", "", "process:extraction-worker"),
-        # A worker's own replay of a session, under no stage: Loom's own process.
+        # A worker's own replay of a session, under no stage: Loom's own process, on a
+        # single-user server too, where no request and no queued window stands behind it.
         ("", False, "", "", "process:loom"),
+        ("", False, "", "you", "process:loom"),
+        # One of Loom's own stages outside a request and the queue: the stage.
+        ("process:consolidation", False, "", "you", "process:consolidation"),
         # A request with no token: the single user, else the transport's `anonymous`.
         ("", False, "r-1", "you", "you"),
         ("", False, "r-1", "", "anonymous"),
@@ -545,9 +741,11 @@ async def test_a_request_to_forget_with_no_token_names_who_stands_behind_the_win
 ) -> None:
     """Fails when the row of a request to forget in a window with no token names another
     actor than the transport's `memory.delete` row has for the same principal, names
-    `anonymous` outside a request, where no unauthenticated caller exists, or leaves out
-    `queued` on a row a queued window's replay writes: that row has the replay's time and
-    no request id, and without the mark it reads as its actor's act at that time."""
+    `anonymous` outside a request, where no unauthenticated caller exists, names a
+    single-user server's user for a worker's own replay, which no request and no queued
+    window of theirs stands behind, or leaves out `queued` on a row a queued window's
+    replay writes: that row has the replay's time and no request id, and without the mark
+    it reads as its actor's act at that time."""
 
     async def delete(inp: Any) -> Any:
         return SimpleNamespace(tombstoned=True)
