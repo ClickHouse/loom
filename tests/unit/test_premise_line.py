@@ -93,32 +93,94 @@ def test_explicit_line_carries_no_speaker_rule() -> None:
         "Premise: the user sleeps in on Sundays -- supported (as of March)",
         "**Premise: the user sleeps in on Sundays — supported (as of March).**",
         "Premise: supported (as of March)",
+        "Premise: the user sleeps in on Sundays — supported [k1] [k2]",
+        "Premise: the user sleeps in on Sundays — supported (as of March) [k1].",
+        "Premise: the user sleeps in on Sundays — supported.",
     ],
 )
 def test_a_note_after_supported_goes_with_the_line(line: str) -> None:
     assert pl.split_premise(f"{line}\n\nUntil nine. [k]") == ("Until nine. [k]", "supported", "")
 
 
+_AWAY = "the user is going away"
+
+
+@pytest.mark.parametrize(
+    ("line", "served"),
+    [
+        # words after the note qualify the verdict
+        (
+            f"{_AWAY} — supported (as of March), but it no longer holds.",
+            "The user is going away: supported by the memories (as of March), but it no longer holds.",
+        ),
+        (
+            f"{_AWAY} — supported for March [k1], not later.",
+            "The user is going away: supported by the memories for March [k1], not later.",
+        ),
+        (
+            f"{_AWAY} — supported (a key (the spare one) is recorded).",
+            "The user is going away: supported by the memories (a key (the spare one) is recorded).",
+        ),
+        # words before it do
+        (
+            f"{_AWAY} — partly supported (a spare key is recorded).",
+            "The user is going away: partly supported by the memories (a spare key is recorded).",
+        ),
+        (
+            f"{_AWAY} — **partly supported**",
+            "The user is going away: partly supported by the memories",
+        ),
+        (
+            f"{_AWAY} — largely unsupported; only a key is recorded.",
+            "The user is going away: largely unsupported by the memories; only a key is recorded.",
+        ),
+        (
+            f"{_AWAY} — supported only partially; no trip is recorded.",
+            "The user is going away: supported by the memories only partially; no trip is recorded.",
+        ),
+        (
+            f"{_AWAY} — not supported (no trip is recorded).",
+            "The user is going away: not supported by the memories (no trip is recorded).",
+        ),
+        # a hyphen inside a word is no separator
+        (f"{_AWAY} — not-supported", "The user is going away: not-supported by the memories"),
+        (f"{_AWAY} — not-**supported**", "The user is going away: not-supported by the memories"),
+        (f"{_AWAY} — well-supported", "The user is going away: well-supported by the memories"),
+        # no clause
+        ("partly supported (a key).", "Partly supported by the memories (a key)."),
+        # bold marks go in pairs
+        (
+            "**Dana** is away — supported (as of March), but **not** later.",
+            "Dana is away: supported by the memories (as of March), but not later.",
+        ),
+    ],
+)
+def test_a_line_that_says_more_than_the_verdict_opens_the_answer_without_its_label(
+    line: str, served: str
+) -> None:
+    for text in (f"Premise: {line}", f"**Premise:** {line}", f"**Premise: {line}**"):
+        assert pl.split_premise(f"{text}\n\nAsk Sam. [k]") == (
+            f"{served}\n\nAsk Sam. [k]",
+            None,
+            "",
+        )
+
+
+@pytest.mark.parametrize("after", [" (as of March)", " (as of March) [k1].", " [k1]", "."])
+def test_a_supported_line_that_is_the_whole_reply_is_the_answer(after: str) -> None:
+    served = f"The user is going away: supported by the memories{after}"
+    assert pl.split_premise(f"Premise: {_AWAY} — supported{after}\n\n") == (served, None, "")
+
+
 @pytest.mark.parametrize(
     "text",
     [
-        # words after the note qualify the verdict
-        "Premise: the user is on leave — supported (as of March), but it no longer holds.\n\nNo. [k]",
-        "Premise: the user is on leave — supported (as of March) and nothing later.\n\nYes. [k]",
-        # the line is the whole reply
-        "Premise: the user is on leave — supported (as of March)",
-        "Premise: the user is on leave — supported (as of March)\n\n",
-        # neither verdict
-        "Premise: the user is going away — partly supported (a spare key is recorded).\n\nAsk. [k]",
-        "Premise: the user is going away — not supported (no trip is recorded).\n\nAsk. [k]",
-        "Premise: the user is going away — not-supported (no trip is recorded).\n\nAsk. [k]",
-        "Premise: the user is going away — not-**supported** (no trip is recorded).\n\nAsk. [k]",
-        "Premise: a friend visits — supported only partially; no friend is recorded.\n\nCook. [k]",
-        # an answer that opens with the word
         "Premise: a detective is hired (by his own suspect).\n\nIt is a short story. [k]",
+        "Premise: a detective is hired — a plot supported by two witnesses.\n\nA story. [k]",
+        "Premise: the claim is well-supported\n\nIt is. [k]",
     ],
 )
-def test_a_line_that_says_more_than_the_verdict_is_left_as_it_is(text: str) -> None:
+def test_an_answer_that_opens_with_the_word_is_left_as_it_is(text: str) -> None:
     assert pl.split_premise(text) == (text, None, "")
 
 
@@ -147,3 +209,20 @@ def test_a_note_after_unsupported_keeps_the_refusal_first(after: str, refusal: s
     )
     # with no answer below, the refusal is the answer
     assert pl.apply(*pl.split_premise(line)) == (refusal, "premise_unsupported")
+
+
+@pytest.mark.parametrize(
+    ("after", "refusal"),
+    [
+        (
+            ". The memories do not record Dana's agency.",
+            "The memories do not record Dana's agency.",
+        ),
+        (", the memories do not record Dana's agency", "The memories do not record Dana's agency."),
+        (" [k1] — no memory names Dana's agency", "No memory names Dana's agency."),
+        (" as stated; only Priya did.", pl.GENERIC_REFUSAL),
+    ],
+)
+def test_any_words_after_unsupported_leave_the_refusal_first(after: str, refusal: str) -> None:
+    text = f"Premise: Dana chose an adoption agency — unsupported{after}\n\nPriya did. [k]"
+    assert pl.apply(*pl.split_premise(text)) == (f"{refusal} Priya did. [k]", "premise_unsupported")

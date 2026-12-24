@@ -9,7 +9,8 @@ correction first only 41 percent of the time.
 This module makes the verdict a structured line the model must write before
 the answer, the same way the model declares its evidence:
 ``Premise: supported`` or ``Premise: unsupported — <one sentence saying what
-no memory records>``. The line is stripped from the answer; when it says
+no memory records>``. The line is stripped from the answer, except for words that
+say more than the verdict, which open it without the label; when it says
 unsupported and the answer does not already open with a refusal, the
 model's own sentence is moved to the front. The model still writes the
 whole answer; code only guarantees the order the reader relies on.
@@ -21,8 +22,8 @@ import contextvars
 import re
 
 # The verdict of the most recent synthesis call: "supported", "unsupported",
-# or None when the call did not run with the line on or the line did not
-# parse. Read by ask() right after each _synthesize call.
+# or None when the call did not run with the line on or the line gave
+# neither plainly. Read by ask() right after each _synthesize call.
 LAST_PREMISE: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     "loom_ask_last_premise", default=None
 )
@@ -35,17 +36,23 @@ _PREMISE_LINE_RE = re.compile(
 # judge it implicitly): the model first writes what
 # the question takes as given, then the verdict, then the refusal sentence.
 # `Premise: Priya got new shoes — unsupported — The memories do not record …`
+# A hyphen inside a word is no separator: `not-supported` is not `supported`.
 _PREMISE_EXPLICIT_RE = re.compile(
-    r"^\s*\**\s*premise\s*\**\s*:\s*.+?\s*[—:\-–]+\s*\**\s*(supported|unsupported)\s*\**\s*(?:[—:\-–]+\s*(.*))?$",
+    r"^\s*\**\s*premise\s*\**\s*:\s*.+?\s*[—:\-–]+(?:\s|(?<!\w-))\s*\**\s*"
+    r"(supported|unsupported)\s*\**\s*(?:[—:\-–]+\s*(.*))?$",
     re.IGNORECASE,
 )
-# The verdict with a note in parentheses, and what follows it: `… — supported (as of March)`.
-# A hyphen separates only after a space: `not-supported (…)` is neither verdict.
-_PREMISE_NOTED_RE = re.compile(
-    r"^\s*\**\s*premise\s*\**\s*:(?:.*?(?:[—:–]|\s-+))?\s*\**\s*(supported|unsupported)\s*\**\s*"
-    r"\([^()]*\)[\s*.,;—:\-–]*(.*)$",
+# Every other verdict: words that limit it (`partly supported`), or a note, a citation, a
+# stop or more words after it (`supported (as of March), but it no longer holds`). The
+# words are a closed list, so an answer that itself opens with `Premise:` stays as it is.
+_PREMISE_QUALIFIED_RE = re.compile(
+    r"^\s*\**\s*premise\s*\**\s*:\s*\**\s*(?:(.+?)\s*(?:[—:–]|\s-+)\s*\**\s*)?"
+    r"((?:(?:not|only|partly|partially|mostly|largely|fully|well|still)[\s-]+\**){0,2}"
+    r"(?:un)?supported)\b\**\s*(.*)$",
     re.IGNORECASE,
 )
+# The notes and citations right after a verdict, and the punctuation that ends them.
+_NOTES_RE = re.compile(r"^(?:\s*(?:\([^()]*\)|\[[^\[\]]*\]))*[\s*.,;—:\-–]*")
 
 # An answer that already opens with a refusal needs no reordering.
 REFUSAL_OPEN_RE = re.compile(
@@ -82,22 +89,37 @@ def instruction(infer_ok: bool = False) -> str:
     )
 
 
+def _capitalised(s: str) -> str:
+    return s[:1].upper() + s[1:]
+
+
 def split_premise(text: str) -> tuple[str, str | None, str]:
     """Strip a leading ``Premise:`` line. Returns (answer, verdict, sentence):
     verdict is "supported" / "unsupported" or None when no line is present;
     sentence is the text after the verdict, or after its note, on an unsupported
-    line, or "". A ``supported`` with a note in parentheses stays in the answer,
-    with no verdict, when more words follow the note or no answer is below."""
+    line, or "". A line that says more than its verdict (``partly supported``, words
+    after the note of a ``supported``, or a note with no answer below) opens the
+    answer as a plain sentence, with no verdict."""
     first, _, below = text.partition("\n")
     rest = below.strip()
     m = _PREMISE_LINE_RE.match(first) or _PREMISE_EXPLICIT_RE.match(first)
+    if m:
+        return rest, m[1].lower(), (m[2] or "").strip().strip("*").strip()
+    # Without its bold marks, as the cut at the label would leave one of a pair behind, and
+    # with single spaces, as a long run of them would make the pattern backtrack for seconds.
+    m = _PREMISE_QUALIFIED_RE.match(" ".join(first.replace("**", "").split()))
     if not m:
-        m = _PREMISE_NOTED_RE.match(first)
-        # Words after the note may say what the answer below does not; without an answer
-        # below, the note is all there is to read.
-        if not m or (m[1].lower() == "supported" and (m[2] or not rest)):
-            return text, None, ""
-    return rest, m[1].lower(), (m[2] or "").strip().strip("*").strip()
+        return text, None, ""
+    clause, more = (m[1] or "").strip("* "), m[3].strip("* ")
+    verdict, after_notes = m[2].lower().replace("*", ""), _NOTES_RE.sub("", more)
+    if verdict == "unsupported":
+        return rest, verdict, after_notes
+    if verdict == "supported" and rest and not after_notes:
+        return rest, verdict, ""
+    # Code cannot tell whether the answer below repeats these words, so the reader gets them.
+    said = f"{clause}: {verdict}" if clause else verdict
+    gap = " " if more and more[0] not in ".,;:" else ""
+    return _capitalised(f"{said} by the memories{gap}{more}\n\n{rest}").strip(), None, ""
 
 
 def _as_refusal(sentence: str) -> str:
@@ -108,7 +130,7 @@ def _as_refusal(sentence: str) -> str:
         return GENERIC_REFUSAL
     if s[-1] not in ".!?":
         s += "."
-    return s
+    return _capitalised(s)
 
 
 def apply(answer: str, verdict: str | None, sentence: str) -> tuple[str, str]:
