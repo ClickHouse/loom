@@ -9050,7 +9050,7 @@ export interface CorrectionPlanItemServed {
   proposed_steps?: string[];
   /** The row a revise changes or the procedure a procedure item revises, as it is now; null for an add and when you cannot read it. */
   existing?: CorrectionPlanExisting | null;
-  /** revise: whether the row no longer holds the item's content or is no longer served to readers; a later version of the same content is no change. add: whether the */
+  /** revise: whether the row is no longer the one the item was written against. add: whether the key now holds a row. procedure: whether it serves another graph than */
   target_changed?: boolean | null;
   citations?: CorrectionPlanCitation[];
   /** The item's citations by verdict: always the three. */
