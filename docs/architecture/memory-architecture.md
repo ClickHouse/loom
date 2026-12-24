@@ -393,7 +393,7 @@ worker has filled keeps its stub version in the table until a merge, newer than 
 the same write queued that wait, and takes no place among them. A writer held with more
 newer stubs than those selections set aside before the hold ends, about
 `embedding_worker_batch_size` x (30 seconds / `embedding_worker_interval_seconds` + 4) for
-an unanswered probe, 1000 with the defaults, keeps the other writers' older rows out of
+an unanswered probe, 1,000 with the defaults, keeps the other writers' older rows out of
 every selection for as long as its calls go on being held.
 
 The statement that picks the window keeps only the keys that hold a due stub row, its key
