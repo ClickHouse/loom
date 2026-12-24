@@ -4051,12 +4051,14 @@ no search leg returns it. The other reads that could serve its value follow thre
   `high` row's text leaves nothing a viewer below the tier can test a guess against. The
   rows of `decision.review` and `knowledge.suites.submit_results` keep no content hash.
   Rows a handler builds itself keep no unkeyed hash of a short text either: a closed
-  triple's fact (`triple.follows_row_supersession`) and a repository group's description
-  keep their length, and an alias's address and an address typed into an SSO connection's
-  email domains a hash keyed by the root secret and bound to the org (`audit.keyed`). A
-  row an earlier build wrote keeps its hash. The events whose reader compares a stored
-  row's content hash keep it: `memory.restates_flagged`, a copy rule's run,
-  `memory.unsupersede`, and the proposal events `memory.proposal_accept`,
+  triple's fact (`triple.follows_row_supersession`), a repository group's description, the
+  note of a decision (`skill.decide`, `knowledge.draft_decide`,
+  `namespace.confirm_ontology`), a namespace guide's text and a vocabulary term's
+  description and usage notes keep their length, and an alias's address and an address
+  typed into an SSO connection's email domains a hash keyed by the root secret and bound
+  to the org (`audit.keyed`). A row an earlier build wrote keeps its hash. The events
+  whose reader compares a stored row's content hash keep it: `memory.restates_flagged`, a
+  copy rule's run, `memory.unsupersede`, and the proposal events `memory.proposal_accept`,
   `memory.proposal_reject` and `memory.proposal_reopen`.
 
 Raw evidence has no caller to label it, so the text decides (`reads_high`, whatever

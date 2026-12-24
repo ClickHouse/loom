@@ -17293,25 +17293,28 @@ in ClickHouse as before.
      `memory.user_corrections.undecline` row keeps a subject's length, its
      `memory.cross_promote`, `memory.copy_to` and proposal rows a rationale's or a reason's,
      its `triple.follows_row_supersession` row a closed fact's and its `code.repo_group.set`
-     row a description's, in place of a digest; and its `person.alias_add`,
-     `person.alias_remove` and `org.sso.set` rows hold an address as a hash keyed by the
-     root secret and bound to the org (`audit.keyed`) in place of its digest. N-1 keeps all
-     of these. So the two builds store another map and `_sha256` for a call that sends a
-     field N withholds, every `memory.set`, `memory.pin`, `memory.lock` and `memory.apply`
-     among them, an argument named for a SHA-256, a record's text or a free-text `outcome`,
-     a conditional text over 4 KiB included, and for an answer that holds a `content_sha256`
-     but on `skill.get`; they store the same map only for a call with none of these. Their
-     audit subjects differ for every audited call that sends a value N keeps as its length
-     or keys, so an alias added on one build and removed on the other holds two values that
-     do not match. Each build writes its own rows and no build rewrites one, so a row N-1
-     wrote, or a build before it, keeps its hash of such a text, which a reader can test a
-     guess against, until the ledger's retention removes it (the window of rule 712) or, for
-     an audit row, the audit retention. Readers change while both builds serve. A history
-     rule whose leaf names `_sha256` in `args_equal` matches such a call only against the
-     rows of the build that judges it, until every replica runs N and the leaf's window has
-     passed. A leaf whose `args_equal` reads such a key from the judged call
-     (`"value": "$args.value"`: a withheld field, `memory.set`'s `value` among them, or an
-     argument named for a SHA-256) does not hold on N
+     row a description's, in place of a digest; its `skill.decide`,
+     `knowledge.draft_decide`, `namespace.confirm_ontology`, `namespace.guide_set` and
+     `namespace.register_ontology` rows keep a note's, a guide's text's or a term's
+     description's and usage notes' length and no longer its hash; and its
+     `person.alias_add`, `person.alias_remove` and `org.sso.set` rows hold an address as a
+     hash keyed by the root secret and bound to the org (`audit.keyed`) in place of its
+     digest. N-1 keeps all of these. So the two builds store another map and `_sha256` for a
+     call that sends a field N withholds, every `memory.set`, `memory.pin`, `memory.lock`
+     and `memory.apply` among them, an argument named for a SHA-256, a record's text or a
+     free-text `outcome`, a conditional text over 4 KiB included, and for an answer that
+     holds a `content_sha256` but on `skill.get`; they store the same map only for a call
+     with none of these. Their audit subjects differ for every audited call that sends a
+     value N keeps as its length or keys, so an alias added on one build and removed on the
+     other holds two values that do not match. Each build writes its own rows and no build
+     rewrites one, so a row N-1 wrote, or a build before it, keeps its hash of such a text,
+     which a reader can test a guess against, until the ledger's retention removes it (the
+     window of rule 712) or, for an audit row, the audit retention. Readers change while
+     both builds serve. A history rule whose leaf names `_sha256` in `args_equal` matches
+     such a call only against the rows of the build that judges it, until every replica runs
+     N and the leaf's window has passed. A leaf whose `args_equal` reads such a key from the
+     judged call (`"value": "$args.value"`: a withheld field, `memory.set`'s `value` among
+     them, or an argument named for a SHA-256) does not hold on N
      (`skipped: args reference unresolved`); on N-1 it resolves to the digest N-1 computes,
      which no row N writes holds, so there it matches only the rows N-1 wrote. One that
      compares such a key, or `out_content_sha256` on another op than `skill.get`, with a

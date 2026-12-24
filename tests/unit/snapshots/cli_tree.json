@@ -25386,7 +25386,7 @@
         "copy": {
          "prog": "loom memory copy",
          "usage": null,
-         "description": "`loom memory copy`: write a live copy of one memory into another namespace now,\nwith no review. A copy rule (`loom copy-rule`) proposes memories for review instead.\n\n  loom memory copy deploy/runbook --namespace team --to ops\n  loom memory copy deploy/runbook --namespace team --to ops --as ops/runbook \\\n      --reason \"ops runs deploys\"\n\nKEY names the memory in `--namespace`, and `--to` the namespace the copy is written into,\nunder `--as` (default: KEY). The command posts `memory.copy_to`, which needs viewer on the\nsource and writer on the target. The copy is a new memory that names its source, which is\nleft as it was; a later change to the source does not reach the copy. `--agent` names the\nsource's writer, without it the one written last is copied; `--user-id` and `--session-id`\nnarrow it. `--reason` is kept in the audit row as its hash and length.\n\n`--json` prints the operation's answer.\n\nExit codes: 0 when the copy was written, 1 when the server refused the call (404\n`NOT_FOUND` when the namespace holds no live memory KEY), 2 for a usage error.\n",
+         "description": "`loom memory copy`: write a live copy of one memory into another namespace now,\nwith no review. A copy rule (`loom copy-rule`) proposes memories for review instead.\n\n  loom memory copy deploy/runbook --namespace team --to ops\n  loom memory copy deploy/runbook --namespace team --to ops --as ops/runbook \\\n      --reason \"ops runs deploys\"\n\nKEY names the memory in `--namespace`, and `--to` the namespace the copy is written into,\nunder `--as` (default: KEY). The command posts `memory.copy_to`, which needs viewer on the\nsource and writer on the target. The copy is a new memory that names its source, which is\nleft as it was; a later change to the source does not reach the copy. `--agent` names the\nsource's writer, without it the one written last is copied; `--user-id` and `--session-id`\nnarrow it. `--reason` is kept in the audit row as its length alone.\n\n`--json` prints the operation's answer.\n\nExit codes: 0 when the copy was written, 1 when the server refused the call (404\n`NOT_FOUND` when the namespace holds no live memory KEY), 2 for a usage error.\n",
          "epilog": null,
          "formatter_class": "argparse:RawDescriptionHelpFormatter",
          "add_help": true,
@@ -25507,7 +25507,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "why; the audit row keeps its hash and length",
+           "help": "why; the audit row keeps its length alone",
            "metavar": null
           },
           {
