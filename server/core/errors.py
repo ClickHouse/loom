@@ -13,7 +13,7 @@ import time
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Final, Literal, get_args
 
-from server.core.listed_names import quoted_name, quoted_names
+from server.core.listed_names import KEY_NOT_SHOWN, quoted_name, quoted_names, shown_loc
 
 if TYPE_CHECKING:
     from fastapi import FastAPI
@@ -2971,7 +2971,6 @@ def items_keeping_non_finite(text: str) -> Iterator[Any]:
 ERRORS_LISTED = 20  # not a setting: a wire bound of a validation refusal
 ERROR_TEXT_CHARS = 500  # not a setting: a wire bound of a validation refusal
 LOC_SEGMENTS = 16  # not a setting: a wire bound of a validation refusal
-LOC_SEGMENT_CHARS = 64  # not a setting: a wire bound of a validation refusal
 _CUT = "…"
 
 
@@ -2980,26 +2979,21 @@ def cut_text(text: str, chars: int) -> str:
     return text if len(text) <= chars else text[: chars - 1] + _CUT
 
 
-def _listed_loc(loc: Sequence[Any]) -> list[Any]:
-    kept = [
-        cut_text(segment, LOC_SEGMENT_CHARS) if isinstance(segment, str) else segment
-        for segment in loc[:LOC_SEGMENTS]
-    ]
-    return kept if len(loc) <= LOC_SEGMENTS else [*kept[: LOC_SEGMENTS - 1], _CUT]
-
-
 def _listed_error(error: dict[str, Any]) -> dict[str, Any]:
     listed: dict[str, Any] = {}
     if "type" in error:
         listed["type"] = error["type"]
+    note = ""
     if "loc" in error:
-        listed["loc"] = _listed_loc(error["loc"])
+        loc, hidden = shown_loc(error["loc"])
+        note = KEY_NOT_SHOWN if hidden else ""
+        listed["loc"] = loc if len(loc) <= LOC_SEGMENTS else [*loc[: LOC_SEGMENTS - 1], _CUT]
     if "msg" in error:
         msg = str(error["msg"])
         if error.get("type") == "value_error":
             # A validator's own sentence, without the prefix pydantic puts before it.
             msg = msg.removeprefix("Value error, ")
-        listed["msg"] = cut_text(msg, ERROR_TEXT_CHARS)
+        listed["msg"] = cut_text(msg, ERROR_TEXT_CHARS - len(note)) + note
     ctx = {
         name: cut_text(value, ERROR_TEXT_CHARS) if isinstance(value, str) else value
         for name, value in (error.get("ctx") or {}).items()
@@ -3012,12 +3006,12 @@ def _listed_error(error: dict[str, Any]) -> dict[str, Any]:
 
 def listed_errors(errors: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
     """The errors a validation refusal lists: the first `ERRORS_LISTED` of `errors`,
-    each with its `type`, its `loc` (at most `LOC_SEGMENTS` segments, a string one at
-    most `LOC_SEGMENT_CHARS` characters), its `msg` (a validator's sentence as raised)
-    and the scalar values of its `ctx`
-    (each text at most `ERROR_TEXT_CHARS` characters). A cut is marked `…`. No error
-    has `input`, and a `msg` or `ctx` text that quotes a value of the call is cut like
-    any other."""
+    each with its `type`, its `loc` (at most `LOC_SEGMENTS` segments), its `msg` (a
+    validator's sentence as raised) and the scalar values of its `ctx` (each text at most
+    `ERROR_TEXT_CHARS` characters). A cut is marked `…`. A key the caller chose is never
+    cut: a `loc` ends at the parent of a key no answer can repeat, and its `msg` ends with
+    `KEY_NOT_SHOWN` (`shown_loc`). No error has `input`, and a `msg` or `ctx` text that
+    quotes a value of the call is cut like any other."""
     return [_listed_error(error) for error in itertools.islice(errors, ERRORS_LISTED)]
 
 

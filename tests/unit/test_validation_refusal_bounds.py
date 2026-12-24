@@ -1,7 +1,7 @@
 """A validation refusal lists its first `ERRORS_LISTED` errors and counts the rest in
 `errors_more`. A listed error holds `type`, `loc`, `msg` and scalar `ctx` values, each
-within a stated length, and no `input`. The MCP org refusal names the org the call sent
-only when the name can be listed."""
+within a stated length, and no `input`; a key of `loc` is named whole or not at all. The
+MCP org refusal names the org the call sent only when the name can be listed."""
 
 from __future__ import annotations
 
@@ -16,15 +16,15 @@ import server.transport.mcp_call as mcp_call
 from server.core.errors import (
     ERROR_TEXT_CHARS,
     ERRORS_LISTED,
-    LOC_SEGMENT_CHARS,
     LOC_SEGMENTS,
     cut_text,
     listed_errors,
 )
-from server.core.listed_names import NAME_NOT_SHOWN
+from server.core.listed_names import KEY_NOT_SHOWN, NAME_NOT_SHOWN
 from server.operations.base import Operation
 from server.operations.registry import ALL_OPERATIONS
 from server.transport._common import errors_more, validation_errors
+from tests.fixtures.composite_decl import composite_decl
 from tests.unit.nesting_transports import IDENT, Transports, arrays, probe, wire
 
 _REAL = {op.name: op for op in ALL_OPERATIONS}
@@ -175,23 +175,77 @@ def test_a_listed_error_holds_no_value_of_the_call(
     assert _wire_size(over_mcp) < 4096
 
 
-def test_a_key_in_an_errors_path_is_cut(env: dict[str, Any]) -> None:
-    """Fails when a string segment of `loc` is longer than `LOC_SEGMENT_CHARS`, or when a
-    segment of that length is cut."""
+_NOT_A_STRING = "Input should be a valid string"
+
+
+@pytest.mark.parametrize(
+    "key", ["", "k" * 2045, "k" * 100_000], ids=["empty", "past-the-bound", "far-past-the-bound"]
+)
+def test_a_key_no_answer_can_repeat_ends_an_errors_path_at_its_parent(
+    env: dict[str, Any], key: str
+) -> None:
+    """Fails when `loc` holds a key the caller chose that no answer can repeat
+    (`shown_name`), cut or whole, or when the message does not say the path stops at such
+    a key."""
     op = env["ops"]["memory.aggregate"]
-    cut = ["filter", "k" * (LOC_SEGMENT_CHARS - 1) + "…"]
-    over_http, over_mcp = _refused(env["wired"], op, {**IDENT, "filter": {"k" * 100_000: 1}})
-    (error,) = over_http.json()["detail"]["errors"]
-    assert error["loc"] == cut
-    assert [e["loc"] for e in over_mcp["structuredContent"]["errors"]] == [cut]
-    line = over_mcp["content"][0]["text"].splitlines()[1]
-    assert line.startswith("filter.k") and len(line) < 200
+    over_http, over_mcp = _refused(env["wired"], op, {**IDENT, "filter": {key: 1}})
+    told = _NOT_A_STRING + KEY_NOT_SHOWN
+    for errors in (over_http.json()["detail"]["errors"], over_mcp["structuredContent"]["errors"]):
+        assert [(e["loc"], e["msg"]) for e in errors] == [(["filter"], told)]
+    assert over_mcp["content"][0]["text"].splitlines()[1] == f"filter: {told} [string_type]"
     assert len(over_http.content) < 1024 and _wire_size(over_mcp) < 2048
 
-    whole = "k" * LOC_SEGMENT_CHARS
-    over_http, over_mcp = _refused(env["wired"], op, {**IDENT, "filter": {whole: 1}})
-    assert over_http.json()["detail"]["errors"][0]["loc"] == ["filter", whole]
-    assert over_mcp["structuredContent"]["errors"][0]["loc"] == ["filter", whole]
+
+@pytest.mark.parametrize("key", ["k" * 65, "k" * 2044], ids=["past-64", "at-the-bound"])
+def test_a_key_an_answer_can_repeat_is_named_whole_in_an_errors_path(
+    env: dict[str, Any], key: str
+) -> None:
+    """Fails when a key of `loc` that an answer can repeat is cut, or its path stops at
+    its parent."""
+    op = env["ops"]["memory.aggregate"]
+    over_http, over_mcp = _refused(env["wired"], op, {**IDENT, "filter": {key: 1}})
+    for errors in (over_http.json()["detail"]["errors"], over_mcp["structuredContent"]["errors"]):
+        assert [(e["loc"], e["msg"]) for e in errors] == [(["filter", key], _NOT_A_STRING)]
+
+
+# The refusal of a key a closed model has no field for.
+_EXTRA = "Extra inputs are not permitted"
+
+
+@pytest.mark.parametrize(
+    ("key", "loc", "msg"),
+    [
+        ("", ["parts", 0], _EXTRA + KEY_NOT_SHOWN),
+        ("k" * 3000, ["parts", 0], _EXTRA + KEY_NOT_SHOWN),
+        ("dept", ["parts", 0, "dept"], _EXTRA),
+    ],
+    ids=["empty", "past-the-bound", "listed"],
+)
+def test_a_closed_nested_models_unknown_key_is_named_whole_or_not_at_all(
+    monkeypatch: pytest.MonkeyPatch, key: str, loc: list[Any], msg: str
+) -> None:
+    """Fails when the refusal of an unknown key directly under a part of
+    `knowledge.composite.set` (`PartIn` takes no unknown key), over HTTP or over MCP, or
+    the ledger row of either call, names a key no answer can repeat, or does not name one
+    it can."""
+    rows: list[Any] = []
+
+    async def _run(_inp: Any) -> _Ran:
+        return _Ran()
+
+    model = _REAL["knowledge.composite.set"].input_model
+    op = probe("test.bound_composite_set", model, _Ran, _run, writes=False)
+    wired = wire(monkeypatch, [op], rows)
+    body = {**composite_decl(), **IDENT}
+    body["parts"][0][key] = 1
+    over_http, over_mcp = _refused(wired, op, body)
+    listed = [{"type": "extra_forbidden", "loc": loc, "msg": msg}]
+    assert over_http.json()["detail"]["errors"] == listed
+    assert over_mcp["structuredContent"]["errors"] == listed
+    error = f"{'.'.join(map(str, loc))}: {msg}"
+    assert [(row.error_code, row.args["error"]) for row in rows] == [
+        ("VALIDATION_FAILED", error)
+    ] * 2
 
 
 def test_an_error_is_one_line_of_the_mcp_text(env: dict[str, Any]) -> None:

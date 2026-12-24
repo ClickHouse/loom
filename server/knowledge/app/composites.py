@@ -30,7 +30,7 @@ from server.core.errors import (
     OverloadedError,
     ValidationError,
 )
-from server.core.listed_names import names_fit, quoted_name, shown_name
+from server.core.listed_names import KEY_NOT_SHOWN, names_fit, quoted_name, shown_loc
 from server.core.read_envelope import Applied
 from server.knowledge.api.models_catalog import CatalogCard, CompositeCardView
 from server.knowledge.api.models_composite import (
@@ -73,8 +73,6 @@ CARD_TYPE: Final = "composite"
 # The reason `applied` gives a caller other than a namespace admin who asked for pending
 # versions.
 ADMIN_ONLY: Final = "namespace_admin_only"
-# What a part's error adds when its place stops at a key no answer can repeat.
-_KEY_NOT_SHOWN: Final = " (at a key whose name is not shown)"
 
 
 def call_op(namespace: str, name: str) -> str:
@@ -88,18 +86,12 @@ def example(decl: dom.Declaration, namespace: str) -> dict[str, Any]:
 
 def _request_error(kind: dom.PartKind, err: ErrorDetails) -> FieldError:
     """The op input's error as a part's, at its place in the part's request:
-    `request.top_k`. A key segment an answer cannot repeat (`shown_name`), such as a
-    caller's key under a closed model, ends the place at its parent, as such a top-level
-    key ends it at `request` (`_unread`), and the message says a name is not shown. A field
-    name always shows, so only a key the caller chose stops it."""
-    at = dom.request_loc(kind, err["loc"])
-    shown: list[str | int] = []
-    for segment in at:
-        if isinstance(segment, str) and shown_name(segment) is None:
-            break
-        shown.append(segment)
-    msg = str(err["msg"])[:200] + (_KEY_NOT_SHOWN if len(shown) < len(at) else "")
-    return FieldError(loc=".".join(["request", *map(str, shown)]), msg=msg)
+    `request.top_k`. A key an answer cannot repeat, such as a caller's key under a closed
+    model, ends the place at its parent (`shown_loc`), as such a top-level key ends it at
+    `request` (`_unread`), and the message says a key's name is not shown."""
+    at, hidden = shown_loc(dom.request_loc(kind, err["loc"]))
+    msg = str(err["msg"])[:200] + (KEY_NOT_SHOWN if hidden else "")
+    return FieldError(loc=".".join(["request", *map(str, at)]), msg=msg)
 
 
 def _unread(op_name: str, model: type[pydantic.BaseModel], payload: Any) -> list[FieldError]:

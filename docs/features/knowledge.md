@@ -2812,9 +2812,13 @@ itself, such as `consumer` and `traffic_class`: a part runs through no transport
 nothing would read them. When the keys cannot all be listed (an empty name, one that is not
 valid UTF-8, or names past 2,048 bytes together), one error at `request` names none of
 them. An error under a key inside a request field, such as an unknown key of `links`,
-follows the same rule: a key that cannot be listed ends the error's place at its parent,
-`request.links`, and the message says a key's name is not shown. From the command line,
-with the declaration in a file:
+judges that key alone: one that cannot be listed (an empty name, or one past 2,046 bytes
+as an answer lists it) ends the error's place at its parent, `request.links`, and the
+message says a key's name is not shown. A sibling key that can be listed is still named,
+and each key that cannot gets an error of its own. The set's own 422 places its errors
+by the same rule, such as the error for a part's key other than `id`, `kind`, `request`
+and `bindings` ([the error envelope](../reference/errors.md#the-error-envelope-over-http)).
+From the command line, with the declaration in a file:
 
 ```bash
 loom call knowledge.composite.set --data @composite.json dry_run=true

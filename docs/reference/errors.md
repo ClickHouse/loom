@@ -155,9 +155,13 @@ A non-2xx response from `POST /v1/<op>` has one body shape:
   boolean. A `value_error`'s `msg` is the check's own sentence, and its `loc` is empty
   when the check refuses the call as a whole. An error has no `input` field: an error does not carry the value it refused. Where a
   check's message quotes the value it refused, that text is cut like any other.
-  `msg` and each text of `ctx` are at most 500 characters. `loc` is at most 16 segments,
-  and a segment that is a key at most 64 characters. A longer text is cut and ends in
-  `…`, and a longer `loc` is its first 15 segments and `"…"`. `detail.errors_more` is
+  `msg` and each text of `ctx` are at most 500 characters; a longer text is cut and ends
+  in `…`. `loc` is at most 16 segments; a longer `loc` is its first 15 segments and
+  `"…"`. A key the caller chose is never cut: one that cannot be listed by the rule for a
+  name above (an empty key, or one past 2,046 bytes as an answer lists it) ends `loc` at
+  its parent, and `msg` ends with ` (at a key whose name is not shown)`. Each key is
+  judged alone, so the error of a sibling key that can be listed still names it.
+  `detail.errors_more` is
   the number of errors left out, present only when there are some. The `loom` command
   line prints each listed error on its own line under the refusal, as
   `<field>: <message>`, or `<message>` alone for an empty `loc`, and then

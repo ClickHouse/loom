@@ -22,6 +22,7 @@ from server.core.errors import (
     OverloadedError,
     ValidationError,
 )
+from server.core.listed_names import KEY_NOT_SHOWN
 from server.knowledge.api.models_composite import (
     CompositeApproveInput,
     CompositeListInput,
@@ -284,6 +285,32 @@ async def test_a_nested_key_an_answer_can_show_is_named(world: _World) -> None:
     raw["parts"][2]["request"]["links"]["dept"] = 1
     out = await h.handle_set(_set(parts=raw["parts"], dry_run=True))
     assert [(e.loc, e.msg) for e in out.parts[2].errors] == [("request.links.dept", _EXTRA)]
+
+
+# The refusal of a live call's `params` key past its 64 characters.
+_TOO_LONG = "String should have at most 64 characters"
+
+
+@pytest.mark.parametrize(
+    ("key", "loc", "msg"),
+    [
+        ("p" * 65, f"request.params.{'p' * 65}.[key]", _TOO_LONG),
+        ("p" * 3000, "request.params", _TOO_LONG + KEY_NOT_SHOWN),
+    ],
+    ids=["listed", "past_the_bound"],
+)
+async def test_a_live_parts_params_key_is_named_whole_or_not_at_all(
+    world: _World, key: str, loc: str, msg: str
+) -> None:
+    """Fails when the error of a live part's `params` key, at `calls.0.params.<key>.[key]`
+    of `live.query`'s input, is not placed in the part's request (`request_loc`), cuts
+    the key, or names one no answer can repeat."""
+    raw = composite_decl(live=True)
+    raw["parts"][-1]["request"]["params"] = {key: "x"}
+    out = await h.handle_set(_set(parts=raw["parts"], dry_run=True))
+    assert [(p.id, [(e.loc, e.msg) for e in p.errors]) for p in out.parts if p.errors] == [
+        ("status", [(loc, msg)])
+    ]
 
 
 def test_the_set_input_takes_a_clients_labels_and_refuses_a_parts_unknown_key() -> None:

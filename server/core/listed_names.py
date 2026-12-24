@@ -7,7 +7,8 @@ each quote mark, backslash, control character, separator and character that rend
 nothing written as an escape. A refusal names the org and namespace a request sent as one
 such name (`quoted_scope`), and lists several names together or not at all
 (`quoted_names`). The transports bound the argument names an answer lists with the same
-rule (`names_fit`).
+rule (`names_fit`). An error's place in a call's arguments ends at the parent of a key
+that cannot be listed, and its message then says so (`shown_loc`, `KEY_NOT_SHOWN`).
 """
 
 from __future__ import annotations
@@ -69,6 +70,24 @@ def shown_name(name: Any) -> str | None:
     """`name` when an answer may repeat it: a string that can be listed (`names_fit`),
     whole. None for any other value: a name is never cut."""
     return name if isinstance(name, str) and names_fit((name,)) else None
+
+
+# What an error's message adds when its place stops at a key no answer can repeat.
+KEY_NOT_SHOWN = " (at a key whose name is not shown)"
+
+
+def shown_loc[Segment](loc: Iterable[Segment]) -> tuple[list[Segment], bool]:
+    """`loc`, an error's place in a call's arguments, up to the first key an answer cannot
+    repeat (`shown_name`), and whether it stopped there: such an error is placed at the
+    key's parent, and its message ends with `KEY_NOT_SHOWN`. Each key is judged alone, so
+    the error of a sibling key that can be listed still names it. A field name and a
+    validator's label always show, so only a key the caller chose stops the place."""
+    shown: list[Segment] = []
+    for segment in loc:
+        if isinstance(segment, str) and shown_name(segment) is None:
+            return shown, True
+        shown.append(segment)
+    return shown, False
 
 
 _QUOTE_MARK = re.compile("(['\"])")
