@@ -130,6 +130,9 @@ class SessionPage:
     # The caller's writer list the page was read with (`my_writer_list`): whose sessions
     # the caller may delete (`conversations.deletable_sessions`).
     mine: tuple[str, ...] = ()
+    # The namespaces read that record conversations, each of whose sessions every reader
+    # of the namespace may read; elsewhere a turn is its writers' alone.
+    recording: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -200,7 +203,11 @@ async def _search(q: SessionQuery) -> SessionPage:
         metrics.record_session_hits(Counter((h.source, h.match) for h in hits))
         note = "" if hits else await _empty_note(q, reach, words.stats)
         return SessionPage(
-            hits=hits, lexical_truncated=words.truncated, empty_note=note, mine=reach.mine
+            hits=hits,
+            lexical_truncated=words.truncated,
+            empty_note=note,
+            mine=reach.mine,
+            recording=frozenset(ns for ns, r in reach.by_ns.items() if r.recording),
         )
 
 

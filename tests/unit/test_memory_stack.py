@@ -7,6 +7,7 @@ import hashlib
 import json
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -48,6 +49,7 @@ def _row(key: str, text: str, **over: Any) -> dict[str, Any]:
         "verified_sha256": "",
         "verified_at": None,
         "recall_count": 1,
+        "source_class": "asserted",
     } | over
 
 
@@ -112,6 +114,80 @@ async def test_marked_pin_is_labelled_and_verify_clears(monkeypatch: pytest.Monk
     entries = await _entries(monkeypatch, _Mirror([pin], [recent, plain]))
     assert [e["memory_key"] for e in entries] == ["auth", "login", "deploys"]
     assert all("event" not in e for e in entries)
+
+
+@pytest.mark.asyncio
+async def test_a_pinned_and_a_recent_entry_name_the_class_of_their_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A pinned or recent entry names the copied class of its row, and a knowledge one its
+    document's, so the fence reaches a copied entry's text; `""` for Loom's own text, and
+    `imported` for a row that names no class, as its guidance then reads too. Fails when
+    an entry names none: a restored pin is then served unfenced."""
+    pin = _row("auth", "Auth is moving to tokens.", pinned=1, source_class="imported")
+    recent = _row("login", "Login takes a passkey.", source_class="asserted")
+    old = _row("deploys", "Deploys are Tue/Thu.", source_class="")
+    fill = await _fill(monkeypatch, _Mirror([pin], [recent, old]))
+    assert [(e.memory_key, e.source_class) for e in fill.entries] == [
+        ("auth", "imported"),
+        ("login", ""),
+        ("deploys", "imported"),  # a row written before rows stored a class
+    ]
+    # The guidance of the row that names no class reads `imported`, not `unknown`.
+    guidance = [e.use_guidance.source_class for e in fill.entries if e.use_guidance]
+    assert guidance == ["imported", "asserted", "imported"]
+    hits = [
+        SimpleNamespace(content=f"Rotate keys {n}.", source_uri=f"kb://{n}.md", source_class=c)
+        for n, c in (("yearly", "external"), ("monthly", "asserted"), ("weekly", ""))
+    ]
+    entries = stack._render(stack._StackFill(budget=1000), hits).entries
+    assert [(e.source_class, e.use_guidance.source_class) for e in entries if e.use_guidance] == [
+        ("external", "external"),
+        ("", "asserted"),
+        ("imported", "imported"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_procedure_entry_names_the_class_its_guidance_reads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A procedure entry names the copied class its guidance read from the procedure's
+    row, so the fence reaches a copied procedure's situation and steps, and `imported` for
+    a row that names none, as its guidance then reads in place of `unknown`. Fails when a
+    procedure entry names no class: a restored procedure is then served as steps to
+    follow, unfenced."""
+    from server.memory.api.models_procedure import _ProcedureMatch
+    from server.memory.domain.use_guidance import guidance_for_row
+
+    def match(key: str, stored: str) -> _ProcedureMatch:
+        return _ProcedureMatch(
+            use_guidance=guidance_for_row({"source_class": stored, "status": "active"}),
+            name=key,
+            situation="Ship a release.",
+            steps=["Tag the commit."],
+            similarity=0.9,
+            memory_key=key,
+            namespace="n",
+        )
+
+    matches = [match("copied", "imported"), match("ours", "asserted"), match("old", "")]
+    assert matches[2].use_guidance is not None
+    assert matches[2].use_guidance.source_class == "unknown"
+
+    async def handle(_inp: Any) -> Any:
+        return SimpleNamespace(matches=matches)
+
+    monkeypatch.setattr("server.memory.app.procedure.handle_procedure_match", handle)
+    fill = stack._StackFill(budget=1000)
+    await stack._stack_procedures(_INPUT.model_copy(update={"seed_query": "release"}), fill)
+    assert [(e.memory_key, e.source_class) for e in fill.entries] == [
+        ("copied", "imported"),
+        ("ours", ""),
+        ("old", "imported"),
+    ]
+    guidance = [e.use_guidance.source_class for e in fill.entries if e.use_guidance]
+    assert guidance == ["imported", "asserted", "imported"]
 
 
 @pytest.mark.asyncio

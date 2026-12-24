@@ -123,8 +123,9 @@ _METADATA_LIMIT = 8_000
 # value stands on a closed run: a close writes it over one a client sent.
 RETAIN = "retain"
 # The metadata key that names a close the server made (`idle`, `mcp_idle`,
-# `mcp_session_end`). Only the server writes it: its client's close replaces a run closed
-# with it, and a later close adds to a run closed without it (`_complete`).
+# `mcp_session_end`). Only the server writes it: its client's close replaces a run the
+# idle sweep closed (`idle`), no client's close lands on an MCP session's run, and a
+# later close adds to a run closed without it (`_complete`).
 CLOSED_BY = "closed_by"
 # Why the server closes an MCP session's run; that close's `closed_by` is `mcp_<reason>`.
 SessionCloseReason = Literal["idle", "session_end"]
@@ -754,9 +755,8 @@ async def _complete_session_run(
     row: RunLedgerRow, *, reason: SessionCloseReason, idle_seconds: int | None = None
 ) -> bool:
     """Complete one row of a session run while it is active (and, for the sweep,
-    still idle), judging nothing, so two such closes only repeat the completion. A
-    client's close that also read the run active applies too, and whichever row lands
-    last keeps its status, confidence and memories_used."""
+    still idle), judging nothing, so two such closes only repeat the completion. No
+    client's close lands on the run: `run.complete` answers its id as a missing run."""
     ch = get_client()
     org, namespace, run_id = str(row["org"]), str(row["namespace"]), str(row["run_id"])
     with sequential_reads():
@@ -1263,17 +1263,21 @@ def _is_report(run: RunLedgerRow) -> bool:
 
 async def handle_run_complete(input: RunCompleteInput) -> RunCompleteOutput:
     ch = get_client()
-    # Complete follows begin by a few hundred milliseconds, and the point read may land
-    # on a replica that has not seen the begin's part yet (observed: NOT_FOUND 0.2-3.6 s
-    # after a begin that existed). Sequential consistency makes the read see the
-    # synchronous insert that preceded it.
-    with sequential_reads():
-        existing = await runs_store.fetch_run(
-            ch, input.org, input.namespace, input.run_id, versioned=True
-        )
-    # Another user's run answers like a missing one, and so does a row of the curator's
-    # worker, a pass's or a request's, which the server alone closes.
-    if existing is None or is_curator_run_id(input.run_id) or not _run_in_scope(existing):
+    existing: RunLedgerRow | None = None
+    # An id the server reserves, named or taken from the connection's claim, is not read,
+    # so it answers the same whether or not a row holds it: the server alone closes an MCP
+    # session's run, which reports nothing, and a row of the curator's worker.
+    if not is_reserved_run_id(input.run_id):
+        # Complete follows begin by a few hundred milliseconds, and the point read may
+        # land on a replica that has not seen the begin's part yet (observed: NOT_FOUND
+        # 0.2-3.6 s after a begin that existed). Sequential consistency makes the read
+        # see the synchronous insert that preceded it.
+        with sequential_reads():
+            existing = await runs_store.fetch_run(
+                ch, input.org, input.namespace, input.run_id, versioned=True
+            )
+    # Another user's run and a reserved id answer like a missing run.
+    if existing is None or not _run_in_scope(existing):
         raise NotFoundError(
             f"run {input.run_id!r} not found in {input.org}/{input.namespace}; "
             "call run.begin first",
@@ -1798,7 +1802,8 @@ _GRADE_SESSION_LIMIT = 200
 async def _runs_to_grade(ch: Any, input: RunGradeInput) -> list[RunLedgerRow]:
     """The run addressed by `run_id`, or the session's runs, newest first. A row of the
     curator's worker, a pass's or a request's, is never among them: no caller grades
-    one, by its id or by its session."""
+    one, by its id or by its session. An MCP session's run is among them: once closed
+    it takes a verdict as any run does."""
     rows = await runs_store.runs_to_grade(
         ch,
         input.org,
@@ -1889,10 +1894,11 @@ async def fill_summary_from_brief(
     """Add what a session brief saved under the run `run_id` added (`done`, `dropped`, each
     item masked as a close's summary is) to the run's summary when the run has none or
     briefs wrote the one it has (`brief_summary`); True when it wrote one. A summary
-    `run.complete` sent is kept, and another user's run and a curator row are left as a
-    missing one is. The row is written one version above the one read, never at the
-    clock, so a close that landed meanwhile stands with the summary it wrote or kept."""
-    if not (any(done) or any(dropped)) or is_curator_run_id(run_id):
+    `run.complete` sent is kept. Another user's run is left as a missing one is, and a
+    run under an id the server reserves (an MCP session's or a curator's row) is not
+    read. The row is written one version above the one read, never at the clock, so a
+    close that landed meanwhile stands with the summary it wrote or kept."""
+    if not (any(done) or any(dropped)) or is_reserved_run_id(run_id):
         return False
     ch = get_client()
     with sequential_reads():

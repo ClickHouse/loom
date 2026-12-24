@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 from typing import Any, Literal
 
+from server.core.ifc import PERSONAL
+
 # The `role` column's Enum8 values.
 ConversationRole = Literal["user", "assistant", "system", "tool"]
 
@@ -129,3 +131,11 @@ def storable_title(title: str) -> str:
     """A model's title without the characters Postgres cannot store: NUL and lone
     surrogates."""
     return "".join(c for c in title if c != "\x00" and not 0xD800 <= ord(c) <= 0xDFFF)
+
+
+def label_turn(turn: dict[str, Any], recorded: bool) -> None:
+    """Label `turn`, a turn as served, `personal` when its namespace records no
+    conversations (`recorded` false): only its session's writers may read it. A turn of a
+    namespace that records them is left as it is, to read that namespace's label."""
+    if not recorded:
+        turn["audience_label"] = PERSONAL

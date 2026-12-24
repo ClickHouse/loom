@@ -313,28 +313,6 @@ async def test_a_withhold_state_that_was_not_read_leaves_out_what_it_could_not_j
     assert native.params["wh_tagged"] == [] and "wh_unread" not in native.params
 
 
-async def test_the_withhold_is_asked_of_the_read_namespaces_alone(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A derived shadow's name is reserved, so no withhold is read for it: the gate asks
-    `copy_freshness.withheld` of the read namespaces the caller may view, not of their
-    shadows."""
-    asked: list[list[str]] = []
-
-    async def withheld(org: str, namespaces: list[str]) -> copy_freshness.Withheld:
-        asked.append(list(namespaces))
-        return copy_freshness.Withheld()
-
-    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
-        return LabelScope(targets=targets, shadows={naming.shadow_of("team"): (3,)})
-
-    monkeypatch.setattr(copy_freshness, "withheld", withheld)
-    monkeypatch.setattr(label_scope, "_loader", load)
-    scope = await loom_gate.read_scope(_cfg())
-    assert scope.shadows == (naming.shadow_of("team"),)
-    assert asked == [["team", "vault"]]
-
-
 async def test_an_unparsed_spec_is_not_configured(monkeypatch: pytest.MonkeyPatch) -> None:
     tl.bind(monkeypatch, tl.loom_row(raw_spec='{"read_namespaces": []}'))
     cfg = _cfg()

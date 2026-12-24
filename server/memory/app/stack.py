@@ -15,6 +15,7 @@ import server.memory.store as memory_repo
 from server.core import label_scope, scan_slots, usage_counters
 from server.core.ch import get_client
 from server.core.diagnostics import private_work
+from server.core.ifc import copied_class
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import scope_and
 from server.knowledge.app.source_access import ReadPlan
@@ -49,6 +50,7 @@ from server.memory.domain import (
 )
 from server.memory.domain.event_refs import EventFlag
 from server.memory.domain.excerpt import readable_json
+from server.memory.domain.provenance import fenced_class
 from server.memory.domain.request_repo import current_request_repos
 from server.memory.domain.transcript_rows import TRANSCRIPT_ROW_SQL
 from server.memory.domain.use_guidance import (
@@ -212,11 +214,22 @@ class _StackFill:
         return True
 
     def add(self, entry: _StackEntry, row: dict[str, Any] | None = None) -> None:
+        entry.use_guidance = _fail_closed(entry.use_guidance)
         self.entries.append(entry)
         self.used += entry.tokens
         self.section_counts[entry.section] += 1
         if row is not None:
             self.rows.append((entry, row))
+
+
+def _fail_closed(guidance: UseGuidance | None) -> UseGuidance | None:
+    """`guidance` with an `unknown` class, a row or document stored before rows kept one,
+    read as `imported` (`fenced_class`), as its entry's own class reads: the fence reads a
+    nested record by the class it names, so an `unknown` one would serve the scope of a
+    definition's dispute unfenced under an entry read as copied."""
+    if guidance is None or guidance.source_class != "unknown":
+        return guidance
+    return guidance.model_copy(update={"source_class": fenced_class(guidance.source_class)})
 
 
 async def _stack_profile(input: MemoryStackInput, fill: _StackFill) -> None:
@@ -345,6 +358,7 @@ async def _stack_pinned(ch: Any, input: MemoryStackInput, fill: _StackFill) -> N
             use_guidance=use_guidance,
             event=flag,
             kind_state=kind_state(memory_type, r.get("tags") or ()),
+            source_class=copied_class(fenced_class(str(r.get("source_class") or ""))),
         )
         entry._scope_label = line_scope_label(r.get("tags") or ())
         entry._memory_id = str(r["memory_id"])
@@ -444,6 +458,7 @@ async def _stack_recent(ch: Any, input: MemoryStackInput, fill: _StackFill) -> s
             use_guidance=use_guidance,
             event=flag,
             kind_state=kind_state(memory_type, r.get("tags") or ()),
+            source_class=copied_class(fenced_class(str(r.get("source_class") or ""))),
         )
         entry._scope_label = line_scope_label(r.get("tags") or ())
         entry._memory_id = str(r["memory_id"])
@@ -500,6 +515,7 @@ async def _stack_procedures(input: MemoryStackInput, fill: _StackFill) -> None:
             cost = _est_tokens(val)
             if not fill.fits(cost):
                 break
+            guidance = getattr(m, "use_guidance", None)
             fill.add(
                 _StackEntry(
                     section="procedure",
@@ -510,7 +526,10 @@ async def _stack_procedures(input: MemoryStackInput, fill: _StackFill) -> None:
                     actor=m.actor,
                     # a procedure can be matched in another of the caller's namespaces
                     namespace=m.namespace if m.namespace != input.namespace else "",
-                    use_guidance=getattr(m, "use_guidance", None),
+                    use_guidance=guidance,
+                    source_class=copied_class(
+                        fenced_class(guidance.source_class if guidance else "")
+                    ),
                 )
             )
     except Exception as e:  # noqa: BLE001 — a failed procedure section must not fail the stack
@@ -558,15 +577,15 @@ def _render(
             break
         address = str(getattr(hit, "source_uri", "") or "")
         stored = getattr(hit, "stored_at", None) or (str(getattr(hit, "namespace", "")), address)
+        source_class = str(getattr(hit, "source_class", "") or "")
         entry = _StackEntry(
             section="knowledge",
             memory_key=address,
             memory_type="knowledge",
             value=value,
             tokens=cost,
-            use_guidance=document_guidance(
-                str(getattr(hit, "source_class", "") or ""), states.get(stored, "")
-            ),
+            use_guidance=document_guidance(source_class, states.get(stored, "")),
+            source_class=copied_class(fenced_class(source_class)),
         )
         # The stack's hits come from its own search, which notes nothing: the entry is
         # where a hit is known to be shown, so its receipt and its revision start here.

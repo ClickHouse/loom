@@ -518,7 +518,9 @@ async def test_a_replace_clears_the_old_source_before_it_sets_the_new(
     monkeypatch.setattr(app.source_ops, "sources_lease", sources_lease)
     monkeypatch.setattr(app, "_write_option", write_option)
     new = SRC
-    await app.designate(ORG, SRC.namespace, SRC.name)
+    assert await app.designate(ORG, SRC.namespace, SRC.name) == app.Change(
+        SRC, (old,), changed=True
+    )
     assert ran == [
         ("lease", "old-directory"),
         ("option", "people-old", False, 1),
@@ -530,6 +532,39 @@ async def test_a_replace_clears_the_old_source_before_it_sets_the_new(
     with pytest.raises(ValidationError) as refused:
         await app.designate(ORG, SRC.namespace, SRC.name)
     assert refused.value.extra["reason"] == "identity_stream_off" and ran == []
+
+
+async def test_a_designation_of_the_designated_source_ends_none_and_changes_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a designation of the source the org already has designated writes the
+    option off on any source, or says it changed the designation: its audit row would not
+    tell it from a first designation."""
+    lease, ran = _Lease(), []
+
+    @asynccontextmanager
+    async def designation(org: str) -> AsyncIterator[None]:
+        yield
+
+    @asynccontextmanager
+    async def sources_lease(org: str, namespace: str, **_: Any) -> AsyncIterator[None]:
+        async with lease(org, namespace):
+            ran.append(("lease", namespace))
+            yield
+
+    async def write_option(src: KnowledgeSource, on: bool) -> None:
+        ran.append(("option", src.name, on, lease.held))
+
+    monkeypatch.setattr(app.machines, "require_fleet", AsyncMock())
+    monkeypatch.setattr(app, "get_client", lambda: None)
+    monkeypatch.setattr(app, "designation_lease", designation)
+    monkeypatch.setattr(app, "_designated", AsyncMock(return_value=[SRC]))
+    monkeypatch.setattr(app.source_ops, "_source_or_404", AsyncMock(return_value=SRC))
+    monkeypatch.setattr(app.source_ops, "sources_lease", sources_lease)
+    monkeypatch.setattr(app, "_write_option", write_option)
+    assert await app.designate(ORG, SRC.namespace, SRC.name) == app.Change(SRC, (), changed=False)
+    # The source's own write, which finds the option on and writes nothing.
+    assert ran == [("lease", "directory"), ("option", "people", True, 1)]
 
 
 async def test_a_designation_records_itself_before_the_option_and_again_on_a_retry(
@@ -612,7 +647,8 @@ async def test_a_clear_writes_the_option_off_then_retires_outside_the_lease(
     monkeypatch.setattr(app.source_ops, "sources_lease", lease)
     monkeypatch.setattr(app, "_write_option", write_option)
     monkeypatch.setattr(app, "_retire_all", retire_all)
-    await app.clear(ORG)
+    ended = tuple(designated)
+    assert await app.clear(ORG) == app.Change(None, ended, changed=bool(ended))
     assert ran == [("option", False, 1)] * len(designated) + [("retire", ORG, 0)]
 
 
