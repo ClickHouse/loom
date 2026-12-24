@@ -17796,7 +17796,7 @@ in ClickHouse as before.
      `tests/unit/test_record_constraints.py` and `tests/unit/test_profile_schema.py`
      check N's side; the mixed-version gate does not check this rule.
 
-757. **A page store source holds an unshare bound** (`384_notion_unshare_gate.sql`, no
+758. **A page store source holds an unshare bound** (`384_notion_unshare_gate.sql`, no
      statement; `sources.NOTION_UNSHARE_MIGRATION`). N runs an id pass in each turn of a
      `notion` source that holds its own token and keeps it in the sync state's `unshare`
      key and `unshare_seen` map; N-1 runs none, so a source N-1 turns holds no bound. An
