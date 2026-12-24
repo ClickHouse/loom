@@ -15,7 +15,8 @@ included:
   Each wait for a connection or for the next bytes ends by `wait_s` as well.
 - A credential is a bearer token sent to the origin alone.
 
-`Spacing` says when each request of a mapped reader may start and by when it ends.
+`Spacing` says when each request of a mapped reader may start and by when it ends, and
+`SiteTransport` is the transport a reader class sends every request through.
 """
 
 from __future__ import annotations
@@ -94,6 +95,27 @@ class Spacing:
             now = self._clock()
         self._next = now + self._interval_s
         return min(deadline, now + self._timeout_s)
+
+
+class SiteTransport:
+    """The transport of a reader class's requests: the one it was given, or one built on
+    the first request that reads no proxy setting and retries no request, so `--check`,
+    which builds every class and sends nothing, opens nothing. `aclose` closes the one
+    it built; one it was given stays open."""
+
+    def __init__(self, given: httpx.AsyncBaseTransport | None) -> None:
+        self._transport = given
+        self._owned = given is None
+
+    def get(self) -> httpx.AsyncBaseTransport:
+        if self._transport is None:
+            self._transport = httpx.AsyncHTTPTransport(retries=0, trust_env=False)
+        return self._transport
+
+    async def aclose(self) -> None:
+        if self._owned and self._transport is not None:
+            transport, self._transport = self._transport, None
+            await transport.aclose()
 
 
 def is_path(value: str) -> bool:

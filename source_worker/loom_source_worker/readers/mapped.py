@@ -21,8 +21,8 @@ over. A call whose wait would reach the step's deadline is not sent
 the calls, its opening and tool listing, so it spaces and ends each of its requests
 itself, and the reader ends a call through it by the step's deadline alone
 (`Binder.spaces_requests`). A reader class holds one `Spacing` for every reader and
-session it builds, so the pace holds across the readers of a turn, its live checks
-included, and from one turn to the next.
+session it builds, so the pace holds across the readers of a turn, its live checks and
+live operations included, and from one turn to the next.
 
 An answer is read in one order: the mapping's error states first, which end the turn;
 then a listing's expired cursor, the mapped denial and the transport's own class of an
@@ -95,7 +95,15 @@ from ..mapping_read import (
 )
 from ..sync_binding import SyncBinding
 from ..sync_types import Listed, Page, ReaderError, SyncAccess, SyncDocument
-from ..upstream_http import REQUEST_TIMEOUT_S, PinnedOrigin, Resolver, Spacing, Token, loop_time
+from ..upstream_http import (
+    REQUEST_TIMEOUT_S,
+    PinnedOrigin,
+    Resolver,
+    SiteTransport,
+    Spacing,
+    Token,
+    loop_time,
+)
 from .html_text import to_markdown
 
 if TYPE_CHECKING:
@@ -1056,9 +1064,10 @@ class MappedSite(ABC):
     does not admit raises `ValueError`. `transport`, `resolve` and `sleep` are what each
     request is sent with, the origin's name resolved with and a wait of the mapping's
     pacing waited with, on `clock`; `call_timeout_s` bounds each call. One `spacing`
-    paces every reader and session the class builds: the worker runs one turn at a time.
-    A replay builds a class of its own, not `paced`: a recording answers each request
-    at once, so no request waits for the mapping's pacing."""
+    paces every reader, session and live operation the class's binders serve: the worker
+    runs one turn at a time. A replay builds a class of its own, not `paced`: a
+    recording answers each request at once, so no request waits for the mapping's
+    pacing."""
 
     kind: ClassVar[Literal["tool", "http"]]
     own_keys: ClassVar[frozenset[str]] = frozenset()
@@ -1077,8 +1086,8 @@ class MappedSite(ABC):
         self.mapping = profiled_mapping(profile, self.kind, own_keys=self.own_keys)
         assert profile.upstream is not None  # checked by `profiled_mapping`
         self._upstream = profile.upstream
-        self._transport, self._resolve, self._sleep = transport, resolve, sleep
-        self._owns_transport = transport is None
+        self._transport = SiteTransport(transport)
+        self._resolve, self._sleep = resolve, sleep
         self.call_timeout_s = call_timeout_s
         self.spacing = (
             spacing_of(self.mapping, timeout_s=call_timeout_s, clock=clock, sleep=sleep)
@@ -1092,25 +1101,23 @@ class MappedSite(ABC):
         token."""
 
     async def aclose(self) -> None:
-        """Close the transport this class built. One it was given stays open."""
-        if self._owns_transport and self._transport is not None:
-            transport, self._transport = self._transport, None
-            await transport.aclose()
+        await self._transport.aclose()
 
-    def reader(self, binding: SyncBinding) -> MappedReader:
-        if self._transport is None:
-            # Built on the first turn: `--check` opens nothing.
-            self._transport = httpx.AsyncHTTPTransport(retries=0, trust_env=False)
+    def turn_binder(self) -> Binder:
+        """The binder of one turn's calls: to a new pinned origin of the profile's, with
+        its credential."""
         upstream = self._upstream
         origin = PinnedOrigin(
             upstream.origin,
-            self._transport,
+            self._transport.get(),
             self._resolve,
             self._sleep,
             wait_s=self.call_timeout_s,
         )
-        token = upstream.token if upstream.sends_credential else None
-        return bound_reader(self.mapping, self.binder(origin, token), binding, spacing=self.spacing)
+        return self.binder(origin, upstream.token if upstream.sends_credential else None)
+
+    def reader(self, binding: SyncBinding) -> MappedReader:
+        return bound_reader(self.mapping, self.turn_binder(), binding, spacing=self.spacing)
 
 
 class MappedOperation:

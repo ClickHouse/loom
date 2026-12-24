@@ -38,7 +38,7 @@ import json
 import logging
 import re
 import socket
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Literal
@@ -54,6 +54,7 @@ from .._syntax import utf8_size, visible_ascii
 from ..field_profile import FieldCounts, FieldsSpec, NonFinite, TooLarge, Unappliable, render
 from ..sync_binding import SyncBinding
 from ..sync_types import Listed, Page, ReaderError, SourceReader, SyncDocument
+from ..upstream_http import Resolver, SiteTransport
 
 if TYPE_CHECKING:
     from ..service_backend import Profile
@@ -84,7 +85,6 @@ REQUEST_TIMEOUT_S = 30.0
 
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _Address = ipaddress.IPv4Address | ipaddress.IPv6Address
-Resolver = Callable[[str], Awaitable[_Address | None]]
 # A database, table or column name: it is written into a statement, so it is a plain
 # identifier and nothing else.
 _NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")
@@ -746,19 +746,14 @@ class TableSource:
         self._config = _Config.model_validate_json(json.dumps(dict(profile.config)))
         self._statements = _Statements(self._config)
         self._origin = upstream.origin
-        self._transport = transport
+        self._transport = SiteTransport(transport)
         self._resolve = resolve or (
             _any_address if self._config.allow_private_address else resolve_public_address
         )
-        # Whether the transport is this class's to build and to close.
-        self._owns_transport = transport is None
         self._pages_per_call = pages_per_call
 
     async def aclose(self) -> None:
-        """Close the transport this class built. One it was given stays open."""
-        if self._owns_transport and self._transport is not None:
-            transport, self._transport = self._transport, None
-            await transport.aclose()
+        await self._transport.aclose()
 
     def reader(self, binding: SyncBinding) -> SourceReader:
         config = self._config
@@ -771,10 +766,7 @@ class TableSource:
         ):
             # The profile was approved for other namespaces or other items.
             raise ReaderError("tool_not_allowed")
-        if self._transport is None:
-            # Built on the first turn: `--check` opens nothing.
-            self._transport = httpx.AsyncHTTPTransport(retries=0, trust_env=False)
-        session = _Session(self._origin, config, self._transport, self._resolve)
+        session = _Session(self._origin, config, self._transport.get(), self._resolve)
         return TableReader(
             config, self._statements, session, binding, pages_per_call=self._pages_per_call
         )

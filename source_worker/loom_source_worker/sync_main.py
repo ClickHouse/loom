@@ -149,34 +149,52 @@ async def serve(
     stop: asyncio.Event,
     jitter: Callable[[], float] = random.random,
     wait: Callable[[asyncio.Event, float], Awaitable[None]] | None = None,
+    clock: Callable[[], float] | None = None,
 ) -> None:
     """Run turns until `stop` is set, one at a time. After a turn that ended, the next
     claim follows at once; when nothing is due, or the server paced the turn, the loop
     waits what the answer asked, `poll_seconds` at most; after anything else it waits
-    `poll_seconds`. `jitter` answers a number from 0 to 1, and `wait` waits for `stop`
-    for some seconds."""
+    `poll_seconds`. A profile whose reader's own pace ended a turn is left out of the
+    claims until that pace lets its next request start, so the other profiles' sources
+    are claimed meanwhile; when nothing else is due, the loop waits for the first
+    profile left out to be back. `jitter` answers a number from 0 to 1, `wait` waits
+    for `stop` for some seconds, and `clock` reads the running loop's time, which a
+    reader's deadline and pace are read on."""
     wait = wait or _wait
+    clock = clock or asyncio.get_running_loop().time
     guarded = _UntilStopped(loom, stop)
+    # When each profile left out of the claims is back, on `clock`.
+    resting: dict[str, float] = {}
     while not stop.is_set():
         pause = float(poll_seconds)
-        # A claim names at least one profile digest: without a profile nothing is sent.
-        if digests:
+        at = clock()
+        resting = {digest: back for digest, back in resting.items() if back > at}
+        claimable = [digest for digest in digests if digest not in resting]
+        idle = True  # no source of a claimable profile is due
+        # A claim names at least one profile digest: without one nothing is sent.
+        if claimable:
             try:
                 report = await run_turn(
                     guarded,
                     backend,
                     readers=readers,
-                    digests=digests,
+                    digests=claimable,
                     limits=limits,
-                    now=asyncio.get_running_loop().time,
+                    now=clock,
                     sleep=partial(_sit_out, stop),
                 )
             except _Stopped:
                 return
+            if report.pace_wait is not None:
+                digest, wait_s = report.pace_wait
+                resting[digest] = clock() + wait_s
             if report.outcome == "done" and not report.retry_after_s:
                 continue
             if report.outcome in ("none", "done") and report.retry_after_s > 0:
                 pause = min(pause, float(report.retry_after_s))
+            idle = report.outcome == "none"
+        if idle and resting:
+            pause = min(pause, max(min(resting.values()) - clock(), 0.0))
         await wait(stop, pause * (1 + JITTER * jitter()))
 
 

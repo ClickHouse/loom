@@ -19,7 +19,9 @@ import jsonschema
 import pytest
 from conformance_fakes import PAIRS, TABLE_PAIRS, block, profile_document
 from loom_source_worker import sync, sync_main
+from loom_source_worker.conformance import criteria, harness
 from loom_source_worker.conformance.fake_upstream import Faults, Recorded
+from loom_source_worker.conformance.fixtures import Expect, FixtureSet, Manifest
 from loom_source_worker.conformance.harness import Subject
 from loom_source_worker.conformance.spec import Conformance
 from loom_source_worker.loom_client import ClaimLost
@@ -392,10 +394,14 @@ class _Unpaced(_Counted):
         raise StepSpent(1000.0)
 
 
-async def test_a_live_operation_the_pace_leaves_no_time_fails_by_its_deadline() -> None:
+@pytest.mark.parametrize("in_a_turn", [True, False])
+async def test_a_live_operation_the_pace_leaves_no_time_fails_by_its_deadline(
+    in_a_turn: bool,
+) -> None:
     """Fails when a live operation whose pace lets its call start only past its deadline
     fails as an upstream timeout rather than by its deadline, as a live check whose
-    share has no step left does: the upstream was not asked."""
+    share has no step left does, in a turn and in the qualify command alike: the
+    upstream was not asked."""
 
     async def step() -> None:
         pass
@@ -407,6 +413,12 @@ async def test_a_live_operation_the_pace_leaves_no_time_fails_by_its_deadline() 
         credential_mode="connected",
         live_ops=(_Unpaced(),),
     )
-    (op,) = sync._Live(step).subject(subject).live_ops
-    with pytest.raises(TimeoutError):
-        await op.run(op.golden, upstream=None, deadline=0.0)
+    if in_a_turn:
+        subject = sync._Live(step).subject(subject)
+    manifest = Manifest(version=1, transport="mcp", expect=Expect(live_ops=("page_count",)))
+    bench = criteria.Bench(
+        subject, FixtureSet("ops", manifest, ()), asyncio.get_running_loop().time() + 30
+    )
+    live = criteria.CRITERIA["live_ops"].live
+    assert live is not None
+    assert await harness._checked(live, bench) == "deadline:page_count"

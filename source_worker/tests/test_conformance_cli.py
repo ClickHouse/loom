@@ -3,23 +3,28 @@ fixture text."""
 
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import os
 import sys
 from collections.abc import Iterator
+from functools import partial
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 from conformance_fakes import PAIRS, TABLE_PAIRS, profile_document
 from loom_source_worker import sync_main
 from loom_source_worker.conformance import cli
 from loom_source_worker.conformance.fixtures import fixtures_digest
 from loom_source_worker.mapping import digest, load
+from loom_source_worker.readers.http_mapped import HttpSite
+from loom_source_worker.service_backend import ServiceBackend
 from loom_source_worker.spec_check import BUDGET
 from loom_source_worker.sync_types import SyncDocument
-from mapped_fakes import HTTP_MAPPING
+from mapped_fakes import HTTP_MAPPING, ORIGIN, Origin, PagesApi
 from table_fakes import secret
 from test_host_backend import _EXAMPLE, _PAGE_COUNT, _claiming, _recording
 
@@ -329,6 +334,64 @@ def test_a_live_report_shows_no_record_leaving_the_worker(
     assert capsys.readouterr().out.splitlines()[-1] == "Leaving the worker"
     assert _qualify(monkeypatch, "--live", "--profile", profile) == 0
     assert "Leaving the worker" not in capsys.readouterr().out
+
+
+def _paged_recording(tmp_path: Path, api: PagesApi) -> Path:
+    """The listing of `api`, two pages, as the one epoch of a fixture set."""
+    fixtures = tmp_path / "fixtures"
+    epoch = fixtures / "e0"
+    epoch.mkdir(parents=True)
+    for n, query in enumerate(({}, {"token": "2"})):
+        answer = api(httpx.Request("GET", ORIGIN + "/v1/pages", params=query))
+        exchange = {
+            "request": {"method": "GET", "path": "/v1/pages", "query": query},
+            "response": {"status": 200, "body": answer.text},
+        }
+        (epoch / f"list-{n}.json").write_text(json.dumps(exchange))
+    manifest = {
+        "version": 1,
+        "transport": "http",
+        "epochs": ["e0"],
+        "expect": {"ids": list(api.pages)},
+    }
+    (fixtures / "manifest.json").write_text(json.dumps(manifest))
+    return fixtures
+
+
+def test_a_live_check_the_pace_leaves_no_time_fails_by_its_deadline(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `qualify --live --profile` fails a live check whose next request the
+    profile's pacing allows only past the check's deadline as `reader:timeout`, which
+    reads as an upstream that timed out: the upstream was not asked."""
+    api = PagesApi(["a", "b", "c"])
+    fixtures = _paged_recording(tmp_path, api)
+    # One request every 1,000 s, longer than a qualification, and a full listing as the
+    # source an assignment names reads.
+    mapping = copy.deepcopy(HTTP_MAPPING)
+    mapping["pacing"] = {"requests_per_second": 0.001}
+    mapping["list"]["changed_since"] = False
+    mapping["list"]["http"]["query"] = {"token": {"$value": "cursor"}}
+    block = {
+        "words": ["listing"],
+        "fixtures": str(fixtures),
+        "fixtures_sha256": fixtures_digest(fixtures),
+    }
+    path = tmp_path / "profile.json"
+    path.write_text(
+        json.dumps(
+            {"reader": "http_mapped", "origin": ORIGIN, "mapping": mapping, "conformance": block}
+        )
+    )
+    site = Origin(api)
+    sites = {"http_mapped": partial(HttpSite, **site.options())}
+    monkeypatch.setattr(cli, "ServiceBackend", partial(ServiceBackend, readers=sites))
+
+    assert _qualify(monkeypatch, "--live", "--profile", str(path), "--item", "space") == 1
+    assert capsys.readouterr().out.splitlines()[1:] == [
+        f"{'listing':<22} failed live:deadline  (fixtures)"
+    ]
+    assert site.targets() == ["/v1/pages"]
 
 
 def test_the_record_leaving_the_worker_is_printed_with_its_controls_escaped(

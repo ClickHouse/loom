@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Any, Final
 
 from jsonschema import Draft202012Validator, SchemaError
 
-from ..sync_types import Page, ReaderError, SourceReader, SyncAccess, SyncDocument
+from ..sync_types import Page, ReaderError, SourceReader, StepSpent, SyncAccess, SyncDocument
 from .fake_upstream import FAULT_KINDS, NO_FAULTS, Fault, Faults, Recorded, during
 from .fixtures import FIXTURE_FILES_MAX, IDS_MAX, Expect, FixtureSet
 
@@ -357,7 +357,8 @@ def _valid(result: Any, schema: Mapping[str, Any]) -> bool:
 
 async def _live_ops(bench: Bench, *, live: bool) -> str:
     """Each recorded op's binding is read-only, its golden run ends within its deadline
-    on `e0` (or live), and its result validates against its schema."""
+    on `e0` (or live), and its result validates against its schema. A run whose call the
+    pace would start only past its deadline (`StepSpent`) fails by that deadline."""
     names = bench.expect.live_ops
     if not names:
         return "no_ops"
@@ -372,7 +373,7 @@ async def _live_ops(bench: Bench, *, live: bool) -> str:
         try:
             async with asyncio.timeout_at(deadline):
                 result = await op.run(op.golden, upstream=upstream, deadline=deadline)
-        except TimeoutError:
+        except (TimeoutError, StepSpent):
             return f"deadline:{name}"
         if op.result_schema is not None and not _valid(result, op.result_schema):
             return f"schema:{name}"

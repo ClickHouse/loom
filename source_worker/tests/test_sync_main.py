@@ -349,10 +349,32 @@ async def test_a_turn_the_server_paced_is_followed_by_a_wait(
     assert waits.asked == [waited]
 
 
-async def test_a_turn_the_reader_pace_ended_is_followed_by_a_wait_for_that_pace() -> None:
+class _ByProfile(Loom):
+    """`Loom` over one source of each profile in `turns`, by digest, with its reader and
+    the turns it has left: a claim answers the first of them it names, in `turns`'
+    order, and `none` once none of them has a turn left."""
+
+    def __init__(self, turns: dict[str, tuple[str, int]]) -> None:
+        super().__init__()
+        self.turns = turns
+        self.retry_after_s = 3600
+
+    async def claim(self, readers: list[str], digests: list[str]) -> dict[str, Any]:
+        self.due = 0
+        for digest, (reader, left) in self.turns.items():
+            if digest in digests and left > 0:
+                self.turns[digest] = (reader, left - 1)
+                self.reader, self.digest, self.due = reader, digest, 1
+                break
+        return await super().claim(readers, digests)
+
+
+async def test_a_profile_the_reader_pace_ended_is_left_out_of_the_claims_for_that_pace() -> None:
     """Fails when a turn whose mapping's pacing lets its next request start only past the
-    turn's end is followed by a claim at once: each claim would end at its first request
-    with nothing sent, in a burst of claims and commits until the pacing allows one."""
+    turn's end is followed by a claim of its profile before the pacing allows a request,
+    which would end at that request with nothing sent, or by a wait while another
+    profile's source is due: that one is claimed meanwhile, and the loop waits only once
+    nothing else is due, until the paced profile is back."""
     clock = Clock()
     site = Origin(PagesApi(["a", "b"]))
     # One request every 200 s, longer than a turn's 150 s, and a full listing as the
@@ -361,12 +383,23 @@ async def test_a_turn_the_reader_pace_ended_is_followed_by_a_wait_for_that_pace(
     raw["pacing"] = {"requests_per_second": 0.005}
     raw["list"]["changed_since"] = False
     raw["list"]["http"]["query"] = {"token": {"$value": "cursor"}}
-    held = profile("http_mapped", raw)
-    sites = {"http_mapped": partial(HttpSite, **site.options(clock=clock, sleep=clock.sleep))}
-    backend = ServiceBackend([held], sites)
-    loom = Loom(reader="http_mapped", digest=held.digest, due=2)
+    paced = profile("http_mapped", raw)
+    other = parse_profile(json.dumps(_PAGES).encode())
+    sites = {
+        "http_mapped": partial(HttpSite, **site.options(clock=clock, sleep=clock.sleep)),
+        "pages": Pages,
+    }
+    backend = ServiceBackend([paced, other], sites)
+    loom = _ByProfile({paced.digest: ("http_mapped", 2), other.digest: ("pages", 1)})
     loom.turn_ends_in_s = sync.COMMIT_RESERVE_S + 150
-    waits = _Waits(stop_after=2)
+    waits: list[float] = []
+
+    async def wait(stop: asyncio.Event, seconds: float) -> None:
+        waits.append(seconds)
+        clock.t += seconds
+        if len(waits) == 2:
+            stop.set()
+
     try:
         await serve(
             loom,
@@ -376,22 +409,30 @@ async def test_a_turn_the_reader_pace_ended_is_followed_by_a_wait_for_that_pace(
             limits=SyncLimits(),
             poll_seconds=3600,
             stop=asyncio.Event(),
-            wait=waits,
+            wait=wait,
             jitter=lambda: 0.0,
+            clock=clock,
         )
     finally:
         await backend.aclose()
 
-    # The first turn lists a page and cannot fetch; the second cannot list. Each claim
-    # is followed by the wait the pacing asks, not by another claim.
-    assert [name for name, _ in loom.ops if name in ("claim", "commit")] == [
-        "claim",
-        "commit",
-        "claim",
-        "commit",
+    # Each paced turn lists a page and cannot fetch. The claims during its pace name the
+    # other profile alone, and the one that finds nothing due waits for the pace.
+    both, alone = sorted([paced.digest, other.digest]), [other.digest]
+    assert [claim["profile_digests"] for claim in loom.sent("claim")] == [
+        both,
+        alone,
+        alone,
+        both,
+        alone,
     ]
-    assert [commit["listing"] for commit in loom.sent("commit")] == ["partial", "partial"]
-    assert waits.asked == [200.0, 200.0] and site.targets() == ["/v1/pages"]
+    assert [commit["listing"] for commit in loom.sent("commit") if commit["done"]] == [
+        "partial",
+        "complete",
+        "partial",
+    ]
+    assert waits == [pytest.approx(200.0), pytest.approx(200.0)]
+    assert site.targets() == ["/v1/pages", "/v1/pages"]
 
 
 @pytest.mark.parametrize(

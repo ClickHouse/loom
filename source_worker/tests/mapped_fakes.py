@@ -14,10 +14,12 @@ from pathlib import Path
 from typing import Any
 
 import httpx
-from loom_source_worker.mapping import definition_digest
+from loom_source_worker.mapping import definition_digest, load
+from loom_source_worker.readers.mapped import MappedReader
+from loom_source_worker.readers.mcp_mapped import mcp_reader
 from loom_source_worker.service_backend import Profile, parse_profile
 from loom_source_worker.sync_binding import SyncBinding
-from loom_source_worker.sync_types import SourceReader, ToolDefinition
+from loom_source_worker.sync_types import SourceReader, ToolDefinition, ToolResult
 from loom_source_worker.upstream_http import loop_time
 
 ORIGIN = "https://pages.example.com"
@@ -137,11 +139,14 @@ def json_answer(value: Any, status: int = 200, **headers: str) -> httpx.Response
     return httpx.Response(status, json=value, headers=headers)
 
 
+# The limits of the mappings below.
+LIMITS = {"max_result_bytes": 200_000, "max_text_bytes": 100_000, "max_pages_per_turn": 8}
+
 # A version 2 mapping of a JSON pages API: a listing by cursor and a fetch of one page.
 HTTP_MAPPING: dict[str, Any] = {
     "version": 2,
     "link_origins": [ORIGIN],
-    "limits": {"max_result_bytes": 200_000, "max_text_bytes": 100_000, "max_pages_per_turn": 8},
+    "limits": dict(LIMITS),
     "fetch": {
         "http": {"path": ["v1", "pages", {"$value": "document_id"}]},
         "result": "structured",
@@ -299,6 +304,96 @@ def tool_call(name: str, **arguments: Any) -> dict[str, Any]:
         "definition_sha256": definition_digest(tool(name)),
         "arguments": arguments,
     }
+
+
+# The tools a pages server advertises.
+PAGE_TOOLS = [tool(name) for name in ("list", "spaces", "folders", "get", "comments", "labels")]
+
+
+def tool_mapping(**changed: Any) -> dict[str, Any]:
+    """A version 2 mapping of a pages server: a listing by cursor and a fetch."""
+    raw: dict[str, Any] = {
+        "version": 2,
+        "link_origins": [ORIGIN],
+        "limits": dict(LIMITS),
+        "fetch": {
+            **tool_call("get", id={"$value": "document_id"}),
+            "result": "structured",
+            "id_path": "$.id",
+            "title_path": "$.title",
+            "text_path": "$.body",
+        },
+        "list": {
+            **tool_call("list", space={"$value": "scope"}, cursor={"$value": "cursor"}),
+            "result": "structured",
+            "items_path": "$.data",
+            "id_path": "$.id",
+            "revision_path": "$.rev",
+            "next_cursor_path": "$.next_token",
+            "complete": True,
+            "changed_since": False,
+        },
+        "removed": {"mode": "listing"},
+    }
+    raw.update(changed)
+    return raw
+
+
+def page_record(page_id: str) -> dict[str, Any]:
+    """The record a pages server's `get` answers for `page_id`."""
+    return {"id": page_id, "rev": "r1", "title": f"Page {page_id}", "body": f"Text {page_id}."}
+
+
+class PageTools:
+    """The pages server's tools: `list` lists `ids` two a page by cursor, `get` answers
+    one, `comments` and `labels` a value for one."""
+
+    def __init__(self, ids: list[str]) -> None:
+        self.ids = ids
+        # A tool's answer in place of its own, by tool name.
+        self.answers: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {}
+
+    def __call__(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        if name in self.answers:
+            return self.answers[name](arguments)
+        if name == "list":
+            listed = [{"id": one, "rev": "r1"} for one in self.ids]
+            return structured(page_of(listed, 2, arguments.get("cursor")))
+        if name == "get":
+            return structured(page_record(arguments["id"]))
+        return structured({"data": [f"{name} of {arguments['id']}"]})
+
+
+class Caller:
+    """`ToolCaller` over `answer`: it advertises `tools`, and logs each call's tool and
+    arguments in `calls`."""
+
+    def __init__(
+        self,
+        answer: Callable[[str, dict[str, Any]], dict[str, Any]],
+        tools: list[ToolDefinition] | None = None,
+    ) -> None:
+        self.answer, self.tools = answer, list(PAGE_TOOLS if tools is None else tools)
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+
+    async def list_tools(self, *, deadline: float) -> list[ToolDefinition]:
+        return list(self.tools)
+
+    async def call_tool(
+        self, name: str, arguments: dict[str, Any], *, deadline: float
+    ) -> ToolResult:
+        self.calls.append((name, arguments))
+        result = self.answer(name, arguments)
+        texts = [block["text"] for block in result["content"]]
+        return ToolResult(result.get("structuredContent"), texts, result.get("isError") is True)
+
+    def tools_called(self) -> list[str]:
+        return [name for name, _ in self.calls]
+
+
+def tool_reader(caller: Caller, raw: dict[str, Any]) -> MappedReader:
+    """The mapped reader of the mapping `raw` over `caller`, listing the space `space`."""
+    return mcp_reader(load(json.dumps(raw).encode()), caller, items=[], scope="space")
 
 
 class Bound:

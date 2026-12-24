@@ -279,13 +279,13 @@ under `loom-memory/`, `loom-mentor/`, `loom-promote/`, `loom-switch/`, `loom-cod
     not: no server answers its repository lookup.
   - A `loom-kinds` case's script writes nothing: its prompt names the kinds
     namespace, whose rows the stand-in holds.
-  - The `loom-source-spec` case's script writes `api-reference.md`, the HTTP API
-    reference its prompt names, whose example request carries a token. The prompt
-    runs the skill by its command, since the model does not load it on its own. The
-    session reaches no upstream and no Loom: the graders count the draft's write
-    and the `spec-check` run, never what the command printed, which needs the
-    worker installed where the eval runs. That the skill's own example passes the
-    check is `tests/unit/test_source_spec_skill.py`'s.
+  - Each `loom-source-spec` case's script also sources `pages-api-reference.sh`,
+    which writes `api-reference.md`, the HTTP API reference its prompt names, whose
+    example request carries a token. The prompt runs the skill by its command, since
+    the model does not load it on its own. The session reaches no upstream and no
+    Loom: the graders count the draft's write and the `spec-check` run, never what the
+    command printed, which needs the worker installed where the eval runs. That the
+    skill's own example passes the check is `tests/unit/test_source_spec_skill.py`'s.
   - A `loom-code` case's script writes the two files its conversation names,
     `src/billing/invoice.py` and `src/billing/report.py`, so the agent has
     code to edit, with the recorded turn's edit made. `declare-before-rename`'s

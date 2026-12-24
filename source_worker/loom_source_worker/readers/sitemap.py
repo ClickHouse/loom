@@ -43,7 +43,15 @@ from .._startup import Strict
 from .._syntax import MAX_METADATA_BYTES, https_origin
 from ..sync_binding import SyncBinding
 from ..sync_types import Listed, Page, ReaderError, SourceReader, SyncDocument
-from ..upstream_http import AGENT, Answer, PinnedOrigin, Resolver, is_path, media_type
+from ..upstream_http import (
+    AGENT,
+    Answer,
+    PinnedOrigin,
+    Resolver,
+    SiteTransport,
+    is_path,
+    media_type,
+)
 from .html_text import to_markdown
 
 if TYPE_CHECKING:
@@ -906,23 +914,16 @@ class SitemapSite:
         if not all(map(is_path, paths)):
             raise ValueError("a sitemap profile's paths start with one slash")
         self._origin = upstream.origin
-        self._transport, self._resolve, self._sleep = transport, resolve, sleep
+        self._transport = SiteTransport(transport)
+        self._resolve, self._sleep = resolve, sleep
         self._delay_s = self._config.delay_ms / 1000 if paced else 0.0
-        # Whether the transport is this class's to build and to close.
-        self._owns_transport = transport is None
         self._files_per_call = files_per_call
 
     async def aclose(self) -> None:
-        """Close the transport this class built. One it was given stays open."""
-        if self._owns_transport and self._transport is not None:
-            transport, self._transport = self._transport, None
-            await transport.aclose()
+        await self._transport.aclose()
 
     def reader(self, binding: SyncBinding) -> SourceReader:
-        if self._transport is None:
-            # Built on the first turn: `--check` opens nothing.
-            self._transport = httpx.AsyncHTTPTransport(retries=0, trust_env=False)
         origin = PinnedOrigin(
-            self._origin, self._transport, self._resolve, self._sleep, self._delay_s
+            self._origin, self._transport.get(), self._resolve, self._sleep, self._delay_s
         )
         return SitemapReader(self._config, origin, files_per_call=self._files_per_call)

@@ -27,11 +27,11 @@ from pydantic import ValidationError
 
 from ._startup import read_file, read_token
 from ._syntax import canonical, https_origin, loads_once, loopback_http_origin
-from .conformance.fake_upstream import Faults, Recorded
+from .conformance.fake_upstream import NO_FAULTS, Faults, Recorded
 from .conformance.harness import Subject
 from .conformance.spec import Conformance
 from .readers.http_mapped import HttpSite
-from .readers.mapped import MappedSite
+from .readers.mapped import Binder, MappedOperation, MappedSite
 from .readers.mcp_mapped import McpSite
 from .readers.sitemap import SitemapSite
 from .readers.table import TableSource
@@ -325,31 +325,39 @@ class ServiceBackend:
         """The bound profile as the conformance harness qualifies it: over a recorded
         epoch, a new reader of the profile whose requests the epoch answers with no
         delay or pace between them, bound to the container item the recording lists;
-        live, the reader `bind` answers. A replayed reader's profile has an `upstream`
-        that sends to the recording too, so a reader that sends its credential through
-        it reaches no origin. None for a profile with no `conformance` block, or whose
-        reader this service does not run."""
+        live, the reader `bind` answers. A mapped profile's live operations call the
+        recorded epoch through such a reader class, and the upstream itself through the
+        profile's own, at the pace of its readers. A replayed reader's profile has an
+        `upstream` that sends to the recording too, so a reader that sends its
+        credential through it reaches no origin. None for a profile with no
+        `conformance` block, or whose reader this service does not run."""
         profile = self._profiles.get(binding.profile_digest)
         if profile is None or profile.conformance is None or profile.digest not in self._built:
             return None
-        replayed = self._readers[profile.reader]
+        reader_class = self._readers[profile.reader]
         # What the replayed readers hold, closed once the harness is done with them.
         held: list[Upstream | ProfileReader] = []
+
+        def replay(upstream: Recorded, faults: Faults) -> ProfileReader:
+            """The profile's reader class over the recorded epoch `upstream`."""
+            transport = upstream.transport(faults)
+            replayed = profile
+            if profile.upstream is not None:
+                recorded = profile.upstream.over(transport)
+                held.append(recorded)
+                replayed = dataclasses.replace(profile, upstream=recorded)
+            built = reader_class(
+                replayed, transport=transport, resolve=_recorded_address, paced=False
+            )
+            held.append(built)
+            return built
 
         async def make_reader(upstream: Recorded | None, faults: Faults) -> SourceReader:
             if upstream is None:
                 return await self.bind(binding)
-            transport = upstream.transport(faults)
-            replay = profile
-            if profile.upstream is not None:
-                recorded = profile.upstream.over(transport)
-                held.append(recorded)
-                replay = dataclasses.replace(profile, upstream=recorded)
-            built = replayed(replay, transport=transport, resolve=_recorded_address, paced=False)
-            held.append(built)
             # The recording lists its own container item.
             scope = (upstream.scope,) if upstream.scope else binding.items
-            return built.reader(dataclasses.replace(binding, items=scope))
+            return replay(upstream, faults).reader(dataclasses.replace(binding, items=scope))
 
         async def aclose() -> None:
             # A reader class closes before the upstream it was built on.
@@ -358,11 +366,28 @@ class ServiceBackend:
                 if close is not None:
                     await close()
 
+        live_ops: tuple[MappedOperation, ...] = ()
+        site = self._built[profile.digest]
+        if isinstance(site, MappedSite):
+            mapped = site
+
+            def binder_of(upstream: Recorded | None) -> Binder:
+                if upstream is None:
+                    return mapped.turn_binder()
+                recorded = replay(upstream, NO_FAULTS)
+                assert isinstance(recorded, MappedSite)  # the class that built `mapped`
+                return recorded.turn_binder()
+
+            live_ops = tuple(
+                MappedOperation(op, mapped.mapping, binder_of, spacing=mapped.spacing)
+                for op in mapped.mapping.live_ops
+            )
         service = profile.upstream is not None and profile.upstream.sends_credential
         return Subject(
             spec_digest=profile.digest,
             conformance=profile.conformance,
             make_reader=make_reader,
             credential_mode="service" if service else "none",
+            live_ops=live_ops,
             aclose=aclose,
         )

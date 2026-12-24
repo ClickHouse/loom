@@ -278,7 +278,10 @@ the definition the operation pins: otherwise the `live_ops` word fails
 `reader:mapping_changed`. The result is read as `result` says, at `result_path` when the
 operation names one (a `text` result names none), under the mapping's `limits` and
 `denied`, and `result_schema` checks it. In a turn's live stage each run is a step of
-the turn's share, as each call of a live reader is.
+the turn's share, as each call of a live reader is. A service runs a mapped profile's
+live operations through the profile's own reader class, over its HTTP requests or its
+server's tools: on a recorded epoch with no wait, and against the upstream at the pace
+of the profile's readers.
 
 ## The complexity budget
 
@@ -576,20 +579,22 @@ after it (`sync_types.CallsPerStep`), so every call is one step of the share. Th
 mapping's `pacing` spaces the calls at the upstream's own rate as well, one call at a
 time, and a call's own deadline starts once its wait is over. A call whose wait would
 reach the step's deadline is not sent: the step ends at once, and the turn reads it as
-its time spent, as when its share has no step left (`sync_types.StepSpent`). A turn it
-ended `partial` asks the worker to wait until the pace lets that call start before the
-next claim, at most as long as the worker waits when no source is due; a live check it
-stops fails `deadline`. Beside a host the tool listing shares the slot of the turn's
-first call. A service's protocol
-session sends requests of its own beside the calls, so the session spaces each of its
-requests by the pacing in the reader's place: the requests that open the session and
-list its tools keep that rate as well, each waits for its start before its deadline
-starts, and one whose wait would reach the step's deadline is not sent. The pace holds
-per upstream, not per reader: a service's reader class, and beside a host each
-connection under each mapping, holds one spacing for every reader it builds, so the
-readers of a turn, its live checks and live operations included, and the next turn keep
-it. A replay of a recording waits for no pace: its reader class is built with `paced`
-false.
+its time spent, as when its share has no step left (`sync_types.StepSpent`). The turn's
+report names its profile with the wait until the pace lets that call start
+(`TurnReport.pace_wait`), and the service loop leaves that profile out of its claims
+until then: the worker's other profiles are claimed meanwhile, and no claim of the
+profile's sources ends at the same call with nothing sent. The conformance harness reads
+it as its deadline, so a live check or live operation it stops fails `deadline`, in a
+turn and in `qualify --live` alike. Beside a host the tool listing shares the slot of
+the turn's first call. A service's protocol session sends requests of its own beside the
+calls, so the session spaces each of its requests by the pacing in the reader's place:
+the requests that open the session and list its tools keep that rate as well, each waits
+for its start before its deadline starts, and one whose wait would reach the step's
+deadline is not sent. The pace holds per upstream, not per reader: a service's reader
+class, and beside a host each connection under each mapping, holds one spacing for every
+reader it builds, so the readers of a turn, its live checks and live operations
+included, and the next turn keep it. A replay of a recording waits for no pace: its
+reader class is built with `paced` false.
 
 **Listing.** A listing with `levels` lists the scope's items, then each item's items
 under the `parent` placeholder, down to the documents. Its checkpoint's cursor holds,
@@ -1051,15 +1056,15 @@ python source_worker/qualification/record_mapped.py \
 ```
 
 `factory()` returns the `ToolCaller`, whose `list_tools` and `call_tool` each take the
-`deadline` keyword. The mapping is one the mapped reader runs: the
-recorder records tool calls, so a mapping with an HTTP request is refused. The scope
-must list in exactly two pages, and the listing of what changed since must fit one page:
-the recorder stops otherwise, because a recording holds one call of that listing. The
-recorder writes the mapped tools' definitions (`tools.json`), one file a call
-(`list_first`, `list_second`, `list_changed`, `list_empty`, `fetch`, `fetch_missing`,
-`fetch_truncated`, `fetch_denied`), each with the call's name, arguments and result, and
-`expected.json`: per document its id, title, link, revision, modified time and, for the
-fetched one, the SHA-256 of its text.
+`deadline` keyword. The mapping is one the mapped reader runs: the recorder records tool
+calls, so a mapping with an HTTP request is refused. The scope must list in exactly two
+pages, and the listing of what changed since must fit one page: the recorder stops
+otherwise, because a recording holds one call of that listing. The recorder writes the
+mapped tools' definitions (`tools.json`), one file a call (`list_first`, `list_second`,
+`list_changed`, `list_empty`, `fetch`, `fetch_missing`, `fetch_truncated`,
+`fetch_denied`), each with the call's name, arguments and result, and `expected.json`:
+per document its id, title, link, revision, modified time and, for the fetched one, the
+SHA-256 of its text.
 
 Before anything is written, every upstream id, every cursor and every name given with
 `--name` is replaced by a neutral value such as `doc-0001`, the same wherever it recurs.

@@ -138,8 +138,9 @@ accounts, each with its own assignments. A subject is offered 2,000 sources at m
   worker waits what the claim answered, `poll_seconds` at most. A turn that a rate limit
   of Loom ended is followed by the wait that answer asked, `poll_seconds` at most. A
   turn that a mapping's `pacing` ended, its next request allowed to start only past the
-  turn's end, is followed by a wait until that request may start, `poll_seconds` at
-  most.
+  turn's end, leaves its profile out of the claims until that request may start: the
+  other profiles' sources are claimed meanwhile, and when none of them is due the
+  worker waits for the first profile left out, `poll_seconds` at most.
 - A turn uploads `documents_per_turn` documents at most and ends `importing` when more
   are left; the next turn goes on from the checkpoint.
 - A document whose upload is over the request cap of Loom (`LOOM_MAX_REQUEST_BYTES`) or
@@ -392,7 +393,10 @@ takes](#1-write-a-profile-and-print-its-digest): the recording answers every req
 and no delay or pace between requests is waited. The profile the class is given sends
 through the recording too, so a reader that sends its credential through the profile's
 `upstream` reaches no origin. `--live` then reads the upstream with the reader the
-worker runs.
+worker runs. A mapped profile's live operations run the same way: on each recorded
+epoch with no wait, then against the upstream at the pace of the profile's readers. A
+live check whose next request that pace would start only past the check's deadline
+fails `deadline`, as one that ran out of time does: the upstream was not asked.
 
 The profile is read as the source it will serve. A reader that serves only the
 namespaces and items its profile names, as the `table` reader does, needs them named as

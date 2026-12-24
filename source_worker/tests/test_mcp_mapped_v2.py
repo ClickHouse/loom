@@ -8,7 +8,6 @@ from __future__ import annotations
 import asyncio
 import json
 import random
-from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -21,7 +20,7 @@ from loom_source_worker.conformance.spec import Conformance
 from loom_source_worker.host import load_mappings
 from loom_source_worker.loom_client import ToolCallerLoom
 from loom_source_worker.mapping import load
-from loom_source_worker.readers.mapped import MappedReader, spacing_of
+from loom_source_worker.readers.mapped import spacing_of
 from loom_source_worker.readers.mcp_mapped import McpSite, mcp_reader
 from loom_source_worker.sync import SyncLimits, run_turn
 from loom_source_worker.sync_types import (
@@ -30,13 +29,15 @@ from loom_source_worker.sync_types import (
     ReaderError,
     SourceReader,
     ToolDefinition,
-    ToolResult,
 )
 from mapped_fakes import (
-    ORIGIN,
+    LIMITS,
+    PAGE_TOOLS,
     PATH,
     TOKEN,
+    Caller,
     Clock,
+    PageTools,
     ToolServer,
     bound_to,
     errored,
@@ -46,100 +47,15 @@ from mapped_fakes import (
     token_file,
     tool,
     tool_call,
+    tool_mapping,
+    tool_reader,
 )
 from test_sync_budget import _Shares
 from test_sync_engine import _Backend, _Clock, _Server, _turn
 
-_LIMITS = {"max_result_bytes": 200_000, "max_text_bytes": 100_000, "max_pages_per_turn": 8}
-_TOOLS = [tool(name) for name in ("list", "spaces", "folders", "get", "comments", "labels")]
-
 
 def _soon() -> float:
     return asyncio.get_running_loop().time() + 30
-
-
-def _mapping(**changed: Any) -> dict[str, Any]:
-    """A version 2 mapping of a pages server: a listing by cursor and a fetch."""
-    raw: dict[str, Any] = {
-        "version": 2,
-        "link_origins": [ORIGIN],
-        "limits": dict(_LIMITS),
-        "fetch": {
-            **tool_call("get", id={"$value": "document_id"}),
-            "result": "structured",
-            "id_path": "$.id",
-            "title_path": "$.title",
-            "text_path": "$.body",
-        },
-        "list": {
-            **tool_call("list", space={"$value": "scope"}, cursor={"$value": "cursor"}),
-            "result": "structured",
-            "items_path": "$.data",
-            "id_path": "$.id",
-            "revision_path": "$.rev",
-            "next_cursor_path": "$.next_token",
-            "complete": True,
-            "changed_since": False,
-        },
-        "removed": {"mode": "listing"},
-    }
-    raw.update(changed)
-    return raw
-
-
-def _record(page_id: str) -> dict[str, Any]:
-    return {"id": page_id, "rev": "r1", "title": f"Page {page_id}", "body": f"Text {page_id}."}
-
-
-class _Pages:
-    """The pages server's tools: `list` lists `ids` two a page by cursor, `get` answers
-    one, `comments` and `labels` a value for one."""
-
-    def __init__(self, ids: list[str]) -> None:
-        self.ids = ids
-        # A tool's answer in place of its own, by tool name.
-        self.answers: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {}
-
-    def __call__(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
-        if name in self.answers:
-            return self.answers[name](arguments)
-        if name == "list":
-            listed = [{"id": one, "rev": "r1"} for one in self.ids]
-            return structured(page_of(listed, 2, arguments.get("cursor")))
-        if name == "get":
-            return structured(_record(arguments["id"]))
-        return structured({"data": [f"{name} of {arguments['id']}"]})
-
-
-class _Tools:
-    """`ToolCaller` over `answer`: it advertises `tools`, and logs each call's tool and
-    arguments in `calls`."""
-
-    def __init__(
-        self,
-        answer: Callable[[str, dict[str, Any]], dict[str, Any]],
-        tools: list[ToolDefinition] | None = None,
-    ) -> None:
-        self.answer, self.tools = answer, list(_TOOLS if tools is None else tools)
-        self.calls: list[tuple[str, dict[str, Any]]] = []
-
-    async def list_tools(self, *, deadline: float) -> list[ToolDefinition]:
-        return list(self.tools)
-
-    async def call_tool(
-        self, name: str, arguments: dict[str, Any], *, deadline: float
-    ) -> ToolResult:
-        self.calls.append((name, arguments))
-        result = self.answer(name, arguments)
-        texts = [block["text"] for block in result["content"]]
-        return ToolResult(result.get("structuredContent"), texts, result.get("isError") is True)
-
-    def tools_called(self) -> list[str]:
-        return [name for name, _ in self.calls]
-
-
-def _reader(caller: _Tools, raw: dict[str, Any]) -> MappedReader:
-    return mcp_reader(load(json.dumps(raw).encode()), caller, items=[], scope="space")
 
 
 async def _pages(reader: SourceReader, checkpoint: str | None = None) -> list[Page]:
@@ -157,9 +73,9 @@ async def test_a_session_opens_lists_the_tools_once_and_calls_them(
     """Fails when the service's session does not open before its first request, lists
     the tools more than once a turn, drops the session id or the protocol version from
     a later request, sends no bearer token, or cannot read an event stream."""
-    server = ToolServer(list(_TOOLS), _Pages(["one", "two", "three"]))
+    server = ToolServer(list(PAGE_TOOLS), PageTools(["one", "two", "three"]))
     server.stream = stream
-    raw = _mapping()
+    raw = tool_mapping()
     held = profile("mcp_mapped", raw, path=PATH, credential_file=str(token_file(tmp_path)))
     reader = McpSite(held, **server.options()).reader(bound_to("mcp_mapped", raw))
 
@@ -188,9 +104,9 @@ async def test_an_answer_that_arrives_a_byte_at_a_time_is_read_whole(stream: boo
     """Fails when an answer whose pieces split a line end, or the blank line that ends an
     event, is not read as the one answer it is, or when an event that answers no request
     is taken for the answer."""
-    server = ToolServer(list(_TOOLS), _Pages(["one"]))
+    server = ToolServer(list(PAGE_TOOLS), PageTools(["one"]))
     server.stream, server.piece = stream, 1
-    raw = _mapping()
+    raw = tool_mapping()
     reader = McpSite(profile("mcp_mapped", raw, path=PATH), **server.options()).reader(
         bound_to("mcp_mapped", raw)
     )
@@ -211,9 +127,9 @@ async def test_an_answer_that_arrives_a_byte_at_a_time_is_read_whole(stream: boo
 async def test_an_endpoint_that_refuses_ends_the_turn(status: int, code: str) -> None:
     """Fails when the server's own refusal of the session costs one document instead of
     ending the turn, or loses its class."""
-    server = ToolServer(list(_TOOLS), _Pages(["one"]))
+    server = ToolServer(list(PAGE_TOOLS), PageTools(["one"]))
     server.answer = lambda request: httpx.Response(status, json={"error": "no"})
-    raw = _mapping()
+    raw = tool_mapping()
     reader = McpSite(profile("mcp_mapped", raw, path=PATH), **server.options()).reader(
         bound_to("mcp_mapped", raw)
     )
@@ -223,9 +139,9 @@ async def test_an_endpoint_that_refuses_ends_the_turn(status: int, code: str) ->
 
 
 async def test_a_stalled_session_ends_inside_the_call_timeout() -> None:
-    server = ToolServer(list(_TOOLS), _Pages(["one"]))
+    server = ToolServer(list(PAGE_TOOLS), PageTools(["one"]))
     server.hangs = True
-    raw = _mapping()
+    raw = tool_mapping()
     site = McpSite(profile("mcp_mapped", raw, path=PATH), **server.options(call_timeout_s=0.2))
     reader = site.reader(bound_to("mcp_mapped", raw))
     loop = asyncio.get_running_loop()
@@ -244,9 +160,9 @@ async def test_the_mapping_pacing_spaces_every_request_of_every_session() -> Non
     next reader, such as a live check's, opens its session with no wait after the last
     reader's tool call."""
     clock = Clock()
-    server = ToolServer(list(_TOOLS), _Pages(["one"]))
+    server = ToolServer(list(PAGE_TOOLS), PageTools(["one"]))
     server.clock = clock
-    raw = _mapping(pacing={"requests_per_second": 10})
+    raw = tool_mapping(pacing={"requests_per_second": 10})
     options = server.options(clock=clock, sleep=clock.sleep, call_timeout_s=0.2)
     site = McpSite(profile("mcp_mapped", raw, path=PATH), **options)
 
@@ -266,8 +182,8 @@ async def test_a_replay_of_a_paced_profile_waits_for_no_pace() -> None:
     requests by the mapping's pacing: the recording answers each request at once, and
     at one request every 1,000 s every request after the first would be refused as the
     step's time spent."""
-    server = ToolServer(list(_TOOLS), _Pages(["a", "b", "c"]))
-    raw = _mapping(pacing={"requests_per_second": 0.001})
+    server = ToolServer(list(PAGE_TOOLS), PageTools(["a", "b", "c"]))
+    raw = tool_mapping(pacing={"requests_per_second": 0.001})
     site = McpSite(profile("mcp_mapped", raw, path=PATH), paced=False, **server.options())
     reader = site.reader(bound_to("mcp_mapped", raw))
 
@@ -289,11 +205,11 @@ async def test_a_turn_cut_between_two_requests_of_the_session_ends_at_once() -> 
     async def sleep(seconds: float) -> None:
         clock.t += seconds
 
-    tools = ToolServer(list(_TOOLS), _Pages(["one", "two", "three"]))
+    tools = ToolServer(list(PAGE_TOOLS), PageTools(["one", "two", "three"]))
     # One request every 1.25 s: the session opens and lists its tools at 0, 1.25 and
     # 2.5, lists the first page at 3.75 and fetches at 5 and 6.25. The second page may
     # start at 7.5, past the deadline at 7.
-    raw = _mapping(pacing={"requests_per_second": 0.8})
+    raw = tool_mapping(pacing={"requests_per_second": 0.8})
     site = McpSite(profile("mcp_mapped", raw, path=PATH), **tools.options(clock=clock, sleep=sleep))
     server = _Server()
     server.turn_ends_in_s = sync.COMMIT_RESERVE_S + 7
@@ -310,17 +226,17 @@ async def test_a_tool_listing_the_pace_puts_past_the_deadline_ends_the_turn_at_o
     """Fails when a request that opens the session or lists its tools is spaced against
     no deadline: it would be sent past the step's deadline, or wait for it and end the
     turn with `timeout` as its error and a back-off, instead of ending it `partial` at
-    once and asking the worker to wait for that request's start before its next claim."""
+    once and reporting its profile with the wait until that request may start."""
     clock = _Clock()
     started = clock.t = asyncio.get_running_loop().time()
 
     async def sleep(seconds: float) -> None:
         clock.t += seconds
 
-    tools = ToolServer(list(_TOOLS), _Pages(["one"]))
+    tools = ToolServer(list(PAGE_TOOLS), PageTools(["one"]))
     # One request every 1.25 s: the session opens at 0 and 1.25, and may list its tools
     # only at 2.5, past the deadline at 2.
-    raw = _mapping(pacing={"requests_per_second": 0.8})
+    raw = tool_mapping(pacing={"requests_per_second": 0.8})
     site = McpSite(profile("mcp_mapped", raw, path=PATH), **tools.options(clock=clock, sleep=sleep))
     server = _Server()
     server.turn_ends_in_s = sync.COMMIT_RESERVE_S + 2
@@ -330,14 +246,14 @@ async def test_a_tool_listing_the_pace_puts_past_the_deadline_ends_the_turn_at_o
     assert (report.outcome, report.listing, report.error) == ("done", "partial", "")
     assert tools.methods == ["initialize", "notifications/initialized"]
     assert clock.t == pytest.approx(started + 1.25)
-    # The listing may start 1.25 s later: without the wait, the next claim would end at
-    # the same request, with nothing sent.
-    assert report.retry_after_s == 2
+    # The listing may start 1.25 s later: a claim of the profile before then would end
+    # at the same request, with nothing sent.
+    assert report.pace_wait == ("d" * 64, pytest.approx(1.25))
 
 
 def _followed() -> dict[str, Any]:
     """The mapping with two follow-ups, one reading a value of the fetch."""
-    raw = _mapping()
+    raw = tool_mapping()
     raw["fetch"]["follow_ups"] = [
         {"name": "comments", "call": tool_call("comments", id={"$value": "document_id"})},
         {
@@ -352,10 +268,10 @@ def _followed() -> dict[str, Any]:
 @pytest.mark.parametrize(
     "advertised",
     [
-        [one for one in _TOOLS if one.name != "labels"],
-        [*(one for one in _TOOLS if one.name != "labels"), tool("labels", read_only=False)],
+        [one for one in PAGE_TOOLS if one.name != "labels"],
+        [*(one for one in PAGE_TOOLS if one.name != "labels"), tool("labels", read_only=False)],
         [
-            *(one for one in _TOOLS if one.name != "labels"),
+            *(one for one in PAGE_TOOLS if one.name != "labels"),
             ToolDefinition("labels", {"type": "object", "required": ["id"]}, None, True),
         ],
     ],
@@ -364,17 +280,17 @@ def _followed() -> dict[str, Any]:
 async def test_a_follow_up_tool_advertised_otherwise_refuses_before_any_call(
     advertised: list[ToolDefinition],
 ) -> None:
-    caller = _Tools(_Pages(["one"]), advertised)
+    caller = Caller(PageTools(["one"]), advertised)
     with pytest.raises(ReaderError, match="^mapping_changed$"):
-        await _reader(caller, _followed()).fetch("one", deadline=_soon())
+        await tool_reader(caller, _followed()).fetch("one", deadline=_soon())
     assert caller.calls == []
 
 
 async def test_each_call_of_a_step_after_its_first_waits_for_the_share() -> None:
     """Fails when a follow-up is sent without the share allowing it, or when the fetch
     the turn's own step allowed waits for a second one."""
-    caller = _Tools(_Pages(["one"]))
-    reader = _reader(caller, _followed())
+    caller = Caller(PageTools(["one"]))
+    reader = tool_reader(caller, _followed())
     waited: list[list[str]] = []
 
     async def before_call() -> None:
@@ -392,7 +308,7 @@ async def test_each_call_of_a_step_after_its_first_waits_for_the_share() -> None
 
 def _levels(max_pages: int = 8) -> dict[str, Any]:
     """The mapping, listing the scope's spaces and then each space's pages."""
-    raw = _mapping(limits={**_LIMITS, "max_pages_per_turn": max_pages})
+    raw = tool_mapping(limits={**LIMITS, "max_pages_per_turn": max_pages})
     listing = raw["list"]
     listing.update(tool_call("spaces", space={"$value": "scope"}))
     del listing["next_cursor_path"]
@@ -407,8 +323,8 @@ def _levels(max_pages: int = 8) -> dict[str, Any]:
     return raw
 
 
-def _spaces(contents: dict[str, list[str]]) -> _Pages:
-    pages = _Pages([])
+def _spaces(contents: dict[str, list[str]]) -> PageTools:
+    pages = PageTools([])
 
     def listed(arguments: dict[str, Any]) -> dict[str, Any]:
         items = [{"id": one, "rev": "r1"} for one in contents[arguments["space"]]]
@@ -420,8 +336,8 @@ def _spaces(contents: dict[str, list[str]]) -> _Pages:
 
 
 async def test_a_listing_with_levels_lists_each_parent_in_turn() -> None:
-    caller = _Tools(_spaces({"s1": ["a", "b", "c"], "s2": [], "s3": ["d"]}))
-    reader = _reader(caller, _levels())
+    caller = Caller(_spaces({"s1": ["a", "b", "c"], "s2": [], "s3": ["d"]}))
+    reader = tool_reader(caller, _levels())
     waited: list[int] = []
 
     async def before_call() -> None:
@@ -449,12 +365,12 @@ async def test_a_listing_with_levels_resumes_where_its_calls_ran_out() -> None:
     """Fails when a walk cut by the calls one turn may make loses its place: the next
     turn reads the level above again, uncounted, and goes on with the next parent."""
     contents = {"s1": ["a", "b"], "s2": ["c"]}
-    caller = _Tools(_spaces(contents))
-    first = await _pages(_reader(caller, _levels(max_pages=2)))
+    caller = Caller(_spaces(contents))
+    first = await _pages(tool_reader(caller, _levels(max_pages=2)))
     assert _ids(first) == ["a", "b"] and first[-1].more and not first[-1].complete
 
     caller.calls.clear()
-    rest = await _pages(_reader(caller, _levels(max_pages=2)), first[-1].checkpoint)
+    rest = await _pages(tool_reader(caller, _levels(max_pages=2)), first[-1].checkpoint)
     assert _ids(rest) == ["c"] and not rest[-1].more and not rest[-1].complete
     assert [(name, arguments.get("space")) for name, arguments in caller.calls] == [
         ("spaces", "space"),
@@ -482,7 +398,7 @@ async def test_a_turn_waits_for_its_share_before_every_upstream_call() -> None:
     raw["fetch"] = _followed()["fetch"]
     mapping = load(json.dumps(raw).encode())
     reader = mcp_reader(
-        mapping, _Tools(answer), items=[], scope="space", spacing=spacing_of(mapping, clock=clock)
+        mapping, Caller(answer), items=[], scope="space", spacing=spacing_of(mapping, clock=clock)
     )
 
     async def sleep(seconds: float) -> None:
@@ -514,7 +430,7 @@ async def test_a_live_check_waits_for_its_share_before_every_upstream_call() -> 
     share before each call of a step after the first: a follow-up of a live fetch would
     reach the upstream with no step of its own."""
     events: list[str] = []
-    pages = _Pages(["one"])
+    pages = PageTools(["one"])
 
     def answer(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         events.append(name)
@@ -524,7 +440,7 @@ async def test_a_live_check_waits_for_its_share_before_every_upstream_call() -> 
         events.append("step")
 
     async def make_reader(upstream: Recorded | None, faults: Faults) -> SourceReader:
-        return _reader(_Tools(answer), _followed())
+        return tool_reader(Caller(answer), _followed())
 
     subject = Subject(
         spec_digest="a" * 64,
@@ -550,10 +466,10 @@ def _two_levels(max_pages: int) -> dict[str, Any]:
     return raw
 
 
-def _tree(spaces: dict[str, dict[str, list[str]]]) -> _Pages:
+def _tree(spaces: dict[str, dict[str, list[str]]]) -> PageTools:
     """The pages server over `spaces`, read as it stands at each call: the scope's
     spaces, each space's folders, and each folder's pages two a page."""
-    pages = _Pages([])
+    pages = PageTools([])
 
     def listed(arguments: dict[str, Any]) -> dict[str, Any]:
         folders = {name: ids for held in spaces.values() for name, ids in held.items()}
@@ -573,13 +489,13 @@ async def test_a_walk_resumes_past_a_parent_its_upstream_no_longer_lists() -> No
     resumes after that space was removed upstream by reading past the page: it would
     raise outside the reader's codes and stop the worker on every turn."""
     spaces = {"s1": {"f1": ["a"]}, "s2": {"f2": ["b", "c", "d"]}}
-    caller = _Tools(_tree(spaces))
-    first = await _pages(_reader(caller, _two_levels(max_pages=5)))
+    caller = Caller(_tree(spaces))
+    first = await _pages(tool_reader(caller, _two_levels(max_pages=5)))
     assert _ids(first) == ["a", "b", "c"] and first[-1].more
 
     del spaces["s2"]
     caller.calls.clear()
-    rest = await _pages(_reader(caller, _two_levels(max_pages=5)), first[-1].checkpoint)
+    rest = await _pages(tool_reader(caller, _two_levels(max_pages=5)), first[-1].checkpoint)
     assert _ids(rest) == [] and not rest[-1].more and not rest[-1].complete
     assert caller.tools_called() == ["spaces"]
 
@@ -595,16 +511,16 @@ async def test_a_walk_moved_past_a_lost_parent_keeps_a_position_it_reads() -> No
         "s3": {},
         "s4": {"f4": ["d"]},
     }
-    caller = _Tools(_tree(spaces))
-    first = await _pages(_reader(caller, _two_levels(max_pages=4)))
+    caller = Caller(_tree(spaces))
+    first = await _pages(tool_reader(caller, _two_levels(max_pages=4)))
     assert _ids(first) == ["a", "b"] and first[-1].more
 
     del spaces["s1"]["f2"]
-    cut = await _pages(_reader(caller, _two_levels(max_pages=2)), first[-1].checkpoint)
+    cut = await _pages(tool_reader(caller, _two_levels(max_pages=2)), first[-1].checkpoint)
     assert _ids(cut) == [] and cut[-1].more
 
     caller.calls.clear()
-    rest = await _pages(_reader(caller, _two_levels(max_pages=8)), cut[-1].checkpoint)
+    rest = await _pages(tool_reader(caller, _two_levels(max_pages=8)), cut[-1].checkpoint)
     assert _ids(rest) == ["d"] and not rest[-1].more
     assert caller.tools_called() == ["spaces", "folders", "list"]
 
@@ -616,8 +532,8 @@ async def test_a_walk_resumes_its_parent_where_the_upstream_lists_it_now(change:
     space's next page with another space, which an upstream may refuse on every turn,
     and skip the rest of the cut space."""
     contents = {"s1": ["a"], "s2": ["b", "c", "d"], "s3": ["e"]}
-    caller = _Tools(_spaces(contents))
-    first = await _pages(_reader(caller, _levels(max_pages=3)))
+    caller = Caller(_spaces(contents))
+    first = await _pages(tool_reader(caller, _levels(max_pages=3)))
     assert _ids(first) == ["a", "b", "c"] and first[-1].more
 
     if change == "removed-before":
@@ -627,7 +543,7 @@ async def test_a_walk_resumes_its_parent_where_the_upstream_lists_it_now(change:
         contents.clear()
         contents.update(listed)
     caller.calls.clear()
-    rest = await _pages(_reader(caller, _levels()), first[-1].checkpoint)
+    rest = await _pages(tool_reader(caller, _levels()), first[-1].checkpoint)
 
     assert _ids(rest) == ["d", "e"] and not rest[-1].more
     sent = [
@@ -646,7 +562,7 @@ async def test_a_tool_listing_paged_by_a_link_is_refused_before_any_claim(
     pagination = {"style": style}
     if style == "next_url":
         pagination["next_url_path"] = "$.next"
-    listing = _mapping()
+    listing = tool_mapping()
     del listing["list"]["next_cursor_path"]
     listing["list"]["arguments"] = {"space": {"$value": "scope"}}
     listing["list"]["pagination"] = pagination
@@ -672,7 +588,7 @@ async def test_a_tool_listing_paged_by_a_link_is_refused_before_any_claim(
 async def test_a_numbered_listing_ends_at_a_short_page(
     style: str, key: str, sent: list[int]
 ) -> None:
-    raw = _mapping()
+    raw = tool_mapping()
     listing = raw["list"]
     listing.update(
         tool_call(
@@ -687,10 +603,10 @@ async def test_a_numbered_listing_ends_at_a_short_page(
         start = arguments["at"] if style == "offset" else (arguments["at"] - 1) * 2
         return structured({"data": [{"id": one, "rev": "r1"} for one in ids[start : start + 2]]})
 
-    pages = _Pages(ids)
+    pages = PageTools(ids)
     pages.answers["list"] = numbered
-    caller = _Tools(pages)
-    listed = await _pages(_reader(caller, raw))
+    caller = Caller(pages)
+    listed = await _pages(tool_reader(caller, raw))
     assert _ids(listed) == ids and listed[-1].complete
     assert [arguments["at"] for _, arguments in caller.calls] == sent
     assert {arguments["size"] for _, arguments in caller.calls} == {2}
@@ -699,12 +615,12 @@ async def test_a_numbered_listing_ends_at_a_short_page(
 async def test_an_expired_cursor_starts_the_listing_over_once() -> None:
     """Fails when a listing whose cursor expired fails the turn instead of starting over,
     or starts over a second time in one call."""
-    raw = _mapping(limits={**_LIMITS, "max_pages_per_turn": 1})
+    raw = tool_mapping(limits={**LIMITS, "max_pages_per_turn": 1})
     raw["list"]["expired_cursor"] = {"is_error": True, "text_prefix": "Cursor expired"}
-    plain = _Pages(["a", "b", "c"])
-    pages = _Pages(["a", "b", "c"])
-    caller = _Tools(pages)
-    (cut,) = await _pages(_reader(caller, raw))
+    plain = PageTools(["a", "b", "c"])
+    pages = PageTools(["a", "b", "c"])
+    caller = Caller(pages)
+    (cut,) = await _pages(tool_reader(caller, raw))
     assert cut.more
 
     # The cursors that answer as expired, each once.
@@ -720,7 +636,7 @@ async def test_an_expired_cursor_starts_the_listing_over_once() -> None:
     pages.answers["list"] = listed
     raw["limits"]["max_pages_per_turn"] = 8
     caller.calls.clear()
-    again = await _pages(_reader(caller, raw), cut.checkpoint)
+    again = await _pages(tool_reader(caller, raw), cut.checkpoint)
     assert _ids(again) == ["a", "b", "c"] and not again[-1].more
     assert [arguments.get("cursor") for _, arguments in caller.calls] == ["2", None, "2"]
 
@@ -728,20 +644,20 @@ async def test_an_expired_cursor_starts_the_listing_over_once() -> None:
         errored("Cursor expired") if arguments.get("cursor") else plain("list", arguments)
     )
     with pytest.raises(ReaderError, match="^protocol$"):
-        await _pages(_reader(caller, raw), cut.checkpoint)
+        await _pages(tool_reader(caller, raw), cut.checkpoint)
 
 
 async def test_a_tombstoned_item_is_neither_put_nor_proof_of_a_removal() -> None:
     """Fails when an item the listing marks removed is fetched or put, or when a version
     2 mapping's complete listing retires a copy it does not name: such a mapping proves
     no removal."""
-    raw = _mapping()
+    raw = tool_mapping()
     raw["list"]["tombstone"] = {"path": "$.state", "equals": ["deleted"]}
-    pages = _Pages([])
+    pages = PageTools([])
     listed = [{"id": "d1", "rev": "r1"}, {"id": "d2", "rev": "r2", "state": "deleted"}]
     pages.answers["list"] = lambda arguments: structured({"data": listed, "next_token": None})
-    caller = _Tools(pages)
-    reader = _reader(caller, raw)
+    caller = Caller(pages)
+    reader = tool_reader(caller, raw)
     assert reader.removal_needs_proof
 
     server = _Server()
@@ -760,9 +676,9 @@ async def test_a_held_document_whose_fetch_fails_asks_no_removal_check(
     """Fails when the turn spends a step of its share on a removal check after a fetch
     of a version 2 mapping fails `protocol`: that reader answers no `gone`, so the step
     would buy no call."""
-    pages = _Pages(["one"])
+    pages = PageTools(["one"])
     pages.answers["get"] = lambda arguments: errored("no such page")
-    reader = _reader(_Tools(pages), _mapping())
+    reader = tool_reader(Caller(pages), tool_mapping())
     asked: list[str] = []
 
     async def removed(document_id: str, *, deadline: float) -> str:
@@ -778,13 +694,13 @@ async def test_a_held_document_whose_fetch_fails_asks_no_removal_check(
 
 
 async def test_a_version_1_listing_still_retires_what_it_no_longer_names() -> None:
-    raw = _mapping(version=1)
+    raw = tool_mapping(version=1)
     for key in ("items_path", "id_path", "revision_path", "next_cursor_path"):
         raw["list"][key] = [raw["list"][key].removeprefix("$.")]
     raw["fetch"] = {**tool_call("get", id={"$value": "document_id"}), "result": "text"}
-    pages = _Pages(["one"])
+    pages = PageTools(["one"])
     pages.answers["get"] = lambda arguments: {"content": [{"type": "text", "text": "Text one."}]}
-    reader = _reader(_Tools(pages), raw)
+    reader = tool_reader(Caller(pages), raw)
     assert not reader.removal_needs_proof
     server = _Server()
     server.hold("old", "r1", "Text old.")

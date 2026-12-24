@@ -17,14 +17,18 @@ from mapped_fakes import (
     DIGEST,
     HTTP_MAPPING,
     Bound,
+    Caller,
     Origin,
     PagesApi,
+    PageTools,
     bound_to,
     errored,
+    page_record,
     profile,
     structured,
+    tool_mapping,
+    tool_reader,
 )
-from test_mcp_mapped_v2 import _mapping, _Pages, _reader, _record, _Tools
 from turn_fakes import Loom
 
 _ACTION = "An admin turns API access on in the workspace settings."
@@ -47,11 +51,13 @@ class _Upstream:
     def __init__(self, transport: str, text: str, status: int = 403) -> None:
         self.transport = transport
         if transport == "tool":
-            pages = _Pages(["one", "two"])
+            pages = PageTools(["one", "two"])
             pages.answers["get"] = lambda arguments: (
-                errored(text) if arguments["id"] == "one" else structured(_record(arguments["id"]))
+                errored(text)
+                if arguments["id"] == "one"
+                else structured(page_record(arguments["id"]))
             )
-            self._tools = _Tools(pages)
+            self._tools = Caller(pages)
         else:
             api = PagesApi(["one", "two"])
             api.refusals["/v1/pages/one"] = httpx.Response(status, text=text)
@@ -67,8 +73,8 @@ class _Upstream:
     def reader(self, **changed: Any) -> SourceReader:
         """The reader of a mapping with `_STATES`, and `changed` over its keys."""
         if self.transport == "tool":
-            raw = _mapping(**{"error_states": _STATES, **changed})
-            return _reader(self._tools, raw)
+            raw = tool_mapping(**{"error_states": _STATES, **changed})
+            return tool_reader(self._tools, raw)
         raw = {**copy.deepcopy(HTTP_MAPPING), "error_states": _STATES, **changed}
         held = profile("http_mapped", raw)
         return HttpSite(held, **self._origin.options()).reader(bound_to("http_mapped", raw))

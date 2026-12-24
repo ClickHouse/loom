@@ -8,6 +8,7 @@ import asyncio
 import copy
 import dataclasses
 import json
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -18,12 +19,13 @@ from loom_source_worker.conformance import criteria, harness
 from loom_source_worker.conformance.fake_upstream import Faults, HttpAnswer, Recorded, http_key
 from loom_source_worker.conformance.fixtures import Expect, FixtureSet, Manifest
 from loom_source_worker.conformance.spec import Conformance
-from loom_source_worker.mapping import HttpCall, ToolCall, load
+from loom_source_worker.mapping import HttpCall, LiveOp, ToolCall, load
 from loom_source_worker.readers.http_mapped import HttpBinder, HttpSite
+from loom_source_worker.readers.mapped import MappedOperation
 from loom_source_worker.readers.mcp_mapped import McpSite
 from loom_source_worker.service_backend import ServiceBackend, parse_profile
 from loom_source_worker.sync_types import CallsPerStep, Page, ReaderError, SourceReader, SyncAccess
-from loom_source_worker.upstream_http import PinnedOrigin
+from loom_source_worker.upstream_http import PinnedOrigin, Spacing
 from mapped_fakes import (
     HTTP_MAPPING,
     ORIGIN,
@@ -263,8 +265,8 @@ async def test_the_mapping_pacing_spaces_every_call_of_every_reader() -> None:
 async def test_a_call_the_pace_puts_past_the_deadline_ends_the_turn_at_once() -> None:
     """Fails when a turn whose next call the mapping's pacing allows only past its
     deadline waits for the deadline, holding the worker idle, ends with `timeout`
-    though no request was in flight, or does not ask the worker to wait for that call
-    before its next claim, the poll interval at most."""
+    though no request was in flight, or does not report its profile with the wait until
+    that call may start, so the worker would claim the profile's sources before it."""
     clock = Clock()
     started = clock.t
     site = Origin(PagesApi(["a", "b"]))
@@ -276,14 +278,16 @@ async def test_a_call_the_pace_puts_past_the_deadline_ends_the_turn_at_once() ->
     report = await _turn(_Server(), _Backend(reader), clock=clock)
 
     assert (report.outcome, report.listing, report.error) == ("done", "partial", "")
-    assert report.retry_after_s == sync.POLL_INTERVAL_S
+    assert (report.retry_after_s, report.pace_wait) == (0, ("d" * 64, pytest.approx(1000.0)))
     assert site.targets() == ["/v1/pages"] and clock.t == started
 
 
-async def test_a_live_check_the_pace_leaves_no_time_fails_by_its_deadline() -> None:
+@pytest.mark.parametrize("in_a_turn", [True, False])
+async def test_a_live_check_the_pace_leaves_no_time_fails_by_its_deadline(in_a_turn: bool) -> None:
     """Fails when a live check whose next request the mapping's pacing allows only past
     the check's deadline fails `reader:timeout`, which reads as an upstream that timed
-    out: the upstream was not asked, and the check ran out of time."""
+    out, in a turn or in the qualify command: the upstream was not asked, and the check
+    ran out of time."""
     clock = Clock()
     site = Origin(PagesApi(["a", "b", "c"]))
     raw = _mapping(pacing={"requests_per_second": 0.001})
@@ -301,8 +305,10 @@ async def test_a_live_check_the_pace_leaves_no_time_fails_by_its_deadline() -> N
         make_reader=make_reader,
         credential_mode="service",
     )
+    if in_a_turn:
+        subject = sync._Live(step).subject(subject)
     fixtures = FixtureSet("pages", Manifest(version=1, transport="http", expect=Expect()), ())
-    bench = criteria.Bench(sync._Live(step).subject(subject), fixtures, clock.t + 30)
+    bench = criteria.Bench(subject, fixtures, clock.t + 30)
 
     assert await harness._checked(criteria.CRITERIA["listing"].live, bench) == "deadline"
     assert site.targets() == ["/v1/pages"]
@@ -334,6 +340,103 @@ async def test_a_recording_is_replayed_with_no_wait_for_the_pace() -> None:
         await plan.aclose()
         await backend.aclose()
     assert _ids(pages) == ["a", "b", "c"] and document.title == "Page a"
+
+
+# A live operation over HTTP: how many pages a space holds.
+_PAGE_COUNT = {
+    "name": "page_count",
+    "description": "How many pages a space holds.",
+    "call": {"path": ["v1", "count"], "query": {"space": {"$param": "space"}}},
+    "parameters": {
+        "type": "object",
+        "properties": {"space": {"type": "string", "maxLength": 64}},
+        "required": ["space"],
+        "additionalProperties": False,
+    },
+    "result_path": "$.pages",
+    "result_schema": {"type": "integer", "minimum": 0},
+    "golden": {"space": "docs"},
+}
+
+
+def _live_bench(subject: harness.Subject, *epochs: Recorded) -> criteria.Bench:
+    expect = Expect(live_ops=(subject.live_ops[0].name,))
+    manifest = Manifest(version=1, transport="http", epochs=("e0",)[: len(epochs)], expect=expect)
+    return criteria.Bench(subject, FixtureSet("ops", manifest, epochs), _soon())
+
+
+async def test_a_service_runs_an_http_live_operation_on_its_recording_and_at_the_pace() -> None:
+    """Fails when a service's qualification of an `http_mapped` profile holds none of its
+    mapping's live operations, which would fail `live_ops` as `binding:page_count` while
+    the same operation over tools qualifies beside a host; when one runs on its recording
+    at the mapping's pace, or reaches the upstream itself; or when its run on the
+    upstream itself does not wait for the pace of the profile's readers."""
+    clock = Clock()
+    site = Origin(lambda request: json_answer({"pages": 4}))
+    # One request every 1,000 s: a recording answers at once, and the upstream itself
+    # takes one request.
+    raw = _mapping(pacing={"requests_per_second": 0.001}, live_ops=[_PAGE_COUNT])
+    held = profile("http_mapped", raw, conformance={"words": ["live_ops"]})
+    sites = {"http_mapped": partial(HttpSite, **site.options(clock=clock, sleep=clock.sleep))}
+    backend = ServiceBackend([held], sites)
+    binding = dataclasses.replace(bound_to("http_mapped", raw), profile_digest=held.digest)
+    url = httpx.URL(ORIGIN + "/v1/count?space=docs")
+    key = http_key("GET", url.path, tuple(sorted(url.params.multi_items())), b"")
+    recorded = Recorded(http={key: HttpAnswer(200, (), json.dumps({"pages": 4}).encode())})
+    plan = backend.qualification_plan(binding)
+    assert plan is not None
+    check = criteria.CRITERIA["live_ops"]
+    assert check.live is not None
+    try:
+        (operation,) = plan.live_ops
+        assert (operation.name, operation.binding_read_only()) == ("page_count", True)
+        for _ in range(2):
+            assert await harness._checked(check.offline, _live_bench(plan, recorded)) == ""
+        assert site.targets() == []
+        assert await harness._checked(check.live, _live_bench(plan)) == ""
+        # The next request may start 1,000 s after the first, past the check's deadline.
+        assert await harness._checked(check.live, _live_bench(plan)) == "deadline:page_count"
+    finally:
+        await plan.aclose()
+        await backend.aclose()
+    assert site.targets() == ["/v1/count?space=docs"] and recorded.misses == 0
+
+
+@pytest.mark.parametrize("read_post", [True, False])
+async def test_a_live_operation_posts_only_where_the_mapping_marks_a_read(read_post: bool) -> None:
+    """Fails when a live operation whose binding is a POST the mapping does not mark a
+    read passes as read-only, or sends its request: a mapping that holds one is refused
+    when it loads, and the operation refuses it again."""
+    site = Origin(lambda request: json_answer({"pages": 4}))
+    mapping = load(json.dumps(HTTP_MAPPING).encode())
+    call = {
+        "method": "POST",
+        "path": ["v1", "count"],
+        "body": {"space": {"$param": "space"}},
+        "read_post": read_post,
+    }
+    op = LiveOp.model_validate_json(json.dumps({**_PAGE_COUNT, "call": call}))
+    origin = PinnedOrigin(ORIGIN, site, site.resolve, site.sleep)
+
+    def binder_of(upstream: Recorded | None) -> HttpBinder:
+        return HttpBinder(mapping, origin, token=None)
+
+    async def no_reader(upstream: Recorded | None, faults: Faults) -> SourceReader:
+        raise AssertionError("the live operations read through no reader")
+
+    subject = harness.Subject(
+        spec_digest="a" * 64,
+        conformance=Conformance(words=("live_ops",)),
+        make_reader=no_reader,
+        credential_mode="service",
+        live_ops=(MappedOperation(op, mapping, binder_of, spacing=Spacing()),),
+    )
+    live = criteria.CRITERIA["live_ops"].live
+    assert live is not None
+    reason = await harness._checked(live, _live_bench(subject))
+    assert (reason, site.targets()) == (
+        ("", ["/v1/count"]) if read_post else ("binding:page_count", [])
+    )
 
 
 async def test_a_stalled_call_ends_inside_the_call_timeout() -> None:
