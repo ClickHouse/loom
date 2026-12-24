@@ -786,13 +786,6 @@ async def shut_naming(
     return {(str(r["left_address"]), str(r["right_address"])) for r in rows}
 
 
-def _group_widths(group: tuple[str, Sequence[str]]) -> tuple[int, int]:
-    """What one group adds to the decisions read's `nss` and `ends`, counted whole though
-    another group may name the same namespace or address."""
-    namespace, ends = group
-    return ch_params.rendered_width(namespace), sum(map(ch_params.rendered_width, ends))
-
-
 async def decisions_among(
     org: str,
     kind: str,
@@ -802,37 +795,28 @@ async def decisions_among(
 ) -> list[PairRow]:
     """The unrevoked decisions of the kind between two ends of one of `groups`, each a
     namespace and the addresses whose decisions there are asked, each decision once: one
-    read per form field's worth of groups, a group wider than one field bound in as many
-    parameters as it needs (`ch_params.one_of`), which both ends' terms share. Each read
-    runs in pages of DECISIONS_READ_MAX, each read on from the last decision the one
-    before served, so none is cut. A read may also serve a decision between the ends of
-    two groups it binds."""
+    read, the ends bound in as many parameters as they need (`ch_params.one_of`), which
+    both ends' terms share, in pages of DECISIONS_READ_MAX, each read on from the last
+    decision the one before served, so none is cut. The read may also serve a decision
+    between the ends of two groups."""
+    ends = sorted({e for _, group in groups for e in group})
+    if len(ends) < 2:
+        return []
+    left, bound = ch_params.one_of("left_address", ends, "ends")
+    right, _ = ch_params.one_of("right_address", ends, "ends")
+    sql = _decisions_among_sql(left, right)
+    nss = sorted({namespace for namespace, _ in groups})
+    scope = {"org": org, "nss": nss, "kind": kind, "n": DECISIONS_READ_MAX, **bound}
     client = ch or _default_client()
-    out: dict[tuple[str, str, str, str], PairRow] = {}
-    for part in ch_params.chunks_multi(groups, widths=_group_widths):
-        ends = sorted({e for _, group in part for e in group})
-        left, bound = ch_params.one_of("left_address", ends, "ends")
-        right, _ = ch_params.one_of("right_address", ends, "ends")
-        sql = _decisions_among_sql(left, right)
-        scope = {
-            "org": org,
-            "nss": sorted({namespace for namespace, _ in part}),
-            "kind": kind,
-            "n": DECISIONS_READ_MAX,
-            **bound,
-        }
-        last = ("", "", "", "")
-        while True:
-            dn, dl, dr, dd = last
-            rows = await client.query_all(
-                sql, params={**scope, "dn": dn, "dl": dl, "dr": dr, "dd": dd}
-            )
-            for d in map(_row, rows):
-                last = (d.namespace, d.left, d.right, d.decision_id)
-                out[last] = d
-            if len(rows) < DECISIONS_READ_MAX:
-                break
-    return list(out.values())
+    out: list[PairRow] = []
+    last = ("", "", "", "")
+    while True:
+        dn, dl, dr, dd = last
+        rows = await client.query_all(sql, params={**scope, "dn": dn, "dl": dl, "dr": dr, "dd": dd})
+        out += map(_row, rows)
+        if len(rows) < DECISIONS_READ_MAX:
+            return out
+        last = (out[-1].namespace, out[-1].left, out[-1].right, out[-1].decision_id)
 
 
 async def open_suggestion_forms(

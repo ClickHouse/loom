@@ -197,9 +197,8 @@ async def addresses(org: str, identities: Sequence[PersonIdentity]) -> list[str 
     holder (the quoted name stands), or shared, which depends on its own holders alone:
     more than HOLDERS_MAX candidates, or a key of its own more than HOLDERS_MAX records
     hold. One holders statement per chunk of keys, one more per chunk of the keys one hop
-    on, and one decisions statement per person kind, read again in parts while it reaches
-    its bound; raises on a failed read. ValueError past IDENTITIES_MAX identities: callers
-    batch."""
+    on, and one decisions read per person kind, paged until it has every decision; raises
+    on a failed read. ValueError past IDENTITIES_MAX identities: callers batch."""
     if len(identities) > IDENTITIES_MAX:
         raise ValueError(
             f"addresses takes at most {IDENTITIES_MAX} identities, not {len(identities)}"
@@ -336,20 +335,21 @@ class _HolderIndex:
 
     async def decide(self, org: str) -> None:
         """Read the decisions in force between the holders that can count, those of the
-        keys whose holders were all read (`entity_read.decisions_between`: one statement
-        per person kind, none before every replica can hold a decision). A kind's read at
-        its bound is read again in parts, since a decision left unread could join two
-        people a `different` keeps apart; raises when a part between two records still
-        reaches it."""
-        ends: dict[str, tuple[set[str], set[str]]] = {}
+        keys whose holders were all read (`entity_read.decisions_between`: one read per
+        person kind, paged until it has every decision, since a decision left unread
+        could join two people a `different` keeps apart; none before every replica can
+        hold a decision)."""
+        held: dict[str, dict[str, set[str]]] = defaultdict(lambda: defaultdict(set))
         for key, found in self.by_key.items():
             if key in self.cut:  # its holders never count (`counted`)
                 continue
             for h in found:
-                nss, addresses = ends.setdefault(h.kind, (set(), set()))
-                nss.add(h.namespace)
-                addresses.add(h.address)
-        read = await entity_read.decisions_between(org, ends, whole=True) or []
+                held[h.kind][h.namespace].add(h.address)
+        groups = {
+            kind: [(ns, sorted(ends)) for ns, ends in sorted(by_ns.items())]
+            for kind, by_ns in held.items()
+        }
+        read = await entity_read.decisions_between(org, groups) or []
         for d in (d for rows in read for d in rows if d.pair_kind == "record_record"):
             if d.state == "different":
                 self.differents.setdefault((d.namespace, d.kind), set()).add(d.ends)

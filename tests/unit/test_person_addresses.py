@@ -5,22 +5,16 @@ keeps two records apart, a `same` keeps its kept end, more holders than one pers
 serve none, a key one hop on that too many records hold adds no candidate, and an
 unverifiable reach reads nothing it cannot check. Whether an identity is shared depends
 on its own holders alone, however many identities share the call, and the decisions
-between the holders are read whole however many there are, at most four statements at
-once."""
+between the holders are read whole however many there are, page by page."""
 
 from __future__ import annotations
 
-import asyncio
-import re
 from collections.abc import Iterator
-from itertools import combinations
-from typing import Any
 
 import pytest
 
 from server.core import ch_params, keyed_hash
 from server.memory.app import person_identity
-from server.memory.domain.entity_kinds import pair_ends
 from server.memory.domain.person_identity import (
     HOLDERS_MAX,
     IDENTITIES_MAX,
@@ -29,7 +23,7 @@ from server.memory.domain.person_identity import (
 )
 from server.memory.store import entity_pairs
 from server.observability import degradations
-from tests.unit.person_records import ENDS, HOLDERS, ORG, RIGHT_ENDS, People, Rec, install
+from tests.unit.person_records import ENDS, HOLDERS, ORG, People, Rec, install
 from tests.unit.principals import acting_as, principal
 
 
@@ -251,79 +245,18 @@ async def test_more_decisions_than_one_read_serves_are_read_whole(people: People
     assert len(people.decisions) > entity_pairs.DECISIONS_READ_MAX
     # a `same` left unread would serve the older record
     assert await _addresses(*(r.person_keys for r in olds)) == [r.address for r in news]
-
-    def ends(params: dict[str, Any], names: re.Pattern[str]) -> int:
-        return sum(len(part) for name, part in params.items() if names.fullmatch(name))
-
-    # all 1,000 holders, then within and across the two halves, and the read across them,
-    # still at the bound, in halves of its left side
-    reads = sorted((ends(p, ENDS), ends(p, RIGHT_ENDS)) for p in people.decisions_reads())
-    assert reads == [(250, 500), (250, 500), (500, 0), (500, 0), (500, 500), (1000, 0)]
-
-
-async def test_a_decisions_read_splits_until_every_part_is_under_its_bound(
-    people: People, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # every pair of five records decided, three rows a read: the lower two and the higher
-    # three are read within and across, and each part at the bound splits its longer side
-    recs = [Rec("people", f"r{n}", f"stream:s{n}", n, ("k",)) for n in range(5)]
-    for a, b in combinations(recs, 2):
-        people.decide(a, b, "different")
-    monkeypatch.setattr(entity_pairs, "DECISIONS_READ_MAX", 3)
-    got = await entity_pairs.decisions_among(
-        ORG, ["people"], "person", [r.address for r in recs], whole=True
+    # one read of the 1,000 holders, its second page read on from the last decision the
+    # first served
+    reads = people.decisions_reads()
+    assert {sum(len(v) for k, v in p.items() if ENDS.fullmatch(k)) for p in reads} == {1000}
+    at = sorted(
+        (d["namespace"], d["left_address"], d["right_address"], d["decision_id"])
+        for d in people.decisions
     )
-    assert sorted(d.ends for d in got) == sorted(
-        pair_ends(a.address, b.address) for a, b in combinations(recs, 2)
-    )
-    assert len(people.decisions_reads()) == 10
-
-
-class _Overlap:
-    """`People`'s client, keeping the most statements that ran at once."""
-
-    def __init__(self, people: People) -> None:
-        self.ch = people.ch
-        self.running = self.most = 0
-
-    async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        self.running += 1
-        self.most = max(self.most, self.running)
-        await asyncio.sleep(0)
-        self.running -= 1
-        return await self.ch.query_all(sql, params)
-
-
-async def test_a_split_decisions_read_runs_four_statements_at_once(
-    people: People, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # every pair of twelve records decided, three rows a read: the second split reads
-    # eight parts
-    recs = [Rec("people", f"r{n:02}", f"stream:s{n}", n, ("k",)) for n in range(12)]
-    for a, b in combinations(recs, 2):
-        people.decide(a, b, "different")
-    monkeypatch.setattr(entity_pairs, "DECISIONS_READ_MAX", 3)
-    overlap = _Overlap(people)
-    ch: Any = overlap
-    got = await entity_pairs.decisions_among(
-        ORG, ["people"], "person", [r.address for r in recs], whole=True, ch=ch
-    )
-    assert sorted(d.ends for d in got) == sorted(
-        pair_ends(a.address, b.address) for a, b in combinations(recs, 2)
-    )
-    assert overlap.most == entity_pairs.DECISIONS_AT_ONCE
-
-
-async def test_a_decisions_read_between_two_records_at_its_bound_fails_the_lookup(
-    people: People, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    ada = Rec("people", "ada", "stream:chat", 0, ("k-ada",))
-    bea = Rec("people", "bea", "stream:tracker", 1, ("k-ada",))
-    people.records += [ada, bea]
-    people.decide(ada, bea, "different")
-    monkeypatch.setattr(entity_pairs, "DECISIONS_READ_MAX", 1)
-    with pytest.raises(RuntimeError, match="decisions"):
-        await _addresses(("k-ada",))
+    assert [(p["dn"], p["dl"], p["dr"], p["dd"]) for p in reads] == [
+        ("", "", "", ""),
+        at[entity_pairs.DECISIONS_READ_MAX - 1],
+    ]
 
 
 async def test_a_different_that_narrows_the_hop_lets_in_no_key_left_unread(

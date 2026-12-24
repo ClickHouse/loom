@@ -347,13 +347,10 @@ that it has not read, then the decisions between the holders that can count (non
 more than 64 records hold): one decisions statement per person kind, its addresses bound
 in as many parameters as they need. A holders statement takes as many keys as one form
 field carries, up to four run at once, and serves 65 rows of each, so no statement is read
-again. A decisions read that reaches its 1,000-row bound is read again in halves of its
-sorted addresses, within each half and across the two, since a pair's lesser end is its
-left one, and a part still at the bound splits again. The parts run a level at a time,
-up to four statements at once. Only the decisions between two records reaching the bound
-fail the lookup, rather than choose an address without a decision left unread. A
-`different` read after the hop can narrow it, but the narrowed hop keeps within the
-identity's own hop as first read, so it never takes a key that hop's bound left out. An
+again. The decisions statement serves 1,000 rows a page and is read on from the last
+decision a full page served, so the lookup never chooses an address with a decision left
+unread. A `different` read after the hop can narrow it, but the narrowed hop keeps within
+the identity's own hop as first read, so it never takes a key that hop's bound left out. An
 identity's address therefore depends on its own holders alone, never on the other
 identities read in the same call.
 
@@ -407,8 +404,9 @@ The reads it binds:
    An alias row's target counts only in the alias row's namespace. A record retired more than
    `LOOM_KNOWLEDGE_ENTITY_CATALOG_HISTORY_DAYS` days ago (default 180) reads as absent.
 4. A read per kind of the decisions in force between the records one address reached in one
-   namespace, from `loom.entity_pairs`, binding the records of as many addresses as one form
-   field holds; none before every live replica runs migration 379.
+   namespace, from `loom.entity_pairs`, binding the records of every address in as many
+   parameters as they need, one form field each, and read in pages of 1,000 decisions;
+   none before every live replica runs migration 379.
 5. A read of the mentioning items' facets for the links that tie (below), and a read of the
    open suggestions for the name-only addresses, each in chunks that fit one form field.
 

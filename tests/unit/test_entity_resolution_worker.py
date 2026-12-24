@@ -992,7 +992,7 @@ async def test_the_decisions_between_wide_ends_or_each_end_inside_its_own_terms(
     # parentheses, and the two ends are ANDed, never ORed across
     ch = RecordingCH().on(pairs_store.TABLE, [])
     wide = [f"entity:person/{n:060}" for n in range(2_000)]
-    await pairs_store.decisions_among("acme", ["people"], "person", wide, ch=ch)  # type: ignore[arg-type]
+    await pairs_store.decisions_among("acme", "person", [("people", wide)], ch=ch)  # type: ignore[arg-type]
     (read,) = ch.calls
     names = [name for name in read.params if name.startswith("ends")]
     assert len(names) > 1 and sorted(e for n in names for e in read.params[n]) == wide
@@ -1000,7 +1000,7 @@ async def test_the_decisions_between_wide_ends_or_each_end_inside_its_own_terms(
     def end(column: str) -> str:
         return "(" + " OR ".join(f"{column} IN {{{n}:Array(String)}}" for n in names) + ")"
 
-    both = f"revoked_at IS NULL AND {end('left_address')} AND {end('right_address')} LIMIT"
+    both = f"revoked_at IS NULL AND {end('left_address')} AND {end('right_address')} AND ("
     assert both in " ".join(read.sql.split())
 
 
