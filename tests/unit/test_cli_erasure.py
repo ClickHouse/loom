@@ -1315,15 +1315,24 @@ def test_status_prints_the_namespaces_reached_and_who_erases_what_was_left() -> 
 
 
 def test_status_ends_a_person_receipt_with_what_a_user_erasure_erases() -> None:
-    """Fails when `loom erasure status` leaves out the receipt's user-erasure sentence, or
-    prints anything for a server a release behind that answers none."""
+    """Fails when `loom erasure status` leaves out the receipt's user-erasure sentence,
+    prints a line after it, as if that line were said of the user erasure, or prints
+    anything for a server a release behind that answers none."""
     from loom import cli_erasure_saga
 
     sentence = "A user erasure erases everything Loom files under the user's id."
-    status = {"scope_type": "speaker", "user_erasure_sentence": sentence}
-    assert cli_erasure_saga._speaker_lines(status)[-1] == sentence
+    status = {
+        "scope_type": "speaker",
+        "status": "completed",
+        "waiting_on_holds": [],
+        "outside_left": 1,
+        "outside_line": _OUTSIDE_LINE,
+        "user_erasure_sentence": sentence,
+    }
+    lines = cli_erasure_saga.status_lines(status)
+    assert lines[-3:] == [_OUTSIDE_LINE, "Left behind: nothing", sentence]
     del status["user_erasure_sentence"]
-    assert sentence not in cli_erasure_saga._speaker_lines(status)
+    assert cli_erasure_saga.status_lines(status)[-1] == "Left behind: nothing"
 
 
 def test_status_of_a_hashed_requester_reads_the_person(

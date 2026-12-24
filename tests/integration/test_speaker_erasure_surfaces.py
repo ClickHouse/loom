@@ -3,7 +3,8 @@ preview of a person's words and items nor their export: `loom_op` refuses both w
 `OP_NOT_ON_MCP`, naming the dashboard's Erasures tab and the `loom erasure speaker`
 commands, and leaves no preview record, export or saga behind, while it still exports a
 namespace and lists erasures with the user-erasure sentence. HTTP, `loom call` and
-`loom erasure speaker preview` give one preview, and HTTP and `loom call` one receipt,
+`loom erasure speaker preview` give one preview, HTTP, `loom call` and
+`loom erasure speaker export` one export of it, and HTTP and `loom call` one receipt,
 which carries that sentence, as `loom erasure status` prints it. A viewer who commented
 on an issue asks to remove their words there, the server reads the issue as a chat
 thread, and the erasure that names the request resolves it, `loom reports show` ending
@@ -11,11 +12,11 @@ the requester's line with what happens to the copies a legal hold keeps.
 
 A defect these fail on: an MCP preview or person export that reaches its handler, a
 refusal that reads as a refusal of the whole export, an MCP export of a namespace or list
-of erasures refused with it, a preview or receipt that differs by surface, a receipt or
-list without the sentence, an issue not filed or not named as a thread, and a resolved
-line without the clause. What the dashboard shows of the same calls, its started message
-offering no user erasure included, is `frontend/src/views/admin/Erasures.test.tsx` and
-`SpeakerErasure.test.tsx`.
+of erasures refused with it, a preview, export or receipt that differs by surface, a
+receipt or list without the sentence, an issue not filed or not named as a thread, and a
+resolved line without the clause. What the dashboard shows of the same calls, its started
+message offering no user erasure included, is `frontend/src/views/admin/Erasures.test.tsx`
+and `SpeakerErasure.test.tsx`.
 
 The documents are written in-process, as their sources' sync passes write them; the
 calls go to the server. Skips without LOOM_BASE_URL and LOOM_CH_HOST.
@@ -48,6 +49,9 @@ OLGA = "olga@acme.test"
 SHIP = "We ship the export on Friday after the review."
 DEMO = "Then the demo moves to Monday morning."
 _RECORDS = "SELECT count() FROM loom.speaker_erasure_items WHERE org = {org:String}"
+# What two reads of one export differ by: when each was read, and the read receipts, which
+# the read batch writes a moment after the reads they record.
+_EXPORT_MOMENT = ("exported_at", "as_of", "read_receipts", "counts")
 
 
 class _Surfaces:
@@ -159,6 +163,20 @@ def _issue(org: str, ns: str) -> str:
     return run(seed)
 
 
+def _written(export: dict[str, Any]) -> dict[str, Any]:
+    """An export as `loom erasure speaker export` writes it, each section's rows in one
+    array, without what two reads of it differ by (`_EXPORT_MOMENT`)."""
+    out: dict[str, Any] = {}
+    for key, value in export.items():
+        if key in _EXPORT_MOMENT:
+            continue
+        if isinstance(value, dict) and isinstance(value.get("rows"), list):
+            assert value.get("next") is None, key  # one page: the file holds no other rows
+            value = value["rows"]
+        out[key] = value
+    return out
+
+
 def test_mcp_serves_no_person_preview_or_export_and_keeps_the_other_scopes(
     surfaces: _Surfaces, ch_client: Any
 ) -> None:
@@ -234,6 +252,20 @@ def test_an_issue_request_is_resolved_by_an_erasure_read_alike_on_every_surface(
         assert found["namespaces"] == answer["namespaces"]
         assert found["unchecked_namespaces"] == answer["unchecked_namespaces"]
     assert {d["source_uri"] for b in answer["namespaces"] for d in b["documents"]} >= {issue}
+
+    # One export of the saved preview over HTTP, `loom call` and `loom erasure speaker export`.
+    built = speaker_request_from_preview(json.loads(saved.read_text()), requester=OLGA)
+    asked_export = {k: built[k] for k in ("scope_type", "scope_value", "requester")}
+    exported = s.http("erasure.export", asked_export)
+    export_call = {"org": s.org, **asked_export}
+    called_export = json.loads(s.cli("call", "erasure.export", "--data", json.dumps(export_call)))
+    out = tmp_path / "ana-export.json"
+    export_words = ["--preview-file", str(saved), "--requester", OLGA, "--out", str(out)]
+    s.cli("erasure", "speaker", "export", *export_words, "--org", s.org)
+    written = json.loads(out.read_text())
+    assert _written(exported) == _written(called_export) == _written(written)
+    assert issue in {item["source_uri"] for item in written["items"]}
+    assert exported["user_erasure_sentence"] == USER_ERASURE_SENTENCE
 
     body = speaker_request_from_preview(
         {"request": request, "answer": answer}, requester=OLGA, report_id=report_id

@@ -585,11 +585,14 @@ names a legal hold. A directory that cannot be read leaves the email empty and n
 
 Every reader of a removal request whose address is served also reads what its document
 is (`target_discussion`): `meeting` for a transcript, `chat` for a chat, issue or email
-thread, from the newest stored row of the namespace's own document, deleted or not, in
-one read of the page's addresses; for a decision, the document it cites, in the detail
-an admin reads. It is `''` for a mirrored copy and once the document is purged, and a
-replica one release behind serves none: the dashboard and `loom reports` then name a
-Slack address a thread and any other item a meeting or thread.
+thread; for a decision, the document it cites, in the detail an admin reads. A document
+action records it when an admin resolves the request, so it still names the item once
+the purge worker has deleted every row of it. Any other request reads it from the newest
+stored row of the namespace's own document, deleted or not, in one read of the page's
+addresses no action recorded. It is `''` for a mirrored copy and for a purged document
+whose action recorded none, and a replica one release behind serves none: the dashboard
+and `loom reports` then name a Slack address a thread and any other item a meeting or
+thread.
 
 ### Resolving a removal request
 
@@ -609,7 +612,8 @@ assignee, and the requester reads that the item is being removed: a rule change'
 (record `candidate`), a legal hold (record `deferred`), or an erasure that runs or waits
 on a hold. The requester never reads why. The item a document action took out is the
 report's target, or the meeting or thread a decision cites; the stored action holds its
-address, which the server sets and never serves.
+address and what its newest stored row said it was (`discussion`, none once it was
+purged), which the server sets and never serves.
 
 | `reason`                         | The update is refused when                                                                                  |
 | -------------------------------- | ----------------------------------------------------------------------------------------------------------- |
@@ -733,15 +737,15 @@ alone, so their cost follows the reports that are open.
 
 A removal request stores what it asks in `remove_what` and what was done in
 `resolution_action`: the action as JSON with sorted keys (`kind`, `ref`, `reason`,
-`address` for a document action, and `saga` `completed` on a speaker erasure's action
-once its saga completed with documents waiting), empty on every other report and while
-nothing was done (`server/knowledge/domain/reports.py`). Reads serve the action without
-`address` or `saga`. The finishers find the requests they settle with `taken_by_erasure`
-and `taken_by_document`, which read the org's or the namespace's taken removal requests
-by a field of the action, 100 at a time in key order, each page after the last request
-of the one before, so a request a finisher could not claim is read once. A release finds
-the erasures whose requests record a completion with `completed_taking`. All three read
-with `FINAL` and sequential consistency.
+`address` and `discussion` for a document action, and `saga` `completed` on a speaker
+erasure's action once its saga completed with documents waiting), empty on every other
+report and while nothing was done (`server/knowledge/domain/reports.py`). Reads serve
+the action without `address`, `discussion` or `saga`. The finishers find the requests
+they settle with `taken_by_erasure` and `taken_by_document`, which read the org's or the
+namespace's taken removal requests by a field of the action, 100 at a time in key order,
+each page after the last request of the one before, so a request a finisher could not
+claim is read once. A release finds the erasures whose requests record a completion with
+`completed_taking`. All three read with `FINAL` and sequential consistency.
 
 The [search](#the-search-a-report-names) a report names is one `String` column,
 `search`: the reference as compact JSON with each hit's `recorded` mark, and empty for a

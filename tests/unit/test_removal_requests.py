@@ -500,15 +500,21 @@ async def test_a_request_names_its_document_as_its_newest_version_says(
 ) -> None:
     """Fails when the item a request names is guessed from its address, which says nothing
     of an issue thread, or is read for a decision by anyone but the namespace's admins. A
-    deleted head still names its document; a purged one names nothing."""
+    deleted head still names its document; a purged one is named by the action that
+    removed it, and by nothing when none recorded it."""
     issue, purged = "https://tracker.example.com/acme/billing/issues/12", "zoom://acme/gone"
+    removed = "zoom://acme/removed"
     world.documents[issue] = {"source_item_type": "issue_thread"}
     world.heads.update({ADDRESS: False, issue: True})
+    action = rules.resolution_action_text("deleted_for_good", "", "", removed, discussion="meeting")
     rows = [
         world.report("rep-1", target_copy=""),
         world.report("rep-2", target_key=issue, target_copy=""),
         world.report("rep-3", target_key=purged, target_copy=""),
         world.report("rep-4", target_kind="memory", target_key="decisions/pricing"),
+        world.report(
+            "rep-5", target_key=removed, target_copy="", state="resolved", resolution_action=action
+        ),
     ]
     if read == "list":
         monkeypatch.setattr(reports_app, "_listed_people", AsyncMock(return_value=("", "")))
@@ -520,7 +526,13 @@ async def test_a_request_names_its_document_as_its_newest_version_says(
             KnowledgeReportsListInput(org=ORG, namespace=NS)
         )
         served = {r.report_id: r.target_discussion for r in listed.reports}
-        assert served == {"rep-1": "meeting", "rep-2": "chat", "rep-3": "", "rep-4": ""}
+        assert served == {
+            "rep-1": "meeting",
+            "rep-2": "chat",
+            "rep-3": "",
+            "rep-4": "",
+            "rep-5": "meeting",
+        }
         return
     from server.knowledge.app import report_refs
 
@@ -532,6 +544,7 @@ async def test_a_request_names_its_document_as_its_newest_version_says(
         (rows[0], False, "meeting"),
         (rows[1], False, "chat"),
         (rows[2], False, ""),
+        (rows[4], False, "meeting"),
         # A decision's item is the document it cites, read by the namespace's admins alone.
         (rows[3], True, "chat"),
         (rows[3], False, ""),
@@ -652,7 +665,13 @@ async def test_excluded_resolves_once_the_head_is_gone_and_keeps_the_address(
     out = await _update(action="resolve", resolution_action={"kind": "excluded"})
     assert out.state == "resolved"
     stored = json.loads(world.rows["rep-1"]["resolution_action"])
-    assert stored == {"kind": "excluded", "ref": "", "reason": "", "address": ADDRESS}
+    assert stored == {
+        "kind": "excluded",
+        "ref": "",
+        "reason": "",
+        "address": ADDRESS,
+        "discussion": "meeting",
+    }
     # Reads serve no address.
     served = reports_app.served_action(world.rows["rep-1"]["resolution_action"])
     assert served is not None and "address" not in served.model_dump()

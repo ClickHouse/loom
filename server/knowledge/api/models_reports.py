@@ -231,9 +231,10 @@ class KnowledgeReport(BaseModel):
     target_discussion: TargetDiscussionWire = Field(
         default="",
         description="For a removal request: what its document is, meeting for a transcript or"
-        " chat for a chat, issue or email thread, as its newest stored version says; for a"
-        " decision, the document it cites, in knowledge.reports.get to the namespace's admins"
-        " only. '' where the address is not served or Loom no longer stores the document.",
+        " chat for a chat, issue or email thread, as the action that removed it recorded or"
+        " else its newest stored version says; for a decision, the document it cites, in"
+        " knowledge.reports.get to the namespace's admins only. '' where the address is not"
+        " served, and for a purged document no action recorded.",
     )
 
     @model_validator(mode="after")

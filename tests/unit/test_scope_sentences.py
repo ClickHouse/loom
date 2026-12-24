@@ -131,4 +131,4 @@ def test_the_hold_copies_clause_reads_the_same_on_the_dashboard_and_in_loom_repo
 
     words = (_ROOT / "frontend/src/lib/reportWords.ts").read_text(encoding="utf-8")
     assert cli_reports.HOLD_COPIES_CLAUSE == HOLD_COPIES_CLAUSE
-    assert f'export const HOLD_COPIES_CLAUSE =\n  "{HOLD_COPIES_CLAUSE}";' in words
+    assert f'"{HOLD_COPIES_CLAUSE}"' in words

@@ -296,8 +296,7 @@ def _speaker_lines(s: Mapping[str, Any]) -> list[str]:
             lines.append(_line(s.get(key)))
     if reached := s.get("reached_namespaces") or []:
         lines.append(f"Namespaces reached: {', '.join(_line(ns) for ns in reached)}")
-    user = [str(s["user_erasure_sentence"])] if s.get("user_erasure_sentence") else []
-    return lines + _derived_lines(s) + _added_lines(s) + _outside_lines(s) + user
+    return lines + _derived_lines(s) + _added_lines(s) + _outside_lines(s)
 
 
 def _added_lines(s: Mapping[str, Any]) -> list[str]:
@@ -424,6 +423,9 @@ def status_lines(s: Mapping[str, Any]) -> list[str]:
     if copies:
         lines.append("Stores reached:")
         lines += _reach_lines(copies)
+    # A person receipt ends with what a user erasure erases, which this erasure did not.
+    if s.get("scope_type") == "speaker" and s.get("user_erasure_sentence"):
+        lines.append(str(s["user_erasure_sentence"]))
     return lines
 
 

@@ -24,7 +24,7 @@ import hashlib
 import json
 import logging
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Any, NamedTuple, NoReturn
 
@@ -60,7 +60,7 @@ from server.knowledge.api.models_reports import (
 )
 from server.knowledge.app import document_state, record_writes, report_refs
 from server.knowledge.domain import reports as rules
-from server.knowledge.domain.discussion import Kind, discussion_kind
+from server.knowledge.domain.discussion import discussion_kind
 from server.knowledge.store import pg_reports
 from server.knowledge.store import reports as reports_store
 from server.memory.domain.temporal_sql import SERVED_STATUSES
@@ -280,16 +280,22 @@ def _removal_document(row: dict[str, Any], known: bool) -> str:
     return row["target_key"] if known and own else ""
 
 
-async def _discussions(org: str, namespace: str, addresses: Iterable[str]) -> dict[str, Kind]:
-    """What the namespace's document at each of `addresses` ('' skipped) is as a
-    discussion, `meeting` or `chat`, as its newest row says, deleted or not
-    (`discussion_kind`): what names a removal request's item. A purged one is in no
-    answer."""
-    wanted = {address for address in addresses if address}
-    if not wanted:
-        return {}
-    heads = await document_state.head_facts(org, namespace, wanted)
-    return {uri: kind for uri, head in heads.items() if (kind := discussion_kind(head.metadata))}
+async def _discussions(
+    org: str, namespace: str, items: Sequence[tuple[dict[str, Any], str]]
+) -> list[TargetDiscussionWire]:
+    """What each removal request's document (a row and the address `_removal_document` or
+    a decision's citation gives it, '' for none) is as a discussion, `meeting` or `chat`:
+    as the action that took it out recorded it, which still names it once it is purged,
+    else as the namespace's newest stored row at the address says, deleted or not
+    (`discussion_kind`), all such addresses in one read. '' for a purged document no
+    action recorded."""
+    recorded = [rules.recorded_discussion(row["resolution_action"], at) for row, at in items]
+    unread = {at for (_, at), kind in zip(items, recorded, strict=True) if at and not kind}
+    heads = await document_state.head_facts(org, namespace, unread) if unread else {}
+    return [
+        kind or (discussion_kind(heads[at].metadata) if at in heads else "")
+        for (_, at), kind in zip(items, recorded, strict=True)
+    ]
 
 
 def _summary(
@@ -964,11 +970,11 @@ async def handle_knowledge_reports_get(
             requester_email, cited_document = await removal_requests.admin_fields(row)
     # A decision's item is the document it cites, which only the namespace's admins read.
     document = _removal_document(row, known) or cited_document
-    discussions = await _discussions(input.org, input.namespace, [document])
+    [discussion] = await _discussions(input.org, input.namespace, [(row, document)])
     # Words about the target may quote it: the reporter reads their own, and anyone reads
     # the rest only while they read what was reported.
     detail = KnowledgeReportDetail(
-        **_summary(row, known=known, discussion=discussions.get(document, "")).model_dump(),
+        **_summary(row, known=known, discussion=discussion).model_dump(),
         target_changed=changed,
         problem=row["problem"] if mine or quotable else "",
         suggested_correction=row["suggested_correction"] if mine or quotable else "",
@@ -1068,12 +1074,12 @@ async def handle_knowledge_reports_list(
         return KnowledgeReportsListOutput(
             targets=[_folded(r, known=_addressed(r, known)) for r in rows], truncated=truncated
         )
-    documents = [_removal_document(r, _addressed(r, known)) for r in rows]
-    discussions = await _discussions(input.org, input.namespace, documents)
+    items = [(r, _removal_document(r, _addressed(r, known))) for r in rows]
+    discussions = await _discussions(input.org, input.namespace, items)
     return KnowledgeReportsListOutput(
         reports=[
-            _summary(r, known=_addressed(r, known), discussion=discussions.get(document, ""))
-            for r, document in zip(rows, documents, strict=True)
+            _summary(r, known=_addressed(r, known), discussion=discussion)
+            for r, discussion in zip(rows, discussions, strict=True)
         ],
         truncated=truncated,
     )

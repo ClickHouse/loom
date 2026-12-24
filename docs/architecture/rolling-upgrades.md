@@ -19731,6 +19731,19 @@ in ClickHouse as before.
        checks N's gate and that its writes keep `source`, `tests/unit/test_type_tree.py` its
        checks, and `tests/unit/test_vocabulary_cache.py` the parent types its lines name.
 
+818. **A removal request's document action records what its item is, with no gate** (no
+     migration; a key of the stored `resolution_action`). N's `knowledge.reports.update`
+     stores `discussion` (`meeting` or `chat`, from the item's newest stored row) beside
+     `address` in the JSON of an `excluded`, `deleted_for_good` or `rule_added` action,
+     and N's `knowledge.reports.list` and `knowledge.reports.get` name a purged item's
+     `target_discussion` from it. N-1 reads a stored action by its own keys and ignores
+     this one; its writes of the request keep the action's text whole or clear it, as
+     they do any action. An action N-1 recorded holds no `discussion`, so N names its item
+     from the document's newest stored row alone, `''` once that is purged. A rollback
+     needs no step. `tests/unit/test_knowledge_reports.py` and
+     `tests/unit/test_removal_report_hook.py` check N's side; the mixed-version gate does
+     not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

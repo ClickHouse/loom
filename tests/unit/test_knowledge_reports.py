@@ -3333,23 +3333,33 @@ def test_a_resolution_action_that_does_not_fit_is_refused(
     assert refused.value.reason == "resolution_action_mismatch"
 
 
-def test_a_stored_action_keeps_its_address_and_reads_without_it() -> None:
-    stored = rules.resolution_action_text("deleted_for_good", "r_7", "", "zoom://acme/abc")
+def test_a_stored_action_keeps_its_address_and_kind_and_reads_without_them() -> None:
+    stored = rules.resolution_action_text(
+        "deleted_for_good", "r_7", "", "zoom://acme/abc", discussion="meeting"
+    )
     assert json.loads(stored) == {
         "kind": "deleted_for_good",
         "ref": "r_7",
         "reason": "",
         "address": "zoom://acme/abc",
+        "discussion": "meeting",
     }
     assert rules.parse_resolution_action(stored) == {
         "kind": "deleted_for_good",
         "ref": "r_7",
         "reason": "",
         "address": "zoom://acme/abc",
+        "discussion": "meeting",
         "saga": "",
     }
     assert rules.parse_resolution_action("") is None
     assert rules.parse_resolution_action("not json") is None
+    # The kind names the item it took out, and no other.
+    assert rules.recorded_discussion(stored, "zoom://acme/abc") == "meeting"
+    assert rules.recorded_discussion(stored, "zoom://acme/other") == ""
+    assert rules.recorded_discussion(stored, "") == ""
+    unnamed = rules.resolution_action_text("excluded", "", "", "zoom://acme/abc")
+    assert rules.recorded_discussion(unnamed, "zoom://acme/abc") == ""
     served = reports_app.served_action(stored)
     assert served is not None and served.model_dump() == {
         "kind": "deleted_for_good",

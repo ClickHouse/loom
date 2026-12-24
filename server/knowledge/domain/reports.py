@@ -22,6 +22,7 @@ from typing import Any, Literal, get_args
 
 from server.core import label_scope
 from server.erasure.domain.person_keys import person_keys
+from server.knowledge.domain.discussion import KINDS, Kind
 
 ReportKind = Literal["missing", "incorrect", "outdated", "remove"]
 # knowledge.reports.submit never files `remove`: knowledge.reports.request_removal does.
@@ -69,6 +70,8 @@ _ACTION_KINDS: frozenset[str] = frozenset(get_args(ResolutionKind))
 SAGA_COMPLETED = "completed"
 # Every kind but `declined` resolves; `declined` dismisses.
 _RESOLVING_KINDS = _ACTION_KINDS - {"declined"}
+# The keys a stored resolution action is read back with (`parse_resolution_action`).
+_ACTION_KEYS = ("kind", "ref", "reason", "address", "discussion", "saga")
 
 
 @dataclass(frozen=True)
@@ -467,16 +470,26 @@ def removal_takes_no_evidence() -> ReportRefused:
 
 
 def resolution_action_text(
-    kind: str, ref: str, reason: str, address: str = "", *, saga_completed: bool = False
+    kind: str,
+    ref: str,
+    reason: str,
+    address: str = "",
+    *,
+    discussion: Kind | Literal[""] = "",
+    saga_completed: bool = False,
 ) -> str:
-    """The stored text of a resolution action: its JSON with sorted keys. Two keys the
+    """The stored text of a resolution action: its JSON with sorted keys. Three keys the
     server sets and never serves are stored only when set: `address`, the item a document
-    action took out, and `saga` `completed` on a speaker erasure's action once its saga
-    completed with documents left waiting on a hold, which the release of the last of
-    them reads (`removal_requests.after_waits_done`)."""
+    action took out; `discussion`, what that item was as a discussion when the action was
+    recorded, which still names it once Loom purged it (`recorded_discussion`); and `saga`
+    `completed` on a speaker erasure's action once its saga completed with documents left
+    waiting on a hold, which the release of the last of them reads
+    (`removal_requests.after_waits_done`)."""
     action = {"kind": kind, "ref": ref, "reason": reason}
     if address:
         action["address"] = address
+    if discussion:
+        action["discussion"] = discussion
     if saga_completed:
         action["saga"] = SAGA_COMPLETED
     return json.dumps(action, sort_keys=True)
@@ -487,8 +500,8 @@ DECLINED_SCRUBBED = resolution_action_text("declined", "", "")
 
 
 def parse_resolution_action(text: str) -> dict[str, str] | None:
-    """A stored resolution action read back: `kind`, `ref`, `reason`, `address` and
-    `saga` ('' when unset). None for '' and for text that is not one."""
+    """A stored resolution action read back: `kind`, `ref`, `reason`, `address`,
+    `discussion` and `saga` ('' when unset). None for '' and for text that is not one."""
     if not text:
         return None
     try:
@@ -497,7 +510,16 @@ def parse_resolution_action(text: str) -> dict[str, str] | None:
         return None
     if not isinstance(stored, dict) or stored.get("kind") not in _ACTION_KINDS:
         return None
-    return {k: str(stored.get(k) or "") for k in ("kind", "ref", "reason", "address", "saga")}
+    return {k: str(stored.get(k) or "") for k in _ACTION_KEYS}
+
+
+def recorded_discussion(text: str, address: str) -> Kind | Literal[""]:
+    """What the stored action `text` recorded its item at `address` to be as a discussion;
+    '' for an action on another item, or one that recorded none."""
+    action = parse_resolution_action(text) if address else None
+    if action is None or action["address"] != address:
+        return ""
+    return next((kind for kind in KINDS if kind == action["discussion"]), "")
 
 
 # What `check_resolution_action` says for a pairing it refuses, by kind.

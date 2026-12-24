@@ -119,9 +119,10 @@ USER_ERASURE_SENTENCE: Final = (
     " memberships, removing the access those gave (a person the identity provider still"
     " provisions, or a grant to everyone, is admitted again)."
 )
-# Ends the requester's line for a removal request a person erasure resolved, on the
-# dashboard and in `loom reports`, whether or not a legal hold kept anything: the one line
-# a requester reads that names a hold.
+# Ends the requester's line for a removal request a person erasure resolved, whether or
+# not a legal hold kept anything: the one line a requester reads that names a hold. No
+# response serves it: the dashboard and `loom reports` write that line and own their
+# copies, and this is the reference tests/unit/test_scope_sentences.py holds both to.
 HOLD_COPIES_CLAUSE: Final = (
     "Copies a legal hold keeps in the namespaces this erasure covered are removed when the"
     " hold is released."

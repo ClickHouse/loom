@@ -12076,7 +12076,7 @@ export interface KnowledgeReportDetail {
   remove_what?: string;
   /** For a removal request: what was done, or why it was declined; none while nothing was. */
   resolution_action?: ResolutionActionWire | null;
-  /** For a removal request: what its document is, meeting for a transcript or chat for a chat, issue or email thread, as its newest stored version says; for a decisi */
+  /** For a removal request: what its document is, meeting for a transcript or chat for a chat, issue or email thread, as the action that removed it recorded or else  */
   target_discussion?: "" | "meeting" | "chat";
   target_changed?: boolean;
   problem: string;
@@ -12191,7 +12191,7 @@ export interface KnowledgeReport {
   remove_what?: string;
   /** For a removal request: what was done, or why it was declined; none while nothing was. */
   resolution_action?: ResolutionActionWire | null;
-  /** For a removal request: what its document is, meeting for a transcript or chat for a chat, issue or email thread, as its newest stored version says; for a decisi */
+  /** For a removal request: what its document is, meeting for a transcript or chat for a chat, issue or email thread, as the action that removed it recorded or else  */
   target_discussion?: "" | "meeting" | "chat";
 }
 

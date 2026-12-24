@@ -46,7 +46,7 @@ from server.knowledge.api.models_reports import (
 )
 from server.knowledge.app import document_removals, document_state, record_writes, reports
 from server.knowledge.domain import reports as rules
-from server.knowledge.domain.discussion import discussion_kind
+from server.knowledge.domain.discussion import Kind, discussion_kind
 from server.knowledge.domain.removals import Removal
 from server.knowledge.domain.sources import json_object
 from server.knowledge.store import reports as reports_store
@@ -314,8 +314,8 @@ async def resolved_columns(
         state: Literal["resolved", "taken"] = "resolved" if progress == "done" else "taken"
         text = rules.resolution_action_text(ra.kind, ref, "", saga_completed=progress == "held")
     else:
-        state, address = await document_removal_state(row["org"], row, ra.kind)
-        text = rules.resolution_action_text(ra.kind, ref, "", address)
+        state, address, discussion = await document_removal_state(row["org"], row, ra.kind)
+        text = rules.resolution_action_text(ra.kind, ref, "", address, discussion=discussion)
     columns: dict[str, Any] = {"state": state, "resolution_action": text}
     if state == "taken":
         columns["assignee"] = maintainer
@@ -357,26 +357,29 @@ def _summary_namespaces(scope_value: str | None) -> list[str]:
 
 async def document_removal_state(
     org: str, row: dict[str, Any], kind: str
-) -> tuple[Literal["resolved", "taken"], str]:
-    """(state, address) of a document action on a request: the item the action took out
-    (the target, or a decision's cited document) and whether Loom has done it. `excluded`
-    resolves once no live head is at the address. `deleted_for_good` and `rule_added` read
-    the item's privacy removal record: `removed` or `purged` resolves, `candidate` (a rule
-    change's pending hour) and `deferred` (a legal hold) leave it `taken`. Anything else
-    is refused `removal_not_recorded`."""
+) -> tuple[Literal["resolved", "taken"], str, Kind | Literal[""]]:
+    """(state, address, discussion) of a document action on a request: the item the action
+    took out (the target, or a decision's cited document), whether Loom has done it, and
+    what the item is as a discussion as its newest stored row says, which still names it
+    once it is purged ('' when it already is). `excluded` resolves once no live head is at
+    the address. `deleted_for_good` and `rule_added` read the item's privacy removal
+    record: `removed` or `purged` resolves, `candidate` (a rule change's pending hour) and
+    `deferred` (a legal hold) leave it `taken`. Anything else is refused
+    `removal_not_recorded`."""
     namespace = row["namespace"]
     address = row["target_key"] if row["target_kind"] == "document" else await _cited_document(row)
     if not address:
         raise _not_recorded()
+    head = (await document_state.head_facts(org, namespace, [address])).get(address)
+    discussion = discussion_kind(head.metadata) if head is not None else ""
     if kind == "excluded":
-        head = (await document_state.head_facts(org, namespace, [address])).get(address)
         if head is not None and not head.deleted:
             raise _not_recorded()
-        return "resolved", address
+        return "resolved", address, discussion
     record = await document_removals.removal_of(org, namespace, address)
     if record is None:
         raise _not_recorded()
-    return ("resolved" if record.state in _GONE else "taken"), address
+    return ("resolved" if record.state in _GONE else "taken"), address, discussion
 
 
 async def settle_taken(

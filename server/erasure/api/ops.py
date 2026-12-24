@@ -84,8 +84,8 @@ erasure_status = Operation(
 
 def _export_person_fields(input: ErasureExportInput) -> tuple[str, ...]:
     # A person exports a person's words and items from the preview they read; MCP serves
-    # the other scopes. An input built without `scope_type` names no scope.
-    return ("scope_type",) if getattr(input, "scope_type", None) == "speaker" else ()
+    # the other scopes.
+    return ("scope_type",) if input.scope_type == "speaker" else ()
 
 
 erasure_export = Operation(
