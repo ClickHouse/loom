@@ -220,7 +220,7 @@ def test_a_turn_held_at_the_org_limit_records_quota_exceeded_in_the_sources_stat
     turn = sync.TurnResult(room=5)
     assert _sync_new_files(2, turn) == []
     detail: dict[str, Any] = {}
-    sync._record_turn(detail, turn, NOW)
+    sync._record_turn(detail, turn, NOW, transcribing=False)
     assert (detail["status"], detail["changed"]) == ("ok", 0)
     assert detail["error"] == "quota_exceeded: 2 new files past the org's documents limit"
 
@@ -301,5 +301,5 @@ def test_a_write_whose_org_counts_cannot_be_read_waits_and_the_state_names_why(
     reason = "write_failed:InsufficientPrivilegeError"
     assert (outcome, turn.waits["f1"][2], turn.quota_held) == ("waiting", reason, 0)
     detail: dict[str, Any] = {}
-    sync._record_turn(detail, turn, NOW)
+    sync._record_turn(detail, turn, NOW, transcribing=False)
     assert (detail["status"], detail["error"]) == ("failed", "InsufficientPrivilegeError")

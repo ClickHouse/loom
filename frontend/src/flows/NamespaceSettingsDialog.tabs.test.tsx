@@ -40,6 +40,8 @@ const info: NamespaceInfo = {
   proposal_policy: { mode: "manual", min_passes: 2, max_fails: 0, reject_after_fails: 0 },
   curator_mode: "off",
   review_policy: "off",
+  memory_protection: "off",
+  clean_up_auto: "",
   archived_on: null,
   preferred_namespaces: [],
   facet_person_grouping: "allow",

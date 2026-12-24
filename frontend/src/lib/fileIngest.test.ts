@@ -230,6 +230,8 @@ describe("ingestStep", () => {
       "over_budget",
       "over_quota",
       "quota_unread",
+      "rate_limited",
+      "source_busy",
     ]);
     for (const code of WAIT_CODES) {
       const message = `the job waits (${code})`;
