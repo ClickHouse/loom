@@ -1208,7 +1208,9 @@ def test_a_census_counts_a_users_rows_at_the_address_of_an_unpublished_held_head
 
     def counted() -> list[str]:
         sent = _CensusCounts(ch)
-        asyncio.run(census.table_residue(ORG, "user_id", "ana", spellings=["ana"], ch=sent))  # type: ignore[arg-type]
+        asyncio.run(
+            census.table_residue(ORG, "user_id", "ana", contact_keys=[], spellings=["ana"], ch=sent)
+        )  # type: ignore[arg-type]
         [(count, bound)] = [c for c in sent.counts if c[0].startswith(counts_documents)]
         rows = count.replace("SELECT count() AS n", "SELECT source_uri", 1)
         listed = asyncio.run(ch.query_all(rows + " ORDER BY source_uri", bound))

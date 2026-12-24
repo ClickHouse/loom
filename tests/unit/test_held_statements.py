@@ -846,7 +846,9 @@ def test_a_users_census_leaves_out_the_upload_record_of_an_original_an_unpublish
         return heads
 
     monkeypatch.setattr(steps_held, "_unpublished", unpublished)
-    asyncio.run(census.table_residue(ORG, "user_id", "ana", spellings=["ana"], ch=ch))  # type: ignore[arg-type]
+    asyncio.run(
+        census.table_residue(ORG, "user_id", "ana", contact_keys=[], spellings=["ana"], ch=ch)
+    )  # type: ignore[arg-type]
 
     counts = [(sql, params) for sql, params in ch.statements if sql.startswith("SELECT count()")]
     [(uploads, bound)] = [c for c in counts if " FROM loom.blob_uploads WHERE " in c[0]]

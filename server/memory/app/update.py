@@ -216,23 +216,33 @@ async def _supersede_and_probe(
     await after_write.await_followups(jobs)
 
 
-async def handle_memory_update_by_id(input: MemoryUpdateByIdInput) -> MemoryUpdateByIdOutput:
+async def handle_memory_update_by_id(
+    input: MemoryUpdateByIdInput, *, in_namespace: str | None = None
+) -> MemoryUpdateByIdOutput:
     """Update a memory's `value` by memory_id. Re-uses the existing
     memory_key + identity tuple; writes a new ReplacingMergeTree row
     with a bumped version so FINAL collapses to the updated content.
 
     Embedding row is also rewritten when the memory_type is searchable,
-    so memory.search picks up the new content. Returns updated=False
-    when memory_id doesn't resolve to a live row.
+    so memory.search picks up the new content. `in_namespace`: the namespace an
+    in-process caller read the row in, written there and in no other holder of the id.
+    Returns updated=False when memory_id doesn't resolve to a live row.
     """
     import server.memory.store as memory_repo
-    from server.memory.app.id_namespace import namespace_for_id, refuse_wildcard_row
+    from server.memory.app.id_namespace import (
+        namespace_for_id,
+        namespace_named,
+        refuse_wildcard_row,
+    )
     from server.operations.base import Role
 
     ch = get_client()
     # A write by org-wide id: WRITER on the row's namespace, which the transport had no
     # namespace to bind; a namespace the caller cannot write reads as not found.
-    namespace = await namespace_for_id(input.org, input.memory_id, Role.WRITER, strong=True)
+    if in_namespace is None:
+        namespace = await namespace_for_id(input.org, input.memory_id, Role.WRITER, strong=True)
+    else:
+        namespace = await namespace_named(input.org, in_namespace, Role.WRITER)
     if namespace is None:
         return MemoryUpdateByIdOutput(updated=False)
     refuse_wildcard_row(namespace)

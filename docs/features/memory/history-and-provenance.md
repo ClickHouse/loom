@@ -1051,6 +1051,33 @@ fresh namespace (the caller, or a delegated token's creator, becomes admin; refu
 holds data or grants, unless the caller already administers it) or one the caller administers;
 `rebind_agent` reassigns every row's writer. Restored rows are `imported`.
 
+A restore keeps every memory's id, since links, supersession and duplicate pointers in
+the payload name memories by it. A restore into another namespace of the same
+organization therefore leaves each id held by two namespaces, and it writes the source's
+grants on the copy, so the people who reach the source reach both. An operation
+addressed by the id alone names no namespace: `memory.get_by_id`, `memory.update_by_id`
+and `decision.review`, and `memory.verify` and `memory.apply_everywhere` called with a
+`memory_id`, which read their `namespace` only with a key. For a caller who reaches both
+namespaces it answers as for a missing memory (`found: false`, `updated: false`,
+`reason: not_found`, a 404 for a review) and chooses neither row; a caller who reaches
+one of them is served that one. Address such a memory by namespace and key (`memory.get`,
+`memory.update`, `memory.verify`).
+
+Deleting the copy with `namespace.delete`, or [erasing](./retention-and-erasure.md#erasure)
+it, ends this. A soft-deleted namespace holds no memory id, so the id answers from the
+source again: at once on the server process that served the delete, and on every other
+process once its read of the organization's namespaces expires. That read lasts 30
+seconds; under the Postgres authority each process hears the delete instead, and one that
+missed the notice keeps its read for up to `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS`
+([cache generations](../../architecture/storage-layout.md#cache-generations)). The
+deleted copy's own rows are read by namespace and key, and `namespace.register` with
+`active=true` brings the copy back, and with it both holders of each id, reaching each
+process as the delete does. An id read in the copy while it is soft-deleted, or after it
+is brought back in a process whose read has not expired, names the source's memory when
+it is sent by id alone (a missing one for a caller who does not reach the source), so
+`memory.update_by_id` with it revises the source's row: write the copy's row by namespace
+and key (`memory.update`).
+
 A restore into a namespace with a
 [required regression suite](../regression-suites.md#require-passing-results) is refused
 whole, with 409 `CHECKS_REQUIRED`, while the suite has no passing results for a text the

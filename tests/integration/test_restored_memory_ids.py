@@ -1,12 +1,13 @@
 """A namespace restored from another's snapshot keeps the memory ids under fresh versions.
 
-The ops addressed by an id alone answer from the one live namespace holding it, and a
-redaction names its version, which only one namespace holds. Runs against a server of
-either storage authority.
+The ops addressed by an id alone answer from the one live namespace holding it, a
+soft-deleted namespace holds none, and a redaction names its version, which only one
+namespace holds. Runs against a server of either storage authority.
 """
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from typing import Any
 
@@ -74,6 +75,70 @@ async def test_a_deleted_copy_leaves_the_source_addressable_by_id(call: Any) -> 
     assert updated.json()["updated"] is True, updated.text
     head = await call("memory.get", {"namespace": source, "agent": "a", "memory_key": "k"})
     assert head.json()["value"] == "the deploy window is wednesday", head.text
+
+
+# A namespace delete reaches the server process that served it at once and every other
+# when its copy of the namespace directory lapses (`namespace_kinds._TTL_S`, 30 s).
+_DELETE_REACHES_S = 45
+
+
+async def _answers(
+    call: Any, op: str, body: dict[str, Any], field: str, want: bool
+) -> dict[str, Any]:
+    """`op`'s answer once its `field` is `want`, asked each second until the delete has
+    reached the process that serves the call."""
+    answer: dict[str, Any] = {}
+    for _ in range(_DELETE_REACHES_S):
+        answer = (await call(op, body)).json()
+        if answer.get(field) is want:
+            return answer
+        await asyncio.sleep(1.0)
+    raise AssertionError(f"{op} never answered {field}={want}: {answer}")
+
+
+async def test_a_soft_deleted_copy_leaves_the_source_addressable_by_id(call: Any) -> None:
+    """Fails when a copy `namespace.delete` soft-deleted still counts as a holder of the
+    ids it shares with its source: a caller who reaches both would read and write the
+    source's rows by id only once the copy is erased."""
+    source = f"src-{uuid.uuid4().hex[:8]}"
+    out = (await call("memory.set", _set(source, "the release train leaves on monday"))).json()
+    by_id = {"memory_id": out["memory_id"]}
+    copy = await _restored_copy(call, source)
+    held_twice = await call("memory.get_by_id", by_id)
+    assert held_twice.json()["found"] is False, held_twice.text
+    deleted = await call("namespace.delete", {"namespace": copy})
+    assert deleted.status_code == 200 and deleted.json()["deleted"] is True, deleted.text
+
+    got = await _answers(call, "memory.get_by_id", by_id, "found", True)
+    assert got["namespace"] == source, got
+    revised = {**by_id, "value": "the release train leaves on tuesday"}
+    await _answers(call, "memory.update_by_id", revised, "updated", True)
+    head = await call("memory.get", {"namespace": source, "agent": "a", "memory_key": "k"})
+    assert head.json()["value"] == "the release train leaves on tuesday", head.text
+    # A call that names the deleted copy still reads its own row.
+    kept = await call("memory.get", {"namespace": copy, "agent": "a", "memory_key": "k"})
+    assert kept.json()["value"] == "the release train leaves on monday", kept.text
+
+
+async def test_a_soft_deleted_namespace_holds_no_id(call: Any) -> None:
+    """Fails when a read by id, which names no namespace, lands in a soft-deleted one: the
+    copy is the id's one live holder, and after its delete only a call that names it
+    reads the row."""
+    source = f"src-{uuid.uuid4().hex[:8]}"
+    out = (await call("memory.set", _set(source, "the cache is flushed at midnight"))).json()
+    by_id = {"memory_id": out["memory_id"]}
+    copy = await _restored_copy(call, source)
+    gone = await call("memory.delete", {"namespace": source, "agent": "a", "memory_key": "k"})
+    assert gone.status_code == 200, gone.text
+    got = await call("memory.get_by_id", by_id)
+    assert got.json()["found"] is True and got.json()["namespace"] == copy, got.text
+    deleted = await call("namespace.delete", {"namespace": copy})
+    assert deleted.status_code == 200 and deleted.json()["deleted"] is True, deleted.text
+
+    missing = await _answers(call, "memory.get_by_id", by_id, "found", False)
+    assert (missing["namespace"], missing["memory_key"]) == ("", ""), missing
+    kept = await call("memory.get", {"namespace": copy, "agent": "a", "memory_key": "k"})
+    assert kept.json()["value"] == "the cache is flushed at midnight", kept.text
 
 
 async def test_two_live_holders_are_not_chosen_between(call: Any) -> None:

@@ -124,6 +124,19 @@ async def keys_retired(org: str, erasure_id: str) -> bool | None:
     return None if retired is None else bool(retired)
 
 
+async def pin_person_hashes(org: str, erasure_id: str, hashes: Sequence[str]) -> None:
+    """Record the person hashes user saga `erasure_id` pins (`saga_steps.pin_person_hashes`),
+    keeping the first ones recorded: a replay after a ClickHouse restore keys the user's
+    entity rows by them, once the directory no longer ties the user's emails."""
+    await pg.execute(
+        "UPDATE loom.erasure_ledger SET person_hashes = $3 "
+        "WHERE org = $1 AND id = $2 AND person_hashes IS NULL",
+        org,
+        UUID(erasure_id),
+        list(hashes),
+    )
+
+
 async def unmark_steps(org: str, erasure_id: str, steps: Sequence[str]) -> None:
     """Drop `steps` from the row's `pg_steps`: a census reopened them, so until they
     commit again a replay after a restore runs them."""
@@ -456,7 +469,8 @@ async def open_namespace_erasures(org: str) -> list[dict[str, Any]]:
 
 async def _rows(where: str, *args: Any) -> list[dict[str, Any]]:
     rows = await pg.fetch(
-        f"SELECT {', '.join(_COLUMNS)}, pg_steps FROM loom.erasure_ledger WHERE {where} "
+        f"SELECT {', '.join(_COLUMNS)}, pg_steps, person_hashes FROM loom.erasure_ledger "
+        f"WHERE {where} "
         "ORDER BY requested_at, org, id",
         *[as_aware_utc(a) for a in args],
     )
