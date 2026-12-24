@@ -120,8 +120,8 @@ registration first, and a poll takes a slot too, so the run has no more
 requests in flight than that. An
 episode whose registration is not confirmed sends no write: each of its
 questions is a broken run of both arms with the receipt `namespace_not_registered`.
-An episode whose writes were each answered with an empty `written` list has an
-empty namespace and is asked nothing: each of its questions is a broken run of
+An episode whose writes were each answered with an empty `written` list wrote
+no memory row and is asked nothing: each of its questions is a broken run of
 both arms with the receipt `zero_evidence`. A reply with no `written` field is
 no count and no receipt.
 
@@ -594,10 +594,10 @@ async def write_episode(
     """Write one episode, once, for the questions of `kinds` both rounds ask.
     `llm_cache=False` sends `llm_cache: false` on the writes. A refused write
     ends the episode with the refusal as its `error`, and writes that were each
-    answered with an empty `written` list end it with `ZERO_EVIDENCE`: an ask
-    would read an empty namespace. An episode with no question at its depth
-    sends nothing: its writes would be on no row, and their completions would
-    fill the server's cache uncounted."""
+    answered with an empty `written` list end it with `ZERO_EVIDENCE`: the build
+    wrote no memory row for an ask to read. An episode with no question at its
+    depth sends nothing: its writes would be on no row, and their completions
+    would fill the server's cache uncounted."""
     entity = entity_of(ep)
     written = Ingest(ns, org, ep, depth, questions(ep, depth, kinds, base_day), [])
     if not written.asked:

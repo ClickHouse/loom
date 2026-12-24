@@ -445,7 +445,7 @@ The receipt reads what the build wrote, not what a search recalled: an arm that
 recalls nothing has a wrong answer, not a broken run. The count is the rows the
 build's `memory.set_from_messages` calls returned as written. A deferred call
 returns none, so a build whose calls were all deferred reads as having written
-no memory: the harness asks without waiting for the queue. `membench.py`'s
+no memory: no harness waits for the queue. `membench.py`'s
 `evidence_sessions` counts the evidence steps the dataset annotates for the
 item: it is equal in both arms, and 0 is an item with no evidence to score. Zero
 evidence recalled, zero build tokens and zero annotated evidence do not
