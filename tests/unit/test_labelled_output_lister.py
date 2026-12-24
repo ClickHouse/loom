@@ -3,10 +3,13 @@ rows in a target that asks for review, for a holder of its declassify role, what
 sets hold the namespace;
 one per run with a Declared complete write since its last review, for the target's admins
 and declassify-role holders, a run of '' included; nothing for anyone else, for a caller
-under the bot rules or for a target that does not ask."""
+under the bot rules or for a target that does not ask. The backlog counts the items the
+lister lists, whoever reviews them: none for a set of a person's entry alone or of an
+earlier incarnation's."""
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime
 from typing import Any
 
@@ -31,6 +34,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
             review=frozenset({"team"}),
         ),
         "sets": {7: ("legal#0",)},
+        "incarnation": {},
         "waiting": {},
         "declared": [],
         "groups": [],
@@ -40,18 +44,21 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         return state["reach"].get((ns, role), False)
 
     async def facts(org: str, names: Any) -> dict[str, NamespaceLabelFacts]:
-        return {n: NamespaceLabelFacts() for n in names}
+        return {n: NamespaceLabelFacts(incarnation=state["incarnation"].get(n, 0)) for n in names}
 
     async def review_names(org: str) -> ReviewNames:
         return state["names"]
 
     async def sets_naming(org: str, entries: Any) -> dict[str, dict[int, tuple[str, ...]]]:
-        return {"team~derived": state["sets"]}
+        held = {i: e for i, e in state["sets"].items() if set(e) & set(entries)}
+        return {"team~derived": held} if held else {}
 
     async def waiting_runs(org: str, sets: Any) -> tuple[dict[Any, datetime], bool]:
-        assert sets == {"team~derived": sorted(state["sets"])}
+        read = set(sets.get("team~derived", ()))
         found = {
-            ("team~derived", run, set_id): at for (run, set_id), at in state["waiting"].items()
+            ("team~derived", run, set_id): at
+            for (run, set_id), at in state["waiting"].items()
+            if set_id in read
         }
         return found, state.get("waiting_capped", False)
 
@@ -244,16 +251,32 @@ async def test_the_waiting_runs_past_the_bound_keep_the_longest_waiting(
     assert (sorted(run for _, run, _ in found), capped) == (["r0", "r1"], True)
 
 
-async def test_the_backlog_counts_a_run_under_two_sets_once(
-    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_the_backlog_counts_a_run_under_two_sets_once(world: dict[str, Any]) -> None:
     world["sets"] = {7: ("legal#0",), 8: ("eng#0", "legal#0")}
     world["waiting"] = {("r1", 7): SINCE, ("r1", 8): datetime(2026, 1, 1), ("r2", 7): SINCE}
     world["declared"] = [("r1", SINCE)]
-
-    async def shadow_sets(org: str, shadows: Any) -> dict[str, Any]:
-        return {"team~derived": [(i, entries) for i, entries in world["sets"].items()]}
-
-    monkeypatch.setattr(namespace_labels, "shadow_sets", shadow_sets)
     # r1 and r2 of the labelled rows, and r1 of the Declared complete writes.
     assert await labelled_list.backlog("acme") == (3, datetime(2026, 1, 1))
+
+
+async def test_the_backlog_counts_a_run_once_for_each_namespace_of_its_label(
+    world: dict[str, Any],
+) -> None:
+    """Each label namespace's holders are listed the run: two items, as the lister lists."""
+    world["names"] = replace(world["names"], label_namespaces=frozenset({"legal", "eng"}))
+    world["sets"] = {8: ("eng#0", "legal#0")}
+    world["waiting"] = {("r1", 8): SINCE}
+    assert await labelled_list.backlog("acme") == (2, SINCE)
+
+
+async def test_the_backlog_leaves_out_sets_no_item_lists(world: dict[str, Any]) -> None:
+    """A set of a person's entry alone, and one of an earlier incarnation's entry, wait for
+    no one: no declassification drops either."""
+    world["incarnation"] = {"legal": 1}
+    world["sets"] = {7: ("legal#1",), 8: ("user:ana/sa:bot",), 9: ("legal#0",)}
+    world["waiting"] = {
+        ("r1", 7): SINCE,
+        ("r2", 8): datetime(2025, 6, 1),
+        ("r3", 9): datetime(2025, 7, 1),
+    }
+    assert await labelled_list.backlog("acme") == (1, SINCE)

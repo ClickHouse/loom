@@ -726,7 +726,8 @@ async def declassifies(auth: AuthInfo) -> bool:
     a person who reads a label namespace a live label set names and holds its declassify
     role, or who administers, or holds the declassify role of, a target with a shadow or
     with `declassify_review`. False under the bot rules, in an org with neither, and while
-    the label state cannot be read. Stops at the first hit."""
+    a read it needs fails (the label state, the caller's grants or groups), which is
+    logged. Stops at the first hit."""
     from server.auth import authz
 
     org, subject = str(auth.org or ""), str(auth.subject or "")
@@ -746,7 +747,8 @@ async def declassifies(auth: AuthInfo) -> bool:
                 return True
             if await declassifies_namespace(org, target, subject=subject, reach=reach):
                 return True
-    except LabelStateUnavailable:
+    except Exception as e:  # noqa: BLE001 — whoami's labelled-outputs hint never fails the call
+        log.warning("whoami declassifies of %s read as false: %s", log_value(org), error_summary(e))
         return False
     return False
 

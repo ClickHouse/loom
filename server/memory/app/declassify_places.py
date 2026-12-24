@@ -2,11 +2,12 @@
 (`store.declassify.TABLES`): each stores the row with its new label under the name the
 label selects, the target's derived shadow while it names a namespace and the target once
 it is empty, and retires the version under the other name, so the key keeps one current
-version. A row that moved since the selection is left as it is (False)."""
+version. A row that moved since the selection is left as it is."""
 
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from typing import Final
 
 import server.memory.store as memory_repo
@@ -27,19 +28,29 @@ log = logging.getLogger(__name__)
 _MOVED_TEXT: Final = "the document could not be moved to {target} ({reason}); nothing of it changed"
 
 
-async def place(org: str, target: str, row: Selected, label: LabelSet) -> bool:
-    """Rewrite `row`, a selected row of `target` or its shadow, with `label`. Whether it
-    was rewritten."""
+async def place(
+    org: str, target: str, row: Selected, label: LabelSet, landed: Callable[[], object]
+) -> None:
+    """Rewrite `row`, a selected row of `target` or its shadow, with `label`, calling
+    `landed` once its new version is stored: a failure of what follows it (the other
+    version's retirement, the relabel of its vectors and chunks, its embedding queue)
+    raises after the row counts as rewritten. A row that moved since the selection is left,
+    and `landed` is not called."""
     if row.table == "loom.memory":
-        return await _memory(org, target, row, label)
-    if row.table == "loom.working_memory":
-        return await _block(org, target, row, label)
-    if row.table == "loom.documents":
-        return await _document(org, target, row, label)
-    raise ValueError(f"no declassify writer for {row.table}")
+        await _memory(org, target, row, label, landed)
+    elif row.table == "loom.working_memory":
+        if await _block(org, target, row, label):
+            landed()
+    elif row.table == "loom.documents":
+        if await _document(org, target, row, label):
+            landed()
+    else:
+        raise ValueError(f"no declassify writer for {row.table}")
 
 
-async def _memory(org: str, target: str, row: Selected, label: LabelSet) -> bool:
+async def _memory(
+    org: str, target: str, row: Selected, label: LabelSet, landed: Callable[[], object]
+) -> None:
     """A memory row, as a copy writes one (`copy_ops.copy_one`): the heads at the key under
     both names read with sequential consistency, the new version held to the head under
     the name it is stored in, the version under the other name superseded. A head that
@@ -56,7 +67,7 @@ async def _memory(org: str, target: str, row: Selected, label: LabelSet) -> bool
     )
     current = heads.get((org, namespace, agent, user_id, session_id, key))
     if current is None or current.tombstoned_at is not None or current.version != row.version:
-        return False
+        return
     head = heads.get(keys[0])
     version = version_over(head) if head is not None else next_version()
     new = memory_repo.build_memory_version_row(
@@ -69,11 +80,12 @@ async def _memory(org: str, target: str, row: Selected, label: LabelSet) -> bool
     try:
         await memory_repo.insert_versions_over_heads([new], [head], ch=ch, exact=True)
     except AdmissionContendedError:
-        return False
+        return
+    landed()
     if store_in != namespace:
         await labels.supersede([current], trace=labels.SUPERSEDED_TRACE)
         await queue_written([new], ch=ch)
-        return True
+        return
     mirror = {"label_set_id": label.label_set_id, "reach_removed": list(label.reach_removed)}
     identity = keys[0]
     try:
@@ -93,7 +105,6 @@ async def _memory(org: str, target: str, row: Selected, label: LabelSet) -> bool
         reach_removed=label.reach_removed,
         ch=ch,
     )
-    return True
 
 
 async def _block(org: str, target: str, row: Selected, label: LabelSet) -> bool:

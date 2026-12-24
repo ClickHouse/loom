@@ -25,8 +25,10 @@ def test_the_rewritten_tables_and_the_others_are_the_labelled_tables() -> None:
     assert set(store.TABLES).isdisjoint(store.NOT_REWRITTEN)
     assert set(store.TABLES) | set(store.NOT_REWRITTEN) == set(label_scope.LABELLED_TABLES)
     assert {t.kind for t in store.TABLES.values()} == {"memory", "working_memory", "document"}
-    # Each statement over a table reads it from its clause, which names the table itself.
-    assert all(t.source == f"FROM {t.table} FINAL" for t in store.TABLES.values())
+    # Each statement over a table reads its merged rows.
+    for t in store.TABLES.values():
+        for sql in (store.select_sql(t, "1"), store._page_sql(t, "1")):
+            assert f"FROM {t.table} FINAL" in sql
 
 
 def _sql(table: str, sel: store.Selector) -> tuple[str | None, dict[str, Any]]:
@@ -52,7 +54,7 @@ def test_each_selector_renders_its_predicate() -> None:
         "hasAll(tags, {sel_tags:Array(String)})",
         "source_class = {sel_source_class:String}",
         "actor = {sel_writer:String}",
-        "created_at >= {sel_since:DateTime64(3)}",
+        "updated_at >= {sel_since:DateTime64(3)}",
         "hasAny(reach_removed, {sel_lapsed:Array(String)})",
     ):
         assert term in sql

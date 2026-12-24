@@ -3149,7 +3149,7 @@
           "maximum": 10000,
           "minimum": 1,
           "type": "integer",
-          "description": "Most rows one governance.declassify call may select; a larger selection is refused 422 SCOPE_TOO_LARGE and is narrowed by run or time range. A confirm rewrites its rows one at a time: a memory row in four to seven statements, a document that moves in about 30, as knowledge.move moves one. By that op's measurement (50 documents, four at a time, in 3.7-3.9 s), 100 documents that move take about 30 s one at a time, the op's budget; memory rows take less. Not measured on this op."
+          "description": "Most rows one governance.declassify call may select; a larger selection is refused 422 SCOPE_TOO_LARGE and is narrowed by run or time range."
         },
         "default_daily_cost_cap_usd": {
           "default": 1.0,

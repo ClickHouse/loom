@@ -1,5 +1,6 @@
 """`whoami.declassifies`: true only for a caller with labelled outputs to review, never for
-every admin and never under the bot rules."""
+every admin and never under the bot rules; false, never a failed `whoami`, while a read it
+needs fails."""
 
 from __future__ import annotations
 
@@ -27,6 +28,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         return SimpleNamespace(facts=state["facts"])
 
     async def groups_of(org: str, subject: str) -> list[str]:
+        if isinstance(state["groups"], Exception):
+            raise state["groups"]
         return list(state["groups"])
 
     monkeypatch.setattr(authz, "claims_reach", claims_reach)
@@ -69,4 +72,12 @@ async def test_false_under_the_bot_rules(
     world["names"] = ReviewNames(review=frozenset({"team"}))
     world["reach"] = {("team", Role.ADMIN): True}
     monkeypatch.setattr(namespace_labels, "_bot_of", lambda auth: "sa:bot")
+    assert await namespace_labels.declassifies(AUTH) is False  # type: ignore[arg-type]
+
+
+async def test_false_while_the_callers_groups_cannot_be_read(world: dict[str, Any]) -> None:
+    world["names"] = ReviewNames(label_namespaces=frozenset({"legal"}))
+    world["facts"] = {"legal": NamespaceLabelFacts(declassify_role="group:reviewers")}
+    world["reach"] = {("legal", Role.VIEWER): True}
+    world["groups"] = RuntimeError("the grant store cannot be read")
     assert await namespace_labels.declassifies(AUTH) is False  # type: ignore[arg-type]

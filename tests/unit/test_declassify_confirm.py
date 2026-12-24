@@ -1,5 +1,6 @@
 """The confirm of a declassification: it counts the rows it rewrote, a row that moved since
-the selection left out, a memory row whose head moved before its write among them; a
+the selection left out, a memory row whose head moved before its write among them, and a
+memory row whose version landed before what follows it failed counted in; a
 refusal part-way still writes the audit row and the journal
 record of the rows already widened, then answers; the audit row is written before the
 removal estimates are lowered, and a failure of those neither loses it nor hides a
@@ -24,6 +25,7 @@ from server.memory.store import declassify as store
 from server.memory.store.pg_memory import AdmissionContendedError
 
 HANDLE = declassify.handle_governance_declassify.__wrapped__  # type: ignore[attr-defined]
+_REAL_PLACE = declassify_places.place
 
 
 def _row(i: int) -> store.Selected:
@@ -58,11 +60,12 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     async def select(*a: Any, **kw: Any) -> list[Any]:
         return list(state["rows"])
 
-    async def place(org: str, target: str, row: Any, label: Any) -> bool:
+    async def place(org: str, target: str, row: Any, label: Any, landed: Any) -> None:
         answer = state["placed"].pop(0)
         if isinstance(answer, Exception):
             raise answer
-        return bool(answer)
+        if answer:
+            landed()
 
     async def emit(event: str, **kw: Any) -> str:
         state["audit"].append((event, kw["subject"]))
@@ -132,8 +135,45 @@ async def test_a_memory_row_whose_head_moved_before_its_write_is_left(
     label = LabelSet(
         entries=("hr#0",), reach_removed=(), writer_rule="person", writer_kind="person"
     )
-    assert await declassify_places.place("acme", "team", row, label) is False
+    await declassify_places.place("acme", "team", row, label, lambda: after.append("landed"))
     assert after == []
+
+
+async def test_a_memory_row_counts_once_its_version_landed(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The row moves to the target, and the supersede of its shadow version fails: its
+    new version is live, so the audit row and the journal record count it, and the failure
+    answers."""
+    monkeypatch.setattr(declassify_places, "place", _REAL_PLACE)
+    world["rows"] = [_row(1)]
+    current = SimpleNamespace(version=1, tombstoned_at=None)
+
+    async def read_heads(keys: Any, **kw: Any) -> dict[Any, Any]:
+        return {keys[1]: current}
+
+    async def insert(*a: Any, **kw: Any) -> None:
+        return None
+
+    async def store_set(*a: Any, **kw: Any) -> None:
+        return None
+
+    async def supersede(*a: Any, **kw: Any) -> None:
+        raise RuntimeError("the backend is unavailable")
+
+    repo = declassify_places.memory_repo
+    monkeypatch.setattr(declassify_places, "get_client", lambda: object())
+    monkeypatch.setattr(repo, "memory_rows_by_identity_keys", read_heads)
+    monkeypatch.setattr(repo, "build_memory_version_row", lambda head, **kw: dict(kw))
+    monkeypatch.setattr(repo, "insert_versions_over_heads", insert)
+    monkeypatch.setattr(declassify_places, "next_version", lambda: 2)
+    monkeypatch.setattr(declassify_places.labels, "supersede", supersede)
+    monkeypatch.setattr(declassify.labels, "record_write", store_set)
+    with pytest.raises(RuntimeError, match="unavailable"):
+        await _confirm()
+    ((_, subject),) = world["audit"]
+    assert (subject["count"], subject["moved"]) == (1, 1)
+    assert [c.body["count"] for c in world["journal"]] == [1]
 
 
 async def test_a_refusal_part_way_audits_the_rows_already_widened(world: dict[str, Any]) -> None:

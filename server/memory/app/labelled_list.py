@@ -311,7 +311,8 @@ async def _derived(
     if not memory_ids and not uris:
         return {}
     targets = {naming.target_of(r.namespace) for r in rows}
-    oldest = min(to_naive_utc(r.written_at) for r in rows)
+    # The lists' bound: a row whose latest write is older shows none of its cited items.
+    oldest = max(min(to_naive_utc(r.written_at) for r in rows), to_naive_utc(_bound()))
     refs = await store.cited(org, targets, memory_ids=memory_ids, uris=uris, oldest=oldest)
     parsed = {k: [parse_ref(x) for x in v] for k, v in refs.items()}
     wanted: set[tuple[str, str, str]] = set()
@@ -467,10 +468,9 @@ async def _labelled_entries(
     org: str, label_namespaces: Iterable[str], names: namespace_labels.ReviewNames, reader: Reader
 ) -> tuple[dict[str, list[Entry]], bool]:
     """The labelled-rows items of each of `label_namespaces` whose declassify role the
-    caller holds: one per run of its rows in each target that asks for review and that
-    the caller reads, waiting since the oldest of them under any label set, and whether
-    the read reached its bound. One label-set read and one statement per table for them
-    all; none while no target asks for review."""
+    caller holds, in the targets that ask for review and that the caller reads
+    (`_labelled_items`), and whether the read reached its bound. None while no target
+    asks for review."""
     if not names.review:
         return {}, False
     held = [
@@ -480,13 +480,29 @@ async def _labelled_entries(
     ]
     if not held:
         return {}, False
-    facts = await namespace_labels.facts(org, held)
-    entry_of = {n: f"{n}#{facts[n].incarnation}" for n in held}
+    items, capped = await _labelled_items(org, held, names.review, reader)
+    out: dict[str, list[Entry]] = {n: [] for n in held}
+    for (name, target, run), since in sorted(items.items()):
+        out[name].append(_entry("labelled_rows", target, run, since))
+    return out, capped
+
+
+async def _labelled_items(
+    org: str, label_namespaces: Collection[str], review: Collection[str], reader: Reader | None
+) -> tuple[dict[tuple[str, str, str], datetime], bool]:
+    """Each (label namespace, target, run) of the live rows of the shadows of `review` under
+    a label set that holds the namespace's current incarnation, waiting since the oldest of
+    them under any such set, and whether the read reached its bound: an entry of an earlier
+    incarnation, or a person's, is no item, as no declassification drops it. With a
+    `reader`, only the targets it reads. One label-set read and one statement per table for
+    them all."""
+    facts = await namespace_labels.facts(org, label_namespaces)
+    entry_of = {n: f"{n}#{facts[n].incarnation}" for n in label_namespaces}
     sets = await store.sets_naming(org, sorted(entry_of.values()))
     wanted: dict[str, list[int]] = {}
     for shadow, by_id in sorted(sets.items()):
         target = naming.target_of(shadow)
-        if target in names.review and await reader.viewer(target):
+        if target in review and (reader is None or await reader.viewer(target)):
             wanted[shadow] = sorted(by_id)
     waiting, capped = await store.waiting_runs(org, wanted)
     # A run's rows under two label sets that both hold a namespace are one item of it.
@@ -496,10 +512,7 @@ async def _labelled_entries(
             if entry in sets[shadow][set_id]:
                 item = (name, naming.target_of(shadow), run)
                 first[item] = min(first.get(item, since), since)
-    out: dict[str, list[Entry]] = {n: [] for n in held}
-    for (name, target, run), since in sorted(first.items()):
-        out[name].append(_entry("labelled_rows", target, run, since))
-    return out, capped
+    return first, capped
 
 
 async def _declared_entries(
@@ -531,25 +544,20 @@ def _entry(target_kind: str, target: str, run: str, since: datetime) -> Entry:
 
 async def backlog(org: str) -> tuple[int, datetime | None]:
     """The org's `labelled_output` items whoever reviews them, and when the oldest began
-    waiting: every run of the shadow rows of a target that asks for review, and every run
-    with a Declared complete write into one since its last review. Each read takes the
-    longest waiting first, so the oldest is exact; the count is a floor when a read
-    reached its bound, which is logged."""
+    waiting: the items each label namespace's holders are listed, one per run of its rows
+    in each target that asks for review, and one per run with a Declared complete write
+    into such a target since its last review. Each read takes the longest waiting first,
+    so the oldest is exact; the count is a floor when a read reached its bound, which is
+    logged."""
     names = await namespace_labels.review_names(org)
-    targets = sorted(names.review)
-    if not targets:
+    if not names.review:
         return 0, None
-    shadows = [naming.shadow_of(t) for t in targets]
-    sets = await namespace_labels.shadow_sets(org, shadows)
-    waiting, capped = await store.waiting_runs(
-        org, {s: sorted({set_id for set_id, _ in sets.get(s, ())}) for s in shadows}
-    )
-    runs, cut = await store.declared_runs(org, targets, bound=_bound(), cap=LIST_LIMIT_MAX)
+    labelled, capped = await _labelled_items(org, names.label_namespaces, names.review, None)
+    runs, cut = await store.declared_runs(org, names.review, bound=_bound(), cap=LIST_LIMIT_MAX)
     if capped or cut:
         log.info("labelled backlog of %s counted to its read bound", log_value(org))
-    labelled_runs = {(shadow, run) for shadow, run, _ in waiting}
-    since = [*waiting.values(), *(to_naive_utc(at) for _, _, at in runs)]
-    return len(labelled_runs) + len(runs), min(since, default=None)
+    since = [*labelled.values(), *(to_naive_utc(at) for _, _, at in runs)]
+    return len(labelled) + len(runs), min(since, default=None)
 
 
 __all__ = [

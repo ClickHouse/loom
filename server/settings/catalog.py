@@ -934,11 +934,7 @@ class AuthSettings(BaseModel):
     # it every row that carries a removal is hidden from every reader (fails closed).
     label_removals_max: Annotated[int, LIVE] = Field(default=10_000, ge=100, le=1_000_000)
     # Most rows one governance.declassify call may select; a larger selection is refused
-    # 422 SCOPE_TOO_LARGE and is narrowed by run or time range. A confirm rewrites its rows
-    # one at a time: a memory row in four to seven statements, a document that moves in
-    # about 30, as knowledge.move moves one. By that op's measurement (50 documents, four
-    # at a time, in 3.7-3.9 s), 100 documents that move take about 30 s one at a time, the
-    # op's budget; memory rows take less. Not measured on this op.
+    # 422 SCOPE_TOO_LARGE and is narrowed by run or time range.
     declassify_rows_max: Annotated[int, LIVE] = Field(default=100, ge=1, le=10_000)
     # Days a run's record of the namespaces it read is kept: a run begun within it may be
     # continued (`run.begin` `parent_run`), and an older one reads as unknown. Rows carry

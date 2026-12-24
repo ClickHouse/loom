@@ -64,17 +64,16 @@ BLOCK_ID_PG: Final = (
 
 @dataclass(frozen=True, slots=True)
 class Table:
-    """A labelled table a declassification rewrites: its rows' kind, the clause a statement
-    reads its merged rows from, the columns beside `org` that name one row (namespace
-    first), its rows' id, title, revision, live and written-time terms, and the column
-    each filter field matches (None: no row of the table can match it). Postgres holds
-    each under its authority (`_PG_TABLES`). The clause names the table after `FROM`, so
-    the census of labelled reads (`tests/unit/label_reads.py`) sees every statement over
-    `TABLES` read it."""
+    """A labelled table a declassification rewrites: its rows' kind, the columns beside
+    `org` that name one row (namespace first), its rows' id, title, revision, live and
+    written-time terms (a version's write, not its key's first one), and the column each
+    filter field matches (None: no row of the table can match it). Postgres holds each
+    under its authority (`_PG_TABLES`). The census of labelled reads
+    (`tests/unit/label_reads.py`) reads `table` as what every statement over `TABLES`
+    reads."""
 
     table: str
     kind: ItemKind
-    source: str
     key: tuple[str, ...]
     id_column: str
     title_sql: str
@@ -84,39 +83,41 @@ class Table:
     writer_sql: str
     columns: Mapping[str, str | None]
 
+    @property
+    def source(self) -> str:
+        """The clause a statement reads the table's merged rows from."""
+        return f"FROM {self.table} FINAL"
+
 
 TABLES: Final[Mapping[str, Table]] = MappingProxyType(
     {
         "loom.memory": Table(
             table="loom.memory",
             kind="memory",
-            source="FROM loom.memory FINAL",
             key=("namespace", "agent", "user_id", "session_id", "memory_key"),
             id_column="toString(memory_id)",
             title_sql="memory_key",
             revision_sql="0",
             live_sql="tombstoned_at IS NULL",
-            written_sql="created_at",
+            written_sql="updated_at",
             writer_sql="actor",
             columns={"tags": "tags", "source_class": "source_class", "writer": "actor"},
         ),
         "loom.working_memory": Table(
             table="loom.working_memory",
             kind="working_memory",
-            source="FROM loom.working_memory FINAL",
             key=("namespace", "agent", "user_id", "session_id", "run_id", "block_key"),
             id_column=BLOCK_ID_SQL,
             title_sql="block_key",
             revision_sql="0",
             live_sql="tombstoned_at IS NULL",
-            written_sql="created_at",
+            written_sql="updated_at",
             writer_sql="''",
             columns={"tags": None, "source_class": None, "writer": None},
         ),
         "loom.documents": Table(
             table="loom.documents",
             kind="document",
-            source="FROM loom.documents FINAL",
             key=("namespace", "source_uri"),
             id_column=ADDRESS_SQL,
             title_sql="if(title != '', title, source_uri)",
@@ -353,7 +354,7 @@ _PG_TABLES: Final[Mapping[str, _PgTable]] = MappingProxyType(
             source="FROM loom.memory_current",
             label=_ROW_HELD,
             live="row->>'tombstoned_at' IS NULL",
-            written="(row->>'created_at')::timestamp",
+            written="coalesce(row->>'updated_at', row->>'created_at')::timestamp",
             naive=True,
             columns={"id": "memory_id::text", "title": "memory_key", "revision": "0", **_ROW_LABEL},
             field=_ROW_FIELDS,
@@ -363,7 +364,7 @@ _PG_TABLES: Final[Mapping[str, _PgTable]] = MappingProxyType(
             source="FROM loom.working_memory",
             label="(input_namespaces && $3::text[] OR reach_removed && $4::text[])",
             live="TRUE",  # a deleted block leaves no row
-            written="created_at",
+            written="updated_at",
             naive=False,
             columns={
                 "id": BLOCK_ID_PG,
@@ -644,33 +645,35 @@ class Head:
 @dataclass(frozen=True, slots=True)
 class _HeadOf:
     """How a head of an item kind is read: its table, the column that keys it beside the
-    namespace, and the statement of its live rows, each with its key, the id its write's
-    audit row names it by (a memory's own id, a document's source), its title, version,
-    revision and label columns; a read adds its terms (`_heads_sql`)."""
+    namespace, and the columns of each live row: its key, the id its write's audit row
+    names it by (a memory's own id, a document's source), its title, version, revision and
+    label columns; a read adds its terms (`_heads_sql`)."""
 
     table: str
     key: str
-    sql: str
+    columns: str
+
+    @property
+    def sql(self) -> str:
+        t = TABLES[self.table]
+        return f"SELECT {self.columns} {t.source} WHERE org = {{org:String}} AND {t.live_sql}"
 
 
-# The census of labelled reads sees `heads` and `write_heads` read these tables through
-# the statements here, each naming its table after `FROM`.
+# The census of labelled reads sees `heads` and `write_heads` read each `table` here.
 _HEAD_OF: Final = {
     "memory": _HeadOf(
-        "loom.memory",
-        "memory_key",
-        "SELECT namespace, memory_key AS item_key, toString(memory_id) AS item_id,"
+        table="loom.memory",
+        key="memory_key",
+        columns="namespace, memory_key AS item_key, toString(memory_id) AS item_id,"
         f" substring(memory_key, 1, {TITLE_MAX}) AS title, version, 0 AS revision,"
-        " label_set_id, input_namespaces, reach_removed"
-        " FROM loom.memory FINAL WHERE org = {org:String} AND tombstoned_at IS NULL",
+        " label_set_id, input_namespaces, reach_removed",
     ),
     "knowledge": _HeadOf(
-        "loom.documents",
-        "source_uri",
-        "SELECT namespace, source_uri AS item_key, source_uri AS item_id,"
+        table="loom.documents",
+        key="source_uri",
+        columns="namespace, source_uri AS item_key, source_uri AS item_id,"
         f" substring(if(title != '', title, source_uri), 1, {TITLE_MAX}) AS title, version,"
-        " revision, label_set_id, input_namespaces, reach_removed"
-        " FROM loom.documents FINAL WHERE org = {org:String} AND superseded_at IS NULL",
+        " revision, label_set_id, input_namespaces, reach_removed",
     ),
 }
 
@@ -859,12 +862,12 @@ LIMIT {{cap:UInt32}}
 _BLOCKS_PG: Final = f"""
 SELECT {", ".join(TABLES["loom.working_memory"].key)}, {BLOCK_ID_PG} AS item_id,
        left(block_key, {TITLE_MAX}) AS title, version, 0 AS revision, input_namespaces,
-       reach_removed, label_set_id, derived_from_run, '' AS writer, created_at AS written_at
+       reach_removed, label_set_id, derived_from_run, '' AS writer, updated_at AS written_at
 FROM loom.working_memory
 WHERE org = $1 AND /*where*/
-  AND (created_at, 'loom.working_memory', namespace, {BLOCK_ID_PG})
+  AND (updated_at, 'loom.working_memory', namespace, {BLOCK_ID_PG})
       < ($2::timestamptz, $3::text, $4::text, $5::text)
-ORDER BY created_at DESC, namespace DESC, item_id DESC
+ORDER BY updated_at DESC, namespace DESC, item_id DESC
 LIMIT $6
 """
 
@@ -974,7 +977,7 @@ async def waiting_runs(
         if not _in_clickhouse(t):
             rows = await pg.fetch_rows(
                 "SELECT namespace, derived_from_run AS run, label_set_id,"
-                " min(created_at) AS since FROM loom.working_memory WHERE org = $1"
+                " min(updated_at) AS since FROM loom.working_memory WHERE org = $1"
                 " AND namespace = ANY($2::text[]) AND label_set_id = ANY($3::bigint[])"
                 " GROUP BY namespace, derived_from_run, label_set_id"
                 " ORDER BY since, namespace, run, label_set_id LIMIT $4",

@@ -1,6 +1,6 @@
 """The `label` a read serves with a labelled row: none for an unlabelled row, its label
 namespaces and a person's entry, and a lapsed removal only when the reader reads its
-namespace."""
+namespace; an answer of many rows reads each target's lapsed removals once."""
 
 from __future__ import annotations
 
@@ -55,3 +55,23 @@ async def test_a_lapsed_entry_only_for_a_reader_of_its_namespace(
     view = await labels.view_of("acme", row)
     assert view is not None
     assert [(e.namespace, e.reason) for e in view.lapsed] == [("news", "everyone_revoked")]
+
+
+async def test_an_answer_of_many_rows_reads_each_targets_lapses_once(
+    reach: dict[tuple[str, Role], bool], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reach[("news", Role.VIEWER)] = True
+    read: list[str] = []
+    lapses_of = namespace_labels.lapses
+
+    async def counted(org: str, target: str) -> Any:
+        read.append(target)
+        return await lapses_of(org, target)
+
+    monkeypatch.setattr(namespace_labels, "lapses", counted)
+    lapses: labels.Lapses = {}
+    for namespace in ("team", "team~derived", "team", "ops"):
+        row = _row(namespace=namespace, reach_removed=["news#0:everyone"])
+        view = await labels.view_of("acme", row, lapses)
+        assert view is not None and [e.reason for e in view.lapsed] == ["everyone_revoked"]
+    assert read == ["team", "ops"]

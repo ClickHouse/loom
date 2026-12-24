@@ -1,13 +1,13 @@
 """`governance.labelled_list`: each view's role and refusal, the namespaces view that names
 no namespace the caller does not read and counts what waits in a fixed number of
 statements, titles only for rows the caller reads whole and ids that never name a row's
-content, cited items cut to the caller's reads, a declared row's droppable namespaces, and
-a stable cursor."""
+content, cited items cut to the caller's reads and read from at most 90 days back, a
+declared row's droppable namespaces, and a stable cursor."""
 
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
@@ -15,9 +15,10 @@ import pytest
 from server.auth import namespace_labels, sharing
 from server.auth.namespace_labels import NamespaceLabelFacts, ReviewNames
 from server.core import label_scope
+from server.core.datetimes import naive_utc_now
 from server.core.errors import AuthInsufficientError, ValidationError
 from server.core.label_scope import LabelScope
-from server.memory.api.models_declassify import GovernanceLabelledListInput
+from server.memory.api.models_declassify import LISTS_DAYS_MAX, GovernanceLabelledListInput
 from server.memory.app import labelled_list
 from server.memory.store import declassify as store
 from server.operations.base import Role
@@ -225,6 +226,39 @@ async def test_rows_name_what_the_caller_reads_and_count_the_rest(
         1,
     )
     assert reads == ["page", "cited", "titles"]
+
+
+async def test_the_cited_read_reaches_no_further_back_than_the_lists_bound(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A row whose key was first written a year ago reads its write's citations from at
+    most 90 days back; a row written since reads them from its own write."""
+    for ns in ("legal", "team"):
+        world["reach"][(ns, Role.VIEWER)] = True
+    world["reach"][("legal", Role.ADMIN)] = True
+    now = naive_utc_now()
+    found = [replace(_row(1, ("legal#0",), 1), written_at=now - timedelta(days=365))]
+    asked: list[datetime] = []
+
+    async def sets_naming(org: str, entries: Any) -> dict[str, dict[int, tuple[str, ...]]]:
+        return {"team~derived": {1: ("legal#0",)}}
+
+    async def page(org: str, r: store.Rows, **kw: Any) -> list[store.Selected]:
+        return found
+
+    async def cited(org: str, targets: Any, **kw: Any) -> dict[Any, Any]:
+        asked.append(kw["oldest"])
+        return {}
+
+    monkeypatch.setattr(store, "sets_naming", sets_naming)
+    monkeypatch.setattr(store, "page", page)
+    monkeypatch.setattr(store, "cited", cited)
+    await HANDLE(_list("rows"))
+    bound = now - timedelta(days=LISTS_DAYS_MAX)
+    assert abs((asked[0] - bound).total_seconds()) < 60
+    found[0] = replace(found[0], written_at=now - timedelta(days=2))
+    await HANDLE(_list("rows"))
+    assert asked[1] == now - timedelta(days=2)
 
 
 def test_the_cursor_reads_back() -> None:

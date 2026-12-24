@@ -26,6 +26,7 @@ carries.
 
 from __future__ import annotations
 
+import functools
 import logging
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
@@ -527,8 +528,9 @@ async def _rewrite(
     written: list[_Written],
 ) -> None:
     """Rewrite each row with the drop applied, each new label set stored first, adding each
-    row rewritten to `written` as it lands: a row that moved since the selection is left,
-    and a refusal stops at the row it refused."""
+    row rewritten to `written` once its new version is stored, before what follows it can
+    fail: a row that moved since the selection is left, and a refusal stops at the row it
+    refused."""
     drop = frozenset(drop_entries)
     planned: list[tuple[store.Selected, label_rules.LabelSet]] = []
     for row in rows:
@@ -550,9 +552,10 @@ async def _rewrite(
         # A set this process stored already is not written again (`record_write`).
         await labels.record_write(org, target, label, actor=actor)
     for row, label in planned:
-        if await declassify_places.place(org, target, row, label):
-            moved = not label.entries and naming.is_shadow(row.namespace)
-            written.append(_Written(row, moved))
+        moved = not label.entries and naming.is_shadow(row.namespace)
+        await declassify_places.place(
+            org, target, row, label, functools.partial(written.append, _Written(row, moved))
+        )
 
 
 async def _lower_summary(

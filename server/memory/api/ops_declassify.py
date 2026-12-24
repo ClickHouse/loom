@@ -14,7 +14,7 @@ from server.operations.base import Operation, Role
 
 # A person's decision on the dashboard or the CLI. The transport checks viewer on the
 # target; the handler checks the declassify role of each dropped namespace and writes
-# its own audit row, once every row landed.
+# its own audit row for the rows it rewrote, also when a later row fails.
 governance_declassify = Operation(
     name="governance.declassify",
     maturity="experimental",

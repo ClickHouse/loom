@@ -4,6 +4,8 @@ condition from `label_scope`.
 A function reads a table when one of its strings names it after `FROM` or `JOIN`, directly
 (`loom.documents`), through a constant assigned the name (`TABLE = "loom.documents"`, this
 module's or one it imports), or through a module-level string it uses that does. A
+module-level constant built of calls that each name a table (`table="loom.documents"`)
+reads each one, as the statements its functions build from it do. A
 function is guarded when it calls a `label_scope` condition (`where`, `where_pg`,
 `terms`, `namespaces_sql`, `pg_namespaces`, `key_sql`, `admits`, `scope`), asks for a labelled
 org scope (`resolve_org_scope` or `every_namespace_scope` with `labelled=True`), calls a
@@ -121,6 +123,16 @@ def _strings(node: ast.AST) -> Iterator[str]:
                 yield text
 
 
+def _named_tables(node: ast.AST) -> Iterator[str]:
+    """`FROM loom.<t>` for each `table="loom.<t>"` argument of a call under `node`."""
+    for child in ast.walk(node):
+        if isinstance(child, ast.Call):
+            for k in child.keywords:
+                value = k.value.value if isinstance(k.value, ast.Constant) else None
+                if k.arg == "table" and isinstance(value, str) and _NAMED.match(value):
+                    yield f"FROM {value}"
+
+
 def _docstring(node: ast.AST) -> ast.AST | None:
     body = getattr(node, "body", None)
     if (
@@ -147,7 +159,7 @@ def parse(name: str, path: str, source: str) -> Module:
             value = stmt.value
             text = _text(value) if value is not None else None
             if text is None and value is not None:
-                text = " ".join(_strings(value)) or None
+                text = " ".join([*_strings(value), *_named_tables(value)]) or None
             for target in targets:
                 if isinstance(target, ast.Name) and text is not None:
                     module.constants[target.id] = text

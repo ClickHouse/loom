@@ -542,7 +542,9 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         _BACKGROUND,
     ),
     "server.memory.store.usage:newest_key_ids": _USAGE_LEDGER,
-    "server.memory.store.declassify:heads": _BUILDER,
+    **dict.fromkeys(
+        ("server.memory.store.declassify:heads", "server.memory.store.declassify:sql"), _BUILDER
+    ),
     "server.memory.store.declassify:page": (
         "a labelled list's page of the rows a declassify role answers for: it reads every "
         "row of the target and its shadow, and the caller gives a title only for a row its "
@@ -739,6 +741,14 @@ async def through_constant(ch, org):
     return await ch.query_all(f"SELECT 1 FROM {TABLE} FINAL WHERE org = {{org:String}}", {})
 
 
+DESCRIBED = {"document": Described(table="loom.documents", live="superseded_at IS NULL")}
+
+
+async def through_described(ch, org):
+    t = DESCRIBED["document"]
+    return await ch.query_all(f"SELECT 1 FROM {t.table} FINAL WHERE {t.live}", {})
+
+
 async def converted(ch, org, ns):
     params = {"org": org}
     names = await label_scope.where(params, org=org, targets=[ns])
@@ -822,7 +832,8 @@ def test_the_check_finds_a_plain_filter_and_a_hand_built_scope() -> None:
 
 def test_the_check_tells_an_unguarded_read_from_a_converted_one() -> None:
     """Fails when the check passes a read of a labelled table that takes no condition
-    (named directly or through a constant), or a converted read that keeps its own
+    (named directly, through a constant, or through a constant built of calls that each
+    name a table), or a converted read that keeps its own
     namespace term; or fails one that takes the condition itself, through a condition
     builder or through a labelled org scope, or keeps a namespace term on a table without
     labels read beside it; or passes a term left in a statement that joins a labelled table
@@ -833,6 +844,7 @@ def test_the_check_tells_an_unguarded_read_from_a_converted_one() -> None:
     assert set(reads) == {
         "unguarded",
         "through_constant",
+        "through_described",
         "converted",
         "converted_keeping_its_term",
         "converted_beside_a_directory_read",
@@ -844,6 +856,7 @@ def test_the_check_tells_an_unguarded_read_from_a_converted_one() -> None:
     assert {name for name, fn in reads.items() if not fn.guarded} == {
         "unguarded",
         "through_constant",
+        "through_described",
         "org_wide_unlabelled",
     }
     kept = {name for name, fn in reads.items() if fn.guarded and label_reads.own_term(fn, module)}

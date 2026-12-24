@@ -17,7 +17,7 @@ import { ApiError } from "../lib/errors";
 import { fmtInt } from "../lib/format";
 import { unreadableLabels } from "../lib/labelWords";
 
-/** What the dialog declassifies: a target's items, one run's rows or both, and the
+/** What the dialog declassifies: a target's items or one run's rows, and the
  *  namespaces dropped from their labels; with `reviewed`, the run's Declared complete
  *  writes to mark reviewed. */
 export interface DeclassifySelection {

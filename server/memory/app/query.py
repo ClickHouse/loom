@@ -451,7 +451,8 @@ async def _handle_memory_list(input: MemoryListInput) -> MemoryListOutput:
         input, identity, tag_filter, _served, scope, namespace_version, ids
     )
     preview_chars = _preview_chars(input)
-    label_views = {str(r.memory_id): await labels.view_of(input.org, r) for r in rows}
+    lapses: labels.Lapses = {}
+    label_views = {str(r.memory_id): await labels.view_of(input.org, r, lapses) for r in rows}
     out = MemoryListOutput(
         total=total,
         today=today,
@@ -1141,6 +1142,7 @@ async def handle_memory_bulk_get(
     # sees identity, lifecycle, sensitivity and attestation without N gets. The conflict
     # verdict and code links cost a read per row and are left to memory.get.
     fetched: dict[str, tuple[MemoryRow, MemoryGetOutput]] = {}
+    lapses: labels.Lapses = {}
     for r in rows:
         canonical_key = canonical.get(r.memory_key)
         out = row_output(
@@ -1149,7 +1151,7 @@ async def handle_memory_bulk_get(
             canonical_key=canonical_key,
             duplicate_of=duplicate_of_shown(r, canonical_key),
             superseded_by=successors.get(str(r.memory_id), ""),
-            label=await labels.view_of(input.org, r),
+            label=await labels.view_of(input.org, r, lapses),
         )
         out._projection = keep
         fetched[r.memory_key] = (r, out)
