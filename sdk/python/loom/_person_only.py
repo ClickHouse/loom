@@ -19,6 +19,9 @@ from loom.cli_docs import confirm_on_terminal, line, on_terminal, warn
 # An op only a person calls, with what it does.
 PERSON_ONLY_OPS: Mapping[str, str] = {
     "collection.document_rules_set": "it changes a collection's document rules",
+    "knowledge.composite.approve": (
+        "it publishes a composite read to every reader of the namespace"
+    ),
     "knowledge.draft_decide": "it publishes or rejects an agent's document draft",
 }
 # The fields only a person sends, by op.

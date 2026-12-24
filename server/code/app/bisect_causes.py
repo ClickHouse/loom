@@ -33,9 +33,10 @@ from server.tracker.domain.namespaces import REFS_READ, ref_of
 
 logger = logging.getLogger(__name__)
 
-# Not settings: the links each read of an issue's causes gathers, and the strong causes
-# and the leads kept.
+# not a setting: the links each read of an issue's causes gathers.
 CAUSES_READ: Final = 64
+# not a setting: the strong causes and the leads kept of one issue, each, which the
+# bisect ranking reads whole.
 CAUSES_MAX: Final = 8
 # The stored pair a cause is read at: a `caused_by` link from the issue, which is also how
 # a `causes` link to the issue is stored.

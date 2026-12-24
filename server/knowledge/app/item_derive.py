@@ -212,13 +212,17 @@ def _cursor_of(src: KnowledgeSource) -> str:
     return source_key(src.org, src.namespace, src.name)
 
 
-def _wanted(stored: StoredProfile, served: bool) -> dict[str, str]:
-    """The class digests this build applies under `stored`: the derive's and the write
-    path's (`item_links_write.applied_classes`), with the `text` part once every replica
-    derives from the text a read serves (`served`: `item_links_write.served_open`). A lap
-    that targets that part is foreign to a process whose answer still reads closed
-    (`domain.item_derive.due`), so only a process that compares it walks the lap."""
-    return with_text(class_digests(stored.profile, item_links_write.applied_classes()), served)
+def _wanted(stored: StoredProfile, kind: str, served_text_open: bool) -> dict[str, str]:
+    """The class digests this build applies under `stored`, a source of `kind`'s, with
+    the kind's default facet rules (`source_profile.with_kind_defaults`), as the derive
+    applies it: the derive's and the write path's (`item_links_write.applied_classes`),
+    with the `text` part once every replica derives from the text a read serves
+    (`served_text_open`: `item_links_write.served_open`). A lap that targets that part is
+    foreign to a process whose answer still reads closed (`domain.item_derive.due`), so
+    only a process that compares it walks the lap."""
+    applied = source_profile.with_kind_defaults(stored, kind).profile
+    digests = class_digests(applied, item_links_write.applied_classes())
+    return with_text(digests, served_text_open)
 
 
 async def run_pass(*, deadline_s: float) -> DerivePassResult:
@@ -274,13 +278,13 @@ async def _with_work(
             result.failed += len(srcs)
             result.errors.append(f"{org}: profiles: {type(e).__name__}")
     now = time.time()
-    served = await item_links_write.served_open()
+    served_text_open = await item_links_write.served_open()
     work = []
     for s in found:
         if (stored := profiles.get(s.source_id)) is None:
             continue
         key, control_key = item_derive_keys(s)
-        wanted = _wanted(stored, served)
+        wanted = _wanted(stored, s.kind, served_text_open)
         state = DeriveState.of(rows.of(s, key), s.source_id)
         control = Control.of(rows.of(s, control_key), s.source_id)
         d = due(state, control, stored.version, wanted, now)
@@ -1164,7 +1168,7 @@ async def current_states(
     with sequential_reads():
         held = await store.read_keyed(org, keys)
     now = time.time()
-    served = await item_links_write.served_open()
+    served_text_open = await item_links_write.served_open()
     out = {}
     for s in known:
         if (at := homes.get(s.name)) is None:
@@ -1173,7 +1177,8 @@ async def current_states(
         stored = profiles[s.name]
         state = DeriveState.of(held.get((at, key), {}), s.source_id)
         control = Control.of(held.get((at, control_key), {}), s.source_id)
-        out[s.name] = (at, due(state, control, stored.version, _wanted(stored, served), now).state)
+        wanted = _wanted(stored, s.kind, served_text_open)
+        out[s.name] = (at, due(state, control, stored.version, wanted, now).state)
     return out
 
 
@@ -1215,7 +1220,7 @@ async def set_derivation(
     control = Control(src.source_id, action, state.profile_version, writer_actor(), time.time())
     _key, control_key = item_derive_keys(src)
     await source_store.write_backfill_state(src.org, at, control_key, control.stored())
-    wanted = _wanted(stored, await item_links_write.served_open())
+    wanted = _wanted(stored, src.kind, await item_links_write.served_open())
     applied = due(state, control, stored.version, wanted, time.time()).state
     # Counts only for a source every reader of its namespace is shown, as inspect answers.
     return shown(applied, counts=served(src))

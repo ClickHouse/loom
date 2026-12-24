@@ -1195,8 +1195,9 @@ mirrored source's links are drawn from its namespace's live mirror, and none whi
 none. They are read only where the caller's read plan binds the source's copies in the
 mirror ([the reader's scope](#the-readers-scope)); a plan that binds another source of the
 same mirror admits none of them. A call whose plan does not bind them, as under an
-`include_per_item` of `false` or `"own"`, reads no sample and draws none, so it moves no
-arm. A label of one of the source's samples then answers as a missing sample, as
+`include_per_item` of `false` or `"own"` or an audience, reads no sample and draws none,
+so it moves no arm. A label of one of the source's samples then answers as a missing
+sample, as
 `knowledge.get` answers a copy its read plan does not serve.
 
 The sample records the match's characters and the owner's revision. Drawn rows carry
@@ -1272,8 +1273,11 @@ names, each authorized already. To these it adds the mirrors of the sources the 
 is admitted to (`source_access.prepare`) and its label scope (`label_scope.scope`). A
 link row is read only when its owner namespace is one of them. `prepare` binds no mirror
 when the request's per-item scope serves no item (`include_per_item` `false` or `"own"`,
-[which reads serve per-item content](access-lists.md#which-reads-serve-per-item-content)),
-so such a read reads no mirrored copy's links.
+[which reads serve per-item content](access-lists.md#which-reads-serve-per-item-content))
+or the request names an audience that narrows it
+([reading for an audience](sharing.md#reading-for-an-audience)), so such a read reads no
+mirrored copy's links. Under that audience the gate admits a namespace only when the
+audience reads it too, so a link and its ends are served only to what both may read.
 
 ### One authority rule
 
@@ -2380,7 +2384,7 @@ predates `links` names the field in `ignored_args` and answers no graph.
 
 A build whose derive reads the text a read serves stamps a `text` part on every
 derivation record it writes (`text=served`), whatever its gate reads, and reads a record
-without one as behind only once every live replica runs migration 383
+without one as behind only once every live replica runs migration 385
 (`SERVED_TEXT_MIGRATION`), which holds no statement (`item_links_write.served_open`,
 whose answer each process keeps 30 seconds). To an earlier build the part is a class
 outside its digests: it does not compare it, and a record it writes holds none. Until
@@ -2406,7 +2410,7 @@ source's record versions written since its last read or the last lap's start, fi
 such an item and starts a catch-up lap, which derives each of them again; a sync turn
 of a source whose turns compare their copies may derive one first. A source whose lap a
 namespace administrator cancelled starts no catch-up lap: its items are derived again
-once the lap resumes or the profile changes ([rule 754](rolling-upgrades.md#the-rules)).
+once the lap resumes or the profile changes ([rule 757](rolling-upgrades.md#the-rules)).
 
 A shipped extractor's version is part of every build's `extractors` digest and of the
 `extractor:<source key>/<id>@<version>` asserter it writes, and each build owns every

@@ -8760,7 +8760,7 @@ export interface KnowledgeCatalogInput {
 }
 
 export interface CatalogCard {
-  type?: "source" | "repository_set" | "registration";
+  type?: "source" | "repository_set" | "registration" | "composite";
   name: string;
   namespace: string;
   kind: string;
@@ -8790,6 +8790,7 @@ export interface CatalogCard {
   rate?: KnowledgeSourceRate | null;
   cost_30d?: CostView | null;
   live?: LiveCardView | null;
+  composite?: CompositeCardView | null;
   mode_advice?: ModeAdvice | null;
   continued?: boolean;
 }
@@ -8974,6 +8975,13 @@ export interface LiveParamView {
   description?: string;
 }
 
+export interface CompositeCardView {
+  digest: string;
+  params?: Record<string, unknown>;
+  example?: Record<string, unknown>;
+  parts?: Array<Record<string, string>>;
+}
+
 export interface ModeAdvice {
   computed_at: string; // date-time
   window_days: number;
@@ -9074,6 +9082,149 @@ export interface KnowledgeCitationsCheckOutput {
   reason_counts?: Record<string, number>;
   /** What the verdicts mean and do not mean; fixed text. */
   note: string;
+}
+
+export interface KnowledgeCompositeApproveInput {
+  org: string;
+  namespace: string;
+  name: string;
+  digest: string;
+}
+
+export interface KnowledgeCompositeApproveOutput {
+  name: string;
+  digest: string;
+  state: "approved";
+  changed: boolean;
+  superseded?: string | null;
+}
+
+export interface KnowledgeCompositeListInput {
+  org: string;
+  namespace: string;
+  name?: string | null;
+  include_pending?: boolean;
+}
+
+export interface CompositeEntry {
+  name: string;
+  digest: string;
+  state: "pending" | "approved" | "superseded" | "removed";
+  description: string;
+  params: ParamView[];
+  parts: Array<PartDetail | PartSummary>;
+  waves: string[][];
+  example: Record<string, unknown>;
+  approved_at?: string | null;
+  set_at?: string | null;
+  lint?: LintView[] | null;
+}
+
+export interface ParamView {
+  name: string;
+  type: "string" | "integer" | "number" | "boolean" | "strings";
+  required: boolean;
+  default?: unknown;
+  description?: string;
+}
+
+export interface PartDetail {
+  id: string;
+  kind: "search" | "fetch" | "query" | "live";
+  op: string;
+  namespace: string;
+  request: Record<string, unknown>;
+  bindings: Array<Record<string, string>>;
+}
+
+export interface PartSummary {
+  id: string;
+  kind: "search" | "fetch" | "query" | "live";
+}
+
+export interface LintView {
+  rule: string;
+  action: "refuse" | "advise";
+  field: string;
+  detail: string;
+}
+
+export interface KnowledgeCompositeListOutput {
+  coverage?: Coverage | null;
+  applied?: Applied[];
+  truncated?: boolean;
+  cut?: Cut | null;
+  ignored_args?: string[] | null;
+  namespaces_unread_count?: number | null;
+  set_changed?: boolean | null;
+  composites?: CompositeEntry[];
+}
+
+export interface KnowledgeCompositeRemoveInput {
+  org: string;
+  namespace: string;
+  name: string;
+  digest?: string | null;
+}
+
+export interface KnowledgeCompositeRemoveOutput {
+  name: string;
+  removed: string[];
+}
+
+export interface ParamIn {
+  name: string;
+  type: "string" | "integer" | "number" | "boolean" | "strings";
+  required?: boolean;
+  default?: boolean | number | string | string[] | null;
+  description?: string;
+}
+
+export interface PartIn {
+  id: string;
+  kind: "search" | "fetch" | "query" | "live";
+  request?: Record<string, unknown>;
+  bindings?: BindingIn[];
+}
+
+export interface BindingIn {
+  path: string;
+  param?: string | null;
+  part?: string | null;
+  select?: string | null;
+}
+
+export interface KnowledgeCompositeSetInput {
+  org: string;
+  namespace: string;
+  name: string;
+  description: string;
+  params?: ParamIn[];
+  parts: PartIn[];
+  dry_run?: boolean;
+}
+
+export interface PartCheck {
+  id: string;
+  kind: "search" | "fetch" | "query" | "live";
+  op: string;
+  valid: boolean;
+  errors?: FieldError[];
+}
+
+export interface FieldError {
+  loc: string;
+  msg: string;
+}
+
+export interface KnowledgeCompositeSetOutput {
+  name: string;
+  digest: string;
+  state: "pending" | "approved" | "superseded" | "removed" | null;
+  stored: boolean;
+  parts: PartCheck[];
+  waves: string[][];
+  lint: LintView[];
 }
 
 export interface KnowledgeCorrectionsApplyInput {
@@ -11218,6 +11369,8 @@ export interface KnowledgeLegalHoldUpdateOutput {
 }
 
 export interface KnowledgeLinksAuditInput {
+  /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
+  audience?: string | null;
   org: string;
   namespace: string;
   /** status reads the counts; sample also answers samples to label; label labels one sample. */
@@ -11267,6 +11420,7 @@ export interface LinkAuditSpan {
 }
 
 export interface KnowledgeLinksAuditOutput {
+  audience?: string | null;
   source: string;
   extractor: string;
   version: number;
@@ -13295,6 +13449,10 @@ export interface KnowledgeSourceRepositoryState {
   last_synced_at?: string;
   stamp?: string;
   documents?: number;
+  pulls_status?: "ok" | "backfilling" | "deferred" | "missing_permission" | "";
+  pull_documents?: number;
+  ids_status?: "ok" | "backfilling" | "deferred" | "";
+  backfill_stamp?: string;
 }
 
 export interface KnowledgeSourceTraversal {
@@ -19823,7 +19981,7 @@ export interface MemorySetInput {
   tags?: string[];
   /** `undecided` for an idea nobody has settled ('maybe', 'what if we'); default decided. */
   stage?: "" | "decided" | "undecided";
-  /** Keep a one-off ('for now') to this `session` or `branch` (tag it `branch:<name>`), under a new key, not a rule's. Default everywhere. */
+  /** Keep a one-off ('for now') to this `session` or `branch` (tag `branch:<name>`), under a key no rule has. Default everywhere. */
   only_for?: "" | "session" | "branch";
   /** Save this for the person only: their own namespace, shown beside this one. For working guesses, local quirks and scratch notes, not for what the team should fol */
   private?: boolean;
@@ -25489,7 +25647,7 @@ export interface CatalogSearchSection {
 }
 
 export interface CatalogSearchHit {
-  type: "source" | "item" | "registration" | "operation";
+  type: "source" | "item" | "registration" | "operation" | "composite";
   name: string;
   namespace: string;
   kind: string;
@@ -27967,6 +28125,10 @@ export type OpName =
   | "knowledge.bulk_delete"
   | "knowledge.catalog"
   | "knowledge.citations.check"
+  | "knowledge.composite.approve"
+  | "knowledge.composite.list"
+  | "knowledge.composite.remove"
+  | "knowledge.composite.set"
   | "knowledge.corrections.apply"
   | "knowledge.corrections.cancel"
   | "knowledge.corrections.checkpoint"
@@ -28566,6 +28728,10 @@ export interface OpMap {
   "knowledge.bulk_delete": { input: KnowledgeBulkDeleteInput; output: KnowledgeBulkDeleteOutput };
   "knowledge.catalog": { input: KnowledgeCatalogInput; output: KnowledgeCatalogOutput };
   "knowledge.citations.check": { input: KnowledgeCitationsCheckInput; output: KnowledgeCitationsCheckOutput };
+  "knowledge.composite.approve": { input: KnowledgeCompositeApproveInput; output: KnowledgeCompositeApproveOutput };
+  "knowledge.composite.list": { input: KnowledgeCompositeListInput; output: KnowledgeCompositeListOutput };
+  "knowledge.composite.remove": { input: KnowledgeCompositeRemoveInput; output: KnowledgeCompositeRemoveOutput };
+  "knowledge.composite.set": { input: KnowledgeCompositeSetInput; output: KnowledgeCompositeSetOutput };
   "knowledge.corrections.apply": { input: KnowledgeCorrectionsApplyInput; output: KnowledgeCorrectionsApplyOutput };
   "knowledge.corrections.cancel": { input: KnowledgeCorrectionsCancelInput; output: KnowledgeCorrectionsCancelOutput };
   "knowledge.corrections.checkpoint": { input: KnowledgeCorrectionsCheckpointInput; output: KnowledgeCorrectionsCheckpointOutput };
@@ -29165,6 +29331,10 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.bulk_delete", group: "knowledge", method: "bulkDelete", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 500, audit: true, readOnly: false },
   { name: "knowledge.catalog", group: "knowledge", method: "catalog", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 500, audit: false, readOnly: true, appliedFields: {"cursor": "", "audience": "audience"} },
   { name: "knowledge.citations.check", group: "knowledge", method: "citationsCheck", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true, appliedFields: {"include_turns": "", "reply_offset": "", "audience": "audience"} },
+  { name: "knowledge.composite.approve", group: "knowledge", method: "compositeApprove", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 500, audit: true, readOnly: false },
+  { name: "knowledge.composite.list", group: "knowledge", method: "compositeList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true },
+  { name: "knowledge.composite.remove", group: "knowledge", method: "compositeRemove", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 500, audit: true, readOnly: false },
+  { name: "knowledge.composite.set", group: "knowledge", method: "compositeSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 500, audit: true, readOnly: false },
   { name: "knowledge.corrections.apply", group: "knowledge", method: "correctionsApply", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 45000, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "knowledge.corrections.cancel", group: "knowledge", method: "correctionsCancel", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "knowledge.corrections.checkpoint", group: "knowledge", method: "correctionsCheckpoint", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false, appliedFields: {"audience": "audience"} },
@@ -29719,6 +29889,9 @@ export const MCP_TOOL_OPS: Readonly<Record<string, OpName>> = {
   "loom_knowledge_bulk_delete": "knowledge.bulk_delete",
   "loom_knowledge_catalog": "knowledge.catalog",
   "loom_knowledge_citations_check": "knowledge.citations.check",
+  "loom_knowledge_composite_list": "knowledge.composite.list",
+  "loom_knowledge_composite_remove": "knowledge.composite.remove",
+  "loom_knowledge_composite_set": "knowledge.composite.set",
   "loom_knowledge_corrections_cancel": "knowledge.corrections.cancel",
   "loom_knowledge_corrections_checkpoint": "knowledge.corrections.checkpoint",
   "loom_knowledge_corrections_close": "knowledge.corrections.close",

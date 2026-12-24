@@ -477,4 +477,78 @@ describe("a GitHub source's edit", () => {
     expect(screen.queryByRole("checkbox", { name: statement })).toBeNull();
     expect(screen.getByRole("button", { name: "Save changes" })).toBeDisabled();
   });
+
+  it("turns a repository's pull requests on by sending its whole held item with pulls", async () => {
+    const held = { type: "repository", id: "acme/api", owner: "acme", name: "api", ignore_labels: ["wontfix"] };
+    const { onClose } = open({ ...GITHUB, items: [held] });
+    const pulls = screen.getByRole("switch", { name: "Pull requests of acme/api" });
+    expect(pulls).not.toBeChecked();
+    await userEvent.click(pulls);
+    await review();
+    expect(await screen.findByText(/pull requests turned on for acme\/api/)).toBeVisible();
+    expect(screen.queryByText(/Turning pull requests off/)).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(parseKnowledgeSourceLinks).not.toHaveBeenCalled();
+    expect(vi.mocked(updateKnowledgeSource).mock.calls[0]?.[2]).toEqual({ add_items: [{ ...held, pulls: true }] });
+  });
+
+  it("names the stored pull requests that turning them off removes", async () => {
+    const held = { type: "repository", id: "acme/api", owner: "acme", name: "api", pulls: true };
+    const off =
+      "Turning pull requests off removes 3 stored pull requests of acme/api and their links. Turning them back on reads them again.";
+    const { onClose } = open({
+      ...GITHUB,
+      items: [held],
+      sync: {
+        ...GITHUB.sync!,
+        repositories: [
+          {
+            repository: "acme/api",
+            status: "ok",
+            reason: "",
+            reset_at: "",
+            documents: 10,
+            pull_documents: 3,
+            pulls_status: "ok",
+          },
+        ],
+      },
+    });
+    const pulls = screen.getByRole("switch", { name: "Pull requests of acme/api" });
+    expect(pulls).toBeChecked();
+    await userEvent.click(pulls);
+    expect(pulls).toHaveAccessibleDescription(off);
+    await review();
+    expect(await screen.findByText(/pull requests turned off for acme\/api/)).toHaveTextContent(off);
+    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    const { pulls: _, ...kept } = held;
+    expect(vi.mocked(updateKnowledgeSource).mock.calls[0]?.[2]).toEqual({ add_items: [kept] });
+  });
+
+  it("tells a repository whose installation cannot read pull requests, and sends nothing for it", () => {
+    open({
+      ...GITHUB,
+      items: [{ type: "repository", id: "acme/api", owner: "acme", name: "api", pulls: true }],
+      sync: {
+        ...GITHUB.sync!,
+        repositories: [
+          {
+            repository: "acme/api",
+            status: "ok",
+            reason: "",
+            reset_at: "",
+            documents: 4,
+            pull_documents: 0,
+            pulls_status: "missing_permission",
+          },
+        ],
+      },
+    });
+    expect(screen.getByRole("switch", { name: "Pull requests of acme/api" })).toHaveAccessibleDescription(
+      "Pull requests not read: the GitHub App installation needs the Pull requests: read permission.",
+    );
+    expect(screen.getByRole("button", { name: "Review changes" })).toBeDisabled();
+  });
 });

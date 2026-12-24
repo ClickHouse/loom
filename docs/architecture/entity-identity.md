@@ -389,7 +389,9 @@ of its answer.
 (`entity_pairs.history_rows`: the left end on the sort key, the right on `idx_right`, ordered and
 cut there), and to an admin, on the first page, at most `limit` of the suggestion rows naming it,
 the open ones first, with the decisions in force on them read by the pairs' keys in the same
-consistency.
+consistency. Only the first page asks `row_reach` whether the caller administers the
+namespace; a check that cannot be read leaves the suggestions out, is noted
+`identity: address_suggestions_unverified` and marks the request the server's.
 
 ## The suggestion pass
 

@@ -184,6 +184,9 @@ Then it writes from each build and reads from the other, and checks:
 - a source profile change that sends `extractors` is refused with a 422 by a base build
   whose profile has none, and N previews it writing nothing (skipped where N-1 has no
   source profile, or one with extractors);
+- a `github` repository item that sets `pulls` is refused with a 422 `BAD_CONFIG` naming
+  the field by a base build whose repository item has none, so it is set once every
+  replica runs N (skipped where N-1 has no `github` kind, or one whose item takes it);
 - a search's `lifecycle` option sent to a base build that does not know it is named in
   `ignored_args`, as a source's `archived_on` and `preferred_sources` are on a card write
   that build stores, and a base build without the card table refuses that write, which
@@ -1131,6 +1134,7 @@ class Scenario:
         self.branch_access_across()
         self.repo_audience_across()
         self.profile_extractors_across()
+        self.github_pulls_across()
         self.lifecycle_across()
         self.link_target_checks_across()
         self.unresolved_report_across()
@@ -4321,6 +4325,47 @@ class Scenario:
         self.check(
             preview.get("sampled") == 0 and added == ["url_references"],
             f"N previews a profile change with extractors while N-1 serves ({preview})",
+        )
+
+    def github_pulls_across(self) -> None:
+        """An update of a `github` source whose added repository item sets `pulls`. A base
+        build whose repository item has no such field refuses it with a 422 `BAD_CONFIG`
+        naming the field, before it asks the installation anything, so an administrator
+        sets it once every replica runs N. Skipped where N-1 has no `github` kind, or one
+        whose repository item takes `pulls`. No turn of a source with pull requests runs
+        here: the gate's servers reach no GitHub."""
+        from server.knowledge.domain.sources import KnowledgeSource
+        from server.knowledge.store import sources as sources_store
+
+        model = self.builds["N-1"].tree / "server" / "knowledge" / "domain" / "sources.py"
+        text = model.read_text(encoding="utf-8") if model.exists() else ""
+        fields = next((ln for ln in text.splitlines() if '"github": {"repository":' in ln), "")
+        if not fields:
+            print("  skip  github pulls: N-1 has no github kind")
+            return
+        if '"pulls"' in fields:
+            print("  skip  github pulls: N-1's repository item takes pulls")
+            return
+        scope = {"org": self.org, "namespace": self.ident["namespace"]}
+        item = {"type": "repository", "id": "acme/api", "owner": "acme", "name": "api"}
+        source = KnowledgeSource(
+            **scope,
+            name="gate-github",
+            kind="github",
+            source_id=str(uuid.uuid4()),
+            items=[item],
+            credential_enc="not-a-sealed-value",
+            created_at=datetime.now(UTC).replace(microsecond=0),
+            active=True,
+        )
+        asyncio.run(sources_store.insert_source(source, ch=StoreRows(self.ch_port)))
+        body = {**scope, "name": source.name, "add_items": [{**item, "pulls": True}]}
+        status, detail = self.answer("N-1", "knowledge.source.update", body)
+        self.check(
+            (status, detail.get("code")) == (422, "BAD_CONFIG")
+            and "pulls" in str(detail.get("message") or ""),
+            "N-1, whose repository item has no pulls, refuses an item that sets it with a "
+            f"422 BAD_CONFIG naming the field ({status} {detail.get('code')})",
         )
 
     def lifecycle_across(self) -> None:

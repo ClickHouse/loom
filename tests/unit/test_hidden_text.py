@@ -379,9 +379,11 @@ def test_frontmatter_text_checks_each_line_by_bisection() -> None:
     _Edge.compared = 0
     assert hidden_text.frontmatter_text(text, ranges) == ""
     assert ranges.reads <= 3 * lines
-    # The opening line and each `---` line: a bisection of the ends, then one start. More
-    # than the starts alone: the bisection's comparisons, a plain int's on the left, count.
-    assert 2 * (lines + 1) < _Edge.compared <= (lines + 1) * (lines.bit_length() + 2)
+    # The opening line and each `---` line: a bisection of the `lines` ends, at most
+    # `lines.bit_length()` comparisons, then one start. More than the starts alone: the
+    # bisection's comparisons, a plain int's on the left, count. At most twice the most,
+    # so a check that bisects the starts too passes, and a scan of the ranges does not.
+    assert 2 * (lines + 1) < _Edge.compared <= 2 * (lines + 1) * (lines.bit_length() + 1)
 
 
 def test_chunk_marks_by_overlap() -> None:

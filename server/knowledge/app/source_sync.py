@@ -617,6 +617,10 @@ class TurnResult:
     started_at: str = ""
     # The request worker ran the turn (`_sync_one` with `prompt`), which mines nothing.
     prompt: bool = False
+    # The kind's open session with its upstream (github: the installation its listing
+    # read through), which the turn's revalidation pass reads through too: in memory
+    # only, never in the sync state.
+    upstream: Any = field(default=None, repr=False)
 
     def fail(self, status: str, error: str) -> None:
         """The turn ends `status` with `error`, as a pair: the first plain failure
