@@ -1037,7 +1037,7 @@ def test_writes_aimed_at_vs_rows_never_answer_or_change_them(
         if op.name == "memory.suggest_change" and not _reads_as_missing(
             control_plane_url, w_tok, op.name, body, r
         ):
-            bad[op.name] = r.status_code
+            bad[f"{op.name} not as an unknown id"] = r.status_code
         if seed.nonce_v in r.text:
             leaks[op.name] = r.text[:300]
 

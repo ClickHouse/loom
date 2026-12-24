@@ -13535,7 +13535,9 @@ def _reaches_only_its_members(t: _PrivateThread) -> None:
 
 
 def _source_answers(t: _PrivateThread, who: str) -> list[dict[str, Any]]:
-    """The source as `knowledge.source.list` and `knowledge.source.inspect` answer `who`."""
+    """The source as `knowledge.source.list` and `knowledge.source.inspect` answer `who`.
+    Its calls go through `t.call`, which sends `who`'s headers (`o`'s name the member it
+    acts for) and waits 60 s; `_source_answers_at` sends a bare token and waits 30 s."""
     listed = t.call(who, "knowledge.source.list", {})
     inspected = t.call(who, "knowledge.source.inspect", {"name": t.source})
     for r in (listed, inspected):
