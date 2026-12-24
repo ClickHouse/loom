@@ -313,9 +313,11 @@ readers of those namespaces read them; the other writes are labelled once
 their ops read the field. After a `/clear` the connection, and so the cited
 run, is the cleared session's, and so is the run the hooks' reads go under.
 The reads that label a write are the connection's tool calls and the hooks'
-memory reads once the run began; the session-start primer and the reads at the
-session's first prompt, which go out before the run's begin, label none, so a
-write that restates only what they served carries none of their namespaces.
+memory reads, the session-start primer included, once the run began. In a
+session that opened its own connection, the primer and the reads at its first
+prompt go out before the run's begin and label none, so a write that restates
+only what they served carries none of their namespaces; after a `/clear` they
+go under the cleared session's run, which has begun, and label the writes.
 `LOOM_RUN_LEDGER=off` sends no run. Codex's hooks send none and follow their
 token's rule by declaration. A namespace whose `label_person_writes` setting is
 on refuses a personal agent's write that cites no run: the plugin drops it,

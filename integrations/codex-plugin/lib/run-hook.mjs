@@ -26,7 +26,7 @@ import { OFF_GOAL } from "./off-record-gate.mjs";
 import { recallLabels } from "./recall-labels.mjs";
 import { readNamespaceState, readRecording } from "./recording.mjs";
 import { presenceFor } from "./run-presence.mjs";
-import { applyPromptSwitch, stripSwitch, switchOnly } from "./session-switches.mjs";
+import { applyPromptSwitch, stripSwitch } from "./session-switches.mjs";
 import { readPrivateFile, readSessionState, sessionStatePath, touchPrivateFile, writeJsonFile } from "./tmp-state.mjs";
 
 const GOAL_MAX = 2000;
@@ -171,7 +171,7 @@ const LEAD_LATE = "Tell the user this line, word for word: ";
  *  person's line of several lines (the workstream list) is relayed as "these
  *  lines": told "this line", an agent relays the first alone. */
 export function relayContext({ sw, block, person, agent, briefs = [] }, client) {
-  const lead = switchOnly(sw) ? LEAD_ONLY : block ? LEAD_HELD : client === "cline" ? LEAD_LATE : LEAD_FIRST;
+  const lead = sw.kind && !sw.rest ? LEAD_ONLY : block ? LEAD_HELD : client === "cline" ? LEAD_LATE : LEAD_FIRST;
   const instruction = person.includes("\n") ? lead.replace("this line", "these lines") : lead;
   const lines = person ? [agent, instruction + person, ...briefs] : [agent, ...briefs];
   return lines.filter(Boolean).join("\n");

@@ -1,4 +1,5 @@
-// The run a hook write cites, and what the server's answer to a write says of it.
+// The run a hook write cites, the run a hook read goes under, and what the server's answer
+// to a write says of it.
 //
 // A hook write (the working-memory note and scratchpad, a brief, an observation, a chat
 // turn, a memory window) cites, as `derived_from_run`, the run Claude Code's MCP
@@ -124,6 +125,14 @@ export function readRunId(sessionId, opts = {}) {
   return runCitation(sessionId, opts).run || sessionRunId(sessionId, opts);
 }
 
+/** The header that files a hook read's receipts under readRunId's run (the ledger's run
+ *  label, never a read filter); {} without a session or a run. */
+export function runLabelHeaders(sessionId, runIdOf = readRunId) {
+  if (!String(sessionId || "").trim()) return {};
+  const runId = runIdOf(sessionId);
+  return runId ? { "x-loom-run-id": runId } : {};
+}
+
 /** The 422 VALIDATION_FAILED `reason` of `res`, "" for any other answer. */
 function refusalReason(res) {
   const detail = res?.body?.detail;
@@ -237,11 +246,11 @@ const RUN_UNKNOWN = { cause: "run_unknown" };
 export async function sendCited(post, op, body, sessionId, noRun, { tmp = os.tmpdir() } = {}) {
   const run = body?.derived_from_run;
   const known = !run || !derivationState(sessionId, tmp).unknown.includes(run);
-  let [sent, why] = known ? [body, noRun] : [without(body, "derived_from_run"), RUN_UNKNOWN];
+  let [sent, noRunNow] = known ? [body, noRun] : [without(body, "derived_from_run"), RUN_UNKNOWN];
   let res = await post(op, sent);
   if (run && known && derivationUnknown(res)) {
     if (String(sessionId || "").trim()) noteDerivation(sessionId, { unknown: run }, tmp);
-    [sent, why] = [without(sent, "derived_from_run"), RUN_UNKNOWN];
+    [sent, noRunNow] = [without(sent, "derived_from_run"), RUN_UNKNOWN];
     res = await post(op, sent);
   }
   if (sent?.labels?.length === 0 && declarationRefused(res)) {
@@ -249,7 +258,7 @@ export async function sendCited(post, op, body, sessionId, noRun, { tmp = os.tmp
     res = await post(op, sent);
   }
   const refused = derivationRefused(res);
-  if (refused) noteDerivationRefused(sessionId, op, sent, why, { tmp });
+  if (refused) noteDerivationRefused(sessionId, op, sent, noRunNow, { tmp });
   return { res, refused };
 }
 

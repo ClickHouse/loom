@@ -68,7 +68,7 @@ import {
   runHookMain,
   scheduleExit,
 } from "../lib/loom-client.mjs";
-import { runLabelHeaders } from "../lib/file-context.mjs";
+import { runLabelHeaders } from "../lib/run-citation.mjs";
 import { codeLookup, packPayload, pickAsked, PROMPT_TIMEOUT_MS } from "../lib/prompt-pack.mjs";
 import { mayRecall } from "../lib/recall-gate.mjs";
 import { stripSwitch } from "../lib/session-switches.mjs";

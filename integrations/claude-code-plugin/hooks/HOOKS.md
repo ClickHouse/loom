@@ -202,13 +202,16 @@ is JSON on stdin.
   the session it cleared. The run is cited once its begin was answered, and
   still after the session ends. The reads recorded under it are the
   connection's tool calls and the hooks' memory reads that send it as
-  `X-Loom-Run-Id` (prompt and subagent recall, the prompt rows, the file
-  lookups; `readRunId`), from the run's begin on: the SessionStart primer and
-  the reads at the session's first prompt go out before the begin, which the
-  prompt's detached copy sends, and label no write, so a write that restates
-  only what they served carries none of their namespaces. After a `/clear` the
-  hooks' reads, like the connection's tool calls, go under the cleared
-  session's run, and `run.reliance` lists what they served there.
+  `X-Loom-Run-Id` (the SessionStart primer, prompt and subagent recall, the
+  prompt rows, the file lookups; `readRunId`), from the run's begin on. In a
+  session that opened its own connection, the primer and the reads at its
+  first prompt go out before the begin, which the prompt's detached copy
+  sends, and label no write, so a write that restates only what they served
+  carries none of their namespaces. After a `/clear` the hooks' reads, the
+  primer included, go under the cleared session's run, like the connection's
+  tool calls. A session cites that run only once its begin was answered, so
+  these reads label the new session's writes from its start, and
+  `run.reliance` lists what they served there.
   No run is cited, each for its own cause, with `LOOM_RUN_LEDGER=off`, before
   the run's begin was answered, after the server refused it, when the
   connection reads under no run of the session (its helper missed the

@@ -8,7 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { leasePath, readLease, releaseLease, takeLease } from "../lib/cursor-lease.mjs";
 import { durablePath } from "../lib/durable-state.mjs";
-import { reportFor, runFlushJob } from "../lib/flush-job.mjs";
+import { reportFor, runFlushJob, runReport } from "../lib/flush-job.mjs";
 import { REPORT_REQUEST_MS, noticesPath, readNotices, reportExitMs } from "../lib/save-report.mjs";
 import { offView } from "../lib/session-switches.mjs";
 import { derivationRefusedIn, noteConnectionRun, runCitation } from "../lib/run-citation.mjs";
@@ -604,7 +604,12 @@ function begun(s) {
 const PERSON_RULE = {
   status: 422,
   body: {
-    detail: { code: "VALIDATION_FAILED", message: "m", reason: "derivation_required", setting: "label_person_writes" },
+    detail: {
+      code: "VALIDATION_FAILED",
+      message: "this namespace stores a personal agent's write only when it cites a run",
+      reason: "derivation_required",
+      setting: "label_person_writes",
+    },
   },
 };
 
@@ -674,11 +679,18 @@ test("a memory window cites the session's run, and one refused for want of a run
   );
   assert.equal(f.jobs.length, 2);
   assert.equal(readCursor(memoryCursorPath(t.sid)), fs.statSync(t.transcript).size);
-  // A save the person asks for now is sent, and its report says why it was refused.
+  // A save the person asks for now is sent, and its report gives the server's reason.
   say(t, 4);
   const saved = await memoryHandOff("save", t.payload, { view: offView(t.payload), dispatch: f.dispatch });
   assert.equal(saved.status, "sent");
   assert.equal(f.jobs.length, 3);
+  const { results } = await deliver(f.jobs[2], PERSON_RULE);
+  await runReport(f.jobs[2], results[0], { post: async () => PERSON_RULE, deadline: Date.now() });
+  const failed = readNotices(t.sid).filter((n) => n.e === "failed");
+  assert.deepEqual(
+    failed.map((n) => [n.id, n.reason]),
+    [[saved.id, PERSON_RULE.body.detail.message]],
+  );
 });
 
 test("a hand-off that throws before its flusher starts releases the lease and keeps the cursor", async () => {

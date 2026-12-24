@@ -6,8 +6,9 @@
 import "./temp-home.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -23,6 +24,7 @@ import {
   noteDerivationRefused,
   readRunId,
   runCitation,
+  runLabelHeaders,
   sendCited,
   startConnectionRun,
 } from "../lib/run-citation.mjs";
@@ -101,6 +103,23 @@ test("a begin not answered yet and a begin the server refused each have their ow
   assert.equal(readRunId("s1", { tmp, client: "claude-code", env: ON }), "cc-s1");
 });
 
+test("a hook read names readRunId's run in its header, and none without a session or a run", () => {
+  const { tmp } = dirs();
+  connected("s1", tmp);
+  const runIdOf = (sid) => readRunId(sid, { tmp, client: "claude-code", env: ON });
+  assert.deepEqual(runLabelHeaders("s1", runIdOf), { "x-loom-run-id": "cc-s1" });
+  assert.deepEqual(
+    runLabelHeaders("", () => "run-x"),
+    {},
+    "no session, no label",
+  );
+  assert.deepEqual(
+    runLabelHeaders("s1", () => ""),
+    {},
+    "no run, no label",
+  );
+});
+
 test("a /clear keeps the client's connection: the cleared session cites the run it reads under, never its own", () => {
   const { tmp } = dirs();
   connected("s1", tmp);
@@ -161,7 +180,7 @@ test("a resumed session's prompt asks its begin again, so a session that kept it
   assert.equal(cite("r2", tmp).cause, "run_not_begun");
 });
 
-test("the SessionStart hook of a /clear hands the client's connection run to the new session", () => {
+test("the SessionStart hook of a /clear hands the client's connection run to the new session, and its primer reads under it", async (t) => {
   const { tmp } = dirs();
   const home = path.dirname(tmp);
   // The client process (here this test, the hook's parent) ran s1, whose connection reads under cc-s1.
@@ -170,32 +189,57 @@ test("the SessionStart hook of a /clear hands the client's connection run to the
     withEnv({ HOME: home, USERPROFILE: home }, () => publishProject({ cwd: tmp, session_id: "s1" }, { client, tmp })),
   );
   connected("s1", tmp);
+  // The run each primer's reads go under, as the server receives it.
+  const primers = [];
+  const loom = http.createServer((req, res) => {
+    req.resume();
+    req.on("end", () => {
+      if (req.url === "/v1/context.pack") primers.push(req.headers["x-loom-run-id"]);
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end("{}");
+    });
+  });
+  await new Promise((r) => loom.listen(0, "127.0.0.1", r));
+  t.after(() => {
+    loom.closeAllConnections();
+    loom.close();
+  });
   const start = (session_id, source) =>
-    spawnSync(
-      process.execPath,
-      [fileURLToPath(new URL("../hooks/loom-session-start.mjs", import.meta.url)), "SessionStart"],
-      {
-        input: JSON.stringify({ hook_event_name: "SessionStart", session_id, source, cwd: tmp }),
-        env: hostEnv({
-          PATH: process.env.PATH,
-          HOME: home,
-          TMPDIR: tmp,
-          LOOM_BASE_URL: "http://127.0.0.1:9",
-          LOOM_API_KEY: "x.y.z",
-          LOOM_ORG: "acme",
-        }),
-        timeout: 20_000,
-      },
-    );
-  const cleared = start("s2", "clear");
-  assert.equal(cleared.status, 0, String(cleared.stderr));
+    new Promise((resolve) => {
+      const child = spawn(
+        process.execPath,
+        [fileURLToPath(new URL("../hooks/loom-session-start.mjs", import.meta.url)), "SessionStart"],
+        {
+          env: hostEnv({
+            PATH: process.env.PATH,
+            HOME: home,
+            TMPDIR: tmp,
+            LOOM_BASE_URL: `http://127.0.0.1:${loom.address().port}`,
+            LOOM_API_KEY: "x.y.z",
+            LOOM_ORG: "acme",
+          }),
+          stdio: ["pipe", "ignore", "pipe"],
+        },
+      );
+      let stderr = "";
+      child.stderr.on("data", (c) => (stderr += c));
+      child.on("close", (status) => resolve({ status, stderr }));
+      child.stdin.end(JSON.stringify({ hook_event_name: "SessionStart", session_id, source, cwd: tmp }));
+    });
+  const cleared = await start("s2", "clear");
+  assert.equal(cleared.status, 0, cleared.stderr);
   assert.deepEqual(cite("s2", tmp), { run: "cc-s1", cause: "" });
+  // The cleared session's run has begun, so what the primer served labels the new session's writes.
+  assert.deepEqual(primers, ["cc-s1"]);
   // A start in a client process that ran no session gets a new connection: a note left
   // under the session from an earlier client goes, and the new helper notes its own.
   for (const f of fs.readdirSync(tmp).filter((n) => n.startsWith("loom-mcp-project-"))) fs.rmSync(path.join(tmp, f));
   connected("s9", tmp);
-  start("s9", "resume");
+  await start("s9", "resume");
   assert.equal(cite("s9", tmp).cause, "connection_run");
+  // A session's first start reads under its own run, which has not begun: the server records none.
+  await start("s12", "startup");
+  assert.deepEqual(primers, ["cc-s1", "cc-s9", "cc-s12"]);
 });
 
 test("the body builders carry derived_from_run only when given, and keep run_id", () => {

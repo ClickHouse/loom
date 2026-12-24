@@ -500,11 +500,11 @@ async function main() {
     }
   }
 
-  const citation = runCitation(payload.session_id);
-  // An op the namespace refused for want of a run sends it nothing while that holds; a
-  // refusal or an unknown run that comes before the exit is settled (sendCited). A send
-  // that throws before its request (an endpoint that is not valid) fails silently.
-  const send = (op, body) => {
+  // Only the branches that send read the session's citation (runCitation), not every
+  // tool call. An op the namespace refused for want of a run sends it nothing while that
+  // holds; a refusal or an unknown run that comes before the exit is settled (sendCited).
+  // A send that throws before its request (an endpoint that is not valid) fails silently.
+  const send = (op, body, citation) => {
     if (derivationRefusedIn(payload.session_id, op, scope.namespace, citation)) return;
     sendCited((o, b) => postFireAndForget(o, b, opts), op, body, payload.session_id, citation).catch(() => {});
   };
@@ -512,18 +512,24 @@ async function main() {
     // Crystallize: ask the server to run its deferred extraction over the
     // session's episodic rows. Fire-and-forget — we do not wait for the
     // (potentially LLM-heavy) work to finish.
-    send(CRYSTALLIZE_OP, {
-      org: scope.org,
-      namespace: scope.namespace,
-      agent: scope.agent,
-      session_id: payload.session_id || "-",
-      ...(citation.run ? { derived_from_run: citation.run } : {}),
-      reason: resolvedEvent === "PreCompact" ? "pre_compact" : "session_end",
-      tags: scope.tags,
-    });
+    const citation = runCitation(payload.session_id);
+    send(
+      CRYSTALLIZE_OP,
+      {
+        org: scope.org,
+        namespace: scope.namespace,
+        agent: scope.agent,
+        session_id: payload.session_id || "-",
+        ...(citation.run ? { derived_from_run: citation.run } : {}),
+        reason: resolvedEvent === "PreCompact" ? "pre_compact" : "session_end",
+        tags: scope.tags,
+      },
+      citation,
+    );
   } else if (observesCall(payload)) {
     // PostToolUse / PostToolUseFailure → record one episodic observation.
     // (A loom tool call, a meta tool or a run of the listing script is not one.)
+    const citation = runCitation(payload.session_id);
     const observation = buildObservation(resolvedEvent, payload, scope, citation.run);
     const key = dedupeKey(observation);
     let post = true;
@@ -533,7 +539,7 @@ async function main() {
       post = !d.suppress;
       writeJsonFile(dp, d.state);
     }
-    if (post) send(OBSERVE_OP, observation);
+    if (post) send(OBSERVE_OP, observation, citation);
   }
 
   // Hard, unref'd exit. The post is detached; this guarantees we never hold

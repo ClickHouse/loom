@@ -492,12 +492,6 @@ export function parseSwitch(prompt) {
   return none;
 }
 
-/** Whether the prompt `sw` (parseSwitch's) is only its switch, with nothing after it for
- *  the model to answer. */
-export function switchOnly(sw) {
-  return Boolean(sw.kind) && !sw.rest;
-}
-
 /** The prompt without a switch line, recognised or refused. */
 export function stripSwitch(prompt) {
   const sw = parseSwitch(prompt);
@@ -760,7 +754,7 @@ export function noRecallNow(payload, view, event) {
   if (event === "UserPromptSubmit") {
     if (payload?.loom_no_recall === true) return true;
     const sw = parseSwitch(payload?.prompt);
-    if (sw.kind === "no-recall" || switchOnly(sw)) return true;
+    if (sw.kind === "no-recall" || (sw.kind && !sw.rest)) return true;
     if (sw.kind) return false;
     return Boolean(nr) && (nr.turn === "next" || nr.turn === promptKey(payload));
   }

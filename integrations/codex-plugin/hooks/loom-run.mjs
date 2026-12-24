@@ -75,7 +75,7 @@ import {
   runLedgerEnabled,
   writeRunBegun,
 } from "../lib/run-hook.mjs";
-import { keptObjs, keptTurns, offView, parseSwitch, stripSwitch, switchOnly } from "../lib/session-switches.mjs";
+import { keptObjs, keptTurns, offView, parseSwitch, stripSwitch } from "../lib/session-switches.mjs";
 import { sessionStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
 import { appendTurn, lastAssistant, readJournal } from "../lib/turn-journal.mjs";
 
@@ -145,7 +145,7 @@ async function main() {
     // so the goal is the person's next prompt (Claude Code's launcher blocks it first).
     const kept = process.argv[4]
       ? readRunState(sessionId)
-      : switchOnly(sw)
+      : sw.kind && !sw.rest
         ? null
         : keepRunBegin(payload, () => scope, { view });
     if (kept?.attempted && kept.body && !kept.refused && !(await begin(kept, payload, view, opts))) {
