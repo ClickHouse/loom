@@ -2113,8 +2113,10 @@ were last written at, `''` on a link they are not computed for.
   caller's file only where the callee has the same name inside its module there as in its
   own file. A link outside C, C++ and Go takes the ids of its definition from its own file
   when the index holds no id at its place. A link on a class that holds its own id does
-  not, so the calls of a method whose id's row names another file are marked only once a
-  range finds them.
+  not, so the calls of a method whose id's row names another file are not followed when
+  the link is computed whole: a change to what the method calls made between the link's
+  anchor and that computation is never marked, and a later range marks only the changes
+  of its own commits.
   The pass computes links in batches of up to 100 and the rest of the links on its last
   path. For each id the index has at the places of a batch's links, it reads up to 200
   call sites, those in the batch's linked files first, so the linked files that share the

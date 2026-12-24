@@ -6,6 +6,7 @@ import com.clickhouse.loom.SessionProtectionVectorsTest.Repeat;
 import java.time.Duration;
 import java.util.List;
 import java.util.stream.Stream;
+import org.junit.jupiter.api.Named;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -18,7 +19,7 @@ import org.junit.jupiter.params.provider.MethodSource;
  */
 class SessionProtectionEdgeTest {
   private static Arguments row(String name, String expect, Object... parts) {
-    return Arguments.of(name, expect, List.of(parts));
+    return Arguments.of(Named.of(name, expect), List.of(parts));
   }
 
   private static Repeat times(String unit, int count) {
@@ -50,7 +51,7 @@ class SessionProtectionEdgeTest {
 
   @ParameterizedTest(name = "{0}")
   @MethodSource("rows")
-  void theAnswerHasItsOneOutcome(String name, String expect, List<Object> parts) {
+  void theAnswerHasItsOneOutcome(String expect, List<Object> parts) {
     SessionProtectionVectorsTest.judge(expect, SessionProtectionVectorsTest.join(parts));
   }
 

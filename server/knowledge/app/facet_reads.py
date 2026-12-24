@@ -60,7 +60,7 @@ from server.knowledge.domain.facets import (
     METADATA_INPUT,
     RULE_UNKNOWN,
 )
-from server.knowledge.domain.source_profile import FACETS_CLASS, digest_parts
+from server.knowledge.domain.source_profile import BLOCKS_CLASS, FACETS_CLASS, digest_parts
 from server.knowledge.domain.sources import source_id_tag
 from server.knowledge.store import document_facets, source_rules
 from server.knowledge.store import documents as documents_store
@@ -223,14 +223,17 @@ def _read_here(revision: int, row: DocumentRow, *, whole: bool) -> bool:
 
 def _derived_whole(record: FacetsRecord | None, revision: int) -> bool:
     """Whether the item's record says a derive of `revision` gave every live facet value:
-    current at that revision, under the facets class, and having read every stored rule.
+    current at that revision, under the facets class or the blocks class (which digests
+    the block, stack signature and dictionary rules), and having read every stored rule.
     Such a derive leaves a value it gives unchanged in place at the revision of its first
     write, and its span, which the diff compares, is the same in `revision`'s text."""
+    if record is None:
+        return False
+    parts = digest_parts(record.profile_digest)
     return (
-        record is not None
-        and record.state == "current"
+        record.state == "current"
         and record.revision == revision
-        and bool(digest_parts(record.profile_digest).get(FACETS_CLASS))
+        and bool(parts.get(FACETS_CLASS) or parts.get(BLOCKS_CLASS))
         and not record.counted
     )
 
@@ -263,6 +266,10 @@ def _explained(
         entry=entry if isinstance(entry, int) and not isinstance(entry, bool) else None,
         generation=str(ex["generation"]) if isinstance(ex.get("generation"), str) else None,
         inputs=[str(i) for i in inputs] if isinstance(inputs, list) else None,
+        block=_text(ex, "block"),
+        author=_text(ex, "author"),
+        dataset=_text(ex, "dataset"),
+        snapshot=_text(ex, "snapshot"),
     )
 
 
@@ -686,3 +693,9 @@ async def stop_counts(task: asyncio.Task[Any] | None) -> None:
     task.cancel()
     await asyncio.wait([task])
     retrieve_task(task)  # taken, not raised: the search's own failure is the one raised
+
+
+def _text(explain: Mapping[str, Any], key: str) -> str | None:
+    """A string the stored explanation records under `key`; None without one."""
+    v = explain.get(key)
+    return v if isinstance(v, str) and v else None

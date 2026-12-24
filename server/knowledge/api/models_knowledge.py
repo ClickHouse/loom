@@ -1578,10 +1578,31 @@ class KnowledgeFacetExplain(BaseModel):
     generation: str | None = None
     # The facet fields a derived value was computed from.
     inputs: list[str] | None = None
+    # The machine block the value was read from: its rule id and version, `<id>@<version>`.
+    block: str | None = None
+    # Who wrote that block, case-folded.
+    author: Annotated[str | None, CONTENT] = None
+    # The dataset a dictionary rule named the value from, `<source uri>#<dataset id>`, and
+    # the snapshot it read.
+    dataset: str | None = None
+    snapshot: str | None = None
 
     @model_serializer(mode="wrap")
     def _omit_unset(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
-        return omit_none(handler(self), ("span", "excerpt", "entry", "generation", "inputs"))
+        return omit_none(
+            handler(self),
+            (
+                "span",
+                "excerpt",
+                "entry",
+                "generation",
+                "inputs",
+                "block",
+                "author",
+                "dataset",
+                "snapshot",
+            ),
+        )
 
 
 class HiddenPassageOut(BaseModel):
