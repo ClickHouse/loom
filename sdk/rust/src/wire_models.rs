@@ -4335,8 +4335,10 @@ pub(crate) const NO_REPLAY_OPS: &[&str] = &[
     "admin.users",
     "assistant.ask",
     "compliance.export",
+    "credentials.list",
     "delegation.consent_link",
     "delegation.grant",
+    "delegation.revoke",
     "entity.decide",
     "entity.suggestions",
     "erasure.speaker_preview",
@@ -8242,6 +8244,12 @@ pub struct GraphEdge {
     pub hop: Integer,
     #[serde(default = "default_graph_edge_entity")]
     pub entity: Option<EntityResolution>,
+    #[serde(default = "default_graph_edge_derived")]
+    pub derived: Option<bool>,
+    #[serde(default = "default_graph_edge_via")]
+    pub via: Option<Vec<String>>,
+    #[serde(default = "default_graph_edge_projected")]
+    pub projected: Option<std::collections::HashMap<String, Vec<String>>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -8262,6 +8270,34 @@ pub struct GraphCut {
     pub next: NextCall,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum DerivedWarningReason {
+    #[serde(rename = "relation_retired")]
+    RelationRetired,
+    #[serde(rename = "nodes")]
+    Nodes,
+    #[serde(rename = "seeds")]
+    Seeds,
+    #[serde(rename = "hub")]
+    Hub,
+    #[serde(rename = "rules_capped")]
+    RulesCapped,
+    #[serde(rename = "rule_unreadable")]
+    RuleUnreadable,
+    #[serde(rename = "rule_too_long")]
+    RuleTooLong,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct DerivedWarning {
+    pub rule: String,
+    pub reason: DerivedWarningReason,
+    #[serde(default = "default_derived_warning_relation")]
+    pub relation: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct Graph {
@@ -8271,6 +8307,8 @@ pub struct Graph {
     pub truncated: bool,
     #[serde(default = "default_graph_cut")]
     pub cut: Option<GraphCut>,
+    #[serde(default = "default_graph_derived_warnings")]
+    pub derived_warnings: Option<Vec<DerivedWarning>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -117841,6 +117879,32 @@ pub struct EntitySpec {
     pub person: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum OntologyDerivedStepDirection {
+    #[serde(rename = "out")]
+    Out,
+    #[serde(rename = "in")]
+    In,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OntologyDerivedStep {
+    pub relation: String,
+    pub direction: OntologyDerivedStepDirection,
+    #[serde(default = "default_ontology_derived_step_optional")]
+    pub optional: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OntologyDerivedRule {
+    pub path: Vec<OntologyDerivedStep>,
+    #[serde(default = "default_ontology_derived_rule_project")]
+    pub project: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct OntologyEntry {
@@ -117890,6 +117954,8 @@ pub struct OntologyEntry {
     pub delivered: bool,
     #[serde(default = "default_ontology_entry_entity")]
     pub entity: Option<EntitySpec>,
+    #[serde(default = "default_ontology_entry_derived")]
+    pub derived: Option<OntologyDerivedRule>,
     #[serde(default = "default_ontology_entry_sha256")]
     pub sha256: String,
 }
@@ -117910,6 +117976,8 @@ pub struct NamespaceListOntologyOutput {
     pub entries: Vec<OntologyEntry>,
     pub org: String,
     pub namespace: String,
+    #[serde(default = "default_namespace_list_ontology_output_derived_max_path")]
+    pub derived_max_path: Option<Integer>,
     #[serde(default = "default_namespace_list_ontology_output_delivery")]
     pub delivery: Option<VocabularyDelivery>,
 }
@@ -119908,6 +119976,74 @@ impl NamespaceRegisterOntologyInputEntitySpec {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum DerivedStepInDirection {
+    #[serde(rename = "out")]
+    Out,
+    #[serde(rename = "in")]
+    In,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct DerivedStepIn {
+    pub relation: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub direction: Option<DerivedStepInDirection>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub optional: Option<bool>,
+}
+impl DerivedStepIn {
+    pub fn new(relation: impl Into<String>) -> Self {
+        Self {
+            relation: relation.into(),
+            direction: None,
+            optional: None,
+        }
+    }
+    pub fn direction(mut self, direction: DerivedStepInDirection) -> Self {
+        self.direction = Some(direction);
+        self
+    }
+    pub fn optional(mut self, optional: bool) -> Self {
+        self.optional = Some(optional);
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct DerivedIn {
+    pub path: Vec<DerivedStepIn>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub project: Option<String>,
+}
+impl DerivedIn {
+    pub fn new(path: Vec<DerivedStepIn>) -> Self {
+        Self {
+            path,
+            project: None,
+        }
+    }
+    pub fn project(mut self, project: impl Into<String>) -> Self {
+        self.project = Some(project.into());
+        self
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct NamespaceRegisterOntologyInput {
@@ -120020,6 +120156,12 @@ pub struct NamespaceRegisterOntologyInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub derived: Option<Option<DerivedIn>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub if_match_sha256: Option<Option<String>>,
     #[serde(
         default,
@@ -120050,6 +120192,7 @@ impl NamespaceRegisterOntologyInput {
             attributes: None,
             aliases: None,
             entity: None,
+            derived: None,
             if_match_sha256: None,
             include_per_item: None,
         }
@@ -120171,6 +120314,14 @@ impl NamespaceRegisterOntologyInput {
     }
     pub fn entity_null(mut self) -> Self {
         self.entity = Some(None);
+        self
+    }
+    pub fn derived(mut self, derived: DerivedIn) -> Self {
+        self.derived = Some(Some(derived));
+        self
+    }
+    pub fn derived_null(mut self) -> Self {
+        self.derived = Some(None);
         self
     }
     pub fn if_match_sha256(mut self, if_match_sha256: impl Into<String>) -> Self {
@@ -150865,10 +151016,25 @@ fn default_entity_resolution_rule() -> Option<String> {
 fn default_graph_edge_entity() -> Option<EntityResolution> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_graph_edge_derived() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_graph_edge_via() -> Option<Vec<String>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_graph_edge_projected() -> Option<std::collections::HashMap<String, Vec<String>>> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_graph_truncated() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
 fn default_graph_cut() -> Option<GraphCut> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_derived_warning_relation() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_graph_derived_warnings() -> Option<Vec<DerivedWarning>> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_get_output_graph() -> Option<Graph> {
@@ -168066,8 +168232,20 @@ fn default_entity_spec_person() -> bool {
 fn default_ontology_entry_entity() -> Option<EntitySpec> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_ontology_derived_step_optional() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_ontology_derived_rule_project() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_ontology_entry_derived() -> Option<OntologyDerivedRule> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_ontology_entry_sha256() -> String {
     serde_json::from_str("\"absent\"").expect("schema default")
+}
+fn default_namespace_list_ontology_output_derived_max_path() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_namespace_list_ontology_output_delivery() -> Option<VocabularyDelivery> {
     serde_json::from_str("null").expect("schema default")

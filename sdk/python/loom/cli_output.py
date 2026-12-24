@@ -62,6 +62,8 @@ from loom.session_protection import SessionProtectionUnavailable
 FAILURES = (LoomError, httpx.HTTPError, ValueError, OSError, SessionProtectionUnavailable)
 # The code of a 404 for a POST to `/v1/<op>` that no route serves.
 UNKNOWN_OP = "UNKNOWN_OP"
+# The op a refused change of a pinned or protected memory offers (`next`): it asks a person.
+SUGGEST_OP = "memory.suggest_change"
 
 
 # The options that select a server, an org, a stored session and the audience its answers
@@ -289,9 +291,24 @@ def refuse_unapplied(answer: object, sent: Iterable[str], *, then: str = THEN_RE
     return 1
 
 
-def report(cmd: str, e: Exception) -> None:
-    """Why `loom <cmd>` failed, on standard error: one line, then what the refusal's
-    detail adds (its reason, each error it lists and how many more it counted) and the
+def _suggestion(detail: Mapping[str, Any], args: argparse.Namespace) -> str:
+    """The command that asks a person for the change that a pinned or protected memory
+    refused, from the refusal's `next`; '' for a refusal that offers no such call. The JSON
+    is ASCII, so that the printer escapes none of it and the text sent is the one refused."""
+    offered = detail.get("next")
+    if not isinstance(offered, Mapping) or offered.get("op") != SUGGEST_OP:
+        return ""
+    arguments = offered.get("arguments")
+    if not isinstance(arguments, Mapping):
+        return ""
+    call = ["loom", "call", SUGGEST_OP, "--data", json.dumps(arguments)]
+    return printed_command(call, session_words(args))
+
+
+def report(cmd: str, e: Exception, args: argparse.Namespace) -> None:
+    """Why `loom <cmd>` failed, on standard error: one line, then what the refusal's detail
+    adds (its reason, the command that suggests a refused change instead, with the session
+    options of the run's `args`, each error it lists and how many more it counted) and the
     notes on the exception (`add_note`), then the hint of an answer withheld or of a call
     refused for want of a declaration. A field the call sent that the server did not apply
     is the one line of `NOT_APPLIED_LINE`; a write left unguarded (`OlderReplicaError`)
@@ -311,6 +328,8 @@ def report(cmd: str, e: Exception) -> None:
     if isinstance(reason, str) and reason:
         # The detail's `reason`: on a refused resolve the code a script reads.
         print(f"  reason: {_escaped(reason)}", file=sys.stderr)
+    if command := _suggestion(detail, args):
+        print(f"  to suggest the change instead: {command}", file=sys.stderr)
     for named in refused_lines(detail):
         print(named, file=sys.stderr)
     for note in getattr(e, "__notes__", ()):

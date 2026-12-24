@@ -1364,6 +1364,7 @@ async def test_each_retired_entry_is_one_row_with_typed_fields(audit_read) -> No
         "applied_policy": "",
         "winner_capture_origin": "",
         "retired_capture_origin": "",
+        "detail": "",
     }
     assert second.unconfirmed is True and second.judge_confidence is None
     assert out.next_cursor is None

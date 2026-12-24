@@ -1170,10 +1170,30 @@ async def full_card(
     """The one card of `card_type` named `card` as the request's principal reads it: a
     source's from the namespace's sources, every part but the contract filled and every
     item listed, another type's from the providers; None when it is absent."""
+    return await _one_card(org, namespace, card, card_type, parts=None)
+
+
+async def card_shown(org: str, namespace: str, card: str, card_type: CardType = "source") -> bool:
+    """Whether the request's principal is shown the card `full_card` answers, read with no
+    part filled: no item, stats, probe or mirror row is read, so the read marks no request
+    as one that read a mirror."""
+    return await _one_card(org, namespace, card, card_type, parts=frozenset()) is not None
+
+
+async def _one_card(
+    org: str,
+    namespace: str,
+    card: str,
+    card_type: CardType,
+    *,
+    parts: frozenset[CatalogField] | None,
+) -> CatalogCard | None:
+    """The card of `card_type` named `card`, filling only `parts` (every part but the
+    contract with None); None when the request's principal is shown none."""
     if card_type == "source":
-        found = await cards_for(org, [namespace], sources=[card])
+        found = await cards_for(org, [namespace], sources=[card], parts=parts)
     else:
-        provided = await provided_cards(org, [namespace], sources=[card])
+        provided = await provided_cards(org, [namespace], sources=[card], parts=parts)
         found = [c for c in provided if c.type == card_type]
     return found[0] if found else None
 

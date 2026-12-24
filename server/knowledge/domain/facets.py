@@ -23,7 +23,7 @@ from __future__ import annotations
 import math
 import re
 import string
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -399,10 +399,9 @@ class FacetInput:
     # (`hidden_text.blank_ranges`), read once per item: hidden text opens no section.
     # Empty when no rule reads them (`reads_sections`).
     sections: Sequence[Section]
-    # The passages the stored text hides, which a served answer leaves out: no value is
-    # read of them. Sorted and apart, as stored. A machine block written as an HTML
-    # comment, which the text hides by its form, is the one exception
-    # (`machine_blocks.evaluate`).
+    # The hidden passages `text` keeps (a hidden slide or sheet, one a person shows to
+    # agents; a derive's text leaves the others out): no value is read of them. Sorted
+    # and apart. A machine block's values (`blocks`) are read apart from the text.
     hidden: Sequence[tuple[int, int]] = ()
     # The text's fenced blocks and inline code spans, sorted and apart
     # (`reference_rules.code_spans`), scanned once per item: a capture rule over the
@@ -411,6 +410,10 @@ class FacetInput:
     # Where that scan stopped at its bound (`reference_rules.code_end`): no code is known
     # past it, so a capture rule over the text reads no match that starts there or later.
     code_end: int | None = None
+    # Where the text joins what was either side of a passage a read leaves out
+    # (`hidden_text.cut_points`), sorted: no value spans one, since a read that leaves
+    # the passage out serves no value its span covers.
+    joins: Sequence[int] = ()
     # Each block rule's last valid block by a listed author, by block rule id
     # (`machine_blocks.Evaluated.facet_blocks`).
     blocks: Mapping[str, BlockOutcome] = dataclass_field(default_factory=dict)
@@ -617,8 +620,17 @@ def _overlaps(spans: Sequence[tuple[int, int]], start: int, end: int) -> bool:
 
 
 def _hidden(item: FacetInput, start: int, end: int) -> bool:
-    """Whether the span of the item's text overlaps a passage the text hides."""
-    return _overlaps(item.hidden, start, end)
+    """Whether the span of the item's text overlaps a passage the text hides, or spans a
+    place where a passage was cut out of it (`_spans_cut`)."""
+    return _overlaps(item.hidden, start, end) or _spans_cut(item, start, end)
+
+
+def _spans_cut(item: FacetInput, start: int, end: int) -> bool:
+    """Whether the span of the item's text spans a place where a passage was cut out of
+    it (`joins`): stored, it would cover the passage, which no read that leaves it out
+    serves."""
+    i = bisect_right(item.joins, start)
+    return i < len(item.joins) and item.joins[i] < end
 
 
 def _lines(item: FacetInput, s: Section) -> Iterable[tuple[str, int, int]]:
@@ -862,7 +874,8 @@ def _stack_signature(
     item: FacetInput, rule: StackSignatureFacet, pattern: Any
 ) -> list[_Raw] | None:
     """The signature of the rule's section's top frames; None when the section is not
-    found or holds no frame."""
+    found, holds no frame, or spans a place a passage was cut out of (`_spans_cut`),
+    since the value's span is the section's."""
     if rule.heading is not None:
         wanted = norm_heading(rule.heading)
         sec = next((s for s in item.sections if norm_heading(_title(s)) == wanted), None)
@@ -872,6 +885,8 @@ def _stack_signature(
     if found is None:
         return None
     start, end, lines = found
+    if _spans_cut(item, start, end):
+        return None
     candidates = _frame_lines(item, start, lines)
     if pattern is not None:
         candidates = [ln for ln in candidates if pattern.search(ln)]
