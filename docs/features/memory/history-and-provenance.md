@@ -397,6 +397,10 @@ holds, where in force means the status is `active` or `conflicted`:
 | `retired`  | In force at `since` and not at `until`.                                        |
 | `revised`  | Any other change.                                                              |
 
+A key stored again with the text and status it had (an entity pass, a touch, a pin, a
+lock or a verification writes such a version) has a newer version, so it is listed as
+`revised` with `text_changed: false`.
+
 `counts` holds the number of changed keys of each of the five kinds over the whole
 window. It is the same on every page, and neither `kinds` nor `limit` narrows it.
 Under a retention window each page counts again, without the keys that have passed
@@ -428,7 +432,8 @@ the Memories page, **Changed since** under a record time lists the same changes,
 the address keeps the time as `?changed_since=`. The counts are chips: pressing one
 keeps the rows to that kind and leaves the counts as they are. A row opens its memory
 with the change's two versions ticked for a comparison. A line and a row both show the
-entry's `actor` after `written by`.
+entry's `actor` after `written by`, and both mark a `revised` entry whose `text_changed`
+is false with `text unchanged`.
 
 For one instant, `memory.changes` with that `since` and a `namespace.rollback` dry run
 to it name the same keys, with one difference: a judged retirement that took effect

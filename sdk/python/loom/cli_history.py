@@ -110,9 +110,11 @@ revision, when it was recorded, when it was retired, its passages).
 window first, then one line a change (the kind, the key, when it took effect and,
 after `written by`, the writer its newest version stores) and the coverage sentence
 last. A `deleted` line names the writer of the version that was removed: the audit log
-(`loom call audit.list`) names who removed it. No line carries a text. `--kind` keeps
-the lines to that kind and may be repeated; the counts are not narrowed. The default
-lists every agent's, user's and session's keys the token may read; `--agent`,
+(`loom call audit.list`) names who removed it. A `revised` line ends with
+`text unchanged` when the two versions hold the same text: the row was stored again
+with the text it had, or its state alone changed. No line carries a text. `--kind`
+keeps the lines to that kind and may be repeated; the counts are not narrowed. The
+default lists every agent's, user's and session's keys the token may read; `--agent`,
 `--user-id` and `--session-id` keep it to one. `--all` follows the cursor to the end.
 
 `loom history versions` lists the revisions of one key, newest first, with
@@ -1165,9 +1167,15 @@ def _written_by(row: Mapping[str, Any]) -> str:
 
 def render_change(change: Mapping[str, Any]) -> str:
     """One change on one line: the kind, the key, when it took effect and the writer its
-    newest version stores, which for a delete is the writer of the removed version."""
+    newest version stores, which for a delete is the writer of the removed version. A
+    `revised` change whose two versions hold the same text ends with `text unchanged`:
+    the row was stored again with the text it had, or its state alone changed. Every
+    other kind says what happened to the key."""
     parts = (change.get("kind"), change.get("memory_key"), change.get("changed_at"))
-    return "  ".join((*(_line(part or "") for part in parts), _written_by(change)))
+    line = [*(_line(part or "") for part in parts), _written_by(change)]
+    if change.get("kind") == "revised" and change.get("text_changed") is False:
+        line.append("text unchanged")
+    return "  ".join(line)
 
 
 async def _changes(args: argparse.Namespace, base_url: str | None) -> tuple[bool, str, list[str]]:
