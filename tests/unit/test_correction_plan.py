@@ -795,7 +795,7 @@ def test_a_revise_target_that_holds_the_plans_own_write_has_not_moved(
     """Fails when the plan read serves `target_changed` for the row an interrupted
     accept of this plan wrote: the page then warns that accepting publishes nothing,
     while the accept's resume read records that row as published and publishes the
-    rest. A row another writer left at another version has moved."""
+    rest. A row another writer left holding other content has moved."""
     from server.core.hashing import served_content_sha256
 
     stored = _stored(_item("price"))

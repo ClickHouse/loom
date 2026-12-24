@@ -392,11 +392,12 @@ class CorrectionPlanItemServed(BaseModel):
     )
     target_changed: bool | None = Field(
         default=None,
-        description="revise: whether the row no longer holds the item's content or is no"
-        " longer served to readers; a later version of the same content is no change."
-        " add: whether the key now holds a row. procedure: whether it serves another"
-        " graph than the item's graph_digest. false when the target holds this plan's own"
-        " write; null when you cannot tell.",
+        description="revise: whether the row is no longer the one the item was written"
+        " against. add: whether the key now holds a row. procedure: whether it serves"
+        " another graph than the item's graph_digest. false when the target holds this"
+        " plan's own write; null when you cannot tell. A revise's row is no longer that"
+        " one when it holds other content, is of another type or of high sensitivity, or"
+        " is not served to readers; a later version of the same content is no change.",
     )
     citations: list[CorrectionPlanCitation] = Field(default_factory=list)
     verdict_counts: dict[str, int] = Field(

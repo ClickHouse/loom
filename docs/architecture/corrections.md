@@ -399,6 +399,7 @@ computed under the reader's token on each read and never stored.
 | `existing`                        | the row's `value`, `version`, `version_text` and `content_sha256` now; `null` for an `add` and for a reader who cannot read the row               |
 |                                   | `procedure`: the `graph` the procedure serves now, its `revision`, its `digest` and its `steps`                                                   |
 | `target_changed`                  | `revise`: whether the row holds other content, or is no longer served; `add`: whether the key now holds a row; `null` when the row cannot be read |
+|                                   | `revise`: also `true` for a row of another type, of another `memory_id` at the key, or of `high` sensitivity                                      |
 |                                   | `revise`: `false` for a later version that holds the same content ([a row stored again](#a-row-stored-again))                                     |
 |                                   | `procedure`: whether the procedure serves a graph of another digest than the item's `graph_digest`                                                |
 |                                   | `false` for a target that holds this plan's own write, as the accept's resume read counts it: an interrupted accept's row reads as no change      |
@@ -537,9 +538,11 @@ A memory row's `version` moves whenever the row is stored, also with the content
 the entity pass that tags a row after its write, a touch, a pin, a lock and a
 verification each store a copy. A plan follows a `revise` target by its content, so a
 copy between the submission and the accept leaves the plan as it was: the plan read
-serves `target_changed: false` and the accept publishes the item. The item's write is
-conditioned on the content hash and carries the tags, entities, confidence,
-`char_limit`, pin and validity of the row the accept reads.
+serves `target_changed: false` and the accept goes on to the item's write. That write is
+conditioned on the content hash, carries the tags, entities, confidence, `char_limit`,
+pin and validity of the row the accept reads, and answers to the row's lock as any
+`memory.set` does: a `read_only` lock set since the submission refuses a changed value,
+so the item is recorded `refused` and the plan stays `awaiting_review`.
 
 What the submission judged of the row is held again at the accept, and a row that fails
 it reads as moved (`target_changed`): other content, another `memory_id` at the key,
@@ -1028,7 +1031,8 @@ sent again when it names another version than the plan stores. For a row stored 
 with the content it had, it serves `target_changed: true` on the plan and on a report
 about the row, and its accept stores the plan `stale`, which is final. It also stores a
 plan on a row readers are not served that awaits no review (a duplicate, a row another
-one replaced), and its accept publishes over that row. A build that holds the target to
+one replaced, a rejected row), and its accept publishes over that row. A build that
+holds the target to
 its content reads such a plan as unchanged while the row is at the stored version, and
 its accept stores the plan `stale`. So while two builds serve, submit and accept a plan
 through the build that holds the target to its content.

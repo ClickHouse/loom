@@ -305,7 +305,8 @@ async def _target(row: Mapping[str, Any], item: Mapping[str, Any]) -> tuple[dict
     content hash it names, not to the version: a copy of the row with the content it
     had (an entity pass, a touch, a pin) is the row its author read, and the plan
     stores the version read here. Its row is one readers are served
-    (`rules.holds_target` holds the accept to the same). A value a plan does not hold
+    (`rules.holds_target` holds the accept to the same, but for the review flag, which
+    the read it judges does not carry). A value a plan does not hold
     in clear, and a row of `high` sensitivity, refuse the item last."""
     from server.memory.app.handlers import live_row_by_id, readable_version
 

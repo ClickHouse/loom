@@ -110,6 +110,8 @@ def _check_target(item: Mapping[str, Any]) -> None:
     if item["action"] == "revise":
         if not is_uuid(str(target["memory_id"])):
             raise _refused(name, "a revise names the row's memory_id")
+        # The version is part of what a revise names though the row is held to its hash:
+        # every build that serves refuses an item without one, so an item is valid on all.
         if not _SHA256.fullmatch(str(target["content_sha256"])) or int(target["version"]) <= 0:
             raise _refused(
                 name,
@@ -418,7 +420,8 @@ def holds_target(target: Mapping[str, Any], row: Mapping[str, Any]) -> bool:
     """Whether `row`, a read of the row a stored `revise` target names with the fields
     of `ROW_READ`, is still what the item was written against, as the submission judged
     it: the same row and type holding the same content, served to readers and not
-    `high`. Its version is not compared. An entity pass, a touch, a pin, a lock and a
+    `high`. The review flag the submission also refuses on is not in `ROW_READ`. Its
+    version is not compared. An entity pass, a touch, a pin, a lock and a
     verification each store the row again with the content it had, and the item's write
     is conditioned on the content hash and carries the tags, entities, confidence,
     character cap, pin and validity of the row the accept reads. A retired or moved row

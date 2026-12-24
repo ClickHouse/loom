@@ -406,7 +406,10 @@ document, `resolution_revision` names the published revision that corrected the 
 not a draft or a recommendation: the revision number readers are served now, which must
 be newer than the reported one. Memory versions come from the clock, so a number between
 the two may never have been published. An unchanged or gone target is not resolved
-(dismiss it with a reason). For a report with no target the resolve names a reference
+(dismiss it with a reason). A resolve of a memory claim compares the version, where the
+report's `target_changed` compares the content: a row stored again with the content it
+had reads `target_changed: false` and still takes a resolve that names its new version.
+For a report with no target the resolve names a reference
 ([below](#resolving-a-report-with-no-target)) and sends no `resolution_revision`.
 
 A memory's revision must also be served as accepted
