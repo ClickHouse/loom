@@ -132,7 +132,7 @@ for (const width of [1400, 375]) {
     const table = page.getByRole("table", { name: "Owners & review dates", exact: true });
     await expect(table.locator("tbody tr")).toHaveCount(4);
     expect(reads).toBe(1);
-    await expect(page.getByText(/^In this namespace: 4 items under stewardship/)).toBeVisible();
+    await expect(page.getByText(/^4 items tracked for review/)).toBeVisible();
     await expect(page.getByText("Backup owner: lead@example.com", { exact: true })).toBeVisible();
     await expect(table.getByText("No steward", { exact: true })).toBeVisible();
     await expect(table.getByText("Steward has no writer grant", { exact: true })).toBeVisible();
@@ -275,3 +275,106 @@ test("a document's review shows what it covers and the coverage line, and record
   });
   expect(sent[0]).not.toHaveProperty("agent");
 });
+
+for (const [kind, width] of [
+  ["memory", 1400],
+  ["document", 375],
+] as const) {
+  test(`add a ${kind} from the review queue and open its first review at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await installApi(page);
+    const doc = kind === "document";
+    const key = doc ? "handbook/refunds.md" : "policy/refund-window";
+    const subject = "owner@example.com";
+    const target = { target_kind: kind, target_key: key, ...(doc ? {} : { agent: "support" }) };
+    const item = { ...target, steward: subject, responsible: subject, state: "never_reviewed", review_every_days: 90 };
+    const sent: Record<string, unknown>[] = [];
+    await page.route("**/v1/stewardship.list", (route) => {
+      const items = sent.length ? [item] : doc ? [] : LIST.items;
+      return route.fulfill({ json: { items, counts: { total: items.length }, truncated: false } });
+    });
+    await page.route("**/v1/stewardship.get", (route) =>
+      route.fulfill({ json: sent.length ? { found: true, item, reviews: [] } : { found: false } }),
+    );
+    await page.route("**/v1/grants.list", (route) =>
+      route.fulfill({ json: { rows: [{ subject, role: "writer", status: "active" }] } }),
+    );
+    await page.route("**/v1/memory.list", (route) => {
+      const { contains, limit } = route.request().postDataJSON();
+      if (limit !== 12) return route.fallback();
+      const row = { agent: "support", memory_key: "policy/refund-window", value: MEMORY.value };
+      return route.fulfill({
+        json: {
+          entries:
+            contains === "refund"
+              ? [
+                  row,
+                  { ...row, agent: "finance", value: "The second policy" },
+                  { ...row, user_id: "someone", value: "Personal" },
+                  { ...row, session_id: "session", value: "Session" },
+                  { ...row, sensitivity: "high", value: "Sensitive" },
+                  { ...row, namespace: "elsewhere", value: "Other namespace" },
+                ]
+              : [],
+        },
+      });
+    });
+    await page.route("**/v1/knowledge.list", (route) => route.fulfill({ json: { rows: [] } }));
+    await page.route("**/v1/knowledge.search", (route) => {
+      const row = { source_uri: key, title: "Support refunds" };
+      return route.fulfill({
+        json: {
+          results: [
+            row,
+            row,
+            { ...row, source_uri: "other.md", namespace: "elsewhere" },
+            { ...row, source_uri: "copy.md", synced_from: { source: "remote" } },
+          ],
+        },
+      });
+    });
+    await page.route("**/v1/stewardship.assign", (route) => {
+      sent.push(route.request().postDataJSON());
+      return route.fulfill({ json: { changed: true, item } });
+    });
+    await page.route("**/v1/memory.get", (route) =>
+      route.fulfill({ json: { ...MEMORY, memory_key: key, agent: "support" } }),
+    );
+    await page.route("**/v1/knowledge.get", (route) => route.fulfill({ json: DOCUMENT }));
+
+    await page.goto("/admin/review_queue?tab=stewardship");
+    if (!doc) await page.getByRole("button", { name: "Problems only", exact: true }).click();
+    await page.getByRole("button", { name: "Add for review" }).click();
+    const choose = page.getByRole("dialog", { name: "Add for review" });
+    if (doc) await choose.getByText("Documents", { exact: true }).click();
+    await choose
+      .getByPlaceholder(doc ? "Search documents by path or text" : "Search shared memories by key or text")
+      .fill("refund");
+    const match = choose.getByRole("button", { name: doc ? key : /policy\/refund-window.*support/ });
+    await expect(match).toBeVisible();
+    await expect(choose.getByRole("listitem")).toHaveCount(doc ? 1 : 2);
+    if (!doc) await expect(choose.getByText("The second policy")).toBeVisible();
+    expect(await sideways(page)).toBeLessThanOrEqual(0);
+    expect(await violations(page)).toEqual([]);
+    await match.click();
+    const form = page.getByRole("dialog", { name: `Owner & review date · ${key}` });
+    await form.getByRole("button", { name: "Choose a different item" }).click();
+    await match.click();
+    await form.getByRole("combobox", { name: "Review owner" }).click();
+    await form.getByRole("option", { name: /owner@example/ }).click();
+    expect(sent).toHaveLength(0);
+    await form.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(page.getByText("First review due", { exact: true })).toHaveCount(1);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({ ...target, steward: subject, review_every_days: 90 });
+    if (doc) expect(sent[0]).not.toHaveProperty("agent");
+    const params = new URL(page.url()).searchParams;
+    expect(params.get("target_kind")).toBe(kind);
+    expect(params.get("target_key")).toBe(key);
+    expect(params.get("target_agent")).toBe(doc ? null : "support");
+    await page.getByRole("button", { name: `Review ${kind} ${key}${doc ? "" : " by support"}`, exact: true }).click();
+    await expect(page.getByRole("region", { name: "Content under review" })).toContainText(
+      doc ? DOCUMENT.content : MEMORY.value,
+    );
+  });
+}

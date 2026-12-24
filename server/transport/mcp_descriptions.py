@@ -856,6 +856,24 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "memory_id, or namespace + memory_key. Returns verification state "
         "human | process | stale | none."
     ),
+    "stewardship.assign": (
+        "Assign a review owner to a shared memory or document and schedule regular "
+        "checks (namespace admin). Use for a policy or runbook that can go stale. "
+        "Set review_every_days from 30 to 730 "
+        "to add an item. The first review is due immediately. For a memory send its writing "
+        "agent and key. For a document send its source_uri as target_key. Preview with "
+        "dry_run=true. A namespace backup owner covers existing items only."
+    ),
+    "stewardship.get": (
+        "See who should check whether a shared memory or document is still accurate, "
+        "its next review date and who reviewed each version. Read the content with "
+        "memory.get using the writing agent and key, or knowledge.get using the source_uri."
+    ),
+    "stewardship.list": (
+        "Show shared memories and documents scheduled for review, their owners and "
+        "which items are due. Use mine=true for the caller's assignments. Only "
+        "items added for review appear here."
+    ),
     "stewardship.review": (
         "Record the signed-in person's review of a memory or a document under "
         "stewardship: `confirmed`, `correction_requested` or `needs_evidence`. Call it "
@@ -2681,8 +2699,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "(`complete: false`). `read_scope=own_user` with `user_id` counts one user."
     ),
     "namespace.worklist": (
-        "What waits for a person's decision in a namespace, read-only, by kind, in a fixed "
-        "order: conflicts, disputed definitions, facts whose cited document changed or is "
+        "Show what needs a decision in this namespace's review queue, who can act "
+        "and what to do next. This read lists conflicts, disputed definitions, "
+        "facts whose cited document changed or is "
         "gone, memories resting on a memory that changed since, open problem reports "
         "(listed to an admin), rows whose verification went "
         "stale, reviews that need a person, meeting and chat decisions, proposals, "

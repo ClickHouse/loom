@@ -29,7 +29,7 @@ import { fmtInt } from "../../lib/format";
 import { useAbortableEffect } from "../../lib/hooks";
 import { isOpAbsent } from "../../lib/opAbsent";
 import { isSingleUser } from "../../api";
-import { reviewDecided, STEWARDSHIP_ITEM_KEYS, useIdentity, useStore } from "../../lib/state";
+import { reviewDecided, setViewParam, STEWARDSHIP_ITEM_KEYS, useIdentity, useStore } from "../../lib/state";
 import {
   ABSENT,
   DOCUMENT_UNAVAILABLE_WHY,
@@ -51,6 +51,9 @@ import { MORE_SHOWN, useShowMore } from "../../lib/useShowMore";
 // memory drawer. The review dialog is part of this tab's own chunk: only the tab opens it.
 const StewardshipDialog = lazy(() =>
   import("../../flows/StewardshipDialog").then((m) => ({ default: m.StewardshipDialog })),
+);
+const ReviewItemPicker = lazy(() =>
+  import("../../flows/ReviewItemPicker").then((m) => ({ default: m.ReviewItemPicker })),
 );
 
 /** The most items one read lists, which is also the most a namespace holds. */
@@ -106,7 +109,7 @@ function countsLine(list: StewardshipList): string {
     ...(nobody > 0 ? [`Nobody to act ${fmtInt(nobody)}`] : []),
   ];
   const total = counts.total ?? 0;
-  const lead = `In this namespace: ${fmtInt(total)} ${total === 1 ? "item" : "items"} under stewardship`;
+  const lead = `${fmtInt(total)} ${total === 1 ? "item" : "items"} tracked for review`;
   return parts.length ? `${lead}. ${parts.join(" · ")}` : lead;
 }
 
@@ -116,11 +119,9 @@ function countsLine(list: StewardshipList): string {
  * steward, whether its review is current, its last and next review and what keeps the
  * steward from acting. A document whose text was stored again since its review under the
  * same content hash carries a mark beside its state, with a link to the document.
- * A writer who is signed in as a person records a review from
- * the row's menu; a service account, and anyone on a deployment with sign-in off, is told a
- * review needs a person. An admin changes or removes a steward and ends stewardship there, and
- * names the backup owner; a first assignment is made from the memory's own menu or the
- * document's row in the Library. Every other role sees the rows, and each control says the
+ * A signed-in writer can review an item from its row. An admin can start tracking
+ * an item here or from the item itself, change its owner, stop tracking it and
+ * name a backup owner. Every other role sees the rows, and each control says the
  * role it needs. Under the backup owner, the weekly reminder's inbox is named
  * (`NamespaceReminderInbox`, which makes its own two reads).
  *
@@ -158,6 +159,7 @@ export function StewardshipPanel() {
   const asked = `${mine}/${problemsOnly}/${states.join()}/${reload}/${memoriesVersion}`;
   const [answered, setAnswered] = useState<string | null>(null);
   const [editing, setEditing] = useState<StewardTarget | null>(null);
+  const [adding, setAdding] = useState(false);
   const [history, setHistory] = useState<ItemTarget | null>(null);
   const [reviewing, setReviewing] = useState<ItemTarget | null>(null);
   const scope = { org: identity.org, namespace: identity.namespace };
@@ -213,7 +215,8 @@ export function StewardshipPanel() {
   }, [selectedKey, box]);
   // The keys are one tab stop, as every row list (lib/useRowNav).
   const nav = useRowNav({
-    enabled: !inspectedMemoryKey && editing === null && history === null && reviewing === null && shown.length > 0,
+    enabled:
+      !adding && !inspectedMemoryKey && editing === null && history === null && reviewing === null && shown.length > 0,
   });
 
   if (listReason) return <p className="m-0 text-sm text-text-muted">{listReason}</p>;
@@ -251,39 +254,85 @@ export function StewardshipPanel() {
   const toggleState = (state: string) =>
     setStates((on) => (on.includes(state) ? on.filter((s) => s !== state) : [...on, state]));
   const fallback = list.fallback_steward ?? "";
+  const empty = !filtered && items.length === 0;
+  const showSavedItem = (target: ItemTarget) => {
+    // A filter or a link to a different item could hide the first review.
+    setMine(false);
+    setProblemsOnly(false);
+    setStates([]);
+    setViewParam(STEWARDSHIP_ITEM_KEYS[0], target.kind);
+    setViewParam(STEWARDSHIP_ITEM_KEYS[1], target.kind === "memory" ? target.key : target.uri);
+    setViewParam(STEWARDSHIP_ITEM_KEYS[2], target.kind === "memory" ? target.agent : null);
+    setReload((n) => n + 1);
+    reviewDecided();
+  };
 
+  const add = !assignReason && (
+    <Button type="primary" htmlType="button" onClick={() => setAdding(true)}>
+      Add for review
+    </Button>
+  );
   return (
-    <div className="space-y-3">
-      <p className="m-0 text-sm text-text-muted">{countsLine(list)}</p>
-      <p className="m-0 text-sm text-text-muted">
-        The owner checks the item for accuracy. Confirm the first review to start the interval. Editing the content
-        calls for another review.
-      </p>
-      <div className="flex flex-wrap items-center gap-2 text-sm">
-        <span>Backup owner: {fallback ? stewardName(fallback) : "none"}</span>
-        {list.fallback_problem && <Badge text={problemLabel(list.fallback_problem)} state="warning" size="sm" />}
-        <Unavailable reason={assignReason}>
-          <Button type="secondary" htmlType="button" onClick={() => setEditing({ kind: "namespace" })}>
-            Change
-          </Button>
-        </Unavailable>
+    <div className="flex flex-col gap-3">
+      {empty ? (
+        <ListState
+          kind="empty"
+          icon="users"
+          title={fallback ? "No items assigned for review" : "No review owners yet"}
+          actions={
+            !assignReason && (
+              <>
+                {add}
+                <ReviewItemLinks />
+              </>
+            )
+          }
+          description={
+            assignReason
+              ? "A namespace admin adds a shared memory or document and sets a review interval. The first review is due immediately."
+              : "Choose a shared memory or document, a review owner and an interval. The first review is due immediately. A backup owner alone does not add items here."
+          }
+        />
+      ) : (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="text-sm">
+            <p className="m-0">{countsLine(list)}</p>
+            <p className="m-0 text-text-muted">
+              The first review is due immediately. Confirmation starts the interval. An edit calls for another review.
+            </p>
+          </div>
+          {add}
+        </div>
+      )}
+      <div className="flex flex-wrap items-start gap-x-6 gap-y-2">
+        <div className="flex flex-wrap items-center gap-2 text-sm">
+          <span>Backup owner: {fallback ? stewardName(fallback) : "none"}</span>
+          {list.fallback_problem && <Badge text={problemLabel(list.fallback_problem)} state="warning" size="sm" />}
+          <Unavailable reason={assignReason}>
+            <Button type="secondary" htmlType="button" onClick={() => setEditing({ kind: "namespace" })}>
+              Change
+            </Button>
+          </Unavailable>
+        </div>
+        <NamespaceReminderInbox org={identity.org} namespace={identity.namespace} />
       </div>
-      <NamespaceReminderInbox org={identity.org} namespace={identity.namespace} />
-      <div className="flex flex-wrap items-center gap-2">
-        <Chip label="Mine" selected={mine} onClick={() => setMine((v) => !v)} />
-        <Chip label="Problems only" selected={problemsOnly} onClick={() => setProblemsOnly((v) => !v)} />
-        {/* biome-ignore lint/a11y/useSemanticElements: a fieldset draws a frame the filter row has none of */}
-        <span role="group" aria-label="State" className="flex flex-wrap items-center gap-2">
-          {FILTER_STATES.map((state) => (
-            <Chip
-              key={state}
-              label={stateLabel(state)}
-              selected={states.includes(state)}
-              onClick={() => toggleState(state)}
-            />
-          ))}
-        </span>
-      </div>
+      {!empty && (
+        <div className="flex flex-wrap items-center gap-2">
+          <Chip label="Mine" selected={mine} onClick={() => setMine((v) => !v)} />
+          <Chip label="Problems only" selected={problemsOnly} onClick={() => setProblemsOnly((v) => !v)} />
+          {/* biome-ignore lint/a11y/useSemanticElements: a fieldset draws a frame the filter row has none of */}
+          <span role="group" aria-label="State" className="flex flex-wrap items-center gap-2">
+            {FILTER_STATES.map((state) => (
+              <Chip
+                key={state}
+                label={stateLabel(state)}
+                selected={states.includes(state)}
+                onClick={() => toggleState(state)}
+              />
+            ))}
+          </span>
+        </div>
+      )}
       {gone && (
         <p className="m-0 text-sm text-text-muted" role="status">
           {GONE}
@@ -299,19 +348,7 @@ export function StewardshipPanel() {
             setStates([]);
           }}
         />
-      ) : items.length === 0 ? (
-        <ListState
-          kind="empty"
-          icon="users"
-          title={fallback ? "No items assigned for review" : "No review owners yet"}
-          actions={!assignReason && <ReviewItemLinks />}
-          description={
-            assignReason
-              ? "A namespace admin names a steward for a shared memory or a document."
-              : "Choose Owners & review dates from a shared memory or document’s menu. Choose a writer or admin and set a review interval. A backup owner alone does not add items here."
-          }
-        />
-      ) : (
+      ) : empty ? null : (
         <>
           <div ref={nav}>
             <div ref={box}>
@@ -340,7 +377,7 @@ export function StewardshipPanel() {
                             {item.target_key}
                           </Link>
                           {item === selected && <Badge text="Selected" state="neutral" size="sm" />}
-                          {isDocument(item) && <Badge text="Document" state="neutral" size="sm" />}
+                          <Badge text={isDocument(item) ? "Document" : "Memory"} state="neutral" size="sm" />
                           {!!item.open_marks && (
                             <Badge
                               text={docsText("ui.stewardship.open_marks", { n: fmtInt(item.open_marks) })}
@@ -415,12 +452,26 @@ export function StewardshipPanel() {
                       overflowMode: "wrap",
                     },
                     {
-                      label: item.next_review_at ? (
-                        <ListTime time={item.next_review_at} quiet />
-                      ) : item.state === "never_reviewed" && (item.review_every_days ?? 0) > 0 ? (
-                        "First review due"
-                      ) : (
-                        NONE_YET
+                      label: (
+                        <div className="flex flex-col items-start gap-1">
+                          {item.next_review_at ? (
+                            <ListTime time={item.next_review_at} quiet />
+                          ) : item.state === "never_reviewed" && (item.review_every_days ?? 0) > 0 ? (
+                            <span>First review due</span>
+                          ) : (
+                            NONE_YET
+                          )}
+                          {item.state !== "missing" && !reviewReason && (
+                            <Button
+                              type="secondary"
+                              htmlType="button"
+                              aria-label={`Review ${noun(item)} ${item.target_key}${item.agent && item.agent !== "-" ? ` by ${item.agent}` : ""}`}
+                              onClick={() => setReviewing(targetOf(item))}
+                            >
+                              Review
+                            </Button>
+                          )}
+                        </div>
                       ),
                       overflowMode: "wrap",
                     },
@@ -506,6 +557,16 @@ export function StewardshipPanel() {
             reviewDecided();
           }}
         />
+      )}
+      {adding && !assignReason && (
+        <Suspense fallback={null}>
+          <ReviewItemPicker
+            key={identity.namespace}
+            identity={identity}
+            onClose={() => setAdding(false)}
+            onSaved={showSavedItem}
+          />
+        </Suspense>
       )}
       {editing && (
         <Suspense fallback={null}>

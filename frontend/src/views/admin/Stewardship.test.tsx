@@ -237,9 +237,7 @@ describe("the Stewardship tab", () => {
     expect(vi.mocked(listStewardship).mock.calls[0][1]).toMatchObject({ mine: false, problemsOnly: false, limit: 500 });
     // The counts cover the namespace, whatever is listed.
     expect(
-      screen.getByText(
-        "In this namespace: 4 items under stewardship. No review recorded 3 · Item unavailable 1 · No steward 1",
-      ),
+      screen.getByText("4 items tracked for review. No review recorded 3 · Item unavailable 1 · No steward 1"),
     ).toBeVisible();
     expect(screen.getByText("Backup owner: lead@example.com")).toBeVisible();
     const rows = within(table).getAllByRole("row").slice(1);
@@ -376,7 +374,7 @@ describe("the Stewardship tab", () => {
     render(<StewardshipPanel />);
     expect(
       await screen.findByText(
-        "In this namespace: 4 items under stewardship. Overdue 4 · Steward has no writer grant 2 · Nobody to act 2",
+        "4 items tracked for review. Overdue 4 · Steward has no writer grant 2 · Nobody to act 2",
       ),
     ).toBeVisible();
     cleanup();
@@ -387,7 +385,7 @@ describe("the Stewardship tab", () => {
     });
     seed("admin");
     render(<StewardshipPanel />);
-    expect(await screen.findByText("In this namespace: 4 items under stewardship. Overdue 4")).toBeVisible();
+    expect(await screen.findByText("4 items tracked for review. Overdue 4")).toBeVisible();
   });
 
   // Fails when a write made from the memory drawer over the tab leaves the register as it
@@ -443,17 +441,18 @@ describe("the Stewardship tab", () => {
     seed("admin");
     render(<StewardshipPanel />);
     expect(await screen.findByText("No review owners yet")).toBeVisible();
-    expect(screen.getByText(/Choose a writer or admin and set a review interval/)).toBeVisible();
+    expect(screen.getByText(/The first review is due immediately/)).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Mine" })).toBeNull();
     expect(screen.getByText("Backup owner: none")).toBeVisible();
     expect(screen.getByRole("button", { name: "Open Memories" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Add for review" })).toBeVisible();
     cleanup();
     resetNamespaceRoleCache();
     seed("viewer");
     render(<StewardshipPanel />);
-    expect(
-      await screen.findByText("A namespace admin names a steward for a shared memory or a document."),
-    ).toBeVisible();
+    expect(await screen.findByText(/A namespace admin adds a shared memory or document/)).toBeVisible();
     expect(screen.queryByRole("button", { name: "Open Memories" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Add for review" })).toBeNull();
   });
 
   // Fails when a build without the op shows an error banner, or a real failure shows no Retry.

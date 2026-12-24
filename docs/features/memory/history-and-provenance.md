@@ -1278,11 +1278,27 @@ A snapshot is not a deployment backup; see
 
 ## Stewardship
 
-A shared memory or a document can have a steward: the account or group that answers for
-it, and an interval in days at which it is reviewed. A namespace admin assigns one, a
-person who can write the namespace records a review of the content they read, and every
-viewer reads who maintains what. A state says whether an item's review is current; it
-changes nothing about how the memory or the document is served, ranked or expired.
+Use a recurring review for information that people still act on and that can go out of
+date. For example, a support team might check its refund policy every 90 days. A summary
+of one support call rarely needs another review.
+
+In **Review queue → Owners & review dates**, a namespace admin selects **Add for review**,
+finds the shared memory or document and chooses the owner and interval. The same settings
+are in the item's **Owners & review dates** menu. Saving an interval adds that item to
+the queue. Age, use and conflicts never add items automatically. A backup owner covers
+items already on the list when their owner cannot act.
+
+The first review is due immediately. A signed-in writer or admin selects **Review** to
+read the content and confirm it, request a correction or ask for evidence. Confirmation
+starts the interval. A content change calls for another review. **Review history** shows
+who reviewed which version and when. The reviewer can differ from the owner. The review
+state changes nothing about how Loom serves, ranks or expires the item.
+
+An agent can call `stewardship.list` to find work and `stewardship.get` to read its history.
+For a memory, carry both the key and the writing agent into `memory.get`. For a document,
+use the source URI with `knowledge.get`. Compare the content with its source and show the
+person what needs checking. Only a person can record the review. An agent with admin
+access can preview an assignment with `stewardship.assign` and `dry_run: true`.
 
 | Operation            | Role   | Answers                                                                             |
 | -------------------- | ------ | ----------------------------------------------------------------------------------- |

@@ -136,6 +136,20 @@ def test_no_text_says_a_delete_can_be_undone() -> None:
     assert "withdraw_version" not in restore
 
 
+@pytest.mark.parametrize(
+    ("question", "op"),
+    (
+        ("assign a review owner to a document", "stewardship.assign"),
+        ("who should check whether this memory is still accurate", "stewardship.get"),
+        ("show memories and documents due for review", "stewardship.list"),
+        ("what do I need to review", "namespace.worklist"),
+    ),
+)
+def test_find_a_review_owner_without_knowing_the_term_stewardship(question: str, op: str) -> None:
+    first = mcp_op.catalog(question, toolset="coding")["ops"][0]
+    assert first["op"] == op
+
+
 def test_the_compact_listing_keeps_the_refusal_and_the_restore_precondition() -> None:
     # Fails when the compact profile cuts what an agent needs before the call: that a
     # clear's values stay refused, that a restore undoes no delete, and `if_superseded_by`.

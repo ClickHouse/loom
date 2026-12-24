@@ -46,6 +46,7 @@ export function StewardshipDialog({
   onClose,
   onChanged,
   onOpenDocument,
+  onChooseAnother,
 }: {
   org: string;
   namespace: string;
@@ -53,6 +54,7 @@ export function StewardshipDialog({
   onClose: () => void;
   onChanged?: () => void;
   onOpenDocument?: () => void;
+  onChooseAnother?: () => void;
 }) {
   const mounted = useMounted();
   const assignReason = useOpReason("stewardship.assign", namespace);
@@ -126,7 +128,7 @@ export function StewardshipDialog({
       title={target.kind === "namespace" ? "Backup owner" : `Owner & review date · ${targetName(target)}`}
       description={
         forItem
-          ? `Who answers for this ${noun}, and how often it is reviewed.`
+          ? `Choose who checks this ${noun} for accuracy and how often.`
           : "Who acts on an item whose owner cannot review it."
       }
       className="w-full max-w-[480px]"
@@ -137,7 +139,15 @@ export function StewardshipDialog({
           void submit();
         }}
       >
-        <div className="space-y-4">
+        <div className="mt-3 flex flex-col gap-4">
+          {onChooseAnother && (
+            <Button type="secondary" htmlType="button" onClick={onChooseAnother} disabled={busy}>
+              Choose a different item
+            </Button>
+          )}
+          {target.kind === "memory" && target.agent !== "-" && (
+            <p className="m-0 break-all text-sm text-text-muted">Written by {target.agent}</p>
+          )}
           {readError ? (
             isOpAbsent(readError) ? (
               <p className="m-0 text-sm text-text-muted">{ABSENT}</p>
@@ -226,7 +236,11 @@ export function StewardshipDialog({
                         disabled={busy}
                       />
                       <p id="steward-days-hint" className="mt-1.5 text-xs text-text-muted">
-                        From {MIN_DAYS} to {MAX_DAYS} days.
+                        From {MIN_DAYS} to {MAX_DAYS} days.{" "}
+                        {!assigned &&
+                          "The first review is due immediately. Confirming the content starts the interval."}
+                        {!steward.trim() &&
+                          " Without an owner, the backup covers this item. With no backup, it stays unassigned."}
                       </p>
                     </div>
                   )}
