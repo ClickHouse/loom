@@ -583,6 +583,7 @@
  "delete_version_check_idle_interval_seconds": 300,
  "delete_version_check_interval_seconds": 60,
  "deployment": false,
+ "doctor_rollback_scan_timeout_s": 600.0,
  "document_blob_gc_enabled": true,
  "document_blob_gc_interval_seconds": 3600,
  "document_blob_gc_object_pages": 20,
