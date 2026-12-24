@@ -594,13 +594,12 @@ async def _decidable(
     on whoever the gate admits as its admin (the org's admins, whom `namespace.adopt` also
     admits, and a flat admin token whose claim covers it): it is kept only where the gate
     admits the caller as the namespace's admin, the check `grants.approve` makes
-    (`Operation.administers_access`). The statement leaves out a restricted namespace with
-    no admin, on which `namespace.join` files no request. The gate runs after the read, so
-    windows are read until `limit` rows pass, the rows run out or `_MAX_WINDOWS` were read;
-    then one more read takes the requests in the caller's own namespaces, which need no
-    gate. One `CachedGate` hands every check the caller's grants from the cached grant map,
-    and one registry read answers a window's platform admin checks of whether a namespace is
-    a repository."""
+    (`Operation.administers_access`), so one on a restricted namespace is listed to an org
+    admin of the org alone. The gate runs after the read, so windows are read until `limit`
+    rows pass, the rows run out or `_MAX_WINDOWS` were read; then one more read takes the
+    requests in the caller's own namespaces, which need no gate. One `CachedGate` hands
+    every check the caller's grants from the cached grant map, and one registry read
+    answers a window's platform admin checks of whether a namespace is a repository."""
     from server.auth import authz, fail_closed
     from server.auth.directory import repositories_read_once
 

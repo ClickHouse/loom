@@ -401,13 +401,13 @@ async def may_administer(
     info: AuthInfo, org: str, namespace: str, *, row: dict[str, Any] | None
 ) -> bool:
     """Whether `info` may make or unmake admins of a namespace (claim release,
-    adoption): for a restricted one, an org admin's own token of the org (`org_reach`),
-    which administers access on every namespace of its org, or anyone the restricted
-    gate admits at admin. `row`, the directory row the caller read, restricts too, since
-    it may be newer than the classification snapshot. An unreadable classification
-    refuses, since the access audit row of a restricted namespace reads it. These routes
-    take no delegated token (no org role is delegated)."""
-    from server.auth.authz import Role, org_reach, restricted_allows
+    adoption): for a restricted one, an org admin's own token of the org
+    (`holds_org_admin`), which administers access on every namespace of its org, or anyone
+    the restricted gate admits at admin. `row`, the directory row the caller read,
+    restricts too, since it may be newer than the classification snapshot. An unreadable
+    classification refuses, since the access audit row of a restricted namespace reads
+    it. These routes take no delegated token (no org role is delegated)."""
+    from server.auth.authz import Role, holds_org_admin, restricted_allows
 
     try:
         restricted = await is_restricted(org, namespace)
@@ -417,7 +417,7 @@ async def may_administer(
         if row is None or row.get("classification") != RESTRICTED:
             return True
         note_restricted(org, namespace)  # the row is newer: the audit row reads the snapshot
-    return org_reach(info, org) or await restricted_allows(info, Role.ADMIN, org, namespace)
+    return holds_org_admin(info, org) or await restricted_allows(info, Role.ADMIN, org, namespace)
 
 
 __all__ = [

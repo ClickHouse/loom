@@ -1424,23 +1424,37 @@ def own_reach(auth: AuthorizationClaims, org: str) -> bool:
     return platform_reach(auth, org) or org_reach(auth, org)
 
 
+def holds_org_admin(auth: AuthorizationClaims, org: str) -> bool:
+    """Whether `auth` is an org admin's own token of `org` (`org_reach`) that holds the
+    org_admin role itself. `has_role` ranks platform_admin above org_admin, so `org_reach`
+    alone would let a platform admin's token of the org administer its access."""
+    return Role.ORG_ADMIN in auth.roles and org_reach(auth, org)
+
+
 async def _administers_access(
     auth: AuthorizationClaims, required_role: Role, org: str, namespace: str
 ) -> bool:
     """Whether an op that administers access (`Operation.administers_access`) passes on
-    (org, namespace) for `auth` as an org admin's own token of `org` (`org_reach`): on
-    every namespace of the org but a personal collection, which is its owner's alone, and
-    at writer or above only inside the token's `ns_write` claim where it has one. The
-    namespace's classification is read first, as the restricted gate reads it: the access
-    audit row of a restricted namespace is written from it (`is_restricted_cached`), so one
-    that cannot be read admits nothing here and the restricted gate refuses the call."""
-    if not org_reach(auth, org) or sharing.is_personal(namespace):
+    (org, namespace) for `auth` as an org admin's own token of `org` (`holds_org_admin`):
+    on every namespace of the org but a personal collection, which is its owner's alone,
+    and a `col-` name no collection holds, and at writer or above only inside the token's
+    `ns_write` claim where it has one. The namespace's classification is read first, as
+    the restricted gate reads it: the access audit row of a restricted namespace is
+    written from it (`is_restricted_cached`), so one that cannot be read admits nothing
+    here and the restricted gate refuses the call."""
+    if not holds_org_admin(auth, org) or sharing.is_personal(namespace):
         return False
     if not _reach_covers(auth, required_role, org, namespace, repository=False):
         return False
     if sharing.is_collection(namespace):
-        return True
+        # A name deleted or never created gets no grant row. A tree that cannot be read
+        # admits nothing here, and the collection gate answers its own read.
+        try:
+            return namespace in (await sharing.tree(org)).parent
+        except Exception:  # noqa: BLE001 — sharing.check reads the tree again and decides
+            return False
     try:
+        # Fills the snapshot the access audit row reads; the answer itself is not needed.
         await directory().is_restricted(org, namespace)
     except ClassificationUnavailable:
         return False
@@ -1657,7 +1671,7 @@ async def _check_restricted(
     the generic "cannot access" line, which says nothing of why. The message tells the
     first kind of token nothing about whether the namespace exists; the second is admitted
     to a name that does not exist, so for it the refusal itself does, and the note can. An
-    org admin's own token (`org_reach`), which administers access here, is told the
+    org admin's own token (`holds_org_admin`), which administers access here, is told the
     namespace is restricted and how to grant itself a role there
     (`ORG_ADMIN_GRANTS_ITSELF`).
     For a token that holds `platform_admin` without wielding it, the refusals a wielding
@@ -1685,19 +1699,18 @@ async def _check_restricted(
         )
         return _refusal(message, noted, auth)
 
-    refusal = refused(False)
     if not settings.restricted_serve:
-        raise refusal
+        raise refused(False)
     try:
         await directory().is_restricted(org, namespace)
     except ClassificationUnavailable as e:
         note_unreadable()
-        raise refusal from e
-    if org_reach(auth, org):
+        raise refused(False) from e
+    if holds_org_admin(auth, org):
         # An org admin administers access here (`_administers_access`), so it may tell the
         # namespace exists, and is told the way in.
         message = f"{_denied_message(auth, org, namespace)}: {ORG_ADMIN_GRANTS_ITSELF}"
-        refusal = refused(False)
+    refusal = refused(False)
     if allow_repository_read and _repository_read(required_role, org, namespace):
         if auth.has_role(Role.PLATFORM_ADMIN):
             from server.auth import tenancy
@@ -1896,7 +1909,8 @@ async def read_grant_role(org: str, namespace: str, spellings: list[str]) -> Rol
 # The restricted gate's refusal of an org admin's own token: the way in it holds.
 ORG_ADMIN_GRANTS_ITSELF = (
     "it is restricted, so an org admin reads it only through a grant of its own. Give "
-    "yourself a role there with grants.create, which is audited, then sign in again"
+    "yourself a role there with grants.create, which is audited, then use a token that "
+    "names it, such as a new sign-in"
 )
 # Where a grant below the role is the refusal, raising it is the remedy.
 _RAISE_GRANT = "An admin of the namespace can raise the grant."
@@ -2135,7 +2149,7 @@ def _without_reach(auth: AuthInfo) -> AuthInfo:
     return dataclasses.replace(auth, roles=tuple(dict.fromkeys(lowered)))
 
 
-def scope_flags(op: Operation) -> dict[str, bool]:
+def gate_flags(op: Operation) -> dict[str, bool]:
     """The op's gate flags, as `check_authorized` keywords: its two scoped-token flags and
     whether it administers access (`Operation.administers_access`). Both transports pass
     them the same way."""
@@ -2229,9 +2243,11 @@ __all__ = [
     "check_authorized",
     "claim_cap",
     "claims_reach",
+    "gate_flags",
     "grant_rank",
     "grant_role",
     "grant_role_for",
+    "holds_org_admin",
     "live_claims",
     "may_be_restricted",
     "names_namespace",
@@ -2247,7 +2263,6 @@ __all__ = [
     "restricted_verdict",
     "row_in_scope",
     "row_reach",
-    "scope_flags",
     "scope_refusal",
     "unwielded_note",
     "wielding_admits",

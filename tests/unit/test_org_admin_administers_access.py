@@ -58,6 +58,7 @@ def org(monkeypatch):
     monkeypatch.setattr(
         sharing, "roles", AsyncMock(side_effect=lambda a, o, names: dict.fromkeys(names))
     )
+    monkeypatch.setattr(sharing, "tree", AsyncMock(return_value=sharing.Tree({SHARED: ""})))
 
 
 def _org_admin(**fields):
@@ -66,10 +67,16 @@ def _org_admin(**fields):
     return replace(auth, **fields)
 
 
+def _platform_admin():
+    # Its principal's own token of the org, as a platform-admin bot of the org gets: has_role
+    # ranks platform_admin above org_admin, and org reach reads has_role.
+    return principal(Role.PLATFORM_ADMIN, org=ORG, namespaces=("*",), service_account=True)
+
+
 async def _gate(auth, name, namespace):
     """The transports' gate for op `name` on (ORG, namespace)."""
     op = OPERATIONS_BY_NAME[name]
-    await authz.check_authorized(auth, op.required_role, ORG, namespace, **authz.scope_flags(op))
+    await authz.check_authorized(auth, op.required_role, ORG, namespace, **authz.gate_flags(op))
 
 
 def test_the_grant_ops_and_no_other_op_administer_access():
@@ -96,6 +103,29 @@ async def test_reading_writing_and_other_admin_ops_still_need_a_grant(org, name,
 async def test_no_one_administers_a_personal_collection_but_its_owner(org, name):
     with pytest.raises(PermissionError):
         await _gate(_org_admin(), name, PERSONAL)
+
+
+@pytest.mark.parametrize("name", ["grants.create", "grants.revoke", "grants.invite"])
+async def test_a_name_no_collection_holds_takes_no_grant(org, name):
+    """A `col-` name deleted or never created admits no one but a platform admin
+    (`sharing.check`): a grant row there would squat the name for `collection.create`."""
+    with pytest.raises(PermissionError):
+        await _gate(_org_admin(), name, "col-never-made")
+
+
+async def test_an_unread_collection_tree_admits_no_grant_op(org, monkeypatch):
+    monkeypatch.setattr(sharing, "tree", AsyncMock(side_effect=RuntimeError("down")))
+    with pytest.raises(PermissionError):
+        await _gate(_org_admin(), "grants.create", SHARED)
+
+
+@pytest.mark.parametrize("name", ["grants.create", "grants.revoke", "grants.invite", "memory.get"])
+async def test_a_platform_admin_of_the_org_administers_no_restricted_namespace(org, name):
+    """A platform admin's own token of the org holds no org_admin, whatever rank it has: the
+    restricted gate decides, refuses it, and tells it no way in."""
+    with pytest.raises(PermissionError) as refused:
+        await _gate(_platform_admin(), name, SECRET)
+    assert authz.ORG_ADMIN_GRANTS_ITSELF not in str(refused.value)
 
 
 @pytest.mark.parametrize("token_org", ["other", "*"])
@@ -192,9 +222,10 @@ async def test_adoption_of_a_restricted_namespace_stays_the_restricted_gates_for
         _org_admin(session_id="family-1"),
         _org_admin(org="other"),
         principal(Role.PLATFORM_ADMIN, org="ops", service_account=False),
+        _platform_admin(),
     ):
         assert not await classification.may_administer(auth, ORG, SECRET, row=row)
-    assert allows.await_count == 3
+    assert allows.await_count == 4
 
 
 async def test_an_unread_classification_admits_no_adoption(org, monkeypatch):

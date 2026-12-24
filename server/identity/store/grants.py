@@ -120,9 +120,10 @@ async def pending_to_decide(
     `subjects`, one person's spellings, may be asked to decide, newest first and never
     their own: those in the namespaces where they hold an active admin grant
     (`has_admin`) and those in the namespaces where nobody does, on an active directory
-    row the directory does not restrict, that `claim` reaches: every one for None, the
-    ones it names for a list, none for []. `within` names the only namespaces read (None:
-    every one). One pass over the org's grants serves the approvals bell.
+    row, that `claim` reaches: every one for None, the ones it names for a list, none for
+    []. A restricted namespace is read too: the caller's gate decides it, as
+    `grants.approve`'s does. `within` names the only namespaces read (None: every one).
+    One pass over the org's grants serves the approvals bell.
 
     Returns the window and, when it is full, the cursor the next window starts `after`."""
     since_s, after_ns, after_subject = after or (0, "", "")
@@ -177,12 +178,12 @@ async def pending_to_decide(
                 ARRAY JOIN requests AS req
             ) AS r
             LEFT JOIN (
-                SELECT namespace, kind, active, classification
+                SELECT namespace, kind, active
                 FROM loom.namespaces FINAL
                 WHERE org = {org:String}
             ) AS n ON n.namespace = r.namespace
             WHERE (r.has_admin
-                   OR (n.active AND n.classification != 'restricted'
+                   OR (n.active
                        AND (NOT {named:Bool} OR r.namespace IN {claim:Array(String)})))
               AND (NOT {paged:Bool}
                    OR (toUnixTimestamp(r.since), r.namespace, r.subject)
@@ -245,8 +246,7 @@ SELECT r.namespace, coalesce(n.kind, '') AS kind, r.subject, r.role, r.status,
 FROM requests AS r
 LEFT JOIN loom.namespaces AS n ON n.org = $1 AND n.namespace = r.namespace
 WHERE (r.has_admin
-       OR (n.active AND n.classification <> 'restricted'
-           AND (NOT $4 OR r.namespace = ANY($5::text[]))))
+       OR (n.active AND (NOT $4 OR r.namespace = ANY($5::text[]))))
   AND (NOT $6 OR (r.since_s, r.namespace, r.subject) < ($7, $8, $9))
 ORDER BY r.since_s DESC, r.namespace DESC, r.subject DESC
 LIMIT $10

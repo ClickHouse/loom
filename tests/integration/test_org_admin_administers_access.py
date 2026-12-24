@@ -4,8 +4,10 @@ run's authority names: refused a read of a restricted namespace, it is told the 
 grants itself a role there with `grants.create`, which leaves the restricted-access and
 `grants.create` audit rows, and then reads and writes it from a token that names it. It
 releases a restricted namespace's claim and adopts the orphan with
-`/v1/admin/namespace.adopt`. A namespace admin of another namespace is refused the
-restricted one in the words a missing name gets."""
+`/v1/admin/namespace.adopt`, and decides a request left there with no admin. A
+namespace admin of another namespace is refused the restricted one in the words a missing
+name gets, and a platform admin's own token of the org, which holds no org_admin,
+administers none of it. No grant goes on a `col-` name no collection holds."""
 
 from __future__ import annotations
 
@@ -13,6 +15,7 @@ import secrets
 import time
 import uuid
 from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
@@ -119,7 +122,7 @@ def test_an_org_admin_grants_itself_a_role_on_a_restricted_namespace_audited(
     ]
     assert (mine["role"], mine["granted_by"]) == ("writer", "boss")
 
-    # A token that names the namespace, as the org admin's next sign-in does, reads and
+    # A token that names the namespace, as a new sign-in of the org admin does, reads and
     # writes it on the grant.
     named = _boss(ns)
     assert _call(base, "memory.set", named, **key, value="x").status_code == 200
@@ -158,6 +161,40 @@ def test_an_org_admin_adopts_an_orphaned_restricted_namespace(base: str) -> None
         )
 
 
+def test_a_request_left_with_no_admin_waits_on_the_org_admin(base: str) -> None:
+    """A request filed on a restricted namespace while it had an admin stays decidable once
+    the last admin grant ends: the org admin's list names it, and its approval takes it."""
+    ns, keeper = _restricted(base)
+    _ok(base, "grants.create", keeper, namespace=ns, subject="bob", role="viewer")
+    asked = _ok(base, "namespace.join", _token("bob", [ns]), namespace=ns, role="writer")
+    assert asked["status"] == "pending"
+    # The keeper hands over to kim, whose admin grant then ends.
+    ends = (datetime.now(UTC) + timedelta(seconds=8)).isoformat().replace("+00:00", "Z")
+    _ok(
+        base,
+        "grants.create",
+        _boss(),
+        namespace=ns,
+        subject="kim",
+        role="admin",
+        expires_at=ends,
+        reason="covers the hand-over",
+    )
+    _ok(base, "grants.revoke", _boss(), namespace=ns, subject="keeper")
+
+    def waiting() -> list[tuple[str, bool]]:
+        rows = _ok(base, "grants.pending_for_me", _boss())["rows"]
+        return [(r["subject"], r["has_admin"]) for r in rows if r["namespace"] == ns]
+
+    wait_until(
+        lambda: waiting() == [("bob", False)],
+        max_wait=40,
+        description="bob's request on the org admin's list once kim's grant ends",
+    )
+    _ok(base, "grants.approve", _boss(), namespace=ns, subject="bob", decision="approve")
+    assert waiting() == []
+
+
 def test_another_namespaces_admin_is_refused_it_as_a_missing_name(base: str) -> None:
     ns, _ = _restricted(base)
     other = f"oa-{uuid.uuid4().hex[:8]}"
@@ -172,3 +209,22 @@ def test_another_namespaces_admin_is_refused_it_as_a_missing_name(base: str) -> 
 
     assert refusal(ns) == refusal(made_up)
     assert "grants.create" not in refusal(ns)
+
+
+def test_a_platform_admin_of_the_org_administers_no_restricted_namespace(base: str) -> None:
+    ns, _ = _restricted(base)
+    operator = _token("ops-bot", ["*"], roles=["platform_admin"])
+    granted = _call(base, "grants.create", operator, namespace=ns, subject="ops", role="writer")
+    assert granted.status_code == 403, granted.text
+    assert "grants.create" not in granted.json()["detail"]["message"]
+    for path in ("admin/claim_release", "admin/namespace.adopt"):
+        out = _call(base, path, operator, namespace=ns, new_admin="ops")
+        assert out.status_code == 404, (path, out.text)
+    rows = _ok(base, "grants.list", _boss(), namespace=ns)["rows"]
+    assert [r["subject"] for r in rows] == ["keeper"]
+
+
+def test_no_grant_goes_on_a_name_no_collection_holds(base: str) -> None:
+    name = f"col-{uuid.uuid4().hex[:8]}"
+    out = _call(base, "grants.create", _boss(), namespace=name, subject="kim", role="viewer")
+    assert out.status_code == 403, out.text

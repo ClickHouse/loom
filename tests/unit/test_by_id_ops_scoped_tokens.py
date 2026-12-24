@@ -35,7 +35,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from server.auth.authz import check_authorized, scope_flags
+from server.auth.authz import check_authorized, gate_flags
 from server.auth.jwt import AuthInfo, mint_token
 from server.core.errors import IdentityIncompleteError
 from server.memory import store as memory_repo
@@ -320,7 +320,7 @@ def test_the_gate_admits_a_scoped_token_to_a_listing_that_scopes_itself(name: st
     """Fails when the listing lacks the flag: each of the three calls is then answered
     `IdentityIncompleteError`, which is no `PermissionError`."""
     op = _op(name)
-    flags = scope_flags(op)
+    flags = gate_flags(op)
     asyncio.run(check_authorized(_scoped("viewer"), op.required_role, org="dev", **flags))
     with pytest.raises(PermissionError):
         asyncio.run(
@@ -580,10 +580,10 @@ def test_the_gate_admits_a_delegated_scoped_token_only_while_its_creator_is_acti
     creator: dict[str, Any], name: str
 ) -> None:
     op = _op(name)
-    asyncio.run(check_authorized(_delegated(), op.required_role, org="dev", **scope_flags(op)))
+    asyncio.run(check_authorized(_delegated(), op.required_role, org="dev", **gate_flags(op)))
     creator["active"] = False
     with pytest.raises(PermissionError, match="is not active in 'dev'$"):
-        asyncio.run(check_authorized(_delegated(), op.required_role, org="dev", **scope_flags(op)))
+        asyncio.run(check_authorized(_delegated(), op.required_role, org="dev", **gate_flags(op)))
 
 
 @pytest.mark.parametrize(

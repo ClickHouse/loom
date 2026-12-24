@@ -582,19 +582,20 @@ def test_an_org_admin_adopts_an_orphaned_restricted_namespace(
         assert _adopt(monkeypatch, namespace)["adopted"] is True
 
 
+@pytest.mark.parametrize("platform_admin_of", ["ops", "acme"])
 def test_namespace_adopt_answers_a_restricted_namespace_as_a_missing_one(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, platform_admin_of: str
 ) -> None:
-    """A platform admin of another org is no admin of an orphaned restricted namespace:
-    adopting it would install one past the restricted gate. It gets the very answer a
-    name with no directory row gets, before any write, so the answer tells neither
-    apart."""
+    """A platform admin, of another org or of this one, is no admin of an orphaned
+    restricted namespace: adopting it would install one past the restricted gate. It gets
+    the very answer a name with no directory row gets, before any write, so the answer
+    tells neither apart."""
     from server.core.errors import NamespaceNotFoundError
 
     answers = []
     for namespace in ("repo-secret", "never-registered", "col-u-alice", "just-restricted"):
         with pytest.raises(NamespaceNotFoundError) as err:
-            _adopt(monkeypatch, namespace, platform_admin_of="ops")
+            _adopt(monkeypatch, namespace, platform_admin_of=platform_admin_of)
         detail = err.value.to_detail()
         detail["message"] = detail["message"].replace(namespace, "<ns>")
         answers.append((err.value.status_code, detail))

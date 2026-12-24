@@ -159,15 +159,16 @@ def test_an_org_admin_of_another_org_is_refused(env: Any) -> None:
 
 def test_a_restricted_namespace_is_answered_like_a_missing_one(env: Any) -> None:
     """An org admin's own token of the org administers access on every namespace of it;
-    anyone else releases a restricted one only where the restricted gate admits them."""
+    anyone else releases a restricted one only where the restricted gate admits them, a
+    platform admin's token of the org included: it is no org admin there."""
     run, state = env
     state["restricted"] = True
     assert run(_tok(["org_admin"]))[0].released
-    other = _tok(["platform_admin"], org="ops")
-    assert _status(run, other) == 404
-    assert _status(run, other, row=None) == 404
+    for other in (_tok(["platform_admin"], org="ops"), _tok(["platform_admin"])):
+        assert _status(run, other) == 404
+        assert _status(run, other, row=None) == 404
     state["allows"] = True  # a direct admin grant + a claim naming it
-    assert run(other)[0].released
+    assert run(_tok(["platform_admin"], org="ops"))[0].released
 
 
 def test_a_release_of_a_restricted_namespace_writes_the_access_audit_row(

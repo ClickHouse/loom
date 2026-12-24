@@ -1824,11 +1824,11 @@ async def admin_namespace_adopt(
     input: NamespaceAdoptInput,
 ) -> dict[str, object]:
     """Install a new admin on a namespace that has no remaining active admin grant:
-    the recovery path for an orphaned one, a restricted one included, which an org
-    admin's own token administers (`may_administer`). Refuses if the namespace already
-    has an active admin — use `grants.create` from that session instead. A collection,
-    an unregistered name, a restricted namespace `may_administer` refuses the caller and
-    an unreadable classification get one 404."""
+    the recovery path for an orphaned one, a restricted one included, which an org admin
+    of the org may adopt. Refuses if the namespace already has an active admin — use
+    `grants.create` from that session instead. A collection, an unregistered name, a
+    restricted namespace `may_administer` refuses the caller and an unreadable
+    classification get one 404."""
     # Redundant with the router-level dependency; kept because this handler
     # also needs the verified subject as the audit actor.
     info = await require_org_admin(request)

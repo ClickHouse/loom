@@ -154,37 +154,15 @@ async def test_a_platform_admins_skill_reach_reads_the_registry_once(registry: R
     assert len(registry.statements(REGISTRY_READS)) == 1
 
 
-def _operator() -> AuthInfo:
-    # A platform admin of another org: platform reach over this one, no org admin of it.
-    return principal(
-        Role.PLATFORM_ADMIN, org="ops", namespaces=("personal",), service_account=False
-    )
-
-
-@pytest.mark.parametrize(
-    ("caller", "sees", "reads"),
-    [
-        # Platform reach covers every namespace but a repository: one registry read for all
-        # of them, and the two repositories (from the page and an operator's) refused.
-        (_operator, PLATFORM_ADMIN_SEES, ["org"]),
-        # A platform admin of the org is an org admin of it, which decides on every
-        # namespace of its org, a repository included, as grants.approve admits it
-        # (`authz._administers_access`): no registry read.
-        (_platform_admin, NAMES, []),
-    ],
-)
 @pytest.mark.claim_cap
 async def test_a_platform_admins_approvals_bell_reads_the_registry_and_grants_once(
-    registry: RecordingCH,
-    monkeypatch: pytest.MonkeyPatch,
-    caller: Any,
-    sees: list[str],
-    reads: list[str],
+    registry: RecordingCH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The bell asks the gate at admin about each namespace with no admin that a window
-    holds: at most one registry read for all of them and one read of the caller's grants
-    (the cached grant map), not one per namespace the gate refuses. It keeps the requests
-    the checks one namespace at a time keep."""
+    holds: one registry read for all of them and, with the gate refusing two of them (a
+    repository from the page and an operator's), one read of the caller's grants (the
+    cached grant map), not one per refused namespace. It keeps the requests the checks
+    one namespace at a time keep."""
     from datetime import datetime
 
     from server.auth import aliases, service_accounts
@@ -213,10 +191,10 @@ async def test_a_platform_admins_approvals_bell_reads_the_registry_and_grants_on
     monkeypatch.setattr(grants_repo, "pending_to_decide", AsyncMock(return_value=(requests, None)))
     monkeypatch.setattr(aliases, "subject_aliases", AsyncMock(return_value=["ops"]))
     monkeypatch.setattr(service_accounts, "inheriting_creator", AsyncMock(return_value=None))
-    with acting_as(caller()):
+    with acting_as(_platform_admin()):
         out = await handle_grants_pending_for_me(GrantsPendingForMeInput(org=ORG))
-    assert [r.namespace for r in out.rows] == sees
-    assert _reads(registry) == reads
+    assert [r.namespace for r in out.rows] == PLATFORM_ADMIN_SEES
+    assert _reads(registry) == ["org"]
     assert len(registry.statements("loom.namespace_grants")) == 1
 
 

@@ -92,13 +92,13 @@ async def handle_namespace_join(
     request there as an absent name does, unless it is a repository (a `code` directory
     row) whose rule resolves to `approval`. A collection and a repository `writer` join are
     refused. A new request emails the namespace's admins (`invites.tell_admins`). On a
-    namespace with no admin it waits on the org's admins (`grants.pending_for_me`), and one
-    on a restricted namespace with no admin, which no org authority reaches, is refused. The
-    join decides over every live row of the caller's, stored under any of their spellings
-    (`_caller_rows`), and writes over one of them rather than file a second one under the
-    spelling they signed in by: a row that already holds a request, which a new request
-    replaces, then the highest active grant, then the row spelled as the caller. A join
-    that would write over a row stored under the reserved subject `public` is refused.
+    namespace with no admin it waits on the org's admins (`grants.pending_for_me`), on a
+    restricted one too, since an org admin administers access there. The join decides over
+    every live row of the caller's, stored under any of their spellings (`_caller_rows`),
+    and writes over one of them rather than file a second one under the spelling they
+    signed in by: a row that already holds a request, which a new request replaces, then
+    the highest active grant, then the row spelled as the caller. A join that would write
+    over a row stored under the reserved subject `public` is refused.
 
     Idempotent where the namespace takes the join: asking for a role at or below one held,
     or again for the role a request waits on while that join still waits, changes nothing.
@@ -328,19 +328,6 @@ async def _join(
 
     if gated:
         pending_admins = await list_namespace_admins(ch, input.org, input.namespace)
-        if restricted and not pending_admins:
-            # A request no namespace admin can decide waits on the org's admins, whose
-            # listing (`grants.pending_for_me`) leaves a restricted namespace out: refused,
-            # not filed to wait unseen. An org admin adopts the namespace first. The caller
-            # knows the name (a grant or request of theirs, or a listed repository), and
-            # that repository's listing already says it has no maintainer.
-            from server.core.errors import PreconditionFailedError
-
-            raise PreconditionFailedError(
-                f"{input.namespace!r} has no {_jp.role_word(kind, 'admin')} yet, and as it is "
-                "restricted no one else can approve a request; ask again once it has one",
-                reason="no_admin",
-            )
         # No active grant → status='pending' row (zero access until an
         # admin flips it active); a second request replaces the first, it
         # never becomes a base role. Active grant → keep that base role and

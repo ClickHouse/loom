@@ -711,26 +711,29 @@ member, whatever its claim: the namespaces its claim names and its grants reach
 out (`CachedGate.admits_without_reach`), so an org admin lands in a namespace of its own,
 not the first of its org's.
 
-**Access administration** (`Operation.administers_access`, `authz._administers_access`).
-An org admin's own token administers access on every namespace of its org but a personal
-collection, the three kinds the reach leaves out included. The ops that change or list who
-has access (`grants.create`, `grants.list`, `grants.resolve`, `grants.revoke`,
-`grants.approve`, `grants.invite`, `grants.list_invites` and `grants.cancel_invite`) pass
-the gate for it before the collection gate, the restricted gate and repository admission,
-and `ns_write` bounds them at writer or above as it bounds the reach. Adoption and a
-claim's release (`/v1/admin/namespace.adopt`, `/v1/admin/claim_release`) admit it the same
-way (`namespace_classification.may_administer`). The namespace's classification is read
-first, so each such act on a restricted namespace writes its `namespace.restricted_access`
-audit row beside the op's own audit row and the governance journal's grant rows, and a
-classification that cannot be read refuses. That is the audited self-grant: reading stays
-a grant's, and after `grants.create` to itself the org admin reads a restricted namespace
-as any grantee does, from a token that names it, such as its next sign-in. A personal
-collection is one person's, and no org admin grants itself into it. Every other token, a
-delegated or third-party session of an org admin's included, keeps the gate as it is.
-Why: no namespace is ever left without anyone who can administer it, and reading is gated
-exactly as for anyone else. `grants.pending_for_me` lists an org admin the requests on
-every namespace of its org with no admin but a restricted one, which its statement leaves
-out and on which `namespace.join` files no request.
+**Access administration** (`Operation.administers_access`, `authz._administers_access`). An
+org admin's own token (`authz.holds_org_admin`: one that holds org_admin itself, never a
+platform admin's token of the org) administers access on every namespace of its org but a
+personal collection, the three kinds the reach leaves out included, a shared collection only
+while the collection tree holds it. The ops that change or list who has access
+(`grants.create`, `grants.list`, `grants.resolve`, `grants.revoke`, `grants.approve`,
+`grants.invite`, `grants.list_invites` and `grants.cancel_invite`) pass the gate for it
+before the collection gate, the restricted gate and repository admission, and `ns_write`
+bounds them at writer or above as it bounds the reach. Adoption and a claim's release
+(`/v1/admin/namespace.adopt`, `/v1/admin/claim_release`) admit it the same way
+(`namespace_classification.may_administer`). An invitation link to an address no account
+holds still stands on its maker's own admin grant (`invites._maker_admin`), so an org admin
+grants itself admin before it makes one. The namespace's classification is read first, so
+each such act on a restricted namespace writes its `namespace.restricted_access` audit row
+beside the op's own audit row and the governance journal's grant rows, and a classification
+that cannot be read refuses. That is the audited self-grant: reading stays a grant's, and
+after `grants.create` to itself the org admin reads a restricted namespace as any grantee
+does, from a token that names it, such as a new sign-in. A personal collection is one
+person's, and no org admin grants itself into it. Every other token, a delegated or
+third-party session of an org admin's included, keeps the gate as it is. Why: no namespace
+is ever left without anyone who can administer it, and reading is gated exactly as for
+anyone else. `grants.pending_for_me` lists an org admin the requests on every namespace of
+its org with no admin, the ones `grants.approve` admits it to decide.
 
 The org-wide rollups read the same reach (`context.reads_every_namespace`,
 `context.every_namespace_scope`): `audit.list` and `learnings.quality` with no namespace,
@@ -1693,10 +1696,8 @@ org, which administers access there ([access administration](#what-an-org-admin-
 and anyone else only where the restricted gate admits them at admin (a token naming the
 namespace and a direct admin grant). The rest get `NAMESPACE_NOT_FOUND`. So an org admin
 adopts an orphaned restricted namespace, or a restricted repository no one holds a grant
-on. `grants.pending_for_me` leaves a restricted namespace with no admin out, and
-`namespace.join` refuses a request there (409, `reason: "no_admin"`) rather than file one
-nobody is shown: an org admin adopts the namespace first
-([sharing](sharing.md#invitations)).
+on. A request there with no admin waits on the org's admins, whom `grants.pending_for_me`
+lists it to ([sharing](sharing.md#invitations)).
 `namespace.adopt` gives the same answer for a name with no directory row and for a
 namespace whose classification cannot be read (counted as restricted, as release counts
 it), so none of the three can be told apart.
