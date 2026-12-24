@@ -970,13 +970,13 @@ head. Rows that tie on the newest version all pass until a merge folds them, whe
 keeps the later insert: the `WHERE` tests each copy and the leg keeps the better ranked hit.
 Two metadata copies of one read row written at once tie, and so can a status mirror that
 serves a row again, written at read + 1 too; a retire, or a mirror that hides a row, is
-written above any such copy and never ties. On 113,447 keys of 3,072-dim vectors with 29% of
-the rows superseded, in 150 parts, the read took a median of 224 ms where `FINAL` took 534
-ms, in 80 MiB of memory against 568 MiB, and returned the same rows; on 80,000 keys in 14
-parts with none superseded it took 118 ms against 132 ms, in 36 MiB against 197 MiB. A
-namespace whose partitions each hold one part costs more, as `FINAL` reads such a partition
-without merging while the set still reads every row's identity: on 340,000 keys in 13 such
-parts, with the codes, the read took 316 ms against 243 ms.
+written above any such copy and never ties. Without the codes, on 113,447 keys of 3,072-dim
+vectors with 29% of the rows superseded, in 150 parts, the read took a median of 224 ms
+where `FINAL` took 534 ms, in 80 MiB of memory against 568 MiB, and returned the same rows;
+on 80,000 keys in 14 parts with none superseded it took 118 ms against 132 ms, in 36 MiB
+against 197 MiB. With the codes, on 23,520 keys with 40% of the rows superseded, in 28 parts
+over 6 partitions, the read took 97 ms against 124 ms; on 340,000 keys with none superseded,
+in 13 parts, one a partition, it took 316 ms against 243 ms.
 `tests/unit/test_fact_leg_dedup.py` runs the statement on clickhouse-local over versions in
 parts of their own.
 
