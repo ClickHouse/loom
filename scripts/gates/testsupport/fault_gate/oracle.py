@@ -364,17 +364,20 @@ def invariant_1(
     erasures: Sequence[Erasure],
     deleted: set[str],
     report: Report,
+    *,
+    two_stores: bool = True,
 ) -> None:
-    """After a quiesce: memory keys (`readback`, memory.bulk_get, and their Postgres heads),
-    documents (`docs`, knowledge.get) and conversation turns (the sentinels the store scan
-    found)."""
+    """After a quiesce: memory keys (`readback`, memory.bulk_get, and their heads:
+    Postgres's under its authority, replica 1's under ClickHouse-only, where every write
+    lands), documents (`docs`, knowledge.get) and conversation turns (the sentinels the
+    store scan found)."""
     by_ident: dict[Ident, list[Write]] = defaultdict(list)
     for w in writes:
         if w.op in MEMORY_WRITES:
             by_ident[w.ident()].append(w)
+    heads = snapshot.pg_heads if two_stores else snapshot.ch_heads[0]
     for ident, ws in by_ident.items():
-        head = snapshot.pg_heads.get(ident)
-        _memory_key(ident, ws, readback, head, erasures, deleted, report)
+        _memory_key(ident, ws, readback, heads.get(ident), erasures, deleted, report)
     _elsewhere(writes, readback, erasures, deleted, report)
     _unknown_requests(writes, readback, by_ident, erasures, deleted, report)
     _documents(writes, docs, erasures, deleted, report)
@@ -409,8 +412,7 @@ def _memory_key(
     later = rb.found and rb.version > since
     if later and set(rb.sentinels) & {u.sentinel for u in opened}:
         return
-    # bulk_get reports a deleted key as missing; the Postgres head shows the tombstone and
-    # its version.
+    # bulk_get reports a deleted key as missing; its head gives the tombstone's version.
     tombstoned_later = head is not None and head[2] and head[1] > since
     if not rb.found and tombstoned_later and any(u.op == "memory.delete" for u in opened):
         return
@@ -834,7 +836,7 @@ def judge(
     """Every check over a run's ledger and snapshot. R compares Postgres with each replica
     under its authority (`two_stores`), and the replicas with each other otherwise."""
     report = Report()
-    invariant_1(writes, readback, docs, snapshot, erasures, deleted, report)
+    invariant_1(writes, readback, docs, snapshot, erasures, deleted, report, two_stores=two_stores)
     during_reads(reads, writes, erasures, report)
     invariant_2(writes, erasures, snapshot, deleted, report)
     kept = [w for w in writes if w.org not in deleted]

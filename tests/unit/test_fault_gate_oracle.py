@@ -620,6 +620,24 @@ def test_clickhouse_only_reads_see_every_write_acknowledged_before_them() -> Non
     _passes(world)
 
 
+def test_clickhouse_only_reads_an_open_delete_s_tombstone_on_replica_1() -> None:
+    """With no Postgres head, replica 1's head gives the tombstone's version: every write
+    lands there."""
+    world = _clickhouse_only()
+    last = _set(3, "k-3", at=50.0, version=50_050_000_000)
+    timed_out = _set(
+        4, "k-3", at=5.0, answered=65.0, op="memory.delete", sentinel="", status=0, version=0
+    )
+    world.writes += [last, timed_out]
+    world.stored(last)
+    world.readback[_ident("k-3")] = ReadBack(False)
+    world.head(_ident("k-3"), ("m-3", 60_000_000_000, True))
+    world.snapshot.pg_heads.clear()
+    _passes(world)
+    world.head(_ident("k-3"), None)
+    _fails(world, "I1", "request 3")
+
+
 @pytest.mark.parametrize("held", ["missing", "older"])
 def test_a_head_replica_2_lacks_or_holds_at_another_version_fails(held: str) -> None:
     """A write lost or diverged on the replica no server reads fails R alone: I1 reads

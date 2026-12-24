@@ -506,12 +506,12 @@ async def snapshot(payload: Mapping[str, Any]) -> dict[str, Any]:
         finally:
             await conn.close()
     # Each replica's heads, for R: against Postgres's under its authority, against each
-    # other's on two replicas with one store, read again while they differ.
-    if len(ports) > 1:
-        if two_stores:
-            _read_heads(scan.snap, ports, scan.orgs)
-        else:
-            oracle.settle(scan.snap, lambda snap: _read_heads(snap, ports, scan.orgs, sync=True))
+    # other's on two replicas with one store, read again while they differ. With one store
+    # I1 reads replica 1's heads too, on Lite as well.
+    if not two_stores:
+        oracle.settle(scan.snap, lambda snap: _read_heads(snap, ports, scan.orgs, sync=True))
+    elif len(ports) > 1:
+        _read_heads(scan.snap, ports, scan.orgs)
     for replica, port in enumerate(ports, start=1):
         _ch_scan(port, replica, scan)
     await _residue(scan)
