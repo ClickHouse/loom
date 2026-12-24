@@ -33,20 +33,17 @@ def _install(
     update_fails: bool = False,
     erasure_leaves_a_fact: bool = False,
     refuse_register: bool = False,
-    registers: list[dict[str, Any]] | None = None,
-) -> tuple[list[tuple[str, str]], list[str]]:
+) -> tuple[list[tuple[str, str]], list[tuple[str, dict[str, Any]]]]:
     rows: dict[tuple[str, str], dict[str, Any]] = {}  # (user_id, key) → row
     deleted: list[tuple[str, str]] = []
-    ops: list[str] = []
+    calls: list[tuple[str, dict[str, Any]]] = []
 
     def server(req: httpx.Request) -> httpx.Response:
         op = req.url.path.removeprefix("/v1/")
         body = json.loads(req.content or b"{}")
-        ops.append(op)
+        calls.append((op, body))
         user = body.get("user_id", "-")
         if op == "namespace.register":
-            if registers is not None:
-                registers.append(body)
             if refuse_register:
                 detail = {"code": "VALIDATION_FAILED", "reason": "owner_unknown"}
                 return httpx.Response(422, json={"detail": detail})
@@ -98,7 +95,11 @@ def _install(
         "AsyncClient",
         functools.partial(httpx.AsyncClient, transport=httpx.MockTransport(server)),
     )
-    return deleted, ops
+    return deleted, calls
+
+
+def _ops(calls: list[tuple[str, dict[str, Any]]]) -> list[str]:
+    return [op for op, _ in calls]
 
 
 def _users(deleted: list[tuple[str, str]]) -> set[str]:
@@ -108,11 +109,10 @@ def _users(deleted: list[tuple[str, str]]) -> set[str]:
 async def test_every_check_passes_and_the_memories_are_deleted(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    registers: list[dict[str, Any]] = []
-    deleted, ops = _install(monkeypatch, registers=registers)
+    deleted, calls = _install(monkeypatch)
     example = load_example()
     assert await example.main() == 0
-    (register,) = registers
+    (register,) = [body for op, body in calls if op == "namespace.register"]
     assert register["namespace"].startswith("py-example-")
     assert register["owner_email"] == "" and register["kind"] == "bench"
     # cleanup asks to delete every key of both customers
@@ -121,18 +121,19 @@ async def test_every_check_passes_and_the_memories_are_deleted(
     )
     assert len(_users(deleted)) == 2
     # the saga is polled, not taken from the request's answer
+    ops = _ops(calls)
     assert ops.index("erasure.status") > ops.index("erasure.request")
     out = capsys.readouterr().out
     assert example.REVISED_PLAN in out and "all checks passed" in out
 
 
 async def test_a_failed_step_still_deletes_the_memories(monkeypatch: pytest.MonkeyPatch) -> None:
-    deleted, ops = _install(monkeypatch, update_fails=True)
+    deleted, calls = _install(monkeypatch, update_fails=True)
     example = load_example()
     with pytest.raises(ValidationError):
         await example.main()
     assert len(deleted) == 4 and len(_users(deleted)) == 2
-    assert "erasure.request" not in ops
+    assert "erasure.request" not in _ops(calls)
 
 
 async def test_a_fact_left_after_erasure_fails_the_run(
@@ -147,16 +148,16 @@ async def test_a_fact_left_after_erasure_fails_the_run(
 
 
 async def test_a_refused_registration_ends_the_run(monkeypatch: pytest.MonkeyPatch) -> None:
-    deleted, ops = _install(monkeypatch, refuse_register=True)
+    deleted, calls = _install(monkeypatch, refuse_register=True)
     with pytest.raises(ValidationError):
         await load_example().main()
-    assert ops == ["namespace.register"] and not deleted
+    assert _ops(calls) == ["namespace.register"] and not deleted
 
 
 async def test_a_namespace_loom_namespace_names_is_not_registered(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    deleted, ops = _install(monkeypatch)
+    deleted, calls = _install(monkeypatch)
     monkeypatch.setenv("LOOM_NAMESPACE", "team")
     assert await load_example().main() == 0
-    assert "namespace.register" not in ops and len(deleted) == 4
+    assert "namespace.register" not in _ops(calls) and len(deleted) == 4

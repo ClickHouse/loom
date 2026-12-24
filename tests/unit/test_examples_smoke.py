@@ -42,19 +42,22 @@ def load(name: str, monkeypatch: pytest.MonkeyPatch | None = None) -> ModuleType
     return module
 
 
-Handler = Callable[[str, dict[str, Any]], dict[str, Any] | None]
+Handler = Callable[[str, dict[str, Any]], dict[str, Any] | httpx.Response | None]
 
 
 def serve(monkeypatch: pytest.MonkeyPatch, handler: Handler) -> list[tuple[str, dict[str, Any]]]:
     """Route the SDK's HTTP client to `handler(op, body)`; a None answer is a
-    generic `{}`. Returns the (op, body) log."""
+    generic `{}`, and a response is sent as it is. Returns the (op, body) log."""
     calls: list[tuple[str, dict[str, Any]]] = []
 
     def handle(req: httpx.Request) -> httpx.Response:
         op = req.url.path.removeprefix("/v1/")
         body = json.loads(req.content or b"{}")
         calls.append((op, body))
-        return httpx.Response(200, json=handler(op, body) or {})
+        answer = handler(op, body)
+        if isinstance(answer, httpx.Response):
+            return answer
+        return httpx.Response(200, json=answer or {})
 
     monkeypatch.setattr(
         httpx,
@@ -202,17 +205,29 @@ async def test_run_coordination_loop_stops_only_on_a_dismissed_question(
 # ---- onboarding_walkthrough -------------------------------------------------
 
 
-async def test_onboarding_walkthrough_reaches_a_correct_answer(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    example = load("onboarding_walkthrough")
+def _walkthrough_loom(*, found: bool = False, refuse_register: bool = False) -> Handler:
+    """A Loom that serves the walk's ops; `found` answers that the namespace is registered,
+    and `refuse_register` refuses its registration as a server that requires a token
+    refuses an owner who is nobody in the org."""
     from loom.reference_client import ARCHETYPES
 
-    def handler(op: str, body: dict[str, Any]) -> dict[str, Any] | None:
+    # The client sends an op only the request fields the catalogue lists for it.
+    fields = {
+        "namespace.get": ["org", "namespace"],
+        "namespace.register": ["org", "namespace", "owner_email", "kind", "traffic_class"],
+    }
+
+    def handler(op: str, body: dict[str, Any]) -> dict[str, Any] | httpx.Response | None:
         if op == "ops.capabilities":
-            names = [*ARCHETYPES["memory_app"], "namespace.register"]
-            return {"ops": [{"name": n} for n in names], "build_commit": "t"}
+            names = dict.fromkeys([*ARCHETYPES["memory_app"], *fields])
+            listed = [{"name": n, "request_fields": fields.get(n, [])} for n in names]
+            return {"ops": listed, "build_commit": "t"}
+        if op == "namespace.get":
+            return {"found": found, "namespace": body["namespace"]}
         if op == "namespace.register":
+            if refuse_register:
+                detail = {"code": "VALIDATION_FAILED", "reason": "owner_unknown"}
+                return httpx.Response(422, json={"detail": detail})
             return {"registered": True}
         if op == "memory.ask":
             return {
@@ -224,39 +239,39 @@ async def test_onboarding_walkthrough_reaches_a_correct_answer(
             return {"recorded": True}
         return {"memory_key": body.get("memory_key", "")}
 
-    calls = serve(monkeypatch, handler)
-    argv = ["--org", "dev", "--namespace", "examples", "--owner", "you@example.com"]
-    assert await example.main(argv) == 0
+    return handler
+
+
+WALK = ["--org", "dev", "--namespace", "examples", "--owner", "you@example.com"]
+
+
+async def test_onboarding_walkthrough_reaches_a_correct_answer(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    calls = serve(monkeypatch, _walkthrough_loom())
+    assert await load("onboarding_walkthrough").main(WALK) == 0
     assert "correct" in capsys.readouterr().out
+    (register,) = [body for op, body in calls if op == "namespace.register"]
+    assert register["owner_email"] == "you@example.com"
+    assert ops(calls).count("memory.outcome") == 2
+
+
+async def test_onboarding_walkthrough_leaves_a_registered_namespace_as_it_is(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    calls = serve(monkeypatch, _walkthrough_loom(found=True))
+    assert await load("onboarding_walkthrough").main(WALK) == 0
+    assert "namespace.register" not in ops(calls)
+    assert "skipped: examples is registered already" in capsys.readouterr().out
     assert ops(calls).count("memory.outcome") == 2
 
 
 async def test_onboarding_walkthrough_stops_when_the_registration_is_refused(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    example = load("onboarding_walkthrough")
-    from loom.reference_client import ARCHETYPES
-
-    calls: list[str] = []
-
-    def handle(req: httpx.Request) -> httpx.Response:
-        op = req.url.path.removeprefix("/v1/")
-        calls.append(op)
-        if op == "ops.capabilities":
-            names = [*ARCHETYPES["memory_app"], "namespace.register"]
-            return httpx.Response(200, json={"ops": [{"name": n} for n in names]})
-        detail = {"code": "VALIDATION_FAILED", "reason": "owner_unknown"}
-        return httpx.Response(422, json={"detail": detail})
-
-    serve(monkeypatch, lambda op, body: None)
-    monkeypatch.setattr(
-        httpx,
-        "AsyncClient",
-        functools.partial(httpx.AsyncClient, transport=httpx.MockTransport(handle)),
-    )
-    argv = ["--org", "dev", "--namespace", "examples", "--owner", "nobody@example.com"]
-    assert await example.main(argv) == 1
-    assert calls == ["ops.capabilities", "namespace.register"]
+    calls = serve(monkeypatch, _walkthrough_loom(refuse_register=True))
+    assert await load("onboarding_walkthrough").main(WALK) == 1
+    assert ops(calls) == ["ops.capabilities", "namespace.get", "namespace.register"]
     assert "failed [" in capsys.readouterr().out
 
 

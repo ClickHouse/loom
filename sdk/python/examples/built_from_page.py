@@ -110,10 +110,9 @@ async def main() -> int:
     named = os.environ.get("LOOM_NAMESPACE")
     namespace = named or f"py-example-{secrets.token_hex(3)}"
     async with Agent(org, namespace, "docs-assistant") as bot:
-        # Register the example's new namespace. One LOOM_NAMESPACE names is not
-        # registered again, which would write over its owner. The example does not know
-        # its token's subject, and a server that requires a token refuses an owner who
-        # is nobody in the org; "" registers no owner.
+        # Register the example's new namespace. A namespace LOOM_NAMESPACE names
+        # exists already: registering it would write "" over its owner. "" registers no
+        # owner, which a server that requires a token accepts.
         if not named:
             await bot.call("namespace.register", {"owner_email": "", "kind": "bench"})
         try:

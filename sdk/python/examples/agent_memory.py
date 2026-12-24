@@ -38,10 +38,9 @@ async def main() -> None:
             f"ops the SDK does not know: {len(p['unknown_to_sdk'])}"
         )
 
-        # 2. Register the example's new namespace. One LOOM_NAMESPACE names is not
-        # registered again, which would write over its owner. The example does not know
-        # its token's subject, and a server that requires a token refuses an owner who
-        # is nobody in the org; "" registers no owner.
+        # 2. Register the example's new namespace. A namespace LOOM_NAMESPACE names
+        # exists already: registering it would write "" over its owner. "" registers no
+        # owner, which a server that requires a token accepts.
         if not named:
             await bot.call("namespace.register", {"owner_email": "", "kind": "bench"})
 

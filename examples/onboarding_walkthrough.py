@@ -1,10 +1,10 @@
 """The onboarding kit, end to end, as one runnable script (docs/getting-started/quickstart.md).
 
-Probe the catalogue, register the namespace with an owner and a traffic class,
-write two facts, ask, report the outcome, read the wire stats back. A fresh
-shell following the kit against an isolated server should
-reach the first correct answer with outcome feedback flowing in well under an
-hour — this script is that walk, so the claim can be re-timed.
+Probe the catalogue, register the namespace with an owner and a traffic class
+when it is new (one that exists is left as it is), write two facts, ask, report the
+outcome, read the wire stats back. A fresh shell following the kit against an
+isolated server should reach the first correct answer with outcome feedback flowing
+in well under an hour — this script is that walk, so the claim can be re-timed.
 
     LOOM_BASE_URL=http://127.0.0.1:7893 LOOM_API_KEY=... \\
         python examples/onboarding_walkthrough.py --org dev --namespace onboard-walkthrough \\
@@ -12,9 +12,9 @@ hour — this script is that walk, so the claim can be re-timed.
 
 `--owner` is your own subject, "" for no owner, or a person of the org: a server that
 requires a token refuses an owner who is nobody in the org. Exit code 0 when the answer
-contains the fact and the outcome was recorded; 1 when the registration is refused, the
-answer misses the fact or no outcome was recorded; 2 when the server does not serve an op
-the walk needs.
+contains the fact and the outcome was recorded; 1 when the namespace cannot be read or
+its registration is refused, the answer misses the fact or no outcome was recorded; 2
+when the server does not serve an op the walk needs.
 """
 
 from __future__ import annotations
@@ -53,21 +53,30 @@ async def main(argv: list[str] | None = None) -> int:
         args.org, args.namespace, consumer=args.consumer, agent="walkthrough", timeout_s=30.0
     ) as c:
         # 1. the catalogue: are the ops this archetype needs served here?
-        probe = await c.probe(args.archetype)
+        probe = await c.probe(args.archetype, extra_ops=["namespace.get"])
         print("1 probe     ", probe.summary())
         if not probe.ok:
             print("   missing ops:", probe.missing)
             return 2
 
-        # 2. the first call: the namespace with an owner and a traffic class
-        reg = await c.register_namespace(args.owner, traffic_class=args.traffic_class)
-        print(
-            "2 register  ",
-            "ok" if reg.ok else f"failed [{reg.code}] {reg.error}",
-            f"(registered={reg.get('registered')})",
-        )
-        if not reg.ok:
+        # 2. a new namespace, registered with an owner and a traffic class. One that
+        # exists is left as it is: a registration writes the owner it sends over the
+        # stored one.
+        held = await c.call("namespace.get", {})
+        if not held.ok:
+            print("2 register  ", f"failed to read the namespace [{held.code}] {held.error}")
             return 1
+        if held.get("found"):
+            print("2 register  ", f"skipped: {args.namespace} is registered already")
+        else:
+            reg = await c.register_namespace(args.owner, traffic_class=args.traffic_class)
+            print(
+                "2 register  ",
+                "ok" if reg.ok else f"failed [{reg.code}] {reg.error}",
+                f"(registered={reg.get('registered')})",
+            )
+            if not reg.ok:
+                return 1
 
         # 3. two facts, one of which the question is about
         w1 = await c.set(

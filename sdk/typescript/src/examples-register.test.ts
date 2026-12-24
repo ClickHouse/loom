@@ -1,13 +1,16 @@
 // The examples that make their own namespace register it with no owner and kind `bench`,
-// stop when that registration is refused, and register no namespace LOOM_NAMESPACE names.
-// Each example runs its steps at import, against a scripted server stubbed in for fetch.
+// stop when that registration is refused, and register no namespace LOOM_NAMESPACE names;
+// an empty LOOM_NAMESPACE is unset. Each example runs its steps at import, against a
+// scripted server stubbed in for fetch.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { LoomError, ValidationError } from "./index.js";
+import { AuthError, LoomError, ValidationError } from "./index.js";
 
 type Call = { op: string; body: Record<string, unknown> };
 type Answer = (op: string) => Response | undefined;
 
 const REFUSED = { detail: { code: "VALIDATION_FAILED", reason: "owner_unknown" } };
+// What another caller's registration of a registered name is answered.
+const NOT_ADMIN = { detail: { code: "AUTH_INSUFFICIENT" } };
 
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
@@ -53,7 +56,6 @@ beforeEach(() => {
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
-  delete process.env.LOOM_NAMESPACE;
 });
 
 function registers(calls: Call[]): Record<string, unknown>[] {
@@ -80,10 +82,17 @@ describe.each([
     expect(registers(calls)).toEqual([]);
     expect(calls.length).toBeGreaterThan(before.length);
   });
+
+  it("makes and registers its own namespace when LOOM_NAMESPACE is empty", async () => {
+    vi.stubEnv("LOOM_NAMESPACE", "");
+    const calls = serve((op) => (op === "namespace.register" ? json(REFUSED, 422) : CAPABILITIES(op)));
+    expect(await run(example)).toBeInstanceOf(ValidationError);
+    expect(String(registers(calls)[0]?.namespace)).toMatch(/^ts-example-[0-9a-f]+$/);
+  });
 });
 
-// session-resume's default namespace has a fixed name, so every run after the first is
-// refused its registration and goes on.
+// session-resume registers its fixed default name on every run: another caller's
+// registration of it is refused with AUTH_INSUFFICIENT, and the run goes on.
 describe("examples/session-resume", () => {
   const argv = process.argv;
   beforeEach(() => {
@@ -97,12 +106,26 @@ describe("examples/session-resume", () => {
     vi.restoreAllMocks();
   });
 
-  it("registers ts-session-resume with no owner and goes on past a refusal", async () => {
-    const calls = serve(() => undefined);
-    expect(await run("session-resume")).toBeInstanceOf(LoomError);
+  it("registers ts-session-resume with no owner and goes on past another caller's name", async () => {
+    const calls = serve((op) => (op === "namespace.register" ? json(NOT_ADMIN, 403) : undefined));
+    expect(await run("session-resume")).toBeInstanceOf(ValidationError);
     const [register] = registers(calls);
     expect(register).toMatchObject({ org: "acme", namespace: "ts-session-resume", owner_email: "", kind: "bench" });
     expect(calls.length).toBeGreaterThan(1);
+  });
+
+  it("stops at any other refusal of the registration", async () => {
+    const calls = serve((op) => (op === "namespace.register" ? json(REFUSED, 422) : undefined));
+    expect(await run("session-resume")).toBeInstanceOf(ValidationError);
+    expect(calls.map((c) => c.op)).toEqual(["namespace.register"]);
+  });
+
+  it("stops at an authorization refusal other than another caller's name", async () => {
+    const calls = serve((op) =>
+      op === "namespace.register" ? json({ detail: { code: "AUTH_INVALID" } }, 401) : undefined,
+    );
+    expect(await run("session-resume")).toBeInstanceOf(AuthError);
+    expect(calls.map((c) => c.op)).toEqual(["namespace.register"]);
   });
 
   it("registers no namespace LOOM_NAMESPACE names", async () => {
