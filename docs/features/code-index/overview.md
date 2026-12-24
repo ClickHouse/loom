@@ -549,9 +549,10 @@ of these languages at the top of the repository once per namespace with
 `loom code backfill --paths-file` and `--embed` at the indexed commit, listed as in
 [repairs](../../operations/code-index-operations.md#repairs) with
 `grep -iE '^([^/.]+\.(rb|rake|gemspec|cs|kt|kts|swift|php|scala|sc)|gemfile|rakefile)$'`, as
-soon as every replica runs the build. Once that run has finished, re-read the same way every
-file of these languages and every Java and Markdown file, listed with
-`grep -iE '\.(rb|rake|gemspec|cs|kt|kts|swift|php|scala|sc|java|md)$|(^|/)(gemfile|rakefile)$'`.
+soon as every replica runs the build. Once that run has finished, re-read the same way, with
+`--edges-second-pass` added, every file of these languages and every Java and Markdown file,
+listed with
+`grep -iE '\.(rb|rake|gemspec|cs|kt|kts|swift|php|scala|sc|java|md|markdown|mdc)$|(^|/)(gemfile|rakefile)$'`.
 A namespace that lists no file for the first run needs neither. Until the first run, a
 top-level file keeps its `root.` definitions, but a pass that derives its edges again gives
 them `/.` ids, so `code.callers` and `code.callees` of its definitions can answer empty.
@@ -560,12 +561,19 @@ definition by the id it had before, so `code.callers` of the definition leaves i
 earlier build, a top-level file and the file of its name directly in a `root/` directory that
 hold one definition, such as `root.app::run`, share its row, which names the file indexed
 last. When the new build reads the top-level file while that row names it, by a commit or the
-first run, it tombstones the row, and the definition in `root/` has none until the second run:
-`code.symbol` does not find it, and `loom code reconcile --heal` does not re-read the file,
-whose chunks are current. The JVM tier's rows of a top-level Kotlin or Scala file keep the
-name its last pass gave them until a pass converts the file again. A memory linked to a
-top-level definition follows it to its new name the next time its file changes, and its
-link reads `moved`.
+first run, it tombstones the row, and the definition in `root/` has none until the second run
+reads that file: `code.symbol` does not find it, and `loom code reconcile --heal` does not
+re-read the file, whose chunks are current. A caller the second run reads before then finds
+one definition of the name, the top-level one, and binds it. The edge pass derives the edges
+of every listed file again once the run has read them all, so that call binds as it does
+with both definitions indexed. The pass parses each listed file a second time and writes only
+the edges that change; a run that runs it may start worker processes, and `--workers 1`
+keeps it in one. A C++ call that an earlier build derived while the new build served beside
+it can name a top-level definition by its bare name, since the earlier build reads the `/.`
+scope as a C++ one, and keeps that edge until a commit changes its file. The JVM tier's rows
+of a top-level Kotlin or Scala file keep the name its last pass gave them until a pass
+converts the file again. A memory linked to a top-level definition follows it to its new name
+the next time its file changes, and its link reads `moved`.
 
 ## How an agent uses it
 

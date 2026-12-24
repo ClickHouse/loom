@@ -318,8 +318,7 @@ def qualified_name_class(qualified_name: str) -> str:
     # (`DB::ArraySinkCreator<Type, Types...>::create`). A
     # module scope (`lang_python.module_scope`) is letters, digits, `_`, `-`
     # and `.` only — never a path separator, a `$`, a bracket or a space —
-    # so any of those marks says native before the `.` is even consulted. A
-    # top-level file's scope (`/.app`) is read without the top level's name.
+    # so any of those marks says native before the `.` is even consulted.
     if scope.startswith(_TOP_LEVEL_FILE):
         scope = scope[len(TOP_LEVEL_SCOPE) :]
     if _NATIVE_MARKS_RE.search(scope):

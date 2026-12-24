@@ -93,9 +93,14 @@ async def test_a_top_level_read_drops_the_row_a_root_directory_shared_until_root
     """Under the previous scope `app.rb` and `root/app.rb` gave `run` one key,
     `root.app::run`, and the key one row, naming the file read last. A read of `app.rb` that
     names it `/.app::run` tombstones that row, since the file no longer holds the key, and
-    the definition of `root/app.rb` has no live row until that file is read again."""
+    the definition of `root/app.rb` has no live row until that file is read again. A call
+    in `lib/task.rb` read in between finds one `run`, `app.rb`'s, and binds it; derived
+    again once `root/app.rb` is read, as the edge pass of the operator's second run derives
+    it, it finds two and binds none."""
     source = b"def run\n  1\nend\n"
     nested = _lane_parse("root/app.rb", source)
+    ruby = lane_module("ruby")
+    caller = ruby.parse_ruby("lib/task.rb", b"def go\n  run(1)\nend\n")
     store = MemoryStore()
 
     async def read(path: str, symbols: list[Symbol], commit: str) -> None:
@@ -106,14 +111,24 @@ async def test_a_top_level_read_drops_the_row_a_root_directory_shared_until_root
         rows = store.live("code_symbols", "o", "code-ns")
         return sorted((r["qualified_name"], r["path"]) for r in rows)
 
+    def called() -> list[str]:
+        table: dict[str, list[tuple[str, str, str]]] = {}
+        for r in store.live("code_symbols", "o", "code-ns"):
+            table.setdefault(r["name"], []).append((r["symbol_id"], r["qualified_name"], r["kind"]))
+        sites = ruby.reference_sites(caller)
+        edges = bind_lane_sites(caller, ruby, sites, gate_name_table(table, "ruby"))
+        return [e.to_qualified_name for e in edges]
+
     await read("root/app.rb", nested, "a" * 40)
     (before,) = store.live("code_symbols", "o", "code-ns")
     await read("app.rb", nested, "a" * 40)  # the previous scope's parse of `app.rb`
     assert live() == [("root.app::run", "app.rb")]
     await read("app.rb", _lane_parse("app.rb", source), "b" * 40)
     assert live() == [("/.app::run", "app.rb")]
+    assert called() == ["/.app::run"]
     await read("root/app.rb", nested, "b" * 40)
     assert live() == [("/.app::run", "app.rb"), ("root.app::run", "root/app.rb")]
+    assert called() == []
     (after,) = store.live("code_symbols", "o", "code-ns", path="root/app.rb")
     stamps = ("version", "created_at", "indexed_commit")
     assert {k: v for k, v in after.items() if k not in stamps} == {
