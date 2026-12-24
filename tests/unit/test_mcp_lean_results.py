@@ -180,6 +180,15 @@ def _tokens(obj: object) -> int:
     return len(json.dumps(obj, default=str)) // 4
 
 
+def test_lean_keeps_the_writer_of_a_projected_memory_but_adds_none_to_a_poll() -> None:
+    projected = {"found": True, "unchanged": False, "agent": ""}
+    assert lean(projected) == projected
+    assert "agent" not in lean({**projected, "unchanged": True, "memory_id": "m"})
+    assert "agent" not in lean({**projected, "found": False})
+    assert "agent" not in lean({"found": True, "agent": ""})
+    assert lean([{"memory_key": "refunds", "agent": ""}])[0]["agent"] == ""
+
+
 def test_lean_keeps_the_answer_and_drops_the_ranking() -> None:
     out = lean(PAYLOAD)
     hits = out["memory"]["results"]

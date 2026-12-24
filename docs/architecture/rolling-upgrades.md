@@ -19314,8 +19314,32 @@ in ClickHouse as before.
      `tests/integration/test_past_time_heads_pg.py` check N's side; the mixed-version
      gate does not check this rule.
 
-806. **The class of the text the graph, digest, trace and write answers serve** (migration
-     `405_search_trace_query_class.sql`). N adds `loom.search_trace_log.source_class`
+806. **What the suggestion, demonstration and user-correction reads fence of copied text**
+     (`405_suggestion_source_class.sql`). N's suggestion pass stores the class of each
+     suggestion's prompt in `loom.memory_suggestions.source_class`: `imported` or `external`
+     when a memory of the prompt was copied, else `derived`. N-1 writes and rewrites
+     suggestions without the column, which keeps its default '', and N reads '' as
+     `imported`, so a suggestion stored before the migration, or one N-1 made or refreshed,
+     reads as copied on N until N's pass makes it again. N's answers name a `source_class` on
+     each `memory.suggestions` suggestion, on each `memory.demonstrate` example and on its
+     answer, and on each `memory.user_corrections.list` event and offer; N-1's carry none,
+     which a client reads as `""`. N records a user correction found in a capture that
+     declared `imported` or `external` with that class, and N's accept writes a copied
+     offer's instruction, or a copied stated memory's words, with their class; N-1 writes
+     `derived` in both, so a correction N-1 recorded during the upgrade reads as not copied
+     on N. Over MCP N fences a copied suggestion's excerpts, reason and quote, a copied
+     demonstration's vote, predicted label and examples' text and label, a copied
+     correction's claim, instruction and excerpt, a copied offer's claim and instruction,
+     and a check flag's word on any record; N-1 serves them unfenced. On every
+     transport N's `few_shot_block` fences a copied example's pair and opens with the
+     sentence that says what the markers mean, and N-1's holds no markers, so while both
+     builds serve, the same call reads them fenced from N and unfenced from N-1. A rollback
+     leaves the column, which N-1 neither reads nor writes.
+     `tests/unit/test_untrusted_fence.py` checks N's side; the mixed-version gate does not
+     check this rule.
+
+807. **The class of the text the graph, digest, trace and write answers serve** (migration
+     `406_search_trace_query_class.sql`). N adds `loom.search_trace_log.source_class`
      (`LowCardinality(String) DEFAULT ''`) and writes there the class of each search's
      query: `asserted` for a caller's query, and for a query Loom composed from memories
      their class, copied when any of them is. N-1 names the columns it inserts, so its
@@ -19334,16 +19358,16 @@ in ClickHouse as before.
      fences that record's excerpt, type, entity names, digest text, key facts, headline,
      trace, source pointer, import note, peer excerpt, document title or query, and it
      fences whatever their class the hub names and community labels of `memory.outline`,
-     the community labels, community members and most frequent entities of
-     `namespace.taxonomy`, and a check flag's word
-     ([provenance](../features/provenance.md)): in an MCP answer's text block, in its
-     `structuredContent` for a client whose model reads it, and in the assistant's tool
-     results. N-1 serves them unfenced, so while both builds serve, the same call reads
-     them fenced from N and unfenced from N-1; over HTTP both serve them as stored. N's
-     reply budget counts the markers for a client whose model reads `structuredContent`,
-     so a reply near its budget can be cut sooner on N than on N-1. A rollback leaves the
-     column, which N-1 neither reads nor writes. `tests/unit/test_untrusted_fence.py`
-     checks N's side; the mixed-version gate does not check this rule.
+     and the community labels, community members and most frequent entities of
+     `namespace.taxonomy` ([provenance](../features/provenance.md)): in an MCP answer's
+     text block, in its `structuredContent` for a client whose model reads it, and in the
+     assistant's tool results. N-1 serves them unfenced, so while both builds serve, the
+     same call reads them fenced from N and unfenced from N-1; over HTTP both serve them
+     as stored. N's reply budget counts the markers for a client whose model reads
+     `structuredContent`, so a reply near its budget can be cut sooner on N than on N-1. A
+     rollback leaves the column, which N-1 neither reads nor writes.
+     `tests/unit/test_untrusted_fence.py` checks N's side; the mixed-version gate does not
+     check this rule.
 
 ## What checks them
 

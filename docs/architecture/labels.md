@@ -467,7 +467,10 @@ The label is gathered from:
   (`token_run_excluded`, counted as `loom.write.token_run_excluded`);
 - for a person, the same run reads only in a target whose label settings turn on
   `label_person_writes`, which a namespace admin sets with `namespace.register`
-  (`loom namespace set <ns> label_person_writes=true --apply`); elsewhere the person's own
+  (`loom namespace set <ns> label_person_writes=true --apply`) and a collection's admin
+  with `collection.settings_set` or the Governance tab of its settings dialog: the
+  write-label path reads it by the target's name, a collection's as a namespace's;
+  elsewhere the person's own
   reach stands in for them, and nothing of the run is looked up. In such a target a run
   that lost reads refuses the write 503 `derivation_pending` until the person writes from
   a new run, and a personal agent's write that names no run of its own and sends no
