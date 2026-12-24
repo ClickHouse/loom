@@ -361,6 +361,7 @@ def stand_aside_reason() -> str:
     """Why this process must not run the deployment's workers now ('' when it may)."""
     if readiness.draining():
         return "this process is draining"
+    # `?include=workers` shows the reason without a token: the lines name no host.
     if found := deployment_config.drift():
         return "configuration differs from the deployment's: " + "; ".join(found)
     if reason := cell.gate_reason():

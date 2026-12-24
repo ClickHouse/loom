@@ -906,6 +906,9 @@ python scripts/codegen/docs_reference.py
 | `loom git-hook install` | add the block to the repository's prepare-commit-msg hook | `--path` |
 | `loom git-hook uninstall` | remove the block, and the hook when nothing else is left in it | `--path` |
 | `loom git-hook status` | say whether the block is installed and whether LOOM_RUN_ID is set | `--path` |
+| `loom session` | Print what one coding session cost and which memories it was served, or list sessions (`loom session --help`). |  |
+| `loom session show` | print one session: what it cost and which memories it was served | `<ID>`, `--cost`, `--memory`, `--json`, `--org`, `--server`, `--profile` |
+| `loom session list` | list your sessions, latest first | `--namespace`, `--branch`, `--limit`, `--json`, `--org`, `--server`, `--profile` |
 | `loom runs` | List your active runs and a PR's runs, read one run whole, grade a closed run and retract a run's credit (`loom runs --help`; `loom history run` prints the text a run was served). | `--namespace`, `--repo`, `--state`, `--all`, `--pr`, `--watch`, `--interval`, `--json`, `--org`, `--server`, `--profile` |
 | `loom runs list` | the runs, one line each | `--json`, `--org`, `--server`, `--profile`, `--namespace`, `--status`, `--agent`, `--session`, `-q`, `--served-key`, `--served-kind`, `--limit`, `name=value` [fields](#operation-fields) of `run.list` |
 | `loom runs show` | one run: its state, code, checks, decisions, grade and figures | `--json`, `--org`, `--server`, `--profile`, `--namespace`, `<RUN>`, `--served` |

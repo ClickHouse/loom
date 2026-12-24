@@ -6764,7 +6764,8 @@ does the same [from a terminal](#from-a-terminal).
 `knowledge.list` with `delimiter: "/"` and one `uri_prefix` lists that folder:
 
 - `rows` holds the documents directly under the prefix, whose address holds no `/` after
-  it. Each is the row a list by time answers for the document, `fields` included.
+  it, the slashes of a scheme start aside. Each is the row a list by time answers for the
+  document, `fields` included.
 - `prefixes` holds each next segment as `{namespace, prefix, documents}`: `prefix` is the
   listed prefix plus the next segment of an address, ending in `/`, and `documents`
   counts the documents under it, at any depth, that the request's filters keep. Send a
@@ -6791,6 +6792,16 @@ With the documents `docs/adr/0001.md`, `docs/adr/0002.md`, `docs/adr/drafts/a.md
 | the same, with that cursor          |                        | `docs/other.md`                        |
 
 `docs/adr/` sorts before `docs/adr0.md` because `/` is the byte below `0`.
+
+An address that starts with a scheme keeps the scheme, its `:` and the slashes right
+after it in its first segment, so the `//` of `doc://kb/policy.md` names no folder of
+its own: the top lists it under the prefix `doc://kb/`, and `file:///srv/runbook.md`
+under `file:///srv/`. A prefix that ends inside the scheme or its slashes (`doc:`,
+`doc:/`, `doc://`) lists the same prefixes. A scheme is an ASCII letter followed by any
+number of ASCII letters, digits, `+`, `.` or `-`, at the start of the address. Every other
+`/` ends a segment, an empty one too: `docs/` lists `docs//x.md` under the prefix
+`docs//`. An address with no `/` after its scheme's slashes, such as
+`https://example.com`, is a row of the top.
 
 - **Filters.** The tag, date, namespace and `include_superseded` filters combine with
   `delimiter`, and narrow the counts too. A filter that orders the list another way or
