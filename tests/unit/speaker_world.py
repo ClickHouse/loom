@@ -18,6 +18,7 @@ import pytest
 
 from server.auth import aliases, machines
 from server.code.app import person_rows
+from server.core import keyed_hash
 from server.core.datetimes import naive_utc_now
 from server.erasure.app import hold_waits, saga_steps, speaker_entries, speaker_saga
 from server.erasure.domain import scopes
@@ -46,7 +47,7 @@ from server.knowledge.domain.legal_holds import HeldSet
 from server.knowledge.domain.speaker_text import remove_turns
 from server.knowledge.store.document_purge import PurgeResult
 from server.knowledge.store.documents import DocumentRow
-from server.memory.app import speaker_decisions
+from server.memory.app import entity_key, speaker_decisions
 from server.memory.app.speaker_decisions import FoundDecision
 from server.memory.domain.lineage import EXTRACTOR_AGENT, LineageEdge, MemoryKey, Quote
 from server.memory.store import decision_sources
@@ -362,6 +363,10 @@ class World:
     code_counted: list[tuple[str, ...]] = field(default_factory=list)
     # The highest migration every live replica runs (`machines.fleet_at`).
     fleet_runs: int = 10**6
+    # The person's entity rows per table, and the (person keys, reach) each entity erase
+    # and count ran with.
+    entity_rows: dict[str, int] = field(default_factory=dict)
+    entity_scopes: list[tuple[list[str], list[str] | None]] = field(default_factory=list)
 
     def add(self, *docs: LoadedDoc, deleted: bool = False) -> None:
         for d in docs:
@@ -899,7 +904,27 @@ class World:
         ) -> dict[str, int]:
             return {t: n for t, n in w.receipt_rows.items() if n and spellings}
 
+        async def erase_entity_person(org: str, contact_keys: Sequence[str], **kw: Any) -> int:
+            w.calls.append("entities")
+            reach = kw["namespaces"]
+            w.entity_scopes.append((list(contact_keys), None if reach is None else list(reach)))
+            return sum(w.entity_rows.pop(t) for t in list(w.entity_rows))
+
+        async def entity_person_residue(
+            org: str, contact_keys: Sequence[str], reach: Sequence[str] | None
+        ) -> dict[str, int]:
+            w.entity_scopes.append((list(contact_keys), None if reach is None else list(reach)))
+            return dict(w.entity_rows)
+
+        async def entity_key_loaded() -> None:
+            keyed_hash.set_entity_key(b"k" * keyed_hash.ENTITY_KEY_BYTES)
+
+        monkeypatch.setattr(keyed_hash, "_label_keys", {})
+
         monkeypatch.setattr(saga_steps, "mirrors_of", mirrors_of)
+        monkeypatch.setattr(saga_steps, "erase_entity_person", erase_entity_person)
+        monkeypatch.setattr(saga_steps, "entity_person_residue", entity_person_residue)
+        monkeypatch.setattr(entity_key, "ensure", entity_key_loaded)
         monkeypatch.setattr(steps_ledgers, "speaker_values", speaker_values)
         monkeypatch.setattr(steps_ledgers, "delete_speaker_receipts", delete_speaker_receipts)
         monkeypatch.setattr(steps_ledgers, "count_speaker_rows", count_speaker_rows)

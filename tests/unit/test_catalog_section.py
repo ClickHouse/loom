@@ -848,7 +848,7 @@ async def test_a_providers_hit_fetches_the_card_of_its_type(
         async def cards(self, org: str, namespaces: Any, *, names: Any = ()) -> list[CatalogCard]:
             return [
                 CatalogCard(
-                    type="repository_set",
+                    type=self.card_type,
                     name="chat",
                     namespace=NS,
                     kind="repo_set",

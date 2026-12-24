@@ -78,6 +78,7 @@ import { ListState } from "../../components/ui/ListState";
 import { ListTime } from "../../components/ui/ListTime";
 import { ListToolbar } from "../../components/ui/ListToolbar";
 import { BusyButton } from "../../components/ui/BusyButton";
+import { JOB_KEY_MISSING, RESOLVER_OFF, useHealthProblems } from "../../components/ProblemsBanner";
 import { ScopeBadge } from "../../components/ScopeBadge";
 import { toast, toastError } from "../../components/Toast";
 import { confirmAction } from "../../components/ConfirmDialog";
@@ -2054,12 +2055,21 @@ function sourcesLine(c: ConflictSourceCounts): string {
   ].join(" · ");
 }
 
+/** Why the resolver judges nothing, by the code of the `/v1/health` problem that says so. A
+ *  reviewer who does not run the deployment never sees that problem on the banner. */
+const RESOLVER_STOPPED: Record<string, string> = {
+  [`${JOB_KEY_MISSING}conflict_resolver_model`]: ", which is off: its model has no key",
+  [RESOLVER_OFF]: ", which is off",
+};
+
 /** The memories in conflict by where they stand with the resolver and where they came from;
  *  nothing while every count is zero. */
 function BacklogSummary({ backlog }: { backlog: ConflictBacklog | null }) {
+  const problem = useHealthProblems().find((p) => Object.hasOwn(RESOLVER_STOPPED, p.code));
+  const stopped = problem ? RESOLVER_STOPPED[problem.code] : "";
   if (!backlog) return null;
   const states = [
-    ["Waiting for the resolver", backlog.pending_judgement],
+    [`Waiting for the resolver${stopped}`, backlog.pending_judgement],
     ["Judged by the resolver, still open", backlog.resolver_judged],
     ["Flagged by similarity alone", backlog.cosine_only],
   ] as const;

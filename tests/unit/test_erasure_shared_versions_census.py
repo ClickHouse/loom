@@ -71,7 +71,9 @@ def history_alone(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 async def _left(ch: KeptCH, user: str) -> int:
-    residue = await erasure_census.table_residue("o", "user_id", user, ch=ch, spellings=[user])
+    residue = await erasure_census.table_residue(
+        "o", "user_id", user, ch=ch, contact_keys=[], spellings=[user]
+    )
     return residue[HISTORY]
 
 

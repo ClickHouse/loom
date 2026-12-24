@@ -289,7 +289,7 @@ def _buffered(**fields: Any) -> dict[str, Any]:
     return {**event, **fields}
 
 
-async def test_the_read_is_a_key_range_of_the_agents_own_events_in_the_window() -> None:
+async def test_the_read_is_a_key_range_of_its_ids_filtered_to_the_agent_and_the_window() -> None:
     ch = RecordingCH().on(EVENTS, [{"mid": OTHER}])
     found = await usage.evidence_recorded_by(ORG, NS, [PEER, OTHER, PEER, ""], IMPORT_AGENT, ch=ch)
     assert found == {OTHER}
