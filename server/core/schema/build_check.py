@@ -12,10 +12,17 @@ reports as the parts the index selected. Pure: callers run the statements.
 from __future__ import annotations
 
 import json
+import secrets
+import string
 from typing import Any
 
-# Alphabetic, so every tokenizer keeps it whole, and no word anyone writes.
-PROBE_TOKEN = "qzxjvqzxjvnotaword"
+
+def probe_token() -> str:
+    """A token no stored row holds: drawn for each probe, since any fixed word
+    ends up in stored text (an agent's recorded session quotes this file).
+    Alphabetic, so every tokenizer keeps it whole."""
+    return "".join(secrets.choice(string.ascii_lowercase) for _ in range(24))
+
 
 # A patch part stores only the columns its UPDATE wrote, so it never stores a
 # MATERIALIZED column and is left out.
@@ -50,7 +57,7 @@ def index_probe_sql(table: str, expr: str, *, in_partition: bool) -> str:
     where = "_partition_id = {partition:String} AND " if in_partition else ""
     return (
         f"EXPLAIN json = 1, indexes = 1 SELECT 1 FROM {table} "
-        f"WHERE {where}hasAnyTokens({expr}, ['{PROBE_TOKEN}'])"
+        f"WHERE {where}hasAnyTokens({expr}, ['{probe_token()}'])"
     )
 
 
