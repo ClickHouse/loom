@@ -22,7 +22,6 @@ from server.cli._ch import connect_code_plane
 from server.cli._client import typed_command
 from server.cli.code_maintenance import _compact_after_bulk
 from server.cli.code_run import (
-    _entry_identity,
     _fetch_entry,
     _held_refresh_lease,
     _identity,
@@ -329,8 +328,8 @@ async def worker_run(args: argparse.Namespace, head: str, started: int) -> _Run:
     from server.embedding.embedder import get_embedder
 
     cfg = _local_entry(_repo_cfg(args))
-    org, ns = _entry_identity(args, cfg)
     await connect_code_plane(get_client(), args)
+    org, ns = _identity(args)
     embedder = get_embedder() if args.embed else None
     _share_cpus(embedder, started)  # not `--workers`: a run starts no more than it has batches
     return await _Run.open(CodeRepo(), cfg, args, head, org=org, ns=ns, embedder=embedder)
@@ -476,11 +475,10 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
     if (worker := getattr(args, "backfill_worker", None)) is not None:
         run = await worker_run(args, worker.head, worker.started)
         return await code_backfill_workers.serve(run, worker)
-    # Before declaring the org: an unconfigured entry, or a default namespace that is
-    # another entry's, records nothing.
+    # Before declaring the org: an unconfigured entry records nothing.
     cfg = _local_entry(_repo_cfg(args))
-    org, ns = _entry_identity(args, cfg)
     await connect_code_plane(get_client(), args)
+    org, ns = _identity(args)
     repo = CodeRepo()
 
     git_dir = cfg.git_dir

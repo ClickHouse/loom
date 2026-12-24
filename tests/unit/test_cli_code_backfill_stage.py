@@ -384,39 +384,6 @@ def test_a_full_backfill_publishes_the_tree_before_the_watermark(
     assert seen == [f"{'f' * 40}:{pi.tree_scope(cfg)}:python"]
 
 
-def test_a_backfill_whose_default_namespace_is_another_entry_s_writes_nothing(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
-) -> None:
-    """No --namespace, and the default namespace code-scalar has no entry, so `_repo_cfg`
-    takes the first one, code-x. The run would publish the tree under code-x and move
-    git_head under code-scalar, so neither namespace would hold the pair. It exits before
-    it writes and names the entry to pass."""
-    from server.code.app.index import producer_inference
-    from server.settings import settings
-
-    store, _plan = _harness(monkeypatch, tmp_path, ["a.py"])
-    writes: list[tuple[str, str]] = []
-    kept = store.set_state
-
-    async def set_state(org: str, ns: str, key: str, value: str, **k: Any) -> None:
-        writes.append((ns, key))
-        await kept(org, ns, key, value, **k)
-
-    async def publish_tree(_repo: Any, cfg: Any, _sha: str, **_k: Any) -> None:
-        writes.append((cfg.namespace, "tree_producers"))
-
-    monkeypatch.setattr(store, "set_state", set_state)
-    monkeypatch.setattr(producer_inference, "publish_tree", publish_tree)
-    monkeypatch.setattr(settings, "code_namespace", "code-scalar")
-    exits: list[str] = []
-    try:
-        _backfill(namespace=None)
-    except SystemExit as e:
-        exits.append(str(e))
-    assert writes == []
-    assert len(exits) == 1 and "pass --namespace code-x" in exits[0]
-
-
 def test_a_sample_publishes_no_coverage_for_the_files_it_did_not_read(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any
 ) -> None:

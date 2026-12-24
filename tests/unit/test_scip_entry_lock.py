@@ -190,38 +190,6 @@ async def test_scip_full_holds_the_lock_for_the_whole_entry() -> None:
 
 
 @pytest.mark.asyncio
-async def test_scip_full_whose_default_namespace_is_another_entry_s_takes_no_lock(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """No --namespace, and the default namespace code-scalar has no entry, so `_repo_cfg`
-    takes code-web. scip-full would lock code-scalar and read its head and tree while it
-    builds code-web's checkout and records code-web's watermark. It exits before it locks."""
-    from server.cli import code_scip
-    from server.settings import settings
-
-    monkeypatch.setattr(settings, "code_namespace", "code-scalar")
-    ran: list[tuple[str, str]] = []
-
-    async def locked(args: Any, org: str, ns: str, cfg: Any) -> int:
-        ran.append((org, ns))
-        return 0
-
-    exits: list[str] = []
-    args = argparse.Namespace(org="acme", namespace=None)
-    with (
-        patch("server.core.ch.get_client", return_value=AsyncMock()),
-        patch.object(code_scip, "_repo_cfg", return_value=_Cfg("code-web")),
-        patch.object(code_scip, "_scip_full_locked", locked),
-    ):
-        try:
-            await code_scip._scip_full(args)
-        except SystemExit as e:
-            exits.append(str(e))
-    assert ran == []
-    assert len(exits) == 1 and "pass --namespace code-web" in exits[0]
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("producer", "extra", "excluded"),
     [

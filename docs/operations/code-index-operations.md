@@ -27,9 +27,6 @@ docker exec loom-workers loom code stats --namespace code-myrepo
 
 `--org` / `--namespace` default to `LOOM_CODE_ORG` / `LOOM_CODE_NAMESPACE`. Pass both
 when the deployment indexes more than one repository.
-When `LOOM_CODE_NAMESPACE` names no entry, `loom code backfill` and `loom code scip-full`
-without `--namespace` exit and name the entry to pass, since their writes and their lock
-would otherwise land under two namespaces.
 
 ## Prerequisites
 

@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from server.cli._ch import connect_code_plane, connect_declared, writes
 from server.cli.code_backfill import _record_manual_pass
-from server.cli.code_run import _entry_identity, _identity, _local_entry, _note, _repo_cfg
+from server.cli.code_run import _identity, _local_entry, _note, _repo_cfg
 
 if TYPE_CHECKING:
     from server.code.app.index.delta_file import DeltaFile
@@ -76,11 +76,10 @@ async def _scip_full(args: argparse.Namespace) -> int:
     from server.code.app.index.producer_inference import may_run
     from server.core.ch import get_client
 
-    # Before declaring the org: an unconfigured entry, or a default namespace that is
-    # another entry's, records nothing.
+    # Before declaring the org: an unconfigured entry records nothing.
     cfg = _local_entry(_repo_cfg(args))
-    org, ns = _entry_identity(args, cfg)
     await connect_code_plane(get_client(), args)
+    org, ns = _identity(args)
     if not may_run(cfg, "clang"):
         return _skip_not_clang(ns, cfg)  # the configuration alone rules it out: no state read
     # The whole entry runs under its lock, so a delta skips this entry while
