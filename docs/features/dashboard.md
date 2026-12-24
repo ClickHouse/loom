@@ -2265,10 +2265,10 @@ two entries is the page shown. The panel has three tabs, for every reader, the o
   repository document sets and the pushed sets follow. A namespace admin's cards add
   the spend over 30 days, the upstream rate and the card's lint findings, and **Edit
   card…** on a source's card; the tab shows only what the answer carries, so a reader
-  sees what the API answers them. With no source it names `knowledge.source.add`; past
-  20 pages of cards it says more exist and names `loom sources catalog`; a failed read
-  shows the error with its request id, and a server without the catalogue has no
-  Catalogue tab. A card with
+  sees what the API answers them. With no source it tells a namespace admin to add one
+  from the Sources tab and anyone else to ask a namespace admin; past 20 pages of cards
+  it says more exist and names `loom sources catalog`; a failed read shows the error with
+  its request id, and a server without the catalogue has no Catalogue tab. A card with
   [mode advice](../architecture/source-contract.md#mode-advice) shows it under
   **Mode advice** to every reader: the window and when it was computed, then one row per
   move with its data set, its rung now and the rung advised, and its reasons in words,

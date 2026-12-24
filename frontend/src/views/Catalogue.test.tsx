@@ -101,22 +101,17 @@ describe("the Catalogue tab", () => {
     expect(await axeViolations(baseElement)).toEqual([]);
   });
 
-  // Keep the operation available to copy without telling a viewer to use an admin control.
+  // Fails when the empty state names the operation instead of the step in words, or tells a
+  // viewer to use a tab their role cannot add from.
   it.each([
     [true, "Add a source from the Sources tab."],
     [false, "Ask a namespace admin to add a source."],
   ])("says how a source is added when there is none (admin %s)", async (admin, line) => {
     answers = [page(EMPTY)];
-    const user = userEvent.setup();
     const { baseElement } = show(admin);
     expect(await screen.findByText(CATALOGUE_EMPTY_TITLE, {}, WAIT)).toBeInTheDocument();
     expect(screen.getByText(line)).toBeVisible();
-    const op = screen.getByText("knowledge.source.add");
-    expect(op.tagName).toBe("CODE");
-    expect(op).toBeVisible();
-    expect(op.parentElement).toHaveTextContent("Operation to add a source");
-    await user.click(screen.getByRole("button", { name: "Copy operation name" }));
-    expect(await navigator.clipboard.readText()).toBe("knowledge.source.add");
+    expect(screen.queryByText(/knowledge\.source\.add/)).toBeNull();
     expect(await axeViolations(baseElement)).toEqual([]);
   });
 
