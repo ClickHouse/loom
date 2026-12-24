@@ -328,7 +328,7 @@ The repository's `.gitattributes` `linguist-generated` / `linguist-vendored` pat
 and a `.loomignore` file at the indexed commit are honoured as excludes. A dependency
 vendored as a git submodule is not in the bare mirror; give it its own entry and name it
 in `depends_on`. The gauge `loom.code.repos_config_errors` reports entries the server
-could not use (a nameless entry, a namespace with `.` or `/`, a duplicate
+could not use (invalid JSON, a nameless entry, a namespace with `.` or `/`, a duplicate
 namespace, a clone an earlier entry holds with another remote, a `git_remote` that
 holds a credential, an `indexer` that is neither `local` nor `external`); 0 means the
 value parsed

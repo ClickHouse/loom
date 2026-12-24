@@ -486,8 +486,9 @@ def configured_repos() -> list[RepoConfig]:
     """The repo list every code worker and op reads: the operator's entries, then the
     self-service registry's. RegistryUnread while self-service is on and the registry
     has never been read, since an operator entry for a namespace added from the page
-    would be listed and its repository read, fetched or indexed there. An entry the
-    loader cannot use is skipped with one ERROR line, then counted on a gauge."""
+    would be listed and its repository read, fetched or indexed there. Invalid JSON
+    degrades to the scalar single-repo config with a loud log (a typo must not
+    silently stop all indexing) — loud once, then a gauge."""
     require_registry_read()
     return _configured_entries()
 
@@ -877,18 +878,26 @@ def _registry_snapshot() -> tuple[Any, ...]:
 
 def _configured_from_env(config: Settings, errors: dict[str, str]) -> list[RepoConfig]:
     """Parse explicit operator settings, collecting diagnostics without publishing them.
-    The scalar entry stands in where every entry of the array is skipped, but never for
-    an entry skipped for a credential: the scalar entry would serve that entry's
-    namespace, or one of its own, with another configuration."""
+    The scalar entry stands in where the array does not parse or every entry of it is
+    skipped, but never for an entry skipped for a credential: the scalar entry would
+    serve that entry's namespace, or one of its own, with another configuration."""
     raw = config.code_repos_json.strip()
     if not raw:
         return _scalar_entries(config, errors)
-    # An array: the settings load refuses any other value (`JsonArray` on the field).
-    entries: list[Any] = json.loads(raw)
-    if not entries:
+    try:
+        entries = json.loads(raw)
+    except Exception:  # noqa: BLE001 — a malformed value falls back below, never fails the config read
+        entries = None
+    if isinstance(entries, list) and not entries:
         # An empty array names no operator entry: a deployment whose repositories all
         # come from the registry says exactly that. No error, no scalar entry either.
         return []
+    if not isinstance(entries, list):
+        errors["json"] = (
+            "LOOM_CODE_REPOS_JSON is not a JSON array — falling back to the "
+            "scalar single-repo config"
+        )
+        return _scalar_entries(config, errors)
     base = _scalar_repo(config)
     repos: list[RepoConfig] = []
     seen: set[str] = set()
