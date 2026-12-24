@@ -1280,24 +1280,28 @@ memory the workers process has. The full index of such a tree takes about an hou
   that leads to at the head, a package or none, or at the path of one, and any link in or
   named `node_modules`, which a file below the directory that holds that `node_modules`
   resolves a name through first, though a deletion that empties it leaves the head none
-  there: where `node_modules/@x` is a link to `packages/`, retargeting a link
-  `packages/lib` from `versions/v1` to `versions/v2`, or deleting it, moves the import of
-  `@x/lib` though neither tree changes. The check does not read a subpath import no entry
-  of `exports` names, which the compiler resolves by path: under Node10, which reads no
-  `exports`, and for a package with no `exports` under any resolution. A window that adds,
-  deletes or renames a module below such a package, or changes a link below it, can move
-  what such an import takes without counting: one that adds `other.ts` beside the
-  `other.d.ts` an import of `@x/lib/other` takes, or turns `src/util.ts` into
-  `src/util/index.ts`. Reading such imports takes the import specifiers the members'
-  sources hold. A subpath import a pattern entry takes counts by the entry's target alone,
-  not by the package's own path. The rewrite leaves a config whose `extends` chain it
-  cannot follow as it is, and patches no project a config references unless it patches
-  that project's config too, while the indexer builds such a project under its own
+  there, as does a path the window adds or deletes in a `node_modules` at the name of a
+  package of the checkout, a copy of the package there, `src/node_modules/@x/lib/index.ts`
+  or `src/node_modules/@x/lib.ts`: where `node_modules/@x` is a link to `packages/`,
+  retargeting a link `packages/lib` from `versions/v1` to `versions/v2`, or deleting it,
+  moves the import of `@x/lib` though neither tree changes. The check does not read a
+  subpath import no entry of `exports` names, which the compiler resolves by path: under
+  Node10, which reads no `exports`, under `bundler` with
+  `resolvePackageJsonExports: false`, and for a package with no `exports` under any
+  resolution. A window that adds, deletes or renames a module below such a package, or
+  changes a link below it, can move what such an import takes without counting: one that
+  adds `other.ts` beside the `other.d.ts` an import of `@x/lib/other` takes, or turns
+  `src/util.ts` into `src/util/index.ts`. Reading such imports takes the import specifiers
+  the members' sources hold. A subpath import a pattern entry takes counts by the entry's
+  target alone, not by the package's own path. The rewrite leaves a config whose `extends`
+  chain it cannot follow as it is, and patches no project a config references unless it
+  patches that project's config too, while the indexer builds such a project under its own
   options, so a package such a config or project reaches through a link from a file's
   directory counts as it does without the rewrite. So does a package a config the rewrite
   patches reaches through a link, for an entry the compiler can resolve through that link:
   one with no source at an end of the window, the bare name, where the package's `exports`
-  lists subpaths alone, which Node10, reading no `exports`, resolves by the package's own
+  lists subpaths alone, which Node10 and `bundler` with
+  `resolvePackageJsonExports: false`, reading no `exports`, resolve by the package's own
   path as a file, its `types`, `main` and `index`, or a subpath below an entry of a
   pattern export, which the rewrite never aliases; one an alias in effect for the config
   takes, its own or one its `extends` chain gives it, which the rewrite leaves as it is

@@ -2217,21 +2217,22 @@ def sources_moved_for(
     lies on the way from a `node_modules/<name>` a config reads to what that leads to at
     the head, or at the path of one (`_Links.passed`): retargeting `packages/lib` from one
     version's tree to another's, where `node_modules/@x` is a link to `packages`, moves it
-    though neither tree changes. Any other edit adds or deletes nothing, and a file no
-    resolution reaches, or under the rewrite one it reaches after the file it takes, moves
-    no alias. The files of a package also import it by its own name, by its `exports`,
-    and a `#` import by its `imports`, with no link and no alias, under the resolutions
-    that read them (`InEffect.package_scoped`, or where a config's options are unknown),
-    and through a link back to it in a `node_modules` inside the package, or in or above
-    its directory or that of a config it holds, from any of its files, one whose nearest
-    `package.json` is another, or one the compiler reads as `{}`, among them: the configs
-    the package holds innermost, whose directory holds it, or whose `include` or `files`,
-    its own or those its `extends` chain gives it, reach into it, reach it so, whether it
-    lies in a plain directory or in a dot-directory (`_self_named`, `_included_elsewhere`,
-    `_DotWalks`), each with its own suffixes, and the window moves their projects'
-    imports where it adds or deletes a file such an import can take (`_resolution_moved`,
-    `by_name`), each form an export can be emitted from among them, or changes a link on
-    the way to one."""
+    though neither tree changes, and so does a copy of a package of the checkout the
+    window adds or deletes in a `node_modules` (`_Links.copied`). Any other edit adds or
+    deletes nothing, and a file no resolution reaches, or under the rewrite one it reaches
+    after the file it takes, moves no alias. The files of a package also import it by its
+    own name, by its `exports`, and a `#` import by its `imports`, with no link and no
+    alias, under the resolutions that read them (`InEffect.package_scoped`, or where a
+    config's options are unknown), and through a link back to it in a `node_modules`
+    inside the package, or in or above its directory or that of a config it holds, from
+    any of its files, one whose nearest `package.json` is another, or one the compiler
+    reads as `{}`, among them: the configs the package holds innermost, whose directory
+    holds it, or whose `include` or `files`, its own or those its `extends` chain gives
+    it, reach into it, reach it so, whether it lies in a plain directory or in a
+    dot-directory (`_self_named`, `_included_elsewhere`, `_DotWalks`), each with its own
+    suffixes, and the window moves their projects' imports where it adds or deletes a file
+    such an import can take (`_resolution_moved`, `by_name`), each form an export can be
+    emitted from among them, or changes a link on the way to one."""
     deleted = frozenset(map(posix_path, deleted))
     changed = frozenset(map(posix_path, changed))
     added = _added_at(checkout, base, changed)
@@ -2387,7 +2388,16 @@ def sources_moved_for(
         project for pkg, reaching in moving if pkg[1] in naming for project in reaching
     )
     reach = _Reach(aliased, linked, patching, suffixes, unknown, bare, own_at)
-    moved = _aliased_moved(root, rewrite, reach, at_base, added | deleted, relinked)
+    # with the rewrite or without it, a link the window changes on the way from a
+    # `node_modules/<name>` the configs read, or a copy of a package it adds or deletes in
+    # a `node_modules`, moves the import of the name: where the rewrite writes an alias of
+    # it, which resolves first, that rebuilds more, never less (`_Links`)
+    moved = (
+        bool(relinked)
+        and links.passed(relinked)
+        or links.copied(added | deleted)
+        or _aliased_moved(root, rewrite, reach, at_base, added | deleted, relinked)
+    )
     return SourcesMoved(moved, by_name)
 
 
@@ -2421,14 +2431,9 @@ def _aliased_moved(
 ) -> bool:
     """Whether a window that adds or deletes `touched`, whose base `at_base` reads, and
     relinks `relinked` moves an alias the rewrite writes or the resolution of a package a
-    config reaches through a link (`reach`, `sources_moved_for`), or of a package's name
-    through a `node_modules/<name>` on whose way the window changes a link
-    (`_Links.passed`), with the rewrite or without it: where the rewrite writes an alias
-    of the name, which resolves before the link, that rebuilds more, never less."""
+    config reaches through a link (`reach`, `sources_moved_for`)."""
     aliased, linked, suffixes, bare = reach.aliased, reach.linked, reach.suffixes, reach.bare
     patching, unknown, own_at = reach.patching, reach.unknown, reach.own_at
-    if relinked and own_at.links.passed(relinked):
-        return True
     if relinked and aliased:
         read = _ReadPaths()
         asked: list[Path] = []
@@ -3099,13 +3104,15 @@ def _through_link(
 def _entry_keys(rewrite: Any, data: dict[str, Any]) -> list[str]:
     """The keys of the entries of a package whose `package.json` holds `data`
     (`scip_ts_paths.export_entries`, of the module `rewrite`), and `.` where its `exports`
-    lists subpaths alone: Node10, which reads no `exports`, resolves the bare name through
-    a link all the same, by the package's own path as a file, its `types`, `main` and
+    lists subpaths alone: Node10, which reads no `exports`, as `bundler` with
+    `resolvePackageJsonExports: false` does not either, resolves the bare name through a
+    link all the same, by the package's own path as a file, its `types`, `main` and
     `index` (`resolution_candidates`), while the rewrite maps it to no source
     (`package_sources`). Under a resolution that reads `exports` the bare name then finds
     no file at either end; counting it there rebuilds more, never less. A subpath no entry
-    names, which the compiler resolves by path, under Node10 or for a package with no
-    `exports`, is no key here: the check reads no import of one."""
+    names, which the compiler resolves by path, under Node10, under `bundler` with
+    `resolvePackageJsonExports: false`, or for a package with no `exports`, is no key
+    here: the check reads no import of one."""
     return list(dict.fromkeys([".", *(key for key, _target in rewrite.export_entries(data))]))
 
 
@@ -3406,6 +3413,27 @@ class _Links:
         asked = [Path(path, "package.json") if led else Path(path) for path, led in walked]
         return _reads_through(Path(self.root), relinked, asked)
 
+    def copied(self, touched: frozenset[str]) -> bool:
+        """Whether a path the window adds or deletes (`touched`) lies in a `node_modules`
+        at the name of a package of the checkout, `<nm>/@x/lib/index.ts`, or starts with
+        it before a dot, `<nm>/@x/lib.ts`: a copy of the package there, which git tracks
+        where `.gitignore` names the root's `/node_modules/` alone, takes the import of
+        its name from a file below that directory before one further up (tsc 5.9.3), as a
+        link there does (`passed`). A path in a `node_modules` by any other name, as a
+        dependency a checkout commits, counts for nothing here."""
+        for path in touched:
+            parts = path.split("/")
+            for at in (at for at, part in enumerate(parts[:-1]) if part == "node_modules"):
+                group, rest = parts[at + 1], parts[at + 2 :]
+                if not group.startswith("@"):
+                    group, rest = "", parts[at + 1 :]
+                leaves = self.groups.get(group, {})
+                leaf = rest[0] if rest else ""
+                ends = [len(leaf), *(end for end, char in enumerate(leaf) if char == ".")]
+                if any(leaf[:end] in leaves for end in ends):
+                    return True
+        return False
+
     def straight(self, path: str, real: str) -> bool:
         """Whether `path` is a link straight to its real path `real`, so the walk past it
         reads `real` alone, as pnpm's `packages/<p>/node_modules/@x/lib` lead to
@@ -3418,8 +3446,8 @@ class _Links:
             target = os.readlink(path)
         except OSError:
             return False
-        # the target's parts as text, as `passed` reads each entry's; an empty part and `.`
-        # name nothing, as in `PurePosixPath.parts`
+        # the target's parts as text, not one `PurePosixPath` for each entry `passed`
+        # reads; an empty part and `.` name nothing, as in `PurePosixPath.parts`
         skipped = ("", ".", "..")
         named = itertools.dropwhile(lambda part: part in skipped, target.split("/"))
         directory = self._directory(os.path.dirname(path))
@@ -3554,8 +3582,8 @@ class _OwnAt:
         window changes lies on the way to it, so it can move only where:
 
         - such a link lies on the way to the scope or in it (`_near`, read before);
-        - `path` is no link straight to that real path (`_Links.straight`), and such a link lies
-          past it or below it (`_reads_through`);
+        - `path` is no link straight to that real path (`_Links.straight`), and such a
+          link lies past it or below it (`_reads_through`);
         - such a link lies on the way to that real path (`_moved_in`);
         - that real path cannot be listed;
         - that real path lists one of `names`;

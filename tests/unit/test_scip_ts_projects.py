@@ -6628,6 +6628,74 @@ def test_an_import_moves_by_a_tracked_node_modules_link_below_a_member_s_directo
 
 
 @pytest.mark.parametrize("rewrite", [False, True], ids=["compiler", "rewrite"])
+@pytest.mark.parametrize("deletes", [False, True], ids=["added", "deleted"])
+@pytest.mark.parametrize(
+    ("files", "moves"),
+    [
+        (["@x/lib/index.ts"], True),
+        (["@x/lib/package.json", "@x/lib/index.ts"], True),
+        (["@x/lib.ts"], True),
+        (["@x/other/index.ts"], False),
+    ],
+    ids=["index", "with-its-manifest", "as-a-file", "another-name"],
+)
+def test_an_import_moves_by_a_copy_of_a_package_in_a_tracked_node_modules(
+    tmp_path: Path, files: list[str], moves: bool, deletes: bool, rewrite: bool
+) -> None:
+    """`@x/lib` lies in `packages/lib` and holds `index.ts`, and `node_modules/@x` is a
+    link to `packages`; `.gitignore` names the root's `/node_modules/` alone, so git
+    tracks `apps/web/src/node_modules`. `web`'s `src/use.ts` imports `@x/lib` under
+    Node10, and the window adds or deletes `files` there: a copy of `@x/lib`, with its
+    `package.json` or with none, or `@x/lib.ts`, which the compiler tries as a file
+    first. The import takes the copy at one end and `packages/lib/index.ts` at the other
+    (tsc 5.9.3), which moves it; a copy of a package by a name no package of the
+    checkout has, as a dependency the checkout commits, moves nothing here."""
+    _write(tmp_path, ".gitignore", "/node_modules/\n")
+    (tmp_path / "node_modules").mkdir()
+    (tmp_path / "node_modules/@x").symlink_to("../packages")
+    _write(tmp_path, "packages/lib/package.json", json.dumps({"name": "@x/lib"}))
+    _write(tmp_path, "packages/lib/index.ts", "export const v = 1;\n")
+    _write(tmp_path, "apps/web/package.json", json.dumps({"name": "web"}))
+    options = {"module": "CommonJS", "moduleResolution": "Node10"}
+    config = {"compilerOptions": options, "include": ["src"]}
+    _write(tmp_path, "apps/web/tsconfig.json", json.dumps(config))
+    _write(tmp_path, "apps/web/src/use.ts", 'import * as lib from "@x/lib";\nexport { lib };\n')
+    copied = [f"apps/web/src/node_modules/{name}" for name in files]
+
+    def copy() -> None:
+        for path in copied:
+            text = (
+                json.dumps({"name": "@x/lib"})
+                if path.endswith(".json")
+                else "export const v = 9;\n"
+            )
+            _write(tmp_path, path, text)
+
+    if deletes:
+        copy()
+    base = _commit(tmp_path, "base")
+    if deletes:
+        shutil.rmtree(tmp_path / "apps/web/src/node_modules")
+    else:
+        copy()
+    _commit(tmp_path, "head")
+    changed, gone = ([], copied) if deletes else (copied, [])
+    moved = _MOD.sources_moved_for(tmp_path, base, changed, gone, ["apps/web"], paths=rewrite)
+    assert moved == (moves, frozenset())
+    window = ["--base", base, *(["--workspace-paths"] if rewrite else [])]
+    for flag, listed in (("--changed-file-list", changed), ("--deleted-file-list", gone)):
+        at = tmp_path / ".git" / flag.strip("-")  # where no later commit takes it
+        at.write_bytes(b"".join(os.fsencode(path) + b"\0" for path in listed))
+        window += [flag, str(at)]
+    out = subprocess.run(
+        [sys.executable, str(_SCRIPT), "has-config", "--checkout", str(tmp_path)]
+        + [*window, "apps/web"],
+        capture_output=True,
+    )
+    assert out.returncode == (0 if moves else 1), out.stderr
+
+
+@pytest.mark.parametrize("rewrite", [False, True], ids=["compiler", "rewrite"])
 @pytest.mark.parametrize(
     ("manifest", "link", "ends", "moves"),
     [
