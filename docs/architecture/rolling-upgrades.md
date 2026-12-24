@@ -1617,6 +1617,10 @@ in ClickHouse as before.
     asks `ops.capabilities` first and exits 2 on a replica without the op. A rollback to
     N-1 after skills exist leaves them in place and unread, and a namespace erasure N-1
     runs then leaves them too; run that erasure again once N serves alone.
+    The same rule applies to `loom.skill_reviews` (migration `396_skill_reviews.sql`).
+    Until the whole fleet can erase approvals, `skill.review` refuses approval and
+    publication with HTTP 503. On rollback, repeat any namespace erasure made
+    by a build without this table before allowing the namespace to be reused.
     `tests/unit/test_skill_save_refusals.py` checks the refusal and
     `tests/unit/test_skills_migration_constant.py` the number; the mixed-version gate
     does not check this rule.

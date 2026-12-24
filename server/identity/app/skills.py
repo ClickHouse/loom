@@ -897,7 +897,7 @@ async def _team_get(input: SkillGetInput) -> SkillGetOutput:
         **fields,
         **await _lineage_fields(input.org, state, revision),
         **evidence,
-        no_publisher=hint.no_publisher,
+        no_publisher="" if skill.get("can_publish_approved") else hint.no_publisher,
         self_publish=hint.self_publish,
     )
 

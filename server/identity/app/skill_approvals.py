@@ -56,4 +56,7 @@ async def reviews_for(org: str, namespace: str, name: str, target: Revision) -> 
         subject_of(r.actor).casefold() in reviewer.subjects and (r.admin or not admin)
         for r in approvals
     )
-    return Reviews(approvals, admin=admin, can_approve=not already and len(approvals) < 100)
+    # A full page of peer reviews must still allow the approval that enables
+    # publication. The reader puts administrators first.
+    room = len(approvals) < 100 or (admin and not any(r.admin for r in approvals))
+    return Reviews(approvals, admin=admin, can_approve=not already and room)

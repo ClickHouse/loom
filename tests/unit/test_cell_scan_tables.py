@@ -278,6 +278,7 @@ _DATA_TABLES = frozenset(
         "loom.shared",
         "loom.shared_versions",
         "loom.skills",
+        "loom.skill_reviews",
         "loom.speaker_erasure_items",
         "loom.speaker_suppressions",
         "loom.sql_access",

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 
@@ -913,3 +913,52 @@ async def test_an_approval_requires_a_different_person_and_a_record(
         store.aliases[ADA.subject] = [BOB.subject.upper()]
         with pytest.raises(AuthInsufficientError):
             await skill_decide.handle_skill_review(review.model_copy(update={"action": "publish"}))
+
+
+async def test_peer_reviews_cannot_fill_the_last_administrator_slot(
+    store: Skills, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sha = await _save(ADA, "First.")
+    review = SkillReviewInput(
+        org=ORG, namespace=NAMESPACE, name=NAME, revision=1, approved_sha256=sha, action="approve"
+    )
+    rows = [{"actor": f"human:peer{i}", "admin": 0, "at": store.rows[0]["at"]} for i in range(100)]
+    # A reviewer can gain the administrator role after leaving a peer review.
+    rows[0]["actor"] = "human:bob@example.com"
+
+    async def approvals(*args: Any) -> list[dict[str, Any]]:
+        return rows[:100]
+
+    async def insert(row: dict[str, Any]) -> None:
+        rows.insert(0, row)
+
+    monkeypatch.setattr(skill_decide.repo, "approvals", approvals)
+    monkeypatch.setattr(skill_decide.repo, "insert_approval", insert)
+    with acting_as(BOB), over_http():
+        assert (await skill_decide.handle_skill_review(review)).admin_approved
+        assert (await skill_decide.handle_skill_review(review)).admin_approved
+    assert sum(r["admin"] for r in rows) == 1
+
+
+@pytest.mark.parametrize("action", ["approve", "publish"])
+async def test_reviews_wait_for_every_replica_to_erase_them(
+    store: Skills, action: Literal["approve", "publish"]
+) -> None:
+    from server.core.errors import OverloadedError
+
+    sha = await _save(ADA, "First.")
+    store.fleet = False
+    before = _written(store)
+    with acting_as(BOB), over_http(), pytest.raises(OverloadedError):
+        await skill_decide.handle_skill_review(
+            SkillReviewInput(
+                org=ORG,
+                namespace=NAMESPACE,
+                name=NAME,
+                revision=1,
+                approved_sha256=sha,
+                action=action,
+            )
+        )
+    assert store.fleet_asked[-1] == skill_decide.SKILL_REVIEWS_MIGRATION
+    assert _written(store) == before

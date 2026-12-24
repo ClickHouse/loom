@@ -41,8 +41,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from server.auth import machines
 from server.core import leases
-from server.core.ch import own_write_reads, sequential_reads
+from server.core.ch import get_client, own_write_reads, sequential_reads
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import (
     AuthInsufficientError,
@@ -71,6 +72,9 @@ from server.identity.store import skills as repo
 from server.memory.app.provenance import deciding_actor
 from server.observability import audit
 from server.settings import settings
+
+# An older replica could complete namespace erasure without deleting approvals.
+SKILL_REVIEWS_MIGRATION = 396
 
 # Why a caller may not publish, by the test of `reviewer_subjects` it fails.
 _NOT_A_REVIEWER = {
@@ -375,6 +379,11 @@ async def handle_skill_review(input: SkillReviewInput) -> SkillReviewOutput:
     org, ns, name = input.org, input.namespace, input.name
     if not reviewers.own_call():
         raise AuthInsufficientError("Review a skill while signed in as yourself.")
+    if not await machines.fleet_at(get_client(), SKILL_REVIEWS_MIGRATION):
+        raise OverloadedError(
+            "All replicas must support review erasure. Retry after the rollout.",
+            retry_after_s=30,
+        )
     actor = deciding_actor()
     async with leases.holding(
         lease_name(org, ns), ttl_s=60, wait_s=5.0, settle_writes=True
@@ -433,7 +442,7 @@ async def _approve(input: SkillReviewInput, actor: str, admin: bool) -> None:
         await audit.emit_strict(
             "skill.review", org=input.org, namespace=input.namespace, actor=actor, subject=subject
         )
-    except Exception as e:  # noqa: BLE001 — no approval may land without its audit record
+    except Exception as e:  # no approval may land without its audit record
         raise BackendUnavailableError(
             "the review could not be recorded; nothing was approved, retry",
             operation="skill.review",

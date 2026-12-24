@@ -434,6 +434,7 @@ def test_peer_and_admin_approval_of_a_writer_draft(space: Space, ch_client: Any)
     assert space.post("skill.review", peer, action="publish", **target).status_code == 403
     draft = space.ok("skill.get", author, **read)
     assert draft["can_publish_approved"]
+    assert not draft.get("no_publisher")
     assert {r["admin"] for r in draft["approvals"]} == {False, True}
     for _ in range(2):
         assert space.ok("skill.review", author, action="publish", **target)["published"]
