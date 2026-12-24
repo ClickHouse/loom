@@ -18856,12 +18856,16 @@ in ClickHouse as before.
      names the new fields in `ignored_args`; a `group_evidence` sent to it changes
      nothing. A rollback after a designation leaves the option on the row, which N-1
      ignores: the source's turns write under its own key again, the org's memberships age
-     past their bound and admit nobody, its directory aliases stay `verified` until an
-     admin removes them, and each write of the assigned source N-1 makes stores the
-     options without the two keys, which clears both. A rollback after a crawl source
-     declared `group_evidence` leaves the key in its options, where N-1 reads its selectors
-     as unread and refuses to crawl it: set `group_evidence` back to `source` before
-     rolling back. N-1's user erasure has no `org_identity_members.rewrite` step and its
+     past their bound and admit nobody, and its directory aliases stay `verified` until an
+     admin removes them. Only N-1's re-assign and pause of the assigned source rebuild its
+     stored options, without the two keys; its other writes of the row (discovery,
+     `reads_as`) keep both, so a designation or a `group_evidence` of `org` left on a row
+     takes effect again when N rolls forward: the designated source's next turn writes
+     under the org's key and its first complete one retires what its directory lacks. A
+     rollback after a crawl source declared `group_evidence` leaves the key in its options,
+     where N-1 reads its selectors as unread and refuses to crawl it. So before rolling
+     back, clear the designation (`org.set_identity_source` with `clear`) and set every
+     `group_evidence` back to `source`. N-1's user erasure has no `org_identity_members.rewrite` step and its
      census does not count the org's membership rows, so an erasure it completes after a
      rollback leaves the user in them and in no `erased` row: request it again once N
      serves alone. N's `knowledge_source_retire` pass retires a removed designated

@@ -1396,6 +1396,15 @@ export function groupEvidenceLine(evidence: SourceGroupEvidence): string {
   return `${base}, read from ${name} in ${namespace}.`;
 }
 
+export const NO_IDENTITY_SOURCE_LINE = "No identity source is designated, so group entries admit nobody.";
+
+/** Whether the Access tab tells the place's administrator that org evidence admits nobody
+ *  because no identity source is designated. The server names the identity source only to
+ *  that administrator, so for anyone else a null one says nothing. */
+export function noIdentitySource(evidence: SourceGroupEvidence, admin: boolean): boolean {
+  return admin && evidence.mode === "org" && !evidence.identity_source;
+}
+
 export interface KnowledgeSourceList {
   sources: KnowledgeSource[];
   /** Whether this deployment runs the sync worker. */

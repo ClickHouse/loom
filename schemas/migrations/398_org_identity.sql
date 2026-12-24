@@ -39,7 +39,7 @@ SETTINGS non_replicated_deduplication_window = 1000;
 -- time of the turn that last listed the address. A turn writes its rows at the default
 -- version and an erasure its `erased` rows at the top one, so no turn row ever replaces an
 -- `erased` one: a refusal record that outlives the person on purpose, which keeps an erased
--- address out of every later turn and which the personal-mailbox guard reads.
+-- address out of every later turn.
 CREATE TABLE IF NOT EXISTS loom.org_identity_people
 (
     `org` LowCardinality(String),

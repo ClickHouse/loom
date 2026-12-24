@@ -14,6 +14,8 @@ import {
   EXCLUSIONS_UNREADABLE_LINE,
   exclusionsUnreadable,
   groupEvidenceLine,
+  NO_IDENTITY_SOURCE_LINE,
+  noIdentitySource,
   NONE_EXCLUDED,
   OPEN_THE_RULE,
   OPEN_THE_SETTING,
@@ -193,6 +195,9 @@ export function Access({
         {detail.group_evidence && (
           <MetaRow label="Group evidence">
             <div>{groupEvidenceLine(detail.group_evidence)}</div>
+            {noIdentitySource(detail.group_evidence, caller.admin) && (
+              <div className="text-text-muted">{NO_IDENTITY_SOURCE_LINE}</div>
+            )}
             {detail.group_evidence.identity_source && (
               <div className="text-text-muted">
                 {detail.group_evidence.identity_read_at ? (

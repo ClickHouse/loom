@@ -3175,10 +3175,11 @@ An org admin may designate one source assigned to a worker, with its
 (`org.set_identity_source`; Settings → Identity). Its memberships are evidence for every
 source that declares `group_evidence: org`: such a source's group entries read the org
 identity source's memberships instead of its own. A source admin declares it, after a dry
-run that lists the 100 most named of the groups the source's copies name that the
-directory matches, the copies naming each and the members the directory adds beyond the
-source's own evidence, and counts every match (`groups_matched`), since the confirm admits
-them all. One statement matches the entries the copies name with the directory's live
+run that lists the 100 most named of the matches between the group entries the source's
+copies name and the directory's groups, the copies naming each entry and the members the
+directory adds beyond the source's own evidence, and counts every match
+(`groups_matched`, an entry that matches two groups counted twice), since the confirm
+admits them all. One statement matches the entries the copies name with the directory's live
 groups before it orders and cuts them, so a match named less often than entries the
 directory does not hold is still listed or counted; only the listed matches have their
 members counted. The confirm sends the dry run's `preview_sha256`, which holds while the
@@ -3208,17 +3209,19 @@ once per level of a pass, not once per walk. A cycle cut is an edge back into th
 one depth-first walk over the turn's groups, one for each cycle it breaks. A group
 flattened through one whose members were not read whole admits nobody. The flattening
 reads each group's own members once and joins the members of a group several groups hold
-once, so a directory where many groups hold one large group costs the size of the
-directory, not the holders times the large group. The turn also writes a row per address a
-directory record lists, kept only as `person_hash(org, "email", address)` with a state
-(`loom.org_identity_people`), and the record's other addresses as `verified` aliases,
-`origin: directory`, of the person whose account holds its primary, through the org's
-alias claim check; an address the person already holds as an alias an admin entered,
-`pending` included, stays the admin's. A page proves again each directory alias its
-records still list for the alias's person, setting `proved_at` to the turn's claim time
-under the org's alias lease, so a page whose records list an alias takes that lease even
-when it claims none. A complete turn retires the groups and people it did not list, and
-every directory alias no page of it proved. The proof is of the (person, address) pair,
+once, so a directory where many groups hold one large group reads that group once, not
+once per holder; each holder's flattened row still carries the large group's members, and
+the turn's end hashes each address once however many rows carry it. The turn also writes
+a row per address a directory record lists, kept only as
+`person_hash(org, "email", address)` with a state (`loom.org_identity_people`), and the
+record's other addresses as `verified` aliases, `origin: directory`, of the person whose
+account holds its primary, through the org's alias claim check; an address the person
+already holds as an alias an admin entered, `pending` included, stays the admin's. A page
+proves again each directory alias its records still list for the alias's person, setting
+`proved_at` to the turn's claim time under the org's alias lease, so a page whose records
+list an alias takes that lease even when it claims none. A complete turn retires every
+group and person it did not list, past the bound on one source's groups, and every
+directory alias no page of it proved. The proof is of the (person, address) pair,
 not of the address: an address another record lists now keeps no alias of a person whose
 record no longer lists it, as when that person left the directory or no longer maps to one
 active account, and the other person's claim, refused while the alias stood, passes at the

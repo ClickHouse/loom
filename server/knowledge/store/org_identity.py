@@ -297,7 +297,7 @@ async def evidence_matches(
     access lists of the source's live copies in `mirror` name matches a directory group
     with a live row: by its stable id, and with `by_email` by one of its addresses, which
     takes the groups `groups_by_email` takes for it. `items` is how many copies name the
-    entry. The most named first, at most `limit`, and how many match in all. One
+    entry. The most named first, at most `limit`, and how many matches in all. One
     statement that matches before it cuts, so a match the copies name rarely is counted,
     and neither the entries nor the directory's groups leave the store."""
     # The over-cap row names the readers past the cap, not a group.

@@ -178,11 +178,30 @@ async def _retire_all(org: str, *, spent: Callable[[], bool] = identity_stream.n
     stopped it after a page, so a later call finishes it."""
     before = to_whole_ms(utc_now())
     for key in (direct_key(org), org_key(org)):
-        await identity_stream.retire_keyed(key, before=before, spent=spent)
-        if spent():
+        _retired, finished = await _retire_key(key, before, spent)
+        if not finished:
             return False
     await retire(org, before, spent=spent)
     return not spent()
+
+
+async def _retire_key(
+    key: identity_stream.GroupKey,
+    before: datetime,
+    spent: Callable[[], bool] = identity_stream.never_spent,
+) -> Phase:
+    """Tombstone every live group under the org's `key` read before `before`, calling
+    `retire_keyed` again while it stops at its bound of one source's groups: an org key
+    holds more while a replaced directory's groups sit beside the new one's. How many it
+    retired, and whether it finished before `spent` stopped it."""
+    done = 0
+    while True:
+        retired = await identity_stream.retire_keyed(key, before=before, spent=spent)
+        done += retired
+        if spent():
+            return done, False
+        if retired < identity_stream.IDENTITY_GROUPS_PER_SOURCE:
+            return done, True
 
 
 async def designate(org: str, namespace: str, name: str) -> None:
@@ -631,14 +650,22 @@ def _runs(found: Mapping[str, list[str] | None]) -> Iterator[dict[str, list[str]
 
 
 async def _write_flat(
-    src: KnowledgeSource, run: Mapping[str, list[str] | None], read_at: datetime, prove: Prove
+    src: KnowledgeSource,
+    run: Mapping[str, list[str] | None],
+    read_at: datetime,
+    prove: Prove,
+    hashed: dict[str, str],
 ) -> bool:
     """Write a run of flattened roots under the org's key, under the sources lease with the
-    turn proved again and the keep-out lists read right before the insert. False when a
-    list could not be read, so nothing was written."""
+    turn proved again and the keep-out lists read right before the insert. `hashed` holds
+    the hash of each address an earlier run of the turn's end hashed, and gains this run's,
+    so an address in many groups is hashed once. False when a list could not be read, so
+    nothing was written."""
     org = src.org
+    members = {a for found in run.values() for a in found or ()}
     # Hashed before the sources lease, whose hold is bounded for a few statements.
-    hashes = {a: address_hash(org, a) for found in run.values() for a in found or ()}
+    hashed.update((a, address_hash(org, a)) for a in members.difference(hashed))
+    hashes = {a: hashed[a] for a in members}
     async with source_ops.sources_lease(org, src.namespace):
         await _proved(prove)
         try:
@@ -662,8 +689,9 @@ async def end_turn(src: KnowledgeSource, read_at: datetime, *, whole: bool, prov
     """End the designated source's turn read at `read_at`: flatten each group it listed
     through the groups it holds into the memberships group entries read, `PAGE` walks at a
     time (`_Walks`) and each write within a page's members (`_runs`), under the sources
-    lease with the keep-out lists read again; then, for a `whole` turn, retire the groups,
-    people and directory aliases it did not list; and count the readers past the
+    lease with the keep-out lists read again and each address hashed once; then, for a
+    `whole` turn, retire every group, person and directory alias it did not list, the
+    groups past the bound on one source's (`_retire_key`); and count the readers past the
     per-reader cap into the org key's over-cap row. The edges between the listed groups
     that the walks cut are counted once each (`cut_edges`), not once for each group whose
     walk cuts them.
@@ -682,18 +710,19 @@ async def end_turn(src: KnowledgeSource, read_at: datetime, *, whole: bool, prov
     # Off the event loop: a directory of many groups past the bound takes several passes.
     ended.depth_cut, ended.cycle_cut = await asyncio.to_thread(cut_edges, nesting)
     walks = _Walks(org, read_at, nesting, complete)
+    hashed: dict[str, str] = {}
     for at in range(0, len(walks.order), PAGE):
         found = await walks.page(walks.order[at : at + PAGE])
         for run in _runs(dict(sorted(found.items()))):
-            if not await _write_flat(src, run, read_at, prove):
+            if not await _write_flat(src, run, read_at, prove, hashed):
                 ended.unread, ended.whole = True, False
                 return ended
         await asyncio.sleep(0)  # a page that read and wrote nothing still lets others run
     await _proved(prove)
     if whole:
         set_query_tag("knowledge.identity.retire")
-        await identity_stream.retire_keyed(direct_key(org), before=read_at)
-        ended.retired = await identity_stream.retire_keyed(org_key(org), before=read_at)
+        await _retire_key(direct_key(org), read_at)
+        ended.retired, _finished = await _retire_key(org_key(org), read_at)
         await retire(org, read_at)
     counted = await identity_stream.write_cap_keyed(
         org_key(org),
@@ -923,7 +952,8 @@ async def known_address(org: str, address_hashes: Collection[str]) -> set[str]:
     """Of `address_hashes` (`person_hash(org, "email", address)`), those an org identity
     people row holds in any state: a person the directory lists or listed, with or without
     an account, removed or erased. Raises when the table cannot be read, never answering
-    none for an unread table."""
+    none for an unread table. No server path calls it; its ClickHouse case asserts the
+    lookup."""
     return await store.known(org, address_hashes)
 
 
@@ -969,7 +999,7 @@ class EvidencePreview:
     """What declaring a source's group evidence admits (`evidence_preview`)."""
 
     groups: list[EvidenceGroup]  # the most named first, at most the call's limit
-    matched: int  # every group the source's copies name that the directory matches
+    matched: int  # every match of an entry the source's copies name with a directory group
     designated: KnowledgeSource | None  # the org's identity source
     preview_sha256: str  # what a confirm sends (`evidence_hash`)
 
@@ -977,11 +1007,12 @@ class EvidencePreview:
 async def evidence_preview(
     src: KnowledgeSource, evidence: GroupEvidence, *, limit: int
 ) -> EvidencePreview:
-    """What declaring `evidence` on `src` admits: each group its copies' lists name that
-    the org identity source matches, by stable id or, from an authoritative directory, by
-    one of its addresses, with how many copies name it, how many members the directory
-    holds and how many of those the source's own evidence does not; at most `limit`, the
-    most named first, and how many match in all, each of which a confirm admits."""
+    """What declaring `evidence` on `src` admits: each match of a group entry its copies'
+    lists name with a group of the org identity source, by stable id or, from an
+    authoritative directory, by one of its addresses, with how many copies name the entry,
+    how many members the directory holds and how many of those the source's own evidence
+    does not; at most `limit`, the most named first, and how many matches there are, each
+    of which a confirm admits."""
     designated = await source_of(src.org)
     digest = evidence_hash(src, evidence, designated)
     mirror = (

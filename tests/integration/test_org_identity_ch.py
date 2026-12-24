@@ -1,18 +1,19 @@
 """The org identity source's statements and passes in this process, on a real ClickHouse:
-the mail guard's lookup answers every state and raises on an unread table; the retirement
+the address lookup answers every state and raises on an unread table; the retirement
 pass retires a removed designated source's memberships, people, groups and directory
 aliases and rewrites its row without the option, and retires nothing for an org that
 designated another since; a directory group a complete turn dropped matches no address; a
 group entry of a source declaring the org's evidence is judged by the org's rows; a user
 erasure's `erased` rows outrank a turn's and its rewrite leaves no membership naming the
-user; a page of thousands of addresses loads whole; a page and a turn's end after a clear
-are refused by their proof; a replace keeps the old directory until the new source's first
-complete turn; a page claims its directory aliases under the org's alias lease and then the
-sources lease, in one check of two statements; an address another record lists now leaves
-the person whose record no longer lists it; a retirement leaves an alias rewritten since
-its pick; and the group evidence dry run's statements count the copies and members the
-directory adds. The Postgres authority's case runs the designated source's turn and its
-removal on that authority's source and alias rows."""
+user; its step waits for a racing turn and leaves no version naming the user; a page of
+thousands of addresses loads whole; a page and a turn's end after a clear are refused by
+their proof; a replace keeps the old directory until the new source's first complete turn;
+a page claims its directory aliases under the org's alias lease and then the sources lease,
+in one check of two statements; an address another record lists now leaves the person
+whose record no longer lists it; a retirement leaves an alias rewritten since its pick; and
+the group evidence dry run's statements count the copies and members the directory adds.
+The Postgres authority's case runs the designated source's turn and its removal on that
+authority's source and alias rows."""
 
 from __future__ import annotations
 
@@ -265,7 +266,7 @@ async def ch() -> Any:
 async def test_known_address_answers_every_state_and_raises_on_an_unread_table(
     ch: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when the mail guard's lookup leaves out a person the directory listed, an
+    """Fails when the address lookup leaves out a person the directory listed, an
     address held only as a directory alias, a removed or an erased person, answers an
     unknown hash, or answers none for a table it could not read."""
     from server.core.datetimes import utc_now
@@ -437,6 +438,84 @@ async def test_a_user_erasures_rows_outrank_a_turns_and_its_rewrite_leaves_no_me
     assert naming == []
     people = await store.people_of(org, [address_hash(org, ANN)])
     assert people[address_hash(org, ANN)]["state"] == ERASED
+
+
+async def test_a_user_erasure_leaves_no_version_naming_the_user_after_a_racing_turn(
+    ch: Any, worker_source_org: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the user erasure's step leaves an older version of an org identity
+    membership row naming the user, which its census counts as residue; when it rewrites
+    before the designated source's running turn has ended, so the row that turn lands once
+    the step has read the running turns names the user; when it drops another member with
+    the user; or when the user's people row is not `erased` at the top version."""
+    import asyncio
+
+    from server.core import leases
+    from server.core.ch import get_client, sequential_reads
+    from server.core.datetimes import utc_now
+    from server.erasure.app import saga_steps, speaker_saga
+    from server.erasure.store import census
+    from server.knowledge.app import identity_stream, org_identity, speaker_documents
+    from server.knowledge.domain.org_identity import (
+        ERASED,
+        ORG_NAMESPACE,
+        TOP_VERSION,
+        address_hash,
+    )
+    from server.knowledge.domain.sources import turn_lease_name
+    from server.knowledge.store import sources as source_store
+
+    org = worker_source_org(unique_org("org-identity-user-erasure"))
+    await source_store.insert_assigned_source(_source(org))
+    at = utc_now() - timedelta(minutes=5)
+    # Three turns' versions of each key's row naming Ann.
+    for turn in range(3):
+        for key in (org_identity.org_key(org), org_identity.direct_key(org)):
+            await identity_stream.write_keyed(
+                key, {"g-eng": [ANN, BOB]}, at + timedelta(seconds=turn), capped=False
+            )
+    read = asyncio.Event()
+    running_turns = speaker_documents.running_turns
+
+    async def read_running(org_: str, namespaces: Any) -> Any:
+        found = await running_turns(org_, namespaces)
+        read.set()
+        return found
+
+    monkeypatch.setattr(speaker_documents, "running_turns", read_running)
+    monkeypatch.setattr(speaker_saga, "TURN_WAIT_POLL_S", 0.05)
+    # A turn holding its lease, which read the keep-out lists before the erasure's
+    # `erased` rows, lands a row naming Ann once the step has read the running turns.
+    async with leases.cluster_lease(turn_lease_name(org, HOME, "people"), ttl_s=60.0):
+        step = asyncio.create_task(saga_steps._step_rewrite_org_identity_members_by_user(org, ANN))
+        await read.wait()
+        await identity_stream.write_keyed(
+            org_identity.org_key(org), {"g-ops": [ANN]}, utc_now(), capped=False
+        )
+        assert not step.done()
+    assert await step > 0
+
+    spellings = await saga_steps.census_spellings(org, "user_id", ANN)
+    residue = await census.table_residue(org, "user_id", ANN, spellings=spellings, contact_keys=[])
+    assert residue["loom.knowledge_group_members"] == 0
+    with sequential_reads():
+        rows = await get_client().query_all(
+            "SELECT source_id, `group`, members FROM loom.knowledge_group_members FINAL "
+            "WHERE org = {org:String} AND namespace = {ns:String} AND `group` != '' "
+            "ORDER BY source_id, `group`",
+            params={"org": org, "ns": ORG_NAMESPACE},
+        )
+        people = await get_client().query_all(
+            "SELECT state, version FROM loom.org_identity_people FINAL "
+            "WHERE org = {org:String} AND address_sha256 = {sha:String}",
+            params={"org": org, "sha": address_hash(org, ANN)},
+        )
+    assert {(r["source_id"], r["group"]): list(r["members"]) for r in rows} == {
+        ("org-identity", "g-eng"): [BOB],
+        ("org-identity", "g-ops"): [],
+        ("org-identity-direct", "g-eng"): [BOB],
+    }
+    assert [(r["state"], int(r["version"])) for r in people] == [(ERASED, TOP_VERSION)]
 
 
 async def test_a_page_writes_nothing_for_an_erased_person(ch: Any) -> None:

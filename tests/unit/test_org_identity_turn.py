@@ -392,11 +392,13 @@ async def test_a_turns_end_writes_within_a_pages_members_and_hashes_outside_the_
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when one write of a turn's end inserts more members than one page of the turn
-    sends, or hashes its addresses inside the sources lease."""
+    sends, hashes its addresses inside the sources lease, or hashes again an address an
+    earlier write of the turn's end hashed."""
     monkeypatch.setattr(app, "IDENTITY_MEMBERS_MAX", 2)
     _listed(monkeypatch, {"g1": ["g2"], "g2": [], "g3": []})
     writes: list[dict[str, Any]] = []
     hashed_under: set[int] = set()
+    hashed_addresses: list[str] = []
 
     async def write_keyed(key: Any, groups: Any, read_at: datetime, *, capped: bool) -> int:
         writes.append(dict(groups))
@@ -404,6 +406,7 @@ async def test_a_turns_end_writes_within_a_pages_members_and_hashes_outside_the_
 
     def hashed(org: str, address: str) -> str:
         hashed_under.add(world.lease.held)
+        hashed_addresses.append(address)
         return address_hash(org, address)
 
     monkeypatch.setattr(app.identity_stream, "write_keyed", write_keyed)
@@ -412,6 +415,8 @@ async def test_a_turns_end_writes_within_a_pages_members_and_hashes_outside_the_
     # g1 holds two members, g2 and g3 one each: g1 and g2 together pass the bound.
     assert [sorted(w) for w in writes] == [["g1"], ["g2", "g3"]]
     assert hashed_under == {0}
+    # g2's member is in both writes, and hashed by the first alone.
+    assert sorted(hashed_addresses) == [f"{g}@example.com" for g in ("g1", "g2", "g3")]
 
 
 async def test_a_replace_clears_the_old_source_before_it_sets_the_new(

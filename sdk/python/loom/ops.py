@@ -42161,13 +42161,13 @@ class OrgGetBody(TypedDict, total=False):
 
 
 class OrgIdentitySourceInput(TypedDict, total=False):
-    "Read the org's identity source: the designated source, when its last complete"
+    "Read the org's identity source and its last complete identity turn."
 
     org: Required[str]
 
 
 class OrgIdentitySourceBody(TypedDict, total=False):
-    "Read the org's identity source: the designated source, when its last complete"
+    "Read the org's identity source and its last complete identity turn."
 
     org: NotRequired[str]
 
@@ -42344,7 +42344,7 @@ class OrgScimRevokeOutput(TypedDict, total=False):
 
 
 class OrgSetIdentitySourceInput(TypedDict, total=False):
-    "Designate the org's identity source, replacing any other, or clear the designation"
+    "Designate the org's identity source, or clear the designation with `clear`."
 
     org: Required[str]
     namespace: NotRequired[str]
@@ -42353,7 +42353,7 @@ class OrgSetIdentitySourceInput(TypedDict, total=False):
 
 
 class OrgSetIdentitySourceBody(TypedDict, total=False):
-    "Designate the org's identity source, replacing any other, or clear the designation"
+    "Designate the org's identity source, or clear the designation with `clear`."
 
     org: NotRequired[str]
     namespace: NotRequired[str]

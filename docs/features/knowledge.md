@@ -3524,9 +3524,10 @@ server of the deployment reads it (503 `rollout_incomplete` until then).
 - A mirrored source reads that evidence for its group entries once its admin declares
   `group_evidence: org` on `knowledge.source.update`; the source's Access tab in the
   dashboard shows it under Group evidence. A dry run (`dry_run=true`) lists the 100 most
-  named of the groups the source's copies name that the directory matches, the copies
-  naming each and the members the directory adds beyond the source's own evidence, and
-  counts every match in `groups_matched`, since the confirm admits them all. The confirm
+  named of the matches between the group entries the source's copies name and the
+  directory's groups, the copies naming each entry and the members the directory adds
+  beyond the source's own evidence, and counts every match in `groups_matched`, since the
+  confirm admits them all; an entry that matches two groups counts twice. The confirm
   sends its `preview_sha256` (409 `preview_required` or `preview_changed` otherwise). An
   entry matches a directory group by its stable id, and by one of its addresses only with
   `authoritative_directory: true`; a group known only by its display name admits nobody.

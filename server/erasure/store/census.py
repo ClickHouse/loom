@@ -1730,7 +1730,7 @@ NO_MEMORY_CONTENT: dict[str, str] = {
         "as its keyed hash, with a state. A refusal record that outlives the person on "
         "purpose: a user erasure writes the user's addresses `erased` "
         "(`org_identity_members.rewrite`), which keeps them out of every later directory "
-        "turn and lets the personal-mailbox guard still refuse them; deleted with the org."
+        "turn; deleted with the org."
     ),
     "loom.org_identity_groups": (
         "org-scoped: the org identity source's directory groups, their ids, display names, "

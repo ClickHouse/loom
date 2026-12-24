@@ -1,9 +1,12 @@
 """The org identity source's statements: the reads that decide what a turn, an erasure or
 a retirement writes run past every committed write, every write is committed before it
-returns, and a retirement stops after the page its budget runs out on."""
+returns, a retirement stops after the page its budget runs out on, and a clear retires
+every group of an org key past the bound on one source's groups."""
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any
 from unittest.mock import AsyncMock
@@ -17,7 +20,13 @@ from server.core.ch_writes import committed_insert_settings
 from server.knowledge.app import identity_stream
 from server.knowledge.app import org_identity as app
 from server.knowledge.domain.group_cap import CAP_GROUP
-from server.knowledge.domain.org_identity import ACTIVE, ERASED, REMOVED
+from server.knowledge.domain.org_identity import (
+    ACTIVE,
+    DIRECT_SOURCE_ID,
+    ERASED,
+    ORG_SOURCE_ID,
+    REMOVED,
+)
 from server.knowledge.domain.sources import MIRRORED_ACCESS, GroupEvidence, KnowledgeSource
 from server.knowledge.store import group_members as group_store
 from server.knowledge.store import org_identity as store
@@ -129,6 +138,44 @@ async def test_a_group_retirement_stops_after_the_page_its_budget_runs_out_on(
     assert all(
         r["deleted"] and r["members"] == [] for c in insert.await_args_list for r in c.args[0]
     )
+
+
+async def test_a_clear_retires_every_org_group_past_one_sources_bound(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a clear stops at the bound on one source's groups, which leaves an org key
+    holding more, as it does beside a replaced directory's groups, with live memberships
+    that keep admitting through a source declaring the org's evidence after the clear; or
+    when a retirement its budget cut answers that it finished, so a removed source's row
+    loses the option with groups still live."""
+    live = {sid: [f"g-{i}" for i in range(7)] for sid in (ORG_SOURCE_ID, DIRECT_SOURCE_ID)}
+
+    async def older_than(
+        org: str, mirror: str, source_id: str, before: datetime, *, limit: int
+    ) -> list[str]:
+        return live[source_id][:limit]
+
+    async def insert(rows: list[dict[str, Any]]) -> None:
+        for r in rows:
+            assert r["deleted"]
+            live[r["source_id"]].remove(r["group"])
+
+    @asynccontextmanager
+    async def designation(org: str) -> AsyncIterator[None]:
+        yield
+
+    monkeypatch.setattr(identity_stream, "IDENTITY_GROUPS_PER_SOURCE", 3)
+    monkeypatch.setattr(identity_stream, "RETIRE_PAGE", 2)
+    monkeypatch.setattr(identity_stream.store, "older_than", older_than)
+    monkeypatch.setattr(identity_stream.store, "version_for", AsyncMock(return_value=7))
+    monkeypatch.setattr(identity_stream.store, "insert", insert)
+    monkeypatch.setattr(app, "retire", AsyncMock(return_value=0))
+    monkeypatch.setattr(app, "designation_lease", designation)
+    monkeypatch.setattr(app, "_designated", AsyncMock(return_value=[]))
+    assert not await app._retire_all("acme", spent=lambda: True)
+    assert [len(names) for names in live.values()] == [7, 5]
+    await app.clear("acme")
+    assert live == {ORG_SOURCE_ID: [], DIRECT_SOURCE_ID: []}
 
 
 def _person(sha: str, state: str = ACTIVE, synced_at: datetime = EARLIER) -> dict[str, Any]:

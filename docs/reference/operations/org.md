@@ -200,7 +200,7 @@ Record that the org holds a mail domain once DNS serves the TXT record org.domai
 
 ## `org.identity_source`
 
-Read the org's identity source: the designated source, when its last complete identity turn started, and that turn's counts.
+Read the org's identity source and its last complete identity turn.
 
 `POST /v1/org.identity_source` · MCP `loom_org_identity_source` · role `org_admin` · idempotent · not listed under the MCP `all` toolset · experimental
 
@@ -362,7 +362,7 @@ The org's default retention; 0 when it was never set.
 
 ## `org.set_identity_source`
 
-Designate the org's identity source, replacing any other, or clear the designation with `clear`.
+Designate the org's identity source, or clear the designation with `clear`.
 
 `POST /v1/org.set_identity_source` · not served over MCP · role `org_admin` · idempotent · audited · experimental
 

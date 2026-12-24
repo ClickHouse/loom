@@ -18,10 +18,11 @@ _NAME = "The source's name"
 
 
 class OrgSetIdentitySourceInput(BaseModel):
-    """Designate the org's identity source, replacing any other, or clear the designation
-    with `clear`. A clear retires every membership, directory alias and person the source
-    loaded before it answers; a replace keeps them until the new source's first complete
-    turn."""
+    """Designate the org's identity source, or clear the designation with `clear`.
+
+    A designation replaces any other. A clear retires every membership, directory alias and
+    person the source loaded before it answers; a replace keeps them until the new source's
+    first complete turn."""
 
     org: str = Field(description="The org: the caller's own.")
     namespace: str = Field("", max_length=256, description=_NAMESPACE + "; not sent with clear.")
@@ -38,8 +39,10 @@ class OrgSetIdentitySourceInput(BaseModel):
 
 
 class OrgIdentitySourceInput(BaseModel):
-    """Read the org's identity source: the designated source, when its last complete
-    identity turn started, and that turn's counts."""
+    """Read the org's identity source and its last complete identity turn.
+
+    The answer names the designated source, when its last complete identity turn started,
+    and that turn's counts."""
 
     org: str = Field(description="The org: the caller's own.")
 

@@ -2347,7 +2347,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         limit=8,
         ch=c,  # type: ignore[arg-type]
     ),
-    # A turn's keep-out read, the mail guard's lookup and an evidence read by address.
+    # A turn's keep-out read, the address lookup and an evidence read by address.
     "erased directory addresses": lambda c: org_identity_store.erased(
         "acme",
         ["h1"],

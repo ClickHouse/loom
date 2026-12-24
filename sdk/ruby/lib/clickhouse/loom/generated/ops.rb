@@ -4377,7 +4377,7 @@ module ClickHouse
         end
 
         # `org.identity_source` (org_admin, Idempotency-Key, experimental).
-        # Read the org's identity source: the designated source, when its last complete
+        # Read the org's identity source and its last complete identity turn.
         # Required: org.
         def identity_source(body = nil, request_options: nil, **fields)
           call_op("org.identity_source", body, fields, request_options)
@@ -4434,7 +4434,7 @@ module ClickHouse
         end
 
         # `org.set_identity_source` (org_admin, Idempotency-Key, experimental).
-        # Designate the org's identity source, replacing any other, or clear the designation
+        # Designate the org's identity source, or clear the designation with `clear`.
         # Required: org.
         def set_identity_source(body = nil, request_options: nil, **fields)
           call_op("org.set_identity_source", body, fields, request_options)
