@@ -4310,6 +4310,8 @@ describe("ReviewQueue", () => {
     await openBrowse(/Auto-resolved/);
     await userEvent.click(await screen.findByRole("button", { name: "Undo retirement of user_city" }, WAIT));
     expect(await screen.findByText("Restored", {}, WAIT)).toBeTruthy();
+    expect(screen.getByText("Expired")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Open retired memory user_city" })).toBeNull();
     expect(clearMemoryExpiry).not.toHaveBeenCalled();
     expect(vi.mocked(restoreMemory).mock.calls[0][2]).toMatchObject({ if_superseded_by: "id-user_city-new" });
   });

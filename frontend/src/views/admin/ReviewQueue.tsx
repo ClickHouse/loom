@@ -2672,7 +2672,10 @@ function AutoResolvedPanel({ active }: { active: boolean }) {
       if (r.current) states.set(r.memory_id, r.current);
       if (r.replacement) states.set(r.superseded_by, r.replacement);
     }
-    for (const r of rows ?? []) if (outcome.get(entryKey(r)) === "restored") states.delete(r.memory_id);
+    // Undoing a replacement leaves any independent expiry in force.
+    for (const r of rows ?? []) {
+      if (CLEAN_UP_REASONS.includes(r.reason) && outcome.get(entryKey(r)) === "restored") states.delete(r.memory_id);
+    }
     return (id: string) => {
       const state = states.get(id);
       return state?.status === "deleted" ? "Deleted" : state?.expired ? "Expired" : null;
