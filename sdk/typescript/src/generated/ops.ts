@@ -1219,6 +1219,7 @@ export interface CodeLesson {
   memory_key?: string;
   namespace?: string;
   excerpt?: string;
+  source_class?: string;
   code_state?: string;
   path?: string;
   changed_since?: string;

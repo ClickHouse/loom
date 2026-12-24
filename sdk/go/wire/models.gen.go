@@ -3519,6 +3519,7 @@ type CodeLesson struct {
 	MemoryKey               *string                       `json:"memory_key,omitempty"`
 	Namespace               *string                       `json:"namespace,omitempty"`
 	Excerpt                 *string                       `json:"excerpt,omitempty"`
+	SourceClass             *string                       `json:"source_class,omitempty"`
 	CodeState               *string                       `json:"code_state,omitempty"`
 	Path                    *string                       `json:"path,omitempty"`
 	ChangedSince            *string                       `json:"changed_since,omitempty"`

@@ -11399,6 +11399,7 @@ class CodeLesson(TypedDict, total=False):
     memory_key: NotRequired[str]
     namespace: NotRequired[str]
     excerpt: NotRequired[str]
+    source_class: NotRequired[str]
     code_state: NotRequired[str]
     path: NotRequired[str]
     changed_since: NotRequired[str]
