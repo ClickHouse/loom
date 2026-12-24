@@ -441,15 +441,18 @@ async def canonical_rows_by_ids(
     the canonical that answers for a hidden duplicate.
     Returns nothing for an id whose row is gone or no longer active, so the
     caller drops the duplicate without a substitute. Malformed ids are
-    skipped rather than bound, and the rest go a form field of ids a statement. A
-    canonical outside `scope` or the request's label scope is not returned: to this read
+    skipped rather than bound, and the rest are bound one form field of ids per statement.
+    A canonical outside `scope` or the request's label scope is not returned: to this read
     it is gone. Each namespace is scoped by its target (`naming.target_of`), as a read by
     id scopes its row.
 
-    memory_id is not in the sort key, so a `FINAL` read by it alone merges every row of
-    the namespaces. The read merges only the keys that hold one of the ids in some version,
-    found through the id's bloom-filter index: a superset of the keys whose head holds one,
-    and `FINAL` resolves each key the same whichever other keys it reads."""
+    memory_id is not in the sort key, so a `FINAL` read by it merges, with all their
+    columns, the granules that may hold one of the ids and the rows they share keys with.
+    The PREWHERE narrows `FINAL` to the keys that hold one of the ids in some version, found
+    through the id's bloom-filter index, which include every key whose head holds one;
+    `FINAL` resolves each key the same whichever other keys it reads. The PREWHERE runs
+    before the merge, on sort-key columns alone, so the other columns are read only for
+    those keys, and the id, state and label tests stay in the WHERE."""
     ids = _uuid_strings(memory_ids)
     nss = sorted({target_of(str(n)) for n in namespaces if n})
     if not ids or not nss:
@@ -473,8 +476,7 @@ async def canonical_rows_by_ids(
           AND (namespace, agent, user_id, session_id, memory_key) IN (
               SELECT namespace, agent, user_id, session_id, memory_key
               FROM loom.memory
-              PREWHERE org = {{org:String}} AND {in_names}
-              WHERE memory_id IN {{ids:Array(UUID)}}
+              WHERE org = {{org:String}} AND {in_names} AND memory_id IN {{ids:Array(UUID)}}
           )
         WHERE {in_label}
           AND memory_id IN {{ids:Array(UUID)}}
