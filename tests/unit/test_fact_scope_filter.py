@@ -764,8 +764,7 @@ async def test_stack_entries_carry_their_scope_label(
 
     def stored(key: str, tags: list[str]) -> dict[str, Any]:
         ident = {"memory_id": f"id-{key}", "session_id": "s-abc"}
-        row = {"memory_key": key, "value": '"text"', "tags": tags, "source_class": "asserted"}
-        return row | ident
+        return {"memory_key": key, "value": '"text"', "tags": tags, **ident}
 
     monkeypatch.setattr(stack, "current_file_rows", same_rows)
     monkeypatch.setattr(stack, "recall_guidance_with_events", no_guidance)

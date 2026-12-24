@@ -189,7 +189,6 @@ async def test_memory_stack_orders_pinned_before_recent_and_skips_repeats(
         "memory_type": "semantic",
         "value": "pinned fact",
         "memory_id": "00000000-0000-0000-0000-000000000001",
-        "source_class": "asserted",
     }
     fake = ch({})
     reads: list[str] = []
@@ -211,7 +210,6 @@ async def test_memory_stack_orders_pinned_before_recent_and_skips_repeats(
                     "memory_type": "semantic",
                     "value": "recent",
                     "recall_count": 2,
-                    "source_class": "asserted",
                 },
             ]
         return []
