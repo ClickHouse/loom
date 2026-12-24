@@ -1,10 +1,12 @@
 """The confirm of a declassification: it counts the rows it rewrote, a row that moved since
 the selection left out, a memory row whose head moved before its write among them, and a
-memory row whose version landed before what follows it failed counted in; a
+memory row whose version landed before what follows it failed counted in; its audit row
+names the rows written by kind and id, its journal record counts them; a
 refusal part-way still writes the audit row and the journal
 record of the rows already widened, then answers; the audit row is written before the
 removal estimates are lowered, and a failure of those neither loses it nor hides a
-refusal; a reviewed confirm of the writes of no run writes its audit row alone; and a row
+refusal; a reviewed confirm of the writes of no run writes its audit row alone, marking
+the newest write it hashed, and answers an error when that row is not written; and a row
 whose title an answer carries is recorded read by its whole key and its revision."""
 
 from __future__ import annotations
@@ -72,6 +74,12 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         state["audit"].append((event, kw["subject"]))
         return ""
 
+    async def emit_strict(event: str, **kw: Any) -> str:
+        if isinstance(state.get("strict"), Exception):
+            raise state["strict"]
+        state["strict"] = True
+        return await emit(event, **kw)
+
     async def record(change: Any) -> list[str]:
         state["journal"].append(change)
         return []
@@ -82,6 +90,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(store, "select", select)
     monkeypatch.setattr(declassify_places, "place", place)
     monkeypatch.setattr(declassify.audit, "emit", emit)
+    monkeypatch.setattr(declassify.audit, "emit_strict", emit_strict)
     monkeypatch.setattr(declassify.governance_journal, "record", record)
     monkeypatch.setattr(declassify, "writer_actor", lambda: "ana@example.com")
     return state
@@ -101,9 +110,12 @@ async def test_a_confirm_counts_the_rows_it_rewrote(world: dict[str, Any]) -> No
     assert (out.count, out.declassified, out.moved_to_target) == (3, 2, 2)
     ((event, subject),) = world["audit"]
     assert (event, subject["count"], subject["moved"]) == ("governance.declassified", 2, 2)
+    # The rows written, by ids that name no content; the journal record counts them.
+    assert subject["rows"] == {"memory": ["m1", "m3"]}
     (change,) = world["journal"]
     assert (change.body["count"], change.effect) == (2, "widening")
-    assert "reason" not in change.body
+    assert "reason" not in change.body and "rows" not in change.body
+    assert "strict" not in world
 
 
 async def test_a_memory_row_whose_head_moved_before_its_write_is_left(
@@ -254,7 +266,36 @@ async def test_a_reviewed_confirm_of_no_run_writes_its_audit_row_alone(
     assert (out.count, out.declassified, asked) == (1, 0, ["", "", "", ""])
     ((_, subject),) = world["audit"]
     assert (subject["run"], subject["reviewed"], subject["count"]) == ("", True, 1)
+    # The review marks the newest write it hashed, and its row is written or refused.
+    assert (subject["reviewed_through"], world["strict"]) == ("2026-01-02T00:00:00.000Z", True)
     assert world["journal"] == []
+
+
+async def test_a_reviewed_confirm_whose_audit_row_fails_answers_the_error(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The row is what settles the run: a confirm that could not write it says so rather
+    than answering a review the worklist never sees."""
+    write = store.Declared(datetime(2026, 1, 2), "memory.set", "bot", "m1", "k1", "", "", "r1", ())
+
+    async def last_review(org: str, target: str, run: str, **kw: Any) -> datetime:
+        return datetime(1970, 1, 1)
+
+    async def declared(org: str, target: str, declaration: str, **kw: Any) -> list[Any]:
+        return [write]
+
+    async def answers(org: str, target: str) -> bool:
+        return True
+
+    monkeypatch.setattr(store, "last_review", last_review)
+    monkeypatch.setattr(store, "declared", declared)
+    monkeypatch.setattr(declassify, "answers_for_target", answers)
+    world["strict"] = RuntimeError("the audit log cannot be written")
+    body = {"org": "acme", "namespace": "team", "run": "r1", "reviewed": True}
+    preview = (await HANDLE(GovernanceDeclassifyInput(**body))).preview_sha256
+    with pytest.raises(RuntimeError, match="cannot be written"):
+        await HANDLE(GovernanceDeclassifyInput(**body, dry_run=False, preview_sha256=preview))
+    assert world["audit"] == []
 
 
 async def test_a_reviewed_preview_hashes_each_writes_revision(

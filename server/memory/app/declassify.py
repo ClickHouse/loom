@@ -37,6 +37,7 @@ from typing import Any, Final, get_args
 from server.auth import authz, namespace_labels
 from server.auth.context import current_auth
 from server.core import ch, governance_journal, label_scope, naming, request_work
+from server.core.datetimes import iso_utc_ms
 from server.core.error_summary import error_summary
 from server.core.errors import (
     AuthInsufficientError,
@@ -214,7 +215,8 @@ class Reader:
             if label_scope.is_person_entry(e):
                 persons = 1
                 continue
-            names.add(label_scope.entry_namespace(e.rpartition(":")[0] if ":" in e else e))
+            removal = label_scope.removal_key(e)
+            names.add(removal[0] if removal is not None else label_scope.entry_namespace(e))
         return (await self.split(names))[1] + persons
 
 
@@ -497,7 +499,13 @@ async def _reviewed(input: GovernanceDeclassifyInput) -> GovernanceDeclassifyOut
         return _answer(input, count=len(writes), preview=preview)
     if input.preview_sha256 != preview:
         raise PreconditionFailedError(CHANGED_TEXT, reason="preview_changed")
-    await _audit(input, preview, drop=[], count=len(writes), moved=0)
+    # The review marks the writes up to the newest one it hashed, never up to its own time
+    # (`store.last_review`): a write stamped earlier whose audit row had not landed when the
+    # writes were read still waits. Its audit row alone settles the run, so a failure to
+    # write it answers an error.
+    body = _body(input, preview, drop=[], count=len(writes), moved=0)
+    body["reviewed_through"] = iso_utc_ms(max((w.ts for w in writes), default=None))
+    await _audit(input, body, strict=True)
     return _answer(input, count=len(writes), preview=preview)
 
 
@@ -518,6 +526,14 @@ class _Written:
 
 def _moved(written: Sequence[_Written]) -> int:
     return sum(w.moved for w in written)
+
+
+def _ids(written: Sequence[_Written]) -> dict[str, list[str]]:
+    """The ids of the rows written, by kind, each sorted."""
+    out: dict[str, list[str]] = {}
+    for w in written:
+        out.setdefault(_kind(w.row), []).append(w.row.id)
+    return {kind: sorted(ids) for kind, ids in sorted(out.items())}
 
 
 async def _rewrite(
@@ -581,22 +597,25 @@ async def _lower_summary(
 
 
 async def _audit(
-    input: GovernanceDeclassifyInput, preview: str, *, drop: Sequence[str], count: int, moved: int
+    input: GovernanceDeclassifyInput, subject: dict[str, Any], *, strict: bool = False
 ) -> None:
-    await audit.emit(
+    """The confirm's `governance.declassified` audit row; `strict` raises when it is not
+    written."""
+    emit = audit.emit_strict if strict else audit.emit
+    await emit(
         EVENT,
         org=input.org,
         namespace=input.namespace,
         actor=writer_actor() or "",
-        subject=_body(input, preview, drop=drop, count=count, moved=moved),
+        subject=subject,
     )
 
 
 def _body(
     input: GovernanceDeclassifyInput, preview: str, *, drop: Sequence[str], count: int, moved: int
 ) -> dict[str, Any]:
-    """What the audit row and the journal record hold: ids, the selector's digest and
-    counts, never a title."""
+    """What the audit row and the journal record hold: the selector's digest, the dropped
+    namespaces and counts, never a title."""
     return {
         "target": input.namespace,
         "selector_sha256": sha256_value(selector_value(input)),
@@ -618,10 +637,12 @@ async def _record(
     written: Sequence[_Written],
 ) -> None:
     """The confirm's audit row, then its widening record in the governance journal, each
-    counting the rows written."""
+    counting the rows written. The audit row also names each row written by its kind and
+    id, which names no content: at most `declassify_rows_max` ids, more than a journal
+    record holds."""
     count, moved = len(written), _moved(written)
-    await _audit(input, preview, drop=drop, count=count, moved=moved)
     body = _body(input, preview, drop=drop, count=count, moved=moved)
+    await _audit(input, {**body, "rows": _ids(written)})
     body.pop("reason")
     await governance_journal.record(
         governance_journal.Change(

@@ -6,12 +6,14 @@ and declassify-role holders, a run of '' included; nothing for anyone else, for 
 under the bot rules or for a target that does not ask. The backlog counts the items the
 lister lists, whoever reviews them: none for a set of a person's entry alone or of an
 earlier incarnation's. The label sets are read for the review targets' shadows alone, and
-a read at its bound answers `capped`."""
+a read at its bound answers `capped`, as does a cut of the org's review names, whose read
+takes a shadow's person entries as one."""
 
 from __future__ import annotations
 
 from dataclasses import replace
 from datetime import datetime
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -196,6 +198,47 @@ async def test_a_label_set_read_at_its_bound_answers_capped(
     assert "counted to its read bound" in caplog.text
 
 
+async def test_a_cut_of_the_review_names_answers_capped(world: dict[str, Any]) -> None:
+    world["waiting"] = {("r1", 7): SINCE}
+    for ns in ("legal", "team"):
+        world["reach"][(ns, Role.VIEWER)] = True
+    world["reach"][("legal", Role.ADMIN)] = True
+    world["names"] = replace(world["names"], cut=True)
+    total, capped, _ = await labelled_list.labelled_outputs_waiting("acme", "legal", 50, None)
+    assert (total, capped) == (1, True)
+
+
+async def test_the_review_names_take_a_shadows_people_as_one_entry_and_say_when_cut(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """However many people a shadow's sets name, they take one place of the read's bound,
+    and a shadow whose sets name only people still names its target."""
+    rows = [
+        {"namespace": "ops~derived", "entry": "user:"},
+        {"namespace": "team~derived", "entry": "legal#0"},
+    ]
+    client = _Client(rows)
+
+    async def org_state(org: str) -> Any:
+        return SimpleNamespace(facts={})
+
+    monkeypatch.setattr(namespace_labels.ch, "get_client", lambda: client)
+    monkeypatch.setattr(namespace_labels.pg, "enabled", lambda: False)
+    monkeypatch.setattr(namespace_labels, "_state", org_state)
+    names = await namespace_labels._load_review("acme")
+    assert (names.label_namespaces, names.shadowed, names.cut) == (
+        {"legal"},
+        {"ops", "team"},
+        False,
+    )
+    ((sql, _, sequential),) = client.seen
+    assert "arrayMap(e -> if(startsWith(e, 'user:'), 'user:', e), input_namespaces)" in sql
+    assert sequential
+    assert "starts_with(e.name, 'user:') THEN 'user:'" in namespace_labels._NAMES_PG
+    client.answer = rows * namespace_labels.REVIEW_NAMES_MAX
+    assert (await namespace_labels._load_review("acme")).cut
+
+
 async def test_the_backlog_reads_the_label_sets_of_the_review_shadows_alone(
     world: dict[str, Any],
 ) -> None:
@@ -224,6 +267,8 @@ async def test_the_runs_statement_reads_by_the_targets_and_sequentially(
     ((sql, params, sequential),) = client.seen
     assert "namespace IN {targets:Array(String)}" in sql and "ts >= {bound:DateTime64(3)}" in sql
     assert "JSONExtractBool(subject, 'reviewed')" in sql and "USING (namespace, run)" in sql
+    # A review marks the writes up to the newest one it hashed, never up to its own time.
+    assert "JSONExtractString(subject, 'reviewed_through')" in sql and "max(ts)" not in sql
     # One past the cap a target, to tell a target at the cap from one past it.
     assert "LIMIT {cap:UInt32} BY target" in sql and params["cap"] == 6
     assert (params["targets"], sequential) == (["ops", "team"], True)

@@ -620,7 +620,8 @@ async def cited(
 ) -> dict[tuple[str, str, str], tuple[str, ...]]:
     """The references the latest write of each memory id and of each (target, document
     address) sent in `derived_from`, by (target, memory id, address) with the other '';
-    read from `oldest` on. A write that sent none is absent."""
+    read from `oldest` on. A write that sent none answers none; an id with no write since
+    `oldest` is absent."""
     if not memory_ids and not uris:
         return {}
     params = {
@@ -636,7 +637,6 @@ async def cited(
     return {
         (str(r["target"]), str(r["mid"]), str(r["uri"])): tuple(str(x) for x in r["refs"] or ())
         for r in rows
-        if r["refs"]
     }
 
 
@@ -834,11 +834,13 @@ async def sets_naming(
 @dataclass(frozen=True, slots=True)
 class Rows:
     """Which live rows a labelled list reads: those of `names` (a target, its shadow), of
-    the label sets `sets` when given, and carrying one of `lapsed` when given."""
+    the label sets `sets` when given, and, when `lapsed` is given, carrying an entry it
+    pairs with the row's own namespace, (namespace, entry): an entry that lapsed in one
+    target may still hold in another."""
 
     names: tuple[str, ...]
     sets: tuple[int, ...] | None = None
-    lapsed: tuple[str, ...] | None = None
+    lapsed: tuple[tuple[str, str], ...] | None = None
 
     def where(self, params: dict[str, Any]) -> str:
         params["r_names"] = list(self.names)
@@ -848,7 +850,10 @@ class Rows:
             terms.append("has({r_sets:Array(UInt64)}, label_set_id)")
         if self.lapsed is not None:
             params["r_lapsed"] = list(self.lapsed)
-            terms.append("hasAny(reach_removed, {r_lapsed:Array(String)})")
+            terms.append(
+                "arrayExists(e -> has({r_lapsed:Array(Tuple(String, String))}, (namespace, e)),"
+                " reach_removed)"
+            )
         return " AND ".join(terms)
 
     def where_pg(self, args: list[Any]) -> str:
@@ -858,8 +863,11 @@ class Rows:
             args.append([set_ids.pg_int64(i) for i in self.sets])
             terms.append(f"label_set_id = ANY(${len(args)}::bigint[])")
         if self.lapsed is not None:
-            args.append(list(self.lapsed))
-            terms.append(f"reach_removed && ${len(args)}::text[]")
+            args += [[n for n, _ in self.lapsed], [e for _, e in self.lapsed]]
+            terms.append(
+                f"EXISTS (SELECT 1 FROM unnest(${len(args) - 1}::text[], ${len(args)}::text[])"
+                " AS l(ns, entry) WHERE l.ns = namespace AND l.entry = ANY(reach_removed))"
+            )
         return " AND ".join(terms)
 
 
@@ -1041,6 +1049,14 @@ async def waiting_runs(
     return out, capped
 
 
+# What a review marked: the Declared complete writes up to the newest one its preview hashed
+# (`reviewed_through`), never up to the review's own time, so a write stamped before the
+# review whose audit row had not landed when the review read the writes still waits. A
+# review that hashed none marks nothing.
+_REVIEWED_THROUGH: Final = (
+    "parseDateTime64BestEffortOrZero(JSONExtractString(subject, 'reviewed_through'), 3, 'UTC')"
+)
+
 # Each target's runs with a Declared complete write since the run's last review. A write's
 # audit row and a review's both name the target.
 _DECLARED_RUNS_SQL: Final = f"""
@@ -1050,7 +1066,8 @@ FROM (SELECT namespace, JSONExtractString(subject, 'derived_from_run') AS run, t
       WHERE org = {{org:String}} AND namespace IN {{targets:Array(String)}}
         AND event_type IN {_WRITES} AND ts >= {{bound:DateTime64(3)}}
         AND JSONExtractString(subject, 'declaration') = 'complete') AS d
-LEFT JOIN (SELECT namespace, JSONExtractString(subject, 'run') AS run, max(ts) AS reviewed
+LEFT JOIN (SELECT namespace, JSONExtractString(subject, 'run') AS run,
+                  max({_REVIEWED_THROUGH}) AS reviewed
            FROM loom.audit_log
            WHERE org = {{org:String}} AND namespace IN {{targets:Array(String)}}
              AND event_type = 'governance.declassified' AND ts >= {{bound:DateTime64(3)}}
@@ -1087,18 +1104,18 @@ async def declared_runs(
 
 
 # A run's last review, read by its confirm: a decision statement.
-_REVIEW_SQL: Final = """
-SELECT max(ts) AS reviewed
+_REVIEW_SQL: Final = f"""
+SELECT max({_REVIEWED_THROUGH}) AS reviewed
 FROM loom.audit_log
-WHERE org = {org:String} AND namespace = {target:String}
-  AND event_type = 'governance.declassified' AND ts >= {bound:DateTime64(3)}
-  AND JSONExtractBool(subject, 'reviewed') AND JSONExtractString(subject, 'run') = {run:String}
+WHERE org = {{org:String}} AND namespace = {{target:String}}
+  AND event_type = 'governance.declassified' AND ts >= {{bound:DateTime64(3)}}
+  AND JSONExtractBool(subject, 'reviewed') AND JSONExtractString(subject, 'run') = {{run:String}}
 """
 
 
 async def last_review(org: str, target: str, run: str, *, bound: datetime) -> datetime:
-    """When `run`'s Declared complete writes into `target` were last marked reviewed; the
-    epoch when never since `bound`."""
+    """The time of the newest of `run`'s Declared complete writes into `target` a review
+    marked (`_REVIEWED_THROUGH`); the epoch when none since `bound`."""
     params = {"org": org, "target": target, "run": run, "bound": to_naive_utc(bound)}
     with ch.query_tag("governance.declassify.reviewed"), ch.sequential_reads():
         rows = await ch.get_client().query_all(_REVIEW_SQL, params, settings=ch.decision_settings())

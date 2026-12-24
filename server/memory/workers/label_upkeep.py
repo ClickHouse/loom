@@ -30,7 +30,9 @@ pass's time, so the recount always has the rest. The gauges publish a whole swee
 orgs or nothing, as a part of the orgs would read as a smaller backlog: a sweep the
 pass's share does not finish is left to the next pass, which goes on after the last org
 it counted, and the pass is behind. A sweep left unfinished for over an hour starts
-again, and the gauges are reported for an hour after the last whole sweep.
+again, and the gauges are reported for an hour after the last whole sweep. An org whose
+backlog read fails is read once more while the share has room; one still not counted
+leaves its sweep unpublished.
 """
 
 from __future__ import annotations
@@ -93,21 +95,29 @@ _resting: TtlCache[tuple[str, str], bool] = TtlCache(
 @dataclass(slots=True)
 class _Sweep:
     """The count of every review org's backlog under way in this process: when it began
-    (monotonic seconds), the last org counted, and the items and the oldest wait so far."""
+    (monotonic seconds), the last org read, the items and the oldest wait so far, and
+    whether every org read so far was counted (`whole`)."""
 
     began: float = field(default_factory=time.monotonic)
     last: str = ""
     items: int = 0
     oldest: datetime | None = None
+    whole: bool = True
 
-    def add(self, org: str, items: int, oldest: datetime | None) -> None:
+    def add(self, org: str, counted: tuple[int, datetime | None] | None) -> None:
+        """The org's backlog, None for an org not counted."""
         self.last = org
+        if counted is None:
+            self.whole = False
+            return
+        items, oldest = counted
         self.items += items
         if oldest is not None:
             self.oldest = oldest if self.oldest is None else min(self.oldest, oldest)
 
     def restart(self) -> None:
         self.began, self.last, self.items, self.oldest = time.monotonic(), "", 0, None
+        self.whole = True
 
 
 _sweep = _Sweep()
@@ -136,8 +146,9 @@ async def backlog_pass() -> tuple[int | None, bool]:
     starts no org past `_BACKLOG_SHARE` of the pass's time left: the orgs not reached are
     left to the next pass, which goes on after the last org counted, and the gauges keep
     the last whole sweep's figures, reported for an hour after it, until then. An org whose
-    backlog cannot be read counts nothing and is a failed leg of the pass, so an org that
-    keeps failing shows in the worker's failures. Returns the items it published (None
+    backlog cannot be read (`_org_backlog`) is a failed leg of the pass, so an org that
+    keeps failing shows in the worker's failures, and the sweep that missed it publishes
+    nothing, as it would read as a smaller backlog. Returns the items it published (None
     when it published none), and whether orgs were left for the next pass."""
     set_query_tag("label_upkeep.backlog")
     try:
@@ -161,18 +172,33 @@ async def backlog_pass() -> tuple[int | None, bool]:
                 len(orgs),
             )
             return None, True
-        try:
-            n, first = await labelled_list.backlog(org)
-        except Exception as e:  # noqa: BLE001 — one org's backlog never stops the others'
-            log.warning("labelled backlog of %s not counted: %s", log_value(org), error_summary(e))
-            pass_context.note_failure(e, "labelled backlog")
-            n, first = 0, None
-        sweep.add(org, n, first)
-    items, oldest = sweep.items, sweep.oldest
+        sweep.add(org, await _org_backlog(org, stop_at))
+    items, oldest, whole = sweep.items, sweep.oldest, sweep.whole
     sweep.restart()
+    if not whole:
+        log.info("labelled backlog: an org was not counted; the gauges keep their figures")
+        return None, False
     age = 0.0 if oldest is None else max(0.0, (naive_utc_now() - oldest).total_seconds())
     metrics_gauges.set_labelled_backlog(items, age)
     return items, False
+
+
+async def _org_backlog(org: str, stop_at: float) -> tuple[int, datetime | None] | None:
+    """The org's backlog, read once more when the first read fails and the count's share of
+    the pass has room, as a transient failure clears; None, noted as a failed leg of the
+    pass, when neither read answers."""
+    try:
+        return await labelled_list.backlog(org)
+    except Exception as e:  # noqa: BLE001 — read once more below, within the count's share
+        failed: Exception = e
+    if pass_context.time_left() >= stop_at:
+        try:
+            return await labelled_list.backlog(org)
+        except Exception as e:  # noqa: BLE001 — one org's backlog never stops the others'
+            failed = e
+    log.warning("labelled backlog of %s not counted: %s", log_value(org), error_summary(failed))
+    pass_context.note_failure(failed, "labelled backlog")
+    return None
 
 
 async def _pass() -> dict[str, Any]:

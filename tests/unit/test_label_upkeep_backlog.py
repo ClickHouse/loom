@@ -1,8 +1,9 @@
 """The label upkeep pass's count of the labelled outputs waiting for review
 (`label_upkeep.backlog_pass`): every org whose namespaces ask for review is counted and
 the oldest item's age published once the whole sweep of the orgs is counted; an org whose
-backlog cannot be read counts nothing and is a failed leg of the pass; the count takes at
-most half of the pass's time, and a sweep it does not finish publishes nothing and goes on
+backlog read fails is read once more while the count has room, and one still not counted
+is a failed leg of the pass and leaves its sweep unpublished; the count takes at most half
+of the pass's time, and a sweep it does not finish publishes nothing and goes on
 in the next pass after the last org counted; a sweep left for over an hour starts again;
 a stopped pass stops the count, and the count runs before the recount, whose outcome
 records the backlog of a whole sweep alone."""
@@ -24,8 +25,8 @@ pytestmark = pytest.mark.asyncio
 
 @pytest.fixture
 def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    """Three orgs that ask for review, each one's backlog (or the error its read raises),
-    the gauges published and the orgs read."""
+    """Three orgs that ask for review, each one's backlog (or the error its read raises, or
+    a list of either, one a read), the gauges published and the orgs read."""
     state: dict[str, Any] = {"backlog": {}, "published": [], "read": []}
 
     async def review_orgs() -> list[str]:
@@ -34,6 +35,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     async def backlog(org: str) -> Any:
         state["read"].append(org)
         found = state["backlog"].get(org, (0, None))
+        if isinstance(found, list):
+            found = found.pop(0)
         if isinstance(found, Exception):
             raise found
         return found
@@ -72,16 +75,38 @@ async def test_every_org_is_counted_and_the_oldest_published(world: dict[str, An
     assert world["failed"] == []
 
 
-async def test_an_org_whose_backlog_fails_is_a_failed_leg_of_the_pass(
+async def test_an_org_read_again_after_a_failure_is_counted(world: dict[str, Any]) -> None:
+    now = naive_utc_now()
+    world["backlog"] = {"acme": (2, now), "initech": [RuntimeError("blip"), (3, now)]}
+    assert await label_upkeep.backlog_pass() == (5, False)
+    assert (world["read"], world["failed"]) == (["acme", "globex", "initech", "initech"], [])
+
+
+async def test_an_org_not_counted_is_a_failed_leg_and_publishes_no_sweep(
     world: dict[str, Any],
 ) -> None:
-    """The other orgs' figures publish, and the failure shows in the worker's failures on
-    every pass that reads the org."""
+    """A sweep without the org would read as a smaller backlog: the gauges keep the last
+    whole sweep's figures, and the failure shows in the worker's failures on every pass
+    that reads the org."""
     world["backlog"] = {"acme": (2, naive_utc_now()), "initech": RuntimeError("down")}
     for _ in range(2):
-        assert await label_upkeep.backlog_pass() == (2, False)
-    assert [items for items, _ in world["published"]] == [2, 2]
+        assert await label_upkeep.backlog_pass() == (None, False)
+    assert (world["published"], world["read"].count("initech")) == ([], 4)
     assert world["failed"] == [("RuntimeError", "labelled backlog")] * 2
+    # The next sweep counts every org again.
+    world["backlog"]["initech"] = (1, None)
+    assert await label_upkeep.backlog_pass() == (3, False)
+
+
+async def test_a_failed_org_is_not_read_again_past_the_counts_share(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With 300 s left at its start, the count reads no org once 180 s are left: the retry
+    neither."""
+    _room(monkeypatch, 300.0, 290.0, 170.0, 170.0)
+    world["backlog"] = {"acme": RuntimeError("down")}
+    assert await label_upkeep.backlog_pass() == (None, True)
+    assert (world["read"], world["failed"]) == (["acme"], [("RuntimeError", "labelled backlog")])
 
 
 async def test_a_pass_short_of_time_publishes_nothing_and_leaves_the_rest(

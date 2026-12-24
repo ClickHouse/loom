@@ -1,12 +1,14 @@
 """`governance.labelled_list`: each view's role and refusal, the namespaces view that names
 no namespace the caller does not read and counts what waits in a fixed number of
 statements, titles only for rows the caller reads whole and ids that never name a row's
-content, cited items cut to the caller's reads and read from the first write of what each
-row holds, at most 90 days back, a declared row's droppable namespaces, and a stable
-cursor."""
+content, cited items cut to the caller's reads, read from the page's oldest version and
+then from the first write of what a row not found there holds, at most 90 days back, and
+kept apart for one document address in two targets, removal entries lapsed in each row's
+own target, a declared row's droppable namespaces, and a stable cursor."""
 
 from __future__ import annotations
 
+import hashlib
 from dataclasses import replace
 from datetime import datetime, timedelta
 from typing import Any
@@ -18,7 +20,7 @@ from server.auth.namespace_labels import NamespaceLabelFacts, ReviewNames
 from server.core import label_scope
 from server.core.datetimes import naive_utc_now
 from server.core.errors import AuthInsufficientError, ValidationError
-from server.core.label_scope import LabelScope
+from server.core.label_scope import LabelScope, SummaryEntry
 from server.memory.api.models_declassify import LISTS_DAYS_MAX, GovernanceLabelledListInput
 from server.memory.app import labelled_list
 from server.memory.store import declassify as store
@@ -230,17 +232,27 @@ async def test_rows_name_what_the_caller_reads_and_count_the_rest(
     assert reads == ["page", "cited", "titles"]
 
 
-async def test_the_cited_read_reaches_no_further_back_than_the_lists_bound(
+async def test_the_cited_read_starts_at_the_pages_oldest_version(
     world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A row whose key was first written a year ago reads its write's citations from at
-    most 90 days back; a key first written since reads them from its first write."""
+    """The writes are read from the page's oldest version; a row whose write is not found
+    there is read again from the first write of what it holds, never past the lists' 90
+    days, and a page whose writes were all found, or whose oldest version is past those
+    days, is read once."""
     for ns in ("legal", "team"):
         world["reach"][(ns, Role.VIEWER)] = True
     world["reach"][("legal", Role.ADMIN)] = True
     now = naive_utc_now()
-    found = [replace(_row(1, ("legal#0",), 1), first_written_at=now - timedelta(days=365))]
-    asked: list[datetime] = []
+    written = now - timedelta(days=2)
+    found = [
+        replace(
+            _row(1, ("legal#0",), 1),
+            written_at=written,
+            first_written_at=now - timedelta(days=365),
+        )
+    ]
+    writes: dict[tuple[str, str, str], tuple[str, ...]] = {}
+    asked: list[tuple[datetime, set[str]]] = []
 
     async def sets_naming(org: str, entries: Any, **kw: Any) -> tuple[dict[str, Any], bool]:
         return {"team~derived": {1: ("legal#0",)}}, False
@@ -249,18 +261,27 @@ async def test_the_cited_read_reaches_no_further_back_than_the_lists_bound(
         return found
 
     async def cited(org: str, targets: Any, **kw: Any) -> dict[Any, Any]:
-        asked.append(kw["oldest"])
-        return {}
+        asked.append((kw["oldest"], set(kw["memory_ids"])))
+        return dict(writes)
 
     monkeypatch.setattr(store, "sets_naming", sets_naming)
     monkeypatch.setattr(store, "page", page)
     monkeypatch.setattr(store, "cited", cited)
     await HANDLE(_list("rows"))
     bound = now - timedelta(days=LISTS_DAYS_MAX)
-    assert abs((asked[0] - bound).total_seconds()) < 60
-    found[0] = replace(found[0], first_written_at=now - timedelta(days=2))
+    (first, ids), (second, again) = asked
+    assert (first, ids, again) == (written, {"m1"}, {"m1"})
+    assert abs((second - bound).total_seconds()) < 60
+    asked.clear()
+    writes[("team", "m1", "")] = ()  # its write cited nothing
     await HANDLE(_list("rows"))
-    assert asked[1] == now - timedelta(days=2)
+    assert [at for at, _ in asked] == [written]
+    asked.clear()
+    writes.clear()
+    found[0] = replace(found[0], written_at=now - timedelta(days=200))
+    await HANDLE(_list("rows"))
+    ((at, _),) = asked
+    assert abs((at - bound).total_seconds()) < 60
 
 
 async def test_a_row_written_again_since_its_write_keeps_its_cited_items(
@@ -405,9 +426,12 @@ async def test_a_document_of_one_address_in_two_targets_shows_its_own_citations(
         world["reach"][(ns, Role.VIEWER)] = True
     world["reach"][("legal", Role.ADMIN)] = True
     uri = "kb://acme/plan.md"
+    # Both rows' id is the address the store answers (`store.ADDRESS_SQL`), one in every
+    # target.
+    address = hashlib.sha256(uri.encode()).hexdigest()
     found = [
-        _selected("loom.documents", (shadow, uri), digit * 64, "Plan")
-        for shadow, digit in (("team~derived", "d"), ("ops~derived", "e"))
+        _selected("loom.documents", (shadow, uri), address, "Plan")
+        for shadow in ("team~derived", "ops~derived")
     ]
 
     async def sets_naming(org: str, entries: Any, **kw: Any) -> tuple[dict[str, Any], bool]:
@@ -436,7 +460,71 @@ async def test_a_document_of_one_address_in_two_targets_shows_its_own_citations(
     monkeypatch.setattr(store, "heads", heads)
     monkeypatch.setattr(label_scope, "where", where)
     out = await HANDLE(_list("rows"))
+    assert [(r.target, r.id) for r in out.rows] == [("team", address), ("ops", address)]
     assert [[d.id for d in r.derived_from] for r in out.rows] == [["a"], ["b"]]
+
+
+async def test_removal_lapsed_holds_each_row_to_the_entries_lapsed_in_its_own_target(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A revoke of everyone lapses `legal#0:everyone` in eng and in ops; a default label
+    narrowed in eng alone lapses `legal#0:default_label` there and not in ops. Each
+    target's rows are read for its own lapsed entries, a row shows each reason its own
+    target gives, and a target the caller does not read leaves the other's listed."""
+    for ns in ("legal", "eng", "ops"):
+        world["reach"][(ns, Role.VIEWER)] = True
+    world["reach"][("legal", Role.ADMIN)] = True
+    everyone, narrowed = "legal#0:everyone", "legal#0:default_label"
+    entries = tuple(
+        SummaryEntry(target=t, namespace="legal", incarnation=0, rule=rule)
+        for t in ("eng", "ops")
+        for rule in ("everyone", "default_label")
+    )
+    lapsed_in = {"eng": frozenset({everyone, narrowed}), "ops": frozenset({everyone})}
+    reasons = {"everyone": "everyone_revoked", "default_label": "default_label_narrowed"}
+    rows = [
+        replace(
+            _row(i, (), 0), key=(ns, "-", "-", "-", f"k{i}"), reach_removed=(everyone, narrowed)
+        )
+        for i, ns in ((1, "eng"), (2, "ops~derived"))
+    ]
+    read: list[store.Rows] = []
+
+    async def entries_naming(org: str, names: Any) -> tuple[SummaryEntry, ...]:
+        return entries
+
+    async def primitives(org: str, names: Any) -> None:
+        return None
+
+    async def page(org: str, r: store.Rows, **kw: Any) -> list[store.Selected]:
+        read.append(r)
+        return [row for row in rows if row.namespace in r.names]
+
+    monkeypatch.setattr(namespace_labels, "entries_naming", entries_naming)
+    monkeypatch.setattr(namespace_labels, "primitives", primitives)
+    monkeypatch.setattr(label_scope, "grant_facts", lambda target, names, p: target)
+    monkeypatch.setattr(label_scope, "lapsed", lambda rs, target: lapsed_in[target])
+    monkeypatch.setattr(label_scope, "lapse_reason", lambda r, facts, p: reasons[r.rule])
+    monkeypatch.setattr(store, "page", page)
+    out = await HANDLE(_list("removal_lapsed"))
+    assert read[0].lapsed == (
+        ("eng", narrowed),
+        ("eng", everyone),
+        ("eng~derived", narrowed),
+        ("eng~derived", everyone),
+        ("ops", everyone),
+        ("ops~derived", everyone),
+    )
+    assert [[(e.namespace, e.reason) for e in r.lapsed] for r in out.rows] == [
+        [("legal", "default_label_narrowed"), ("legal", "everyone_revoked")],
+        [("legal", "everyone_revoked")],
+    ]
+    world["reach"][("eng", Role.VIEWER)] = False
+    out = await HANDLE(_list("removal_lapsed"))
+    assert read[1].lapsed == (("ops", everyone), ("ops~derived", everyone))
+    assert [(r.target, [e.reason for e in r.lapsed]) for r in out.rows] == [
+        ("ops", ["everyone_revoked"])
+    ]
 
 
 async def test_the_namespaces_view_counts_what_waits_in_one_read_each(

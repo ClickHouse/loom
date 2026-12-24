@@ -110,10 +110,11 @@ def _decode(cursor: str | None, texts: int) -> tuple[Any, ...] | None:
 
 @dataclass(frozen=True)
 class _Lapses:
-    """The lapsed removal entries of some targets, each with the removal it names and why
-    it lapsed."""
+    """The lapsed removal entries of some targets, by (target, entry), each with the
+    removal it names and why it lapsed: an entry that lapsed in one target may still hold
+    in another, as a default label narrowed there alone."""
 
-    reasons: Mapping[str, tuple[Removal, str]]
+    reasons: Mapping[tuple[str, str], tuple[Removal, str]]
 
     @classmethod
     async def of(cls, org: str, entries: Sequence[Removal]) -> _Lapses:
@@ -125,20 +126,22 @@ class _Lapses:
             return cls({})
         names = set(by_target) | {r.namespace for rs in by_target.values() for r in rs}
         p = await namespace_labels.primitives(org, names)
-        out: dict[str, tuple[Removal, str]] = {}
+        out: dict[tuple[str, str], tuple[Removal, str]] = {}
         for target, rs in by_target.items():
             facts = label_scope.grant_facts(target, {r.namespace for r in rs}, p)
             gone = label_scope.lapsed(rs, facts)
             for r in rs:
                 if r.entry in gone:
-                    out[r.entry] = (r, label_scope.lapse_reason(r, facts, p))
+                    out[(target, r.entry)] = (r, label_scope.lapse_reason(r, facts, p))
         return cls(out)
 
     async def of_row(self, row: store.Selected, reader: Reader) -> list[LapsedEntry]:
-        """The row's lapsed entries whose namespace the caller reads."""
+        """The row's entries that lapsed in its own target, whose namespace the caller
+        reads."""
+        target = naming.target_of(row.namespace)
         out: list[LapsedEntry] = []
         for e in sorted(set(row.reach_removed)):
-            held = self.reasons.get(e)
+            held = self.reasons.get((target, e))
             if held is not None and await reader.viewer(held[0].namespace):
                 out.append(LapsedEntry(namespace=held[0].namespace, reason=held[1]))  # type: ignore[arg-type]
         return out
@@ -248,12 +251,16 @@ async def _removal_lapsed(
     org, name = input.org, input.namespace
     entries = await namespace_labels.entries_naming(org, [name])
     lapses = await _Lapses.of(org, [e for e in entries if e.namespace == name])
-    targets = sorted({r.target for r, _ in lapses.reasons.values()})
-    kept = [t for t in targets if await reader.viewer(t)]
+    targets = sorted({t for t, _ in lapses.reasons})
+    kept = {t for t in targets if await reader.viewer(t)}
     if not kept:
         return [], None
-    names = tuple(n for t in kept for n in (t, naming.shadow_of(t)))
-    lapsed = tuple(sorted(e for e, (r, _) in lapses.reasons.items() if r.target in kept))
+    # A row is listed for an entry that lapsed in its own target, stored there or in its
+    # shadow.
+    lapsed = tuple(
+        sorted((n, e) for t, e in lapses.reasons if t in kept for n in (t, naming.shadow_of(t)))
+    )
+    names = tuple(sorted({n for n, _ in lapsed}))
     return await _page(input, reader, store.Rows(names=names, lapsed=lapsed), lapses=lapses)
 
 
@@ -278,7 +285,7 @@ async def _page(
         whole = await reader.admits(row)
         if whole:
             note_read(row)
-        items, unread = derived.get((row.table, row.id), ([], 0))
+        items, unread = derived.get((row.table, row.namespace, row.id), ([], 0))
         out.append(
             LabelledRow(
                 kind=store.TABLES[row.table].kind,
@@ -302,27 +309,59 @@ async def _page(
     return out, cursor
 
 
+def _write_of(r: store.Selected) -> tuple[str, str, str]:
+    """How `store.cited` names a row's write: (target, memory id, '') for a memory,
+    (target, '', source) for a document, whose address names it within its target alone."""
+    target = naming.target_of(r.namespace)
+    return (target, r.id, "") if r.table == "loom.memory" else (target, "", r.item_key)
+
+
+async def _cited(
+    org: str, rows: Sequence[store.Selected]
+) -> dict[tuple[str, str, str], tuple[str, ...]]:
+    """What the last `memory.set` or `knowledge.upsert` of each of `rows` sent in
+    `derived_from`, by `_write_of`. Read first from the page's oldest version, which holds
+    the write of every row such a write last wrote; then, for the rows whose write was not
+    found there, from the oldest first write of what they hold, which no later version (a
+    declassify, a lock, neither writing such an audit row) moves. Neither read reaches past
+    the lists' bound, so a write before it shows none."""
+    bound = to_naive_utc(_bound())
+    since = max(min(to_naive_utc(r.written_at) for r in rows), bound)
+    found = await _writes_since(org, rows, since)
+    left = [r for r in rows if _write_of(r) not in found]
+    if left:
+        oldest = max(min(to_naive_utc(r.first_written_at) for r in left), bound)
+        if oldest < since:
+            found |= await _writes_since(org, left, oldest)
+    return found
+
+
+async def _writes_since(
+    org: str, rows: Sequence[store.Selected], oldest: datetime
+) -> dict[tuple[str, str, str], tuple[str, ...]]:
+    return await store.cited(
+        org,
+        {naming.target_of(r.namespace) for r in rows},
+        memory_ids={r.id for r in rows if r.table == "loom.memory"},
+        uris={
+            (naming.target_of(r.namespace), r.item_key) for r in rows if r.table == "loom.documents"
+        },
+        oldest=oldest,
+    )
+
+
 async def _derived(
     org: str, rows: Sequence[store.Selected], reader: Reader
-) -> dict[tuple[str, str], tuple[list[DerivedItem], int]]:
-    """Each row's cited items: those a read of the item would serve the caller, with
+) -> dict[tuple[str, str, str], tuple[list[DerivedItem], int]]:
+    """Each row's cited items, by (table, namespace, id): a document's id, its address,
+    is the same in every target. Those a read of the item would serve the caller, with
     their titles, and how many others (unreadable, deleted or never stored), which are
-    never named. At most three statements for the page: the writes' audit rows, then one
-    title read per item kind."""
+    never named. At most four statements for the page: two reads of the writes' audit
+    rows (`_cited`), then one title read per item kind."""
     citing = [r for r in rows if r.table in _CITING]
     if not citing:
         return {}
-    memory_ids = {r.id for r in citing if r.table == "loom.memory"}
-    uris = {
-        (naming.target_of(r.namespace), r.item_key) for r in citing if r.table == "loom.documents"
-    }
-    targets = {naming.target_of(r.namespace) for r in citing}
-    # A row's citations are in the audit row of its last `memory.set` or `knowledge.upsert`,
-    # written no earlier than what the row holds was first written: a later version (a
-    # declassify, a lock) writes none. A write before the lists' bound shows none.
-    oldest = max(min(to_naive_utc(r.first_written_at) for r in citing), to_naive_utc(_bound()))
-    refs = await store.cited(org, targets, memory_ids=memory_ids, uris=uris, oldest=oldest)
-    parsed = {k: [parse_ref(x) for x in v] for k, v in refs.items()}
+    parsed = {k: [parse_ref(x) for x in v] for k, v in (await _cited(org, citing)).items()}
     wanted: set[tuple[str, str, str]] = set()
     for cited in parsed.values():
         for ref in cited:
@@ -335,13 +374,11 @@ async def _derived(
             params, org=org, targets=sorted({n for _, n, _ in wanted})
         )
         heads = await store.heads(org, sorted(wanted), condition, params)
-    out: dict[tuple[str, str], tuple[list[DerivedItem], int]] = {}
+    out: dict[tuple[str, str, str], tuple[list[DerivedItem], int]] = {}
     for r in citing:
-        target = naming.target_of(r.namespace)
-        key = (target, r.id, "") if r.table == "loom.memory" else (target, "", r.item_key)
         items: list[DerivedItem] = []
         unread = 0
-        for ref in parsed.get(key, []):
+        for ref in parsed.get(_write_of(r), []):
             head = heads.get((ref.kind, ref.namespace, ref.key))
             if head is None:
                 unread += 1
@@ -350,7 +387,7 @@ async def _derived(
             items.append(
                 DerivedItem(kind=ref.kind, namespace=ref.namespace, id=ref.key, title=head.title)
             )
-        out[(r.table, r.id)] = (items, unread)
+        out[(r.table, r.namespace, r.id)] = (items, unread)
     return out
 
 
@@ -454,7 +491,7 @@ async def labelled_outputs_waiting(
     whose admin or declassify-role holder the caller is, one per run with a Declared
     complete write since the run's last review. None for a caller under the bot rules,
     which reviews nothing. An entry holds no count and no title. The count is a floor when
-    a read reached its bound (`capped`)."""
+    a read reached its bound (`capped`), the read of the org's review names included."""
     del caller  # the role checks read the request's caller
     if is_bot():
         return 0, False, []
@@ -463,6 +500,7 @@ async def labelled_outputs_waiting(
         return 0, False, []
     reader = Reader(org)
     labelled, capped = await _labelled_entries(org, [namespace], names, reader)
+    capped = capped or names.cut
     entries = labelled.get(namespace, [])
     if namespace in names.review and await answers_for_target(org, namespace):
         declared, cut = await _declared_entries(org, [namespace])
@@ -555,15 +593,16 @@ async def backlog(org: str) -> tuple[int, datetime | None]:
     """The org's `labelled_output` items whoever reviews them, and when the oldest began
     waiting: the items each label namespace's holders are listed, one per run of its rows
     in each target that asks for review, and one per run with a Declared complete write
-    into such a target since its last review. Each read takes the longest waiting first,
-    so the oldest is exact; the count is a floor when a read reached its bound, which is
-    logged."""
+    into such a target since its last review. The count is a floor when a read reached its
+    bound, which is logged. The reads of the waiting runs take the longest waiting first,
+    so the oldest is exact unless the review names or the label sets were cut: those are
+    cut by name, an item past the cut is not seen, and the oldest's age is a floor too."""
     names = await namespace_labels.review_names(org)
     if not names.review:
         return 0, None
     labelled, capped = await _labelled_items(org, names.label_namespaces, names.review, None)
     runs, cut = await store.declared_runs(org, names.review, bound=_bound(), cap=LIST_LIMIT_MAX)
-    if capped or cut:
+    if names.cut or capped or cut:
         log.info("labelled backlog of %s counted to its read bound", log_value(org))
     since = [*labelled.values(), *(to_naive_utc(at) for _, _, at in runs)]
     return len(labelled) + len(runs), min(since, default=None)

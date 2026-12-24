@@ -8762,8 +8762,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # knowledge.move moves one. 100 documents that move, one at a time, take about this
     # long by knowledge.move's measurement.
     "governance.declassify": 30000,
-    # A page of at most 200 rows over the rewritten tables, with at most three audit and
-    # title reads for their cited items. Not measured.
+    # A page of at most 200 rows over the rewritten tables, with at most two audit reads for
+    # their cited items, the second only for rows a later version wrote, and two title
+    # reads. Not measured.
     "governance.labelled_list": 800,
     "grants.accept_invite": 150,
     "grants.approve": 80,

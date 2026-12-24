@@ -2,8 +2,9 @@
 each selector's predicate, read with sequential consistency, the rewritten tables and the
 others together the labelled tables, ids that never name a row's content, a filter field a
 table lacks leaving it out, every head read from Postgres under its authority, a
-declared write's head read by the id its audit row names, a cap that refuses, and a lapsed
-rule that narrows the entries a row must carry."""
+declared write's head read by the id its audit row names, a cap that refuses, a lapsed
+rule that narrows the entries a row must carry, a lapsed page that holds each row to the
+entries paired with its own namespace, and a review read to the newest write it marked."""
 
 from __future__ import annotations
 
@@ -222,9 +223,11 @@ async def test_a_declared_writes_heads_are_read_by_the_ids_its_audit_rows_name(
 async def test_a_cited_document_is_read_by_its_target_and_its_address(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # Two targets may each hold a document at one address: each keeps its own citations.
+    # Two targets may each hold a document at one address: each keeps its own citations. A
+    # write that cited nothing answers so, telling it from a write not read.
     refs = {"target": "ops", "mid": "", "uri": "kb://acme/a.md", "refs": ["memory:c/k"]}
-    client = _Client([refs])
+    none = {"target": "team", "mid": "", "uri": "kb://acme/a.md", "refs": []}
+    client = _Client([refs, none])
     monkeypatch.setattr(store.ch, "get_client", lambda: client)
     found = await store.cited(
         "acme",
@@ -237,7 +240,28 @@ async def test_a_cited_document_is_read_by_its_target_and_its_address(
     assert "(namespace, uri) IN {uris:Array(Tuple(String, String))}" in sql
     assert "GROUP BY target, mid, uri" in sql and params["cap"] == 2
     assert params["uris"] == [("ops", "kb://acme/a.md"), ("team", "kb://acme/a.md")]
-    assert found == {("ops", "", "kb://acme/a.md"): ("memory:c/k",)}
+    assert found == {
+        ("ops", "", "kb://acme/a.md"): ("memory:c/k",),
+        ("team", "", "kb://acme/a.md"): (),
+    }
+
+
+def test_a_lapsed_page_holds_each_row_to_the_entries_of_its_own_namespace() -> None:
+    rows = store.Rows(
+        names=("eng", "ops"), lapsed=(("eng", "n#0:everyone"), ("ops", "n#0:default_label"))
+    )
+    params: dict[str, Any] = {}
+    sql = rows.where(params)
+    assert (
+        "arrayExists(e -> has({r_lapsed:Array(Tuple(String, String))}, (namespace, e)),"
+        " reach_removed)" in sql
+    )
+    assert params["r_lapsed"] == [("eng", "n#0:everyone"), ("ops", "n#0:default_label")]
+    args: list[Any] = ["acme"]
+    sql = rows.where_pg(args)
+    assert "FROM unnest($3::text[], $4::text[]) AS l(ns, entry)" in sql
+    assert "l.ns = namespace AND l.entry = ANY(reach_removed)" in sql
+    assert args[2:] == [["eng", "ops"], ["n#0:everyone", "n#0:default_label"]]
 
 
 @pytest.mark.asyncio
@@ -278,7 +302,11 @@ async def test_a_run_never_reviewed_answers_the_epoch(monkeypatch: pytest.Monkey
         client = _Client(rows)
         monkeypatch.setattr(store.ch, "get_client", lambda c=client: c)
         assert await store.last_review("acme", "team", "r1", bound=since) == want
-        assert client.statements[0][1]["run"] == "r1"
+        sql, params = client.statements[0]
+        # The newest write the review marked, never the review's own time.
+        assert "max(parseDateTime64BestEffortOrZero(JSONExtractString(subject," in sql
+        assert "'reviewed_through')" in sql and "max(ts)" not in sql
+        assert params["run"] == "r1"
         assert client.sent == [DECISION]
 
 

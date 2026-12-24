@@ -863,9 +863,9 @@ an entry of an earlier incarnation stay.
 A confirm stores each new label set first, then rewrites each row through its table's
 writer: under the target's shadow while the label still names a namespace, under the
 target once it is empty, with the version under the other name retired, so the key keeps
-one current version. A memory row that stays keeps its vectors and chunks, relabelled; one
-that moves is queued for embedding, as a copy is. A document that stays is stored again
-with its chunks relabelled; one that moves goes as `knowledge.move` moves it, and a
+one current version. A memory row that stays keeps its vectors and chunks, relabelled;
+one that moves is queued for embedding, as a copy is. A document that stays is stored
+again with its chunks relabelled; one that moves goes as `knowledge.move` moves it, and a
 document a source sync owns refuses. The confirm lowers each dropped removal entry's
 `est_rows` by the rows rewritten that carried it, and never clears one: the label upkeep
 worker's count does. A rewritten row keeps its writer as its actor; the audit row and the
@@ -876,22 +876,28 @@ rows than `count` and the next dry run shows it under a new hash. A row counts a
 rewritten once its new version is stored, also when retiring the version under the other
 name, or queueing a moved row for embedding, then fails and stops the confirm. A failed
 relabel of a row's vectors or chunks is logged and leaves them under the old label, which
-serves fewer readers. The confirm writes one `governance.declassified` audit row (ids, a
-digest of the selector, counts, never a title) and a widening governance journal record
-for the rows it wrote, also when a later row failed, each counting those rows, and only
-then lowers the estimates, a failure of which is logged. The selection and the reviewed
-confirm's read of the audit log decide what a confirm does, so they read with the
-decision settings and sequential consistency. The lists decide nothing and read with the
-default settings, but their reads of the label sets and of what waits for review (the
-`labelled_output` kind, the `namespaces` view's `pending` and the backlog) read with
-sequential consistency, as a read after the caller's own confirm does.
+serves fewer readers. The confirm writes one `governance.declassified` audit row (the id
+of each row it wrote, by kind, a digest of the selector, counts, never a title) and a
+widening governance journal record for the rows it wrote (counts alone: the ids, up to
+`declassify_rows_max`, are more than a journal record holds), also when a later row
+failed, each counting those rows, and only then lowers the estimates, a failure of which
+is logged. The selection and the reviewed confirm's read of the audit log decide what a
+confirm does, so they read with the decision settings and sequential consistency. The
+lists decide nothing and read with the default settings, but their reads of the label
+sets and of what waits for review (the `labelled_output` kind, the `namespaces` view's
+`pending` and the backlog) read with sequential consistency, as a read after the caller's
+own confirm does.
 
 With `reviewed` and a `run` (`''` for the writes made in no run), the call marks the
 target's Declared complete writes of that run reviewed as they are, which rewrites
 nothing; the target's admins and its declassify-role holders may. Its hash covers each
 write's time, its memory id or document source, and the document revision it stored. It
 marks at most 10,000 writes since the run's last review, whatever `declassify_rows_max`
-says; more are refused 422 `SCOPE_TOO_LARGE`.
+says; more are refused 422 `SCOPE_TOO_LARGE`. Its audit row is the review: it records the
+time of the newest write the hash covered (`reviewed_through`), and a write is reviewed
+when it is no later than that, never when it is earlier than the review itself, so a
+write whose audit row had not landed when the review read the writes still waits. A
+failure to write that row answers an error rather than a review that settles nothing.
 
 ### Labelled outputs
 
@@ -909,15 +915,18 @@ says; more are refused 422 `SCOPE_TOO_LARGE`.
 A title is served only for a row the caller's own label scope admits, and a row's id
 never names its content; a label namespace or a cited item is named only when the caller
 reads it, and the rest are counted. A Declared complete row names the namespaces of its
-label whose declassify role the caller holds, which its Declassify drops. The audit log is
+label whose declassify role the caller holds, which its Declassify drops. Removal lapsed
+lists a row for an entry that lapsed in the row's own target: one entry can lapse in one
+target, where the default label was narrowed, and still hold in another. The audit log is
 read by namespace, from at most 90 days back: one target, a page's targets, or the review
 targets the `namespaces` view lists. The `namespaces` view runs a fixed number of
 statements whatever it lists. Its `pending` counts what each role reviews: a label
 namespace's runs of labelled rows, a target's runs of Declared complete writes. A row's
-cited items are those its last `memory.set` or `knowledge.upsert` sent, read from when
-what the row holds was first written (a memory's key, a document's revision), so a later
-version of the row, such as a declassify, keeps them; a row last written by either op
-more than 90 days ago shows none.
+cited items are those its last `memory.set` or `knowledge.upsert` sent. They are read
+from the page's oldest version, then, for the rows whose write that read did not find,
+from when what they hold was first written (a memory's key, a document's revision), so a
+later version of the row, such as a declassify, keeps them; a row last written by either
+op more than 90 days ago shows none.
 
 With `declassify_review` on a target, the worklist kind `labelled_output` lists one item
 per run of its labelled rows to each label namespace's declassify-role holders, however
@@ -928,18 +937,21 @@ version's write (`updated_at`), so a later version of it restarts its wait: a re
 lock, or a declassify of another of its label namespaces. A document waits from its
 revision's ingest. A working namespace lists none. Each read of the waiting runs takes
 the longest waiting first up to a bound, and the read of the review targets' label sets
-stops at one too; past either the kind answers `capped` and its count is a floor. Each
-`label_upkeep` pass first counts the items of every org, whoever reviews them, and the
-age of the oldest (`loom.governance.labelled_awaiting_review`, `..._oldest_s`), in at
-most half of the pass's time, so the recount of the removal summary always has the rest.
-The gauges publish a whole sweep of the orgs: one the pass's share does not finish goes
-on in the next pass after the last org counted, and one left unfinished for over an hour
-starts again. The gauges are reported for an hour after the last whole sweep, so while a
-sweep takes longer they are absent and `LoomLabelledReviewBacklog` has no data. An org
-whose count fails counts nothing and is a failed leg of the pass, so one that keeps
-failing shows in the worker's failures. `LoomLabelledReviewBacklog` fires once one has
-waited 7 days. `whoami` answers `declassifies: true` only to a caller with labelled
-outputs to review.
+stops at one too, as does the read of the org's label namespaces and shadowed targets,
+where a shadow's person entries take one place however many people they name; past any of
+them the kind answers `capped` and its count is a floor. Each `label_upkeep` pass first
+counts the items of every org, whoever reviews them, and the age of the oldest
+(`loom.governance.labelled_awaiting_review`, `..._oldest_s`), in at most half of the
+pass's time, so the recount of the removal summary always has the rest. The gauges
+publish a whole sweep of the orgs: one the pass's share does not finish goes on in the
+next pass after the last org counted, and one left unfinished for over an hour starts
+again. The gauges are reported for an hour after the last whole sweep, so while a sweep
+takes longer they are absent and `LoomLabelledReviewBacklog` has no data. An org whose
+count fails is read once more while the pass's share has room; one still not counted is a
+failed leg of the pass, so one that keeps failing shows in the worker's failures, and its
+sweep publishes nothing, as a sweep missing an org would read as a smaller backlog.
+`LoomLabelledReviewBacklog` fires once one has waited 7 days. `whoami` answers
+`declassifies: true` only to a caller with labelled outputs to review.
 
 A read served a labelled row (`memory.get`, `memory.get_by_id`, `memory.list`,
 `knowledge.get`) answers its `label`: the label namespaces, whether the label holds a

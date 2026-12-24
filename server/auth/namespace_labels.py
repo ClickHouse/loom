@@ -619,17 +619,25 @@ LIMIT $3
 REVIEW: Final = "label_review"
 # not a setting: the (shadow, entry) pairs one read of the org's label sets takes
 REVIEW_NAMES_MAX: Final = 1_000
-# Ordered, so a read past the bound keeps the same pairs on every replica.
+# Ordered, so a read past the bound keeps the same pairs on every replica. A shadow's person
+# entries are one pair, the prefix alone: they name no label namespace, so however many
+# people the sets name they take no other pair's place, and a shadow whose sets hold only
+# them still names its target.
+_PERSON: Final = label_scope.PERSON_ENTRY_PREFIX
 _NAMES_SQL: Final = f"""
-SELECT DISTINCT namespace, arrayJoin(input_namespaces) AS entry
+SELECT DISTINCT namespace,
+       arrayJoin(arrayMap(e -> if(startsWith(e, '{_PERSON}'), '{_PERSON}', e), input_namespaces))
+           AS entry
 FROM loom.label_sets FINAL
 WHERE org = {{org:String}} AND removed = 0
 ORDER BY namespace, entry
 LIMIT {REVIEW_NAMES_MAX + 1}
 """
 _NAMES_PG: Final = f"""
-SELECT DISTINCT namespace, unnest(input_namespaces) AS entry
-FROM loom.label_sets WHERE org = $1 AND NOT removed
+SELECT DISTINCT namespace,
+       CASE WHEN starts_with(e.name, '{_PERSON}') THEN '{_PERSON}' ELSE e.name END AS entry
+FROM loom.label_sets, unnest(input_namespaces) AS e(name)
+WHERE org = $1 AND NOT removed
 ORDER BY namespace, entry
 LIMIT {REVIEW_NAMES_MAX + 1}
 """
@@ -640,11 +648,13 @@ class ReviewNames:
     """Who may have labelled outputs to review in one org: the label namespaces its live
     label sets name (person entries left out), the targets with a shadow that holds a live
     set, and the namespaces whose settings ask for review (`declassify_review`), working
-    namespaces left out."""
+    namespaces left out. `cut`: the read of the sets stopped at its bound, so a label
+    namespace or a shadowed target past it is missing."""
 
     label_namespaces: frozenset[str] = frozenset()
     shadowed: frozenset[str] = frozenset()
     review: frozenset[str] = frozenset()
+    cut: bool = False
 
     @property
     def targets(self) -> frozenset[str]:
@@ -654,8 +664,8 @@ class ReviewNames:
 async def review_names(org: str) -> ReviewNames:
     """The org's `ReviewNames`, kept per org until the grant cache's TTL passes. Of sets
     holding more (shadow, entry) pairs than one read takes, the first by name are kept,
-    and the cut is logged. Raises `LabelStateUnavailable` when the label state or the sets
-    cannot be read."""
+    and the cut is logged and answered (`cut`). Raises `LabelStateUnavailable` when the
+    label state or the sets cannot be read."""
     return await grant_cache.org_value(REVIEW, org, _load_review)
 
 
@@ -672,7 +682,8 @@ async def _load_review(org: str) -> ReviewNames:
     except Exception as e:
         raise LabelStateUnavailable() from e
     kept = rows[:REVIEW_NAMES_MAX]
-    if len(rows) > REVIEW_NAMES_MAX:
+    cut = len(rows) > REVIEW_NAMES_MAX
+    if cut:
         log.warning(
             "label review names of %s: more than %d label set entries; the first kept",
             log_value(org),
@@ -689,6 +700,7 @@ async def _load_review(org: str) -> ReviewNames:
         review=frozenset(
             n for n, f in state.facts.items() if f.declassify_review and not f.working_for
         ),
+        cut=cut,
     )
 
 

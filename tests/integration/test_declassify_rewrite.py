@@ -189,6 +189,9 @@ async def test_a_confirm_moves_each_row_to_the_target_and_records_it(
     assert (audited["count"], audited["moved"], audited["dropped"]) == (4, 4, ["r1"])
     assert (audited["run"], audited["reviewed"]) == ("dc-move", False)
     assert audited["preview_sha256"] == again["preview_sha256"]
+    # Each row written, by its kind and an id that names no content.
+    assert sorted(audited["rows"]) == ["document", "memory", "working_memory"]
+    assert sum(len(ids) for ids in audited["rows"].values()) == 4
     with sequential_reads():
         journal = await w.store.query_all(
             "SELECT effect, namespace, body FROM loom.governance_outbox"
@@ -263,6 +266,7 @@ async def test_a_reviewed_confirm_settles_the_writes_of_no_run_until_the_next(
     assert (done["count"], done["declassified"]) == (1, 0), done
     (audited,) = await _audited(w)
     assert (audited["run"], audited["reviewed"], audited["count"]) == ("", True, 1)
+    assert audited["reviewed_through"].endswith("Z"), audited
     assert (await w.ok(person, OP, {**call, "dry_run": True}))["count"] == 0
 
     await declared("second")

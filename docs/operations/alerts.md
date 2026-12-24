@@ -1218,8 +1218,9 @@ settings ask for review (`declassify_review`)
 ([labels](../architecture/labels.md#declassify)). A memory row or a block waits from its
 latest version's write, so one written again since, by a declassify of another of its
 label namespaces among others, waits from that write. The gauges are reported for an
-hour after the pass last counted every org; while a count takes longer, the alert has no
-data.
+hour after the pass last counted every org; while a count takes longer, or while an org's
+count keeps failing (the `label_upkeep` worker's failures name the labelled backlog), the
+alert has no data.
 
 Find it on the dashboard under Review queue → Labelled outputs, where a holder of the
 label namespace's declassify role, or the target's admin, sees Waiting for review.
