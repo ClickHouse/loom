@@ -1071,8 +1071,7 @@ async def _window_reached(
     reach = _reach(tier, changed, moved[0], **layout)
     if not (kept_reach if covered else reach or kept_reach):
         return ()
-    with own_write_reads():
-        rowed = await repo.live_scip_rowed_paths(org, ns)
+    rowed = await repo.live_scip_rowed_paths(org, ns)
     candidates = sorted(p for p in rowed - left_out if owns_path(tier, p))
     built: dict[str, set[str]] = {}
     if kept and candidates:
@@ -1150,8 +1149,7 @@ async def _late_unbuilt(
         ) from e
     if not git_dir:
         raise RuntimeError(f"no mirror here holds {commit[:12]}, which the watermark follows")
-    with own_write_reads():
-        rowed = await repo.scip_rowed_paths(org, ns, sorted(written))
+    rowed = await repo.scip_rowed_paths(org, ns, sorted(written))
     modules, works = await _workspace_layout(repo, org, ns, tier, changed, later)
     reach = _reach(tier, changed, moved, modules=modules, workspaces=works)
     window = f"{WINDOW_MARK}{commit}..{later}"
@@ -1408,8 +1406,7 @@ async def mark_window_unbuilt(
     marks = dict(unbuilt.reached)  # each read as rowed already
     paths = list(unbuilt.paths)
     for start in range(0, len(paths), MARKS_PAGE):
-        with own_write_reads():
-            rowed = await repo.scip_rowed_paths(org, ns, paths[start : start + MARKS_PAGE])
+        rowed = await repo.scip_rowed_paths(org, ns, paths[start : start + MARKS_PAGE])
         marks |= dict.fromkeys(rowed, unbuilt.commit)
     todo = sorted(marks)
     for start in range(0, len(todo), MARKS_PAGE):
@@ -1894,8 +1891,7 @@ async def _mark_stale(
     if gone:
         # a file the commit lacks keeps its mark while its compiler rows stand: a late
         # batch of an older commit, before the file was added, tombstones none of them
-        with own_write_reads():
-            gone -= await repo.scip_rowed_paths(org, ns, sorted(gone))
+        gone -= await repo.scip_rowed_paths(org, ns, sorted(gone))
     rows = {prefix + p: commit for p in sorted(skipped)}
     rows.update({prefix + p: REVISION_MARK + commit for p in sorted(uncovered)})
     rows.update({prefix + p: "" for p in sorted((marked & refreshed) | gone)})
@@ -1915,8 +1911,7 @@ async def _with_rows_to_retire(
     gone = [f.path for f in batch if f.deleted and f.path not in marked]
     if not gone:
         return batch, set()
-    with own_write_reads():
-        unrowed = set(gone) - set(await repo.scip_rowed_paths(org, ns, gone))
+    unrowed = set(gone) - set(await repo.scip_rowed_paths(org, ns, gone))
     return [f for f in batch if not (f.deleted and f.path in unrowed)], unrowed
 
 

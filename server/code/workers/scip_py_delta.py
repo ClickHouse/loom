@@ -48,7 +48,6 @@ from server.code.app.index.compiler_tier import (
 )
 from server.code.app.index.gitrepo import git_config_env
 from server.code.app.index.sandbox import tool_mounts
-from server.core.ch import own_write_reads
 from server.core.paths import SCIP_HARNESS_DIR
 from server.settings import settings
 
@@ -148,9 +147,11 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipPyDeltaResu
             # A full run sees the whole tree; a document with live
             # compiler rows, a symbol or an edge alone, the new index does not emit is
             # gone — retire it
-            with own_write_reads():  # a path a lagging replica misses would keep its rows
-                live = await repo.live_scip_rowed_paths(cfg.org, cfg.namespace)
-            delta.deleted_files = gone_documents(live, delta, PRODUCER)
+            delta.deleted_files = gone_documents(
+                await repo.live_scip_rowed_paths(cfg.org, cfg.namespace),
+                delta,
+                PRODUCER,
+            )
         stats = await apply_delta(repo, cfg.org, cfg.namespace, delta, tier=PRODUCER)
     # a full run waits out a held fence: the next pass would index the whole tree again
     move = move_watermark if scip_commit else move_after_full_run

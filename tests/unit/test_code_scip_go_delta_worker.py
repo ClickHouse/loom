@@ -22,7 +22,7 @@ import pytest
 
 from server.code.app.index.output_mask import Unmasked
 from server.code.workers import scip_go_delta as w
-from tests.unit.code_fixtures import repo_config, serve_rows
+from tests.unit.code_fixtures import repo_config, rows_behind_replica
 
 
 def _Cfg(**kw: Any) -> Any:
@@ -1085,7 +1085,7 @@ async def _marking_pass(
 ) -> tuple[AsyncMock, list[str]]:
     """One pass over `lib`, `svc` and `svc/sub` that changed `changed` (default
     `_CHANGED`), the tier holding compiler rows for `rows`, which only a read with
-    sequential consistency sees (`serve_rows`), and its marks in `state`; `svc`
+    sequential consistency sees (`rows_behind_replica`), and its marks in `state`; `svc`
     builds (`ok`), has no Go change in its window (`unchanged`), fails (`broken`), cannot
     fetch a dependency (`unavailable`) or is a retry from `a` whose run is held (`held`).
     `dirs` lists the modules (default: those three). The repository, and the state keys
@@ -1149,7 +1149,7 @@ async def _marking_pass(
     monkeypatch.setattr(w, "_tracked_files", tracked)
     repo = _stateful_repo(state)
     repo.consistent = []
-    serve_rows(repo, rows)
+    rows_behind_replica(repo, rows)
     repo.scip_stale_marks.side_effect = marks
     repo.scip_revision_marks.side_effect = revision_marks
     repo.set_states.side_effect = set_states
@@ -1434,7 +1434,7 @@ async def _retiring_pass(
     tracking `tracked`, the target's tree holding every file but
     `gone_at_target` (in a bare clone that holds the target unless `clone_holds_target`
     is false) and the tier holding compiler rows for `rows`, which only a read with
-    sequential consistency sees (`serve_rows`), of them edges alone for
+    sequential consistency sees (`rows_behind_replica`), of them edges alone for
     `edges_only` (which the symbols' own read, `live_scip_paths`, lacks), its marks in
     `state`, the checkout holding the files `at_target` names, and tracking its `go.work`
     files among them (`_workspace_dirs`), and the links `links` names, by path and
@@ -1508,9 +1508,6 @@ async def _retiring_pass(
         state.update(values)
         repo.writes.extend(values)
 
-    async def live_symbols(org, ns):
-        return set(rows) - edges_only
-
     async def listed(co, modules):
         return [p for p in tracked if any(m == "." or p.startswith(f"{m}/") for m in modules)]
 
@@ -1550,8 +1547,7 @@ async def _retiring_pass(
     monkeypatch.setattr(w, "_changed_paths", AsyncMock(side_effect=window))
     monkeypatch.setattr(w, "_tracked_files", listed)
     repo = _stateful_repo(state)
-    serve_rows(repo, rows)
-    repo.live_scip_paths.side_effect = live_symbols
+    rows_behind_replica(repo, rows, edges_only)
     repo.scip_stale_marks.side_effect = marks
     repo.scip_revision_marks.return_value = {}
     repo.set_states.side_effect = set_states
@@ -1576,11 +1572,11 @@ async def test_a_changed_file_a_built_module_leaves_out_stays_marked_until_a_del
     its rows stay, marked at the target until a delta applies the file. In a retry that
     mark takes the place of the unbuilt one the module's failure left, which the build
     would end while the old edges read as current. The rows are read as the newest any
-    replica holds (`serve_rows`): one behind their write hides `svc/x.go`, so the delta
-    would not list it, and the retry would end its unbuilt mark under the move. A document
-    the delta holds, skips or deletes keeps its own way; the vendor file the window
-    changed holds no row and gets no mark; a file of the nested module `svc/sub` or of a
-    module this run did not build is not `svc`'s."""
+    replica holds (`scip_rowed_paths`, here over `rows_behind_replica`): one behind their
+    write hides `svc/x.go`, so the delta would not list it, and the retry would end its
+    unbuilt mark under the move. A document the delta holds, skips or deletes keeps its
+    own way; the vendor file the window changed holds no row and gets no mark; a file of
+    the nested module `svc/sub` or of a module this run did not build is not `svc`'s."""
     a, b, c = "a" * 40, "b" * 40, "c" * 40
     state = {"git_head": c, "scip_commit_go": b}
     if run == "retry":
@@ -2616,7 +2612,7 @@ async def test_a_retry_ends_the_marks_and_the_retry_only_of_the_modules_whose_ou
     )
     monkeypatch.setattr(scip_delta, "uncovered_of", AsyncMock(return_value=set()))
     repo = _marked_repo(state)
-    serve_rows(repo, {"a/b/main.go"})
+    rows_behind_replica(repo, {"a/b/main.go"})
     p1, p2 = _patched(repo, [_Cfg()])
     with p1, p2:
         res = await w.run_pass()
@@ -2785,7 +2781,7 @@ async def test_a_full_run_owes_a_module_whose_output_line_was_cut(
     monkeypatch.setattr(w, "_module_dirs", AsyncMock(return_value=["lib", "svc"]))
     monkeypatch.setattr(scip_delta, "uncovered_of", AsyncMock(return_value=set()))
     repo = _marked_repo(state)
-    serve_rows(repo, {"lib/a.go", "svc/a.go"})
+    rows_behind_replica(repo, {"lib/a.go", "svc/a.go"})
     p1, p2 = _patched(repo, [_Cfg()])
     with p1, p2:
         res = await w.run_pass()
@@ -3715,7 +3711,7 @@ async def test_a_go_pass_that_applies_nothing_claims_its_tiers_rows_before_its_m
 
     repo.get_state_entry.side_effect = get_state_entry
     built = case in ("module built", "superseded in build")
-    serve_rows(repo, {"a/x.go"})
+    rows_behind_replica(repo, {"a/x.go"})
 
     async def stale_marks(org, ns, tier, *, value=None, **_):
         # the module's unbuilt mark from the window's base, which its build ends

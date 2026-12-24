@@ -1050,8 +1050,7 @@ async def _mark_unbuilt_modules(
             window += sorted(links - set(window))
     if not (changed or window):
         return
-    with own_write_reads():
-        rowed = await repo.live_scip_rowed_paths(org, ns)
+    rowed = await repo.live_scip_rowed_paths(org, ns)
     every = [*changed, *window]
     named = [p.rpartition("/") for p in every]
     modules, cut = await go_named_dirs(repo, org, ns, "go.mod", delta.commit)

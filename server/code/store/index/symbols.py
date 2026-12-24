@@ -34,6 +34,7 @@ from server.code.store.index.symbol_rank import (
     rank_named,
     return_type_from_signature,
 )
+from server.core.ch import own_write_reads
 from server.core.ch_params import FIELD_BYTES, chunks, chunks_multi, rendered_width
 
 NameCandidates = dict[str, list[tuple[str, str, str]]]
@@ -703,24 +704,27 @@ class SymbolsMixin(CodeRepoBase):
         file can hold edges and no symbol (one of only `#include` lines), so the paths
         `scip_covered_paths` lacks are read again from the edges, the live version of
         each edge's key as `live_edges_for_paths` reads it, in lists that each fit one
-        HTTP form field (`chunks`)."""
-        rowed = await self.scip_covered_paths(org, ns, paths)
-        for part in chunks([p for p in dict.fromkeys(paths) if p not in rowed]):
-            rows = await self._ch.query_all(
-                """
-                SELECT DISTINCT path
-                FROM (
-                    SELECT path
-                    FROM loom.code_edges
-                    WHERE org = {org:String} AND namespace = {ns:String}
-                      AND tier = 'scip' AND path IN {paths:Array(String)}
-                    GROUP BY edge_kind, to_symbol_id, from_symbol_id, path, line
-                    HAVING argMax(tombstoned_at IS NULL, version) = 1
+        HTTP form field (`chunks`). Read as the newest any replica holds
+        (`own_write_reads`): a compiler-tier pass marks, retires or rebuilds by the paths
+        found, and its move vouches for the rows of the rest."""
+        with own_write_reads():  # a row a lagging replica misses would read current past a move
+            rowed = await self.scip_covered_paths(org, ns, paths)
+            for part in chunks([p for p in dict.fromkeys(paths) if p not in rowed]):
+                rows = await self._ch.query_all(
+                    """
+                    SELECT DISTINCT path
+                    FROM (
+                        SELECT path
+                        FROM loom.code_edges
+                        WHERE org = {org:String} AND namespace = {ns:String}
+                          AND tier = 'scip' AND path IN {paths:Array(String)}
+                        GROUP BY edge_kind, to_symbol_id, from_symbol_id, path, line
+                        HAVING argMax(tombstoned_at IS NULL, version) = 1
+                    )
+                    """,
+                    {"org": org, "ns": ns, "paths": part},
                 )
-                """,
-                {"org": org, "ns": ns, "paths": part},
-            )
-            rowed |= {str(r["path"]) for r in rows}
+                rowed |= {str(r["path"]) for r in rows}
         return rowed
 
     async def scip_marks_written_since(
@@ -1243,16 +1247,18 @@ class SymbolsMixin(CodeRepoBase):
 
     async def live_scip_paths(self, org: str, ns: str) -> set[str]:
         """Every path holding a live compiler-tier symbol row: one namespace-wide
-        distinct read, the symbol half of `live_scip_rowed_paths`."""
-        rows = await self._ch.query_all(
-            """
-            SELECT DISTINCT path
-            FROM loom.code_symbols FINAL
-            WHERE org = {org:String} AND namespace = {ns:String}
-              AND tier = 'scip' AND tombstoned_at IS NULL
-            """,
-            {"org": org, "ns": ns},
-        )
+        distinct read, the symbol half of `live_scip_rowed_paths`, read as
+        `scip_rowed_paths` reads its paths."""
+        with own_write_reads():  # a row a lagging replica misses would read current past a move
+            rows = await self._ch.query_all(
+                """
+                SELECT DISTINCT path
+                FROM loom.code_symbols FINAL
+                WHERE org = {org:String} AND namespace = {ns:String}
+                  AND tier = 'scip' AND tombstoned_at IS NULL
+                """,
+                {"org": org, "ns": ns},
+            )
         return {str(r["path"]) for r in rows}
 
     async def live_scip_rowed_paths(self, org: str, ns: str) -> set[str]:
@@ -1264,17 +1270,19 @@ class SymbolsMixin(CodeRepoBase):
         Beside `live_scip_paths`, one distinct read of the namespace's compiler-tier edge
         paths without `FINAL` (the `by_path` projection serves it), a superset, as an
         unmerged key's older live version can stand beside its tombstone; the paths that
-        read alone found are confirmed by point reads (`scip_rowed_paths`)."""
+        read alone found are confirmed by point reads (`scip_rowed_paths`). Each read is
+        made as `scip_rowed_paths` makes its own."""
         rowed = await self.live_scip_paths(org, ns)
-        rows = await self._ch.query_all(
-            """
-            SELECT DISTINCT path
-            FROM loom.code_edges
-            WHERE org = {org:String} AND namespace = {ns:String}
-              AND tier = 'scip' AND tombstoned_at IS NULL
-            """,
-            {"org": org, "ns": ns},
-        )
+        with own_write_reads():  # a row a lagging replica misses would read current past a move
+            rows = await self._ch.query_all(
+                """
+                SELECT DISTINCT path
+                FROM loom.code_edges
+                WHERE org = {org:String} AND namespace = {ns:String}
+                  AND tier = 'scip' AND tombstoned_at IS NULL
+                """,
+                {"org": org, "ns": ns},
+            )
         if edged := sorted({str(r["path"]) for r in rows} - rowed):
             rowed |= await self.scip_rowed_paths(org, ns, edged)
         return rowed

@@ -564,8 +564,7 @@ async def _answered(
     run (`_build`)."""
     if not base:
         await claim_tier_rows(repo, cfg.org, cfg.namespace)
-        with own_write_reads():
-            return await repo.live_scip_rowed_paths(cfg.org, cfg.namespace)
+        return await repo.live_scip_rowed_paths(cfg.org, cfg.namespace)
     changed = await _changed_paths(checkout, base, target)
     changed += await _linked_module_files(checkout, changed, dirs, base)
     return {*changed, *await _handed_on(checkout, changed, dirs)}
@@ -978,20 +977,11 @@ async def _retire(
         await apply_delta(repo, cfg.org, cfg.namespace, delta, tier=PRODUCER)
 
 
-async def _rowed(repo: CodeRepo, cfg: RepoConfig, paths: Iterable[str]) -> set[str]:
-    """Those of `paths` the tier holds compiler rows for (`scip_rowed_paths`), read as the
-    newest any replica holds (`own_write_reads`): a pass marks or retires the files this
-    read finds, or runs a module in full for them (`_left_out`, `_mark_unbuilt`,
-    `_rebuilt_whole`), and its move vouches for the rows of the rest."""
-    with own_write_reads():  # a row a lagging replica misses would read current past the move
-        return set(await repo.scip_rowed_paths(cfg.org, cfg.namespace, sorted(set(paths))))
-
-
 async def _left_out(
     repo: CodeRepo, cfg: RepoConfig, target: str, paths: set[str]
 ) -> tuple[list[str], list[str]]:
     """Of `paths`, files a run answers for that its module's output holds no document for,
-    those that hold compiler rows (`_rowed`; a vendor tree's files, or one no
+    those that hold compiler rows (`scip_rowed_paths`; a vendor tree's files, or one no
     build indexes, hold none), as the ones `target` does not hold, by the entry's bare
     clone, which git deleted and whose rows the run retires, and the ones it holds. Those
     keep their rows, marked stale as a skipped document is until a delta applies the file:
@@ -1003,7 +993,7 @@ async def _left_out(
 
     if not paths:
         return [], []
-    rowed = await _rowed(repo, cfg, paths)
+    rowed = set(await repo.scip_rowed_paths(cfg.org, cfg.namespace, sorted(paths)))
     asked = {p for p in rowed if "\n" not in p and "\r" not in p}
     gone: set[str] = set()
     try:
@@ -1330,7 +1320,7 @@ async def _rebuilt_whole(
         return retry
     deleted = vacated - set(handed)
     if deleted:
-        deleted = await _rowed(repo, cfg, deleted)
+        deleted = set(await repo.scip_rowed_paths(cfg.org, cfg.namespace, sorted(deleted)))
     held = await asyncio.to_thread(_by_module, {*handed, *deleted}, dirs)
     out = dict(retry)
     for module, base in retry.items():
@@ -1674,7 +1664,7 @@ async def _mark_unbuilt(
         if whole := {m for m in modules if _module_file_changed(m, reached, siblings)}:
             tracked = await _tracked_files(checkout, whole)
             paths += await asyncio.to_thread(module_files, tracked, dirs, whole)
-        to_mark = await _rowed(repo, cfg, paths)
+        to_mark = set(await repo.scip_rowed_paths(cfg.org, cfg.namespace, sorted(set(paths))))
     else:
         # every path with a compiler row; off the event loop, where the rows lease this
         # pass holds renews

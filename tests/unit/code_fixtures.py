@@ -31,22 +31,37 @@ def entries_from_state(repo: Any) -> Any:
     return repo
 
 
-def serve_rows(repo: Any, rows: Collection[str]) -> None:
-    """Answer an `AsyncMock` repo's reads of the paths with compiler rows
-    (`scip_rowed_paths`, `live_scip_rowed_paths`) with those of `rows`, as `rows` holds
-    them when read, on a replica behind their writes: a read with sequential consistency
-    sees them, and any other none. A pass that decided from such a read which files to
-    mark or retire would leave a live row unmarked under its move."""
+def store_behind_replica(rows: Collection[str], edges_only: Collection[str] = ()) -> Any:
+    """A `CodeRepo` whose reads of the paths with compiler rows (`scip_covered_paths`,
+    `scip_rowed_paths`, `live_scip_paths`, `live_scip_rowed_paths`) run as the store makes
+    them, on a ClickHouse replica behind the writes of the tier's rows for `rows`, of them
+    edges alone for `edges_only`: a statement with sequential consistency reads them as
+    `rows` holds them then, and any other reads none. A pass that decided from such a
+    read which files to mark or retire would leave a live row unmarked under its move."""
+    # the class itself: a pass's test patches the package's name with its fake repository
+    from server.code.store.index.repo import CodeRepo
     from server.core.ch import sequential_reads_active
 
-    async def rowed(org: str, ns: str, paths: Collection[str]) -> set[str]:
-        return {p for p in paths if p in rows} if sequential_reads_active() else set()
+    class _Behind:
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, str]]:
+            if not sequential_reads_active():
+                return []
+            held = set(rows) - set(edges_only) if "loom.code_symbols" in sql else set(rows)
+            if "paths" in params:
+                held &= set(params["paths"])
+            return [{"path": p} for p in sorted(held)]
 
-    async def live(org: str, ns: str) -> set[str]:
-        return set(rows) if sequential_reads_active() else set()
+    return CodeRepo(_Behind())  # type: ignore[arg-type]
 
-    repo.scip_rowed_paths.side_effect = rowed
-    repo.live_scip_rowed_paths.side_effect = live
+
+def rows_behind_replica(repo: Any, rows: Collection[str], edges_only: Collection[str] = ()) -> None:
+    """Answer an `AsyncMock` repo's reads of the paths with compiler rows as
+    `store_behind_replica` answers them: a read without sequential consistency gets none."""
+    store = store_behind_replica(rows, edges_only)
+    repo.scip_covered_paths.side_effect = store.scip_covered_paths
+    repo.scip_rowed_paths.side_effect = store.scip_rowed_paths
+    repo.live_scip_paths.side_effect = store.live_scip_paths
+    repo.live_scip_rowed_paths.side_effect = store.live_scip_rowed_paths
 
 
 def free_leases(monkeypatch: Any) -> None:

@@ -17,7 +17,7 @@ import pytest
 
 from server.code.app.index import compiler_tier, sandbox
 from server.code.workers import scip_py_delta as w
-from tests.unit.code_fixtures import entries_from_state, repo_config, serve_rows
+from tests.unit.code_fixtures import entries_from_state, repo_config, rows_behind_replica
 
 
 def _Cfg(**kw: Any) -> Any:
@@ -136,7 +136,7 @@ async def test_first_run_is_full_and_the_delta_is_applied(monkeypatch, tmp_path:
     monkeypatch.setattr("server.code.app.index.scip_delta.apply_delta", fake_apply)
     repo = _repo("b" * 40, "")
     # pkg/calls.py holds compiler edges alone, and the index has no document for it
-    serve_rows(repo, {"pkg/a.py", "pkg/calls.py"})
+    rows_behind_replica(repo, {"pkg/a.py", "pkg/calls.py"})
     p1, p2 = _patched(repo, [_Cfg()])
     with p1, p2:
         res = await w.run_pass()
