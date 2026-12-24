@@ -64834,6 +64834,12 @@ pub struct KnowledgeListInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub uri_contains: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub include_superseded: Option<bool>,
     #[serde(
         default,
@@ -64969,6 +64975,7 @@ impl KnowledgeListInput {
             since: None,
             until: None,
             uri_prefix: None,
+            uri_contains: None,
             include_superseded: None,
             property_equals: None,
             exclude_replaced: None,
@@ -65049,6 +65056,10 @@ impl KnowledgeListInput {
     }
     pub fn uri_prefix(mut self, uri_prefix: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.uri_prefix = Some(uri_prefix.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn uri_contains(mut self, uri_contains: impl Into<String>) -> Self {
+        self.uri_contains = Some(uri_contains.into());
         self
     }
     pub fn include_superseded(mut self, include_superseded: bool) -> Self {

@@ -11569,6 +11569,7 @@ export interface KnowledgeListInput {
   since?: string | null;
   until?: string | null;
   uri_prefix?: string[];
+  uri_contains?: string;
   include_superseded?: boolean;
   property_equals?: Record<string, string>;
   exclude_replaced?: boolean;
