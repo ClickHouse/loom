@@ -6788,6 +6788,75 @@ def test_an_import_moves_by_a_copy_of_a_package_s_own_path_in_a_tracked_node_mod
     assert out.returncode == (0 if moves else 1), out.stderr
 
 
+@pytest.mark.parametrize("deletes", [False, True], ids=["added", "deleted"])
+@pytest.mark.parametrize(
+    ("link", "target", "copy", "moves"),
+    [
+        ("node_modules/@x", "../../../vendor", "vendor/lib/index.ts", True),
+        ("node_modules", "../../vendor/nm", "vendor/nm/@x/lib/index.ts", True),
+        ("node_modules/@x/lib", "../../../../vendor/lib", "vendor/lib/index.ts", True),
+        ("node_modules/@types", "../../../vendor/types", "vendor/types/x__lib/index.d.ts", True),
+        ("node_modules/@x", "../../../vendor", "vendor/other/index.ts", False),
+        ("node_modules/@x", "../../../vendor", "packages/lib/notes.ts", False),
+    ],
+    ids=[
+        "scope-link",
+        "node-modules-link",
+        "entry-link",
+        "types-link",
+        "another-name",
+        "in-the-package",
+    ],
+)
+def test_an_import_moves_by_a_copy_of_a_package_behind_a_nearer_node_modules_link(
+    tmp_path: Path, link: str, target: str, copy: str, moves: bool, deletes: bool
+) -> None:
+    """`@x/lib` lies in `packages/lib` and holds `index.ts`, and the root's
+    `node_modules/@x` is a link to `packages`; `.gitignore` names `node_modules`, so git
+    tracks none. `app`'s `src/use.ts` imports `@x/lib` under Node10, and `app`'s `link`
+    leads to `target`: its `node_modules/@x` to `vendor`, its `node_modules` to
+    `vendor/nm`, its `node_modules/@x/lib` to `vendor/lib`, or its `node_modules/@types`
+    to `vendor/types`. The window adds or deletes `copy`, and git the directories a
+    deletion empties, so the link leads nowhere at one end: the compiler takes
+    `vendor/lib/index.ts`, `vendor/nm/@x/lib/index.ts` or
+    `vendor/types/x__lib/index.d.ts` through the nearer link at the other and
+    `packages/lib/index.ts` at the first (tsc 5.9.3), which moves the import;
+    `vendor/other/index.ts`, at a name no package has, and `packages/lib/notes.ts`, in
+    the package the root's link leads the name to, it takes at neither end, which moves
+    nothing."""
+    _write(tmp_path, ".gitignore", "node_modules\n")
+    (tmp_path / "node_modules").mkdir()
+    (tmp_path / "node_modules/@x").symlink_to("../packages")
+    _write(tmp_path, "packages/lib/package.json", json.dumps({"name": "@x/lib"}))
+    _write(tmp_path, "packages/lib/index.ts", "export const f = 1;\n")
+    _write(tmp_path, "packages/app/package.json", json.dumps({"name": "@x/app"}))
+    options = {"module": "CommonJS", "moduleResolution": "Node10"}
+    config = {"compilerOptions": options, "include": ["src"]}
+    _write(tmp_path, "packages/app/tsconfig.json", json.dumps(config))
+    _write(tmp_path, "packages/app/src/use.ts", 'import { f } from "@x/lib";\nexport { f };\n')
+    at = tmp_path / "packages/app" / link
+    at.parent.mkdir(parents=True, exist_ok=True)
+    at.symlink_to(target)
+    if deletes:
+        _write(tmp_path, copy, "export const f = 2;\n")
+    base = _commit(tmp_path, "base")
+    if deletes:
+        (tmp_path / copy).unlink()
+        for up in (tmp_path / copy).parents:  # as a checkout of the head holds none
+            if any(up.iterdir()):
+                break
+            up.rmdir()
+    else:
+        _write(tmp_path, copy, "export const f = 2;\n")
+    _commit(tmp_path, "head")
+    added, deleted = ([], [copy]) if deletes else ([copy], [])
+    moved = _MOD.sources_moved_for(tmp_path, base, added, deleted, ["packages/app"], paths=False)
+    assert moved == (moves, frozenset())
+    listed_as = "--deleted-file-list" if deletes else "--changed-file-list"
+    out = _run("has-config", tmp_path, copy, "--base", base, "packages/app", listed_as=listed_as)
+    assert out.returncode == (0 if moves else 1), out.stderr
+
+
 @pytest.mark.parametrize("rewrite", [False, True], ids=["compiler", "rewrite"])
 @pytest.mark.parametrize(
     ("manifest", "link", "ends", "moves"),

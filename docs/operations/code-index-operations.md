@@ -1299,7 +1299,13 @@ memory the workers process has. The full index of such a tree takes about an hou
   `src/node_modules/@x/chart.ts` for `@x/chart.js`, or
   `src/node_modules/@types/x__lib/index.d.ts`. Any other name that begins so counts too,
   which rebuilds more than the copy needs, as for a dependency the checkout commits,
-  `webpack/` for a package `web` or `typescript/` for `types`. The check does not read a
+  `webpack/` for a package `web` or `typescript/` for `types`. A link on the way to such
+  a name leads it elsewhere, so a path the window adds or deletes counts too at or below
+  the real path of a `node_modules/<name>` a member reads, or of its `@types` entry, by
+  the whole name, unless that is the package of its name: `vendor/lib/index.ts`, or any
+  path below `vendor/lib/`, where a nearer `node_modules/@x` is a link to `vendor/`, as
+  for a nearer `node_modules` linked to `vendor/nm` or a `node_modules/@x/lib` linked to
+  `vendor/lib`. The check does not read a
   subpath import no entry of `exports` names, which the compiler resolves by path: under
   Node10, which reads no `exports`, under `bundler` with
   `resolvePackageJsonExports: false`, and for a package with no `exports` under any
