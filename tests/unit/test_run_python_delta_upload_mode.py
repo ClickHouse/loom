@@ -334,6 +334,69 @@ def test_a_python_checkout_another_entry_names_is_left_alone(repos, monkeypatch,
     assert not Path(str(repos["calls"])).exists()
 
 
+def test_python_s_checkout_behind_a_link_is_the_one_the_rule_judged(
+    repos, monkeypatch, capsys
+) -> None:
+    """A's Go checkout is `link/../app` with `link` at `real/sub`, so its Python tree is
+    `real/app.python`. Read as text the path is `app.python`, which B names: the rule judges
+    the first, and the pass works in that one."""
+    from server.code.app.index.producer_inference import TREE_KEY, tree_scope
+    from tests.unit.code_fixtures import repo_config
+
+    tmp = Path(str(repos["tmp"]))
+    (tmp / "real" / "sub").mkdir(parents=True)
+    (tmp / "link").symlink_to(tmp / "real" / "sub", target_is_directory=True)
+    Path(str(repos["checkout"])).rename(tmp / "real" / "app")
+    theirs = tmp / "app.python"
+    subprocess.run(["git", "clone", "-q", str(repos["bare"]), str(theirs)], check=True)
+    _git(theirs, "checkout", "-q", str(repos["c1"]))
+    (theirs / "a.py").write_text("edited\n")
+    app, head = f"{tmp}/link/../app", str(repos["c2"])
+    common = {"org": "org", "git_dir": str(repos["bare"])}
+    a = repo_config(**common, namespace="code-x", scip_checkout_dir=app, scip_producer="go")
+    b = repo_config(
+        **common, namespace="code-y", scip_checkout_dir=str(theirs), scip_producer="typescript"
+    )
+    ident = _real_ident(
+        monkeypatch,
+        capsys,
+        a,
+        others=[b],
+        py_worker=False,
+        wm=str(repos["c1"]),
+        head=head,
+        extra={TREE_KEY: f"{head}:{tree_scope(a)}:go,python"},
+    )
+
+    done = _script({**repos, "checkout": app}, **_replay(repos, ident))
+
+    assert _git(theirs, "rev-parse", "HEAD") == repos["c1"], done.stdout
+    assert (theirs / "a.py").read_text() == "edited\n"
+    assert done.returncode == 0, done.stderr
+    assert _git(tmp / "real" / "app.python", "rev-parse", "HEAD") == head
+
+
+def test_a_harness_reads_a_path_behind_a_link_as_git_does(tmp_path: Path) -> None:
+    """`absolute_dir` resolves `..` after the link before it, not as text, and keeps the last
+    name, so a link a caller named still shows as one."""
+    (tmp_path / "real" / "sub").mkdir(parents=True)
+    for name in ("real/app", "app"):
+        (tmp_path / name).mkdir()
+    (tmp_path / "link").symlink_to("real/sub", target_is_directory=True)
+    (tmp_path / "named").symlink_to("real/app", target_is_directory=True)
+    lib = _SCRIPT.with_name("lib.sh")
+    root = tmp_path.resolve()
+    for given, want in (("link/../app", "real/app"), ("named/", "named"), (".", ".")):
+        done = subprocess.run(
+            ["bash", "-c", f'source "{lib}"; absolute_dir "$1"', "_", given],
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        assert Path(done.stdout.strip()) == root / want
+
+
 def test_a_go_checkout_named_for_the_manual_pass_is_left_alone(repos, monkeypatch, capsys) -> None:
     """An entry that names no producer and whose tree calls for Go and Python gets the manual
     pass in the checkout the caller names. The Go worker moves its own without the entry

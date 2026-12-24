@@ -75,11 +75,10 @@ async def m():
     from server.code.app.index.producer_inference import HEAD_KEYS, worker_owns
     from server.code.domain.index.repos import (
         INDEXED_ELSEWHERE,
-        checkout_for,
         configured_repos,
         externally_indexed,
     )
-    from server.code.app.index.compiler_tier import others_tree, shared_tree
+    from server.code.app.index.compiler_tier import others_tree, shared_tree, tier_tree
     from server.code.app.index.repo_registry import read_registry_or_exit
     from server.code.domain.index.compiler_tiers import TIER_PRODUCERS
     await read_registry_or_exit("run_python_delta")
@@ -111,7 +110,7 @@ async def m():
     # every tier's worker but clang's moves the entry's checkout without the entry lock this
     # pass runs under, so Python indexes its own, as its worker would
     moved = cfg and owner == "manual" and producer in TIER_PRODUCERS and producer not in ("clang", "python")
-    own = os.path.abspath(checkout_for(cfg, "python")) if moved else ""
+    own = str(tier_tree(cfg, "python")) if moved else ""
     shared = shared_tree(cfg, "python") if moved else ""
     given = os.environ.get("CHECKOUT_ARG")
     if cfg and owner == "manual" and not moved and given:

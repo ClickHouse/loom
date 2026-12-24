@@ -68,11 +68,11 @@ from server.code.app.index.compiler_tier import (
     resolve_checkout,
     run_harness,
     run_tier,
+    tier_tree,
 )
 from server.code.app.index.denylist import denylist_for, takes_path
 from server.code.app.index.entry_lock import EntryLockLost
 from server.code.app.index.sandbox import tool_mounts
-from server.code.domain.index.repos import checkout_for
 from server.code.domain.index.state import written_at
 from server.core.paths import SCIP_HARNESS_DIR
 from server.settings import settings
@@ -305,7 +305,7 @@ def _tools() -> tuple[_Tools | None, str]:
 def _resolve_paths(cfg: RepoConfig) -> tuple[Path, bool, _Tools | None, str]:
     """(checkout, whether it was fresh, tools, why the entry skips), none of which
     writes: freshness is read before resolve_checkout can initialize the tree."""
-    checkout = Path(checkout_for(cfg, PRODUCER)).absolute()
+    checkout = tier_tree(cfg, PRODUCER)
     fresh = tier_checkout.fresh_checkout(checkout)
     root = settings.code_scip_jvm_cache
     if reason := tier_caches.unsafe_root(root, "code_scip_jvm_cache"):

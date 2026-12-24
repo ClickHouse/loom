@@ -387,7 +387,7 @@ async def gc_tier_checkout(cfg: RepoConfig, producer: str) -> None:
 
     from server.code.app.index.mirrors import gc_if_due
 
-    checkout = Path(checkout_for(cfg, producer))
+    checkout = tier_tree(cfg, producer)
     git_dir = checkout / ".git"
     try:
         if (
@@ -651,6 +651,14 @@ def _share_mirror_packs(checkout: Path, bare: Path) -> None:
             logger.warning("compiler tier: %s keeps its own objects: %s", checkout, e)
 
 
+def tier_tree(cfg: RepoConfig, producer: str) -> Path:
+    """The tier's checkout as the one absolute path that is judged, moved and handed to a
+    shell: its parents resolved, since a shell reads `link/..` as text, and its own name
+    kept, so a link there is still seen."""
+    parent, name = os.path.split(checkout_for(cfg, producer).rstrip(os.sep))
+    return Path(os.path.realpath(parent), name)
+
+
 def shared_tree(cfg: RepoConfig, producer: str) -> str:
     """Why `producer` must not move its checkout, '' when it may. A tier beside the entry's
     primary one works in a sibling directory: a link there, a link at the entry's checkout
@@ -745,10 +753,10 @@ def _prepare_checkout(checkout: Path, bare: Path) -> str | None:
 def resolve_checkout(cfg: RepoConfig, producer: str) -> tuple[Path, Path, str | None]:
     """Resolve the producer's checkout and mirror, or explain why they are unusable.
 
-    Callers run this in a thread. The checkout is absolute because a harness changes
-    into it before consuming the converter's paths; every branch shares the mirror.
+    Callers run this in a thread. The checkout is `tier_tree`'s path because a harness
+    changes into it before consuming the converter's paths; every branch shares the mirror.
     """
-    checkout = Path(checkout_for(cfg, producer)).absolute()
+    checkout = tier_tree(cfg, producer)
     bare = Path(cfg.git_dir)
     if not bare.exists():
         return checkout, bare, f"bare clone missing at {bare}"

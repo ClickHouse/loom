@@ -418,6 +418,25 @@ def test_a_linked_entry_checkout_or_parent_still_works(tmp_path: Path, layout: s
         assert missing is None
 
 
+@pytest.mark.parametrize("producer", ["go", "python"])
+def test_a_tier_gets_its_checkout_as_one_path_however_a_parent_is_spelled(
+    tmp_path: Path, producer: str
+) -> None:
+    """`link/../app` with `link` at `real/sub` is `real/app`. The path a tier hands to its
+    harness holds no `..`, which a shell reads as text and would turn into `app`."""
+    bare = _bare_repo(tmp_path)
+    (tmp_path / "real" / "sub").mkdir(parents=True)
+    (tmp_path / "link").symlink_to(tmp_path / "real" / "sub", target_is_directory=True)
+    cfg = repo_config(
+        git_dir=str(bare), scip_checkout_dir=f"{tmp_path}/link/../app", scip_producer="go"
+    )
+    tree, _bare, missing = resolve_checkout(cfg, producer)
+    name = "app" if producer == "go" else "app.python"
+    assert missing is None
+    assert str(tree) == str((tmp_path / "real").resolve() / name)
+    assert not (tmp_path / name).exists()
+
+
 def test_checkout_gc_leaves_a_linked_sibling_alone(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

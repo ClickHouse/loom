@@ -32,10 +32,10 @@ _harness_exit() {
 }
 trap _harness_exit EXIT
 
-# absolute_dir <dir>: the harnesses `cd` into the checkout before converting,
-# and a relative --source-root there names nothing.
+# absolute_dir <dir>: absolute, as the harnesses `cd` into the checkout before converting.
+# The parent is resolved first: a plain `cd` drops `link/..` as text, where git follows it.
 absolute_dir() {
-  (cd "$1" && pwd)
+  (cd -P "$(dirname "$1")" && cd "./$(basename "$1")" && pwd)
 }
 
 # checkout_root <dir>: true when <dir> is a standalone git checkout, as the compiler worker
