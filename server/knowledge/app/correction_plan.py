@@ -335,7 +335,8 @@ async def _target(row: Mapping[str, Any], item: Mapping[str, Any]) -> tuple[dict
         raise _gone(
             name,
             "target_not_served",
-            "readers are not served the row: it awaits review, is a duplicate or was replaced",
+            "readers are not served the row: it awaits review, was rejected, is a duplicate"
+            " or was replaced",
         )
     stored = {part: getattr(found, part) for part in ("agent", "user_id", "session_id")}
     stored |= {"memory_key": found.memory_key, "memory_type": found.memory_type}
@@ -725,7 +726,8 @@ async def _existing(
     now = await readable_by_id(org, namespace, target["memory_id"])
     if now is None:
         return current, True
-    read = row_read(out) | {"status": now.status, "content_sha256": now.content_sha256}
+    # The status alone: the rest of the judged row is the read `current` serves.
+    read = row_read(out) | {"status": now.status}
     return current, not (rules.holds_target(target, read) or mine(now))
 
 

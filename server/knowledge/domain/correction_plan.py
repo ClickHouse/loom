@@ -420,8 +420,10 @@ def holds_target(target: Mapping[str, Any], row: Mapping[str, Any]) -> bool:
     it: the same row and type holding the same content, served to readers and not
     `high`. Its version is not compared. An entity pass, a touch, a pin, a lock and a
     verification each store the row again with the content it had, and the item's write
-    is conditioned on the content hash and carries the row's other fields as they are
-    read then. A retired or moved row keeps its text and is no longer served."""
+    is conditioned on the content hash and carries the tags, entities, confidence,
+    character cap, pin and validity of the row the accept reads. A retired or moved row
+    keeps its text and is not served. Its status is judged on `row`, the caller's read:
+    the write that follows an accept's recheck holds the row to its content hash alone."""
     return (
         all(row[part] == target[part] for part in _ROW)
         and row["status"] in SERVED_STATUSES

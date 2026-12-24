@@ -188,9 +188,8 @@ class CorrectionPlanTarget(BaseModel):
     memory_id: str = Field(default="", max_length=36, description="revise: the row's id.")
     version: int | str = Field(
         default=0,
-        description="revise: the version the row was read at; an integer or its decimal"
-        " text, which is exact for a JavaScript caller. The row is held to content_sha256,"
-        " not to this version.",
+        description="revise: the version the row was read at, which the row is not held"
+        " to; an integer or its decimal text, which is exact for a JavaScript caller.",
     )
     content_sha256: str = Field(
         default="",

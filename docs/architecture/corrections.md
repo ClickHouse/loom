@@ -303,8 +303,8 @@ the call, names the item in `item`, and stores nothing: the correction stays `op
    `content_sha256` is 409 `target_changed`. The row's `version` is not compared: an
    entity pass, a touch, a pin or a verification stores the row again with the content
    it had, and that copy is the row the author read. A row readers are not served (a
-   proposal that awaits review, a duplicate, a row another one replaced) is 409
-   `target_not_served`. An `add`
+   proposal that awaits review, a rejected row, a duplicate, a row another one replaced)
+   is 409 `target_not_served`. An `add`
    whose key holds a row under that identity is 409 `key_holds_row`. A `revise` whose
    value is what the row holds is 422 `no_change`. A `procedure` item reads the
    procedure with sequential consistency. A key that holds no procedure, or one the
@@ -539,13 +539,15 @@ verification each store a copy. A plan follows a `revise` target by its content,
 copy between the submission and the accept leaves the plan as it was: the plan read
 serves `target_changed: false` and the accept publishes the item. The item's write is
 conditioned on the content hash and carries the tags, entities, confidence,
-`char_limit`, pin and validity of the row the accept reads, so what a copy changed stays.
+`char_limit`, pin and validity of the row the accept reads.
 
 What the submission judged of the row is held again at the accept, and a row that fails
 it reads as moved (`target_changed`): other content, another `memory_id` at the key,
 another type, sensitivity `high`, or a status readers are not served. A row that was
 retired, marked a duplicate or moved to another key keeps its text and leaves the served
-statuses, so a plan never revises over it.
+statuses. The status is that of the head the accept's resume read found. The write
+that follows is conditioned on the content hash alone, so it writes over a row that was
+retired between that read and the write.
 
 ### The published row
 
@@ -1019,6 +1021,17 @@ published as any rows. Its accept does not know the two paths: it stores a plan 
 holds a procedure item `stale` and revises nothing, and it publishes a definition item's
 row with no promotion, which `memory.promote` then makes. So while two builds serve,
 accept a plan that holds such an item through the build that stored it.
+
+A build that holds a `revise` target to its version refuses a close that names an
+earlier version than the row's with 409 `target_changed`, and refuses the same close
+sent again when it names another version than the plan stores. For a row stored again
+with the content it had, it serves `target_changed: true` on the plan and on a report
+about the row, and its accept stores the plan `stale`, which is final. It also stores a
+plan on a row readers are not served that awaits no review (a duplicate, a row another
+one replaced), and its accept publishes over that row. A build that holds the target to
+its content reads such a plan as unchanged while the row is at the stored version, and
+its accept stores the plan `stale`. So while two builds serve, submit and accept a plan
+through the build that holds the target to its content.
 
 ## Without the dashboard
 

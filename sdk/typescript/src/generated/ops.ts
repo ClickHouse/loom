@@ -9327,7 +9327,7 @@ export interface CorrectionPlanItem {
 export interface CorrectionPlanTarget {
   /** revise: the row's id. */
   memory_id?: string;
-  /** revise: the version the row was read at; an integer or its decimal text, which is exact for a JavaScript caller. The row is held to content_sha256, not to this  */
+  /** revise: the version the row was read at, which the row is not held to; an integer or its decimal text, which is exact for a JavaScript caller. */
   version?: number | string;
   /** revise: the content_sha256 the row was read at; the row must still hold that content. */
   content_sha256?: string;

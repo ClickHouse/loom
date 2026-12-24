@@ -695,6 +695,73 @@ def test_a_changed_or_unreadable_target_shows_as_such(
     assert own.problem != "" and own.reason == ""
 
 
+@pytest.mark.parametrize(
+    ("reported", "read", "changed"),
+    [
+        # Stored again with the text it had, and served: the reported text is what
+        # readers are served.
+        ("active", ((4, "a" * 64), "active"), False),
+        ("active", ((4, "a" * 64), "conflicted"), False),
+        # Retired since the report: the row keeps its text and its hash, and readers
+        # are not served it.
+        ("active", ((4, "a" * 64), "superseded"), True),
+        ("active", ((4, "a" * 64), "duplicate"), True),
+        ("active", ((4, "a" * 64), "rejected"), True),
+        # Reported when it was already retired: as it was at the reported version, and
+        # changed once it is stored again and still not served.
+        ("superseded", ((3, "a" * 64), "superseded"), False),
+        ("duplicate", ((3, "a" * 64), "duplicate"), False),
+        ("rejected", ((3, "a" * 64), "rejected"), False),
+        ("superseded", ((4, "a" * 64), "superseded"), True),
+        # Another hash, whatever the status.
+        ("active", ((4, "b" * 64), "active"), True),
+        ("superseded", ((4, "b" * 64), "active"), True),
+    ],
+)
+def test_a_memory_target_changed_when_its_text_did_or_it_left_the_served_rows(
+    store: _Store,
+    monkeypatch: pytest.MonkeyPatch,
+    reported: str,
+    read: tuple[tuple[int, str], str],
+    changed: bool,
+) -> None:
+    """Fails when a report on a memory row superseded, rejected or marked a duplicate
+    since it was filed reads as unchanged: the maintainer is then not told that readers
+    are not served the reported text. Fails too when a copy of a served row with the
+    text it had, or a row that was already retired at the reported version, reads as
+    changed."""
+    _as(monkeypatch, "alice")
+    _target(monkeypatch, (3, "a" * 64), status=reported)
+    rid = _submit().report_id
+    _as(monkeypatch, "maria", Role.ADMIN)
+    state, status = read
+    _target(monkeypatch, state, status=status)
+    assert _get(rid).report.target_changed is changed
+
+
+def test_a_report_reads_its_row_s_status_from_the_row_s_own_read(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the status a report's target is judged by is not the one the read of
+    the row finds: a row superseded with the text it had then reads as unchanged."""
+    from server.memory.app import handlers
+
+    at = {"value": {"text": "x"}, "agent": "claude-code", "user_id": "bob", "session_id": "-"}
+    head = [_stored_row(version=4, **at)]
+
+    async def lookup(identity: Any, input: Any, *, usage: bool, wide: bool = True) -> Any:
+        return head[0]
+
+    monkeypatch.setattr(handlers, "_point_lookup", lookup)
+    _as(monkeypatch, "alice")
+    rid = _submit(user_id="bob").report_id
+    _as(monkeypatch, "maria", Role.ADMIN)
+    head[0] = _stored_row(version=5, **at)
+    assert _get(rid).report.target_changed is False
+    head[0] = _stored_row(version=6, **at, status="superseded")
+    assert _get(rid).report.target_changed is True
+
+
 def test_a_document_s_address_is_served_only_to_whoever_may_know_it(
     store: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -919,6 +919,29 @@ def test_a_revise_target_stored_again_with_its_content_has_not_moved(
     assert asyncio.run(plans._existing(row, stored))[1] is moved
 
 
+def test_the_plan_read_takes_only_the_status_of_a_revise_target_from_its_second_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the plan read judges a `revise` target by fields of two reads: a row
+    rewritten between them is then judged by a hash that `existing` does not serve."""
+    from server.memory.app.handlers import ReadableRow
+
+    stored = _stored(_item("price"))
+
+    async def by_id(_: Any) -> SimpleNamespace:
+        return _served()
+
+    async def readable(*_: Any) -> Any:
+        return ReadableRow(9, "c" * 64, "-", "-", "-", "active", False, "session:42")
+
+    monkeypatch.setattr("server.memory.app.handlers.handle_memory_get_by_id", by_id)
+    monkeypatch.setattr("server.memory.app.handlers.readable_by_id", readable)
+    row = {"org": "o", "namespace": "ns", "correction_id": "c1"}
+    current, moved = asyncio.run(plans._existing(row, stored))
+    assert current is not None
+    assert (current["content_sha256"], moved) == (SHA, False)
+
+
 def test_an_accept_publishes_over_a_copy_of_the_row_and_goes_stale_on_other_content() -> None:
     """Fails when the accept's recheck stores a plan `stale` because a background pass
     stored the row again with the content it had, or when it lets an item through
@@ -968,6 +991,7 @@ def test_a_close_holds_a_revise_to_the_rows_content_and_stores_the_version_it_re
         ({"status": "superseded"}, "target_not_served"),
         ({"status": "duplicate"}, "target_not_served"),
         ({"status": "proposed", "requires_review": True}, "target_not_served"),
+        ({"status": "rejected"}, "target_not_served"),
     ):
         changed.clear()
         changed.update(change)
