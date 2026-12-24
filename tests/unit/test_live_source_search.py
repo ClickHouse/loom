@@ -18,7 +18,6 @@ from server.auth.session_protection import protected_for, request_declaration
 from server.clients import _vendor
 from server.core import request_tail, request_work
 from server.core.diagnostics import codes_only
-from server.core.errors import BackendUnavailableError
 from server.core.read_envelope import SUMMARY_VIEW_MAX_CHARS, Coverage, CoverageNotes
 from server.knowledge.app import live_search
 from server.knowledge.domain.sources import MIRRORED_ACCESS
@@ -30,10 +29,12 @@ from tests.unit.principals import acting_as, principal
 
 
 @asynccontextmanager
-async def _request(auth, *, bag=True, tail=True, protected=True):
+async def _request(auth, *, bag=True, tail=True, protected=True, token_reach=False):
     async with AsyncExitStack() as stack:
         stack.enter_context(request_work.http_owner({}))
-        if auth is not None:  # the person's own session, as the op transport binds it
+        if token_reach:  # a token's own reach, as the op transport binds it (`for_token`)
+            stack.enter_context(reach.bound(reach.for_token(auth, auth.org)))
+        elif auth is not None:  # the person's own session, as the op transport binds it
             stack.enter_context(reach.bound(reach.Reach(org=auth.org, person=auth.subject)))
         headers = [(b"x-loom-session-protection", b"v1")] if protected else []
         stack.enter_context(request_declaration({"headers": headers}))
@@ -276,7 +277,7 @@ async def test_the_owners_personal_agent_token_searches_their_connected_sources_
     monkeypatch.setattr(connected_accounts, "_standing", in_standing)
     monkeypatch.setattr(connected_accounts, "own_subject", no_session)
     selection = [("allowed", "personal")] if named else None
-    async with _request(_personal_agent_token(live_accounts=True)):
+    async with _request(_personal_agent_token(live_accounts=True), token_reach=True):
         result = await live_search.search(
             "org", ["allowed"], "question", top_k=2, selection=selection
         )
@@ -290,19 +291,14 @@ async def test_the_owners_personal_agent_token_searches_their_connected_sources_
 
 
 async def test_a_personal_agent_token_without_live_accounts_lists_no_connected_source(
-    native, monkeypatch
+    native,
 ):
-    """The same token minted with live accounts off reads as no sign-in session, so the
-    search is refused before any source is listed."""
-    from server.knowledge.app import connected_accounts
-
-    async def no_session(actual):
-        raise connected_accounts.no_own_session()
-
-    monkeypatch.setattr(connected_accounts, "own_subject", no_session)
-    async with _request(_personal_agent_token(live_accounts=False)):
-        with pytest.raises(BackendUnavailableError):
-            await live_search.search("org", ["allowed"], "question", top_k=2)
+    """Fails when the same token minted with live accounts off, which names no person, is
+    answered with an error rather than refused as not served: unified search would then
+    cancel the live section's service legs beside it. Nothing is listed or resolved."""
+    async with _request(_personal_agent_token(live_accounts=False), token_reach=True):
+        refused = await live_search.search("org", ["allowed"], "question", top_k=2)
+    assert refused is not None and refused.hits == () and refused.reason == "not_served"
     assert native.events == [] and native.resolutions == []
 
 

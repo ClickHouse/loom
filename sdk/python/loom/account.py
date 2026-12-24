@@ -49,7 +49,8 @@ class AccountClient:
     ) -> dict[str, Any]:
         """A token for your tools, agents, scripts or CI, never wider than your
         own grants. `namespaces`: "*" reads every namespace you belong to, now
-        and later, at your role in each (name one before "*", as in
+        and later, at your sign-in's role ("writer" unless you are an org or
+        platform admin), capped by your grant in each (name one before "*", as in
         `["notes", "*"]`, to save there when it may, and restricted ones beside
         it to read them too). A list without "*" reads exactly those, in read
         order; an entry `{"namespace", "role"}` sets its own role and `role` the

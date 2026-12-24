@@ -645,8 +645,9 @@ token, once, with the setup of every supported MCP client (`clients`) and where 
 (`saves_to`); the same token also works as `LOOM_API_KEY`. Two choices shape it:
 
 - **What it reads.** `namespaces: "*"` (the default) reads every namespace and repository
-  the person belongs to, now and after they join more, at their own role in each; it takes
-  no `role`, so for a read-only token list the namespaces with `viewer`. A namespace named
+  the person belongs to, now and after they join more, at their sign-in's role (`writer`
+  unless they are an org or platform admin), capped by their grant in each; it takes no
+  `role`, so for a read-only token list the namespaces with `viewer`. A namespace named
   before `*` is where it saves, when it may write there; restricted namespaces it names
   are read too, each with a
   [grant of the token's own](#restricted-namespaces-classificationrestricted) capped at the
