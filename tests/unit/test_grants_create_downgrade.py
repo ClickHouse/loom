@@ -154,6 +154,8 @@ async def test_insert_mirrors_every_grant_column(monkeypatch: pytest.MonkeyPatch
         "granted_at",
         "granted_by",
         "revoked_at",
+        "expires_at",
+        "reason",
         "version",
         "field_classes",
     }
@@ -427,7 +429,7 @@ async def test_the_only_admin_under_two_spellings_is_refused_before_any_write(
     monkeypatch.setattr(grants_repo, "find_any_grant", _find_any)
     monkeypatch.setattr(grants_repo, "insert_row", _insert)
     _admins(monkeypatch, admins)
-    with pytest.raises(PreconditionFailedError, match="only admin"):
+    with pytest.raises(PreconditionFailedError, match="whose grant does not expire"):
         await grants_mod.handle_grants_revoke(
             GrantsRevokeInput(org="o", namespace="ns", subject="dave")
         )
@@ -440,7 +442,7 @@ async def test_the_last_admin_is_not_lowered(monkeypatch: pytest.MonkeyPatch) ->
 
     inserted, _ = _wire(monkeypatch, _row("admin"))
     _admins(monkeypatch, 1)
-    with pytest.raises(PreconditionFailedError, match="only admin"):
+    with pytest.raises(PreconditionFailedError, match="whose grant does not expire"):
         await grants_mod.handle_grants_create(_create("viewer", replace=True))
     assert inserted == []
 

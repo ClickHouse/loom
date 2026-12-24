@@ -513,6 +513,7 @@ def test_the_journal_files() -> None:
         "413_code_chunks_lexeme_tokens.sql",
         "414_capture_demote_days.sql",
         "415_bot_thread_controls.sql",
+        "416_grant_expiry.sql",
     ]
 
 
