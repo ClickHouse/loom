@@ -727,28 +727,30 @@ uploads while the claim answer lists `put_batch` and sends them before each comm
 checkpoint never passes an upload that was not answered: up to `batch_entries` uploads
 (500) and 16 MiB a call, half the default request cap, or the host channel's cap, and a
 document id that is already queued sends the queue first. The queue is also sent with
-the turn's first upload to an id with no copy, so `over_cap` and `over_budget` stop the
-fetches of such documents as early as when each went by `put`. When the queued uploads
-reach the turn's upload bound, the queue is sent and the bound read again, so a mirrored
-refresh answered `unchanged` spends none of it. A turn that sends batches stops listing
-and fetching sooner than a turn of puts, by the 180 s a batch may take or by half its
-reading time when that is less, so the batch its deadline cuts is answered before the
-last commit's 30 s; the absence check after a completed listing reads until those 30 s.
-A reader failure that ends the turn sends the queue too, except `reconnect_required` and
-`access_revoked`, whose last commit retires every copy of the source. A call's key is
-the first 32 hex digits of the SHA-256 of the claim and the call's number in the turn,
-so a key names no claim. The service waits 180 s for a batch's answer, the op's own
-bound. A call whose connection failed goes again once under its key, and one answered
-`IDEMPOTENT_IN_PROGRESS` while its first copy still runs asks again at doubling waits
-for 180 s in all. A call refused whole with 413 or 422, or an entry answered
-`BATCH_SPLIT`, is sent again in halves until the entry at fault goes alone and is
-counted as its `put` would be. An entry answered `failed` with a code that names its own
-document is counted `failed` and the rest go in the next call; one with `retry_after_s`
-is waited for once, and a second such wait ends the turn as a rate limit does. A 404 for
-the op sends the queue, and the rest of the turn, by `put`, none past the turn's
-deadline. A batch of up to 500 uploads spends one token of the `source.worker.write`
-bucket, as one `put` does; the queue is sent before each page's commit.
-
+the turn's first upload to an id with no copy and with its first past the claim's
+`remaining_documents`, so `over_budget` at the claim and `over_cap` stop the fetches of
+such documents as early as when each went by `put`; an embedding refusal that starts
+partway through a turn can still cost up to a batch of fetches more. When the queued
+uploads reach the turn's upload bound, the queue is sent and the bound read again, so a
+mirrored refresh answered `unchanged` spends none of it. A turn that sends batches stops
+listing and fetching sooner than a turn of puts, by the 180 s a batch may take or by
+half its reading time when that is less, so the batch its deadline cuts lands before the
+last commit's 30 s when it is answered at its first try; the absence check after a
+completed listing reads until those 30 s. A reader failure that ends the turn sends the
+queue too, except `reconnect_required` and `access_revoked`, whose last commit retires
+every copy of the source. A call's key is the first 32 hex digits of the SHA-256 of the
+claim and the call's number in the turn, so a key names no claim. The service waits
+180 s for a batch's answer, the op's own bound. A call whose connection failed goes
+again once under its key, and one answered `IDEMPOTENT_IN_PROGRESS` while its first copy
+still runs asks again at doubling waits for 180 s in all. A call refused whole with 413
+or 422, or an entry answered `BATCH_SPLIT`, is sent again in halves until the entry at
+fault goes alone and is counted as its `put` would be. An entry answered `failed` with a
+code that names its own document is counted `failed` and the rest go in the next call;
+one with `retry_after_s` is waited for once, and a second such wait, or one that would
+end after the turn stops reading, ends the turn as a rate limit does. A 404 for the op
+sends the queue, and the rest of the turn, by `put`, none past the turn's deadline. A
+batch of up to 500 uploads spends one token of the `source.worker.write` bucket, as one
+`put` does; the queue is sent before each page's commit.
 **What Loom holds.** `stored` answers a page of the source's own key range in address
 order: each copy's `document_id`, `revision`, `content_sha256` and whether it is
 `searchable`, never its text, title or link. A page holds at most 500 items and

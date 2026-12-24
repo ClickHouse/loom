@@ -35,20 +35,23 @@ waits in the batch until it holds `SyncLimits.batch_entries` of them or the next
 pass its byte bound, and every batch is sent before a commit moves the checkpoint, so a
 checkpoint never passes an upload that was not answered. Each answer is counted as a put
 of it alone. The batch is also sent with the turn's first upload to an id with no copy,
-whose answer says whether the source is at its cap or its namespace over its budget
+whose answer says whether the namespace is over its budget, and with its first past the
+room the claim names for new copies, whose answer says whether the source is at its cap,
 before the turn fetches more such documents. When the uploads reach the turn's bound
 while the batch holds some of them, it is sent and the bound read again, so a mirrored
 refresh answered `unchanged` spends none of it. Such a turn stops listing and fetching
 earlier, by the op's own bound (BATCH_TIMEOUT_S) or half its reading time, so the batch
-its deadline cuts is answered before the last commit's reserve; the absence check after
-a listing that completed sends no batch and keeps that time. A reader failure that ends
-the turn sends the batch too, except when the binding is gone or its access revoked:
-what the turn read is stored as its puts would have stored it. A batch is sent under its
-own idempotency key, a digest of the claim and the batch's number in the turn: a call
-whose answer was lost is sent again with the same key and answered as the first was, and
-what an answer left unanswered goes in the next batch, under the next key. A server that
-answers the op as unknown, a replica of an older build while builds are replaced, takes
-the batch and the rest of the turn's uploads by put, none past the turn's deadline.
+its deadline cuts, answered at its first try, lands before the last commit's reserve; a
+wait an entry asks that would end past that deadline ends the turn as a rate limit does.
+The absence check after a listing that completed sends no batch and keeps that time. A
+reader failure that ends the turn sends the batch too, except when the binding is gone
+or its access revoked: what the turn read is stored as its puts would have stored it. A
+batch is sent under its own idempotency key, a digest of the claim and the batch's
+number in the turn: a call whose answer was lost is sent again with the same key and
+answered as the first was, and what an answer left unanswered goes in the next batch,
+under the next key. A server that answers the op as unknown, a replica of an older build
+while builds are replaced, takes the batch and the rest of the turn's uploads by put,
+none past the turn's deadline.
 
 Each call of the reader (a page of the listing, a fetch, a removal or move check) is a
 step the turn's share of its source's upstream budget allows first (`budget.Pacer`). The
@@ -580,8 +583,12 @@ class _Turn:
         self._pending_ids: set[str] = set()
         self._pending_bytes = 0
         self._batch_bytes = min(BATCH_BYTES, limits.max_put_bytes or BATCH_BYTES)
-        # Whether the turn sent an upload to an id with no copy: the first goes at once.
-        self._sent_new = False
+        # The uploads to ids with no copy the turn queued for a batch, and the new
+        # copies the claim says the source may still keep: the first such upload goes
+        # at once, and so does the first past that room.
+        self._new = 0
+        room = source.get("remaining_documents")
+        self._room = room if type(room) is int and room > 0 else 0
         # A batch's key is `<prefix>:<number>`: the claim is a bearer secret, so the key
         # carries a digest of it, and the batches of the turn are numbered from 1.
         self._key_prefix = hashlib.sha256(self._claim.encode()).hexdigest()[:32]
@@ -636,7 +643,7 @@ class _Turn:
         listing, error, paced = "partial", "", 0
         try:
             try:
-                listing = await self._read()
+                listing = await self._bind_and_sync()
             except ReaderError as e:
                 error = e.code if e.code in _TURN_ERRORS else "protocol"
                 if e.observation is not None:
@@ -671,7 +678,7 @@ class _Turn:
             return self._report("stopped")
         return self._report("done", listing, error, paced)
 
-    async def _read(self) -> str:
+    async def _bind_and_sync(self) -> str:
         """Bind the reader, qualify the spec when the claim asks, and sync: the last
         commit's `listing`."""
         reader = await self._backend.bind(self._binding)
@@ -1089,8 +1096,11 @@ class _Turn:
         self, reader: SourceReader, item: Listed, held: _Copy | None
     ) -> tuple[str, str]:
         """Sync one listed document, whose stored copy is `held`. The answer is the
-        observation the copy earned (`gone`, `denied` or '' for none) and the id the
-        reader found the document moved to, else ''."""
+        observation the copy earned before any upload, '' for none: `gone` when the
+        reader's removal check says so or the document moved to an excluded id, or
+        `denied`; and the id the reader found the document moved to, else ''. The
+        listed copy of a document uploaded at the id it moved to is settled by that
+        upload's answer (`_moved`), by put or in a batch."""
         counts = self._counts
         if self._current(held, self._revision(item.revision)):
             counts["unchanged"] += 1
@@ -1191,12 +1201,14 @@ class _Turn:
             await self._put_one(one)
             return
         await self._queue(one)
-        if held is None and not self._sent_new:
+        if held is None:
             # The answer to the turn's first upload to an id with no copy says whether
-            # the source is at its cap or its namespace over its budget, which stop such
-            # uploads before their fetch (`_count_unsent`): it is not left to the page.
-            self._sent_new = True
-            await self._flush()
+            # the namespace is over its budget, and the answer to its first past the
+            # room the claim named whether the source is at its cap. Either stops such
+            # uploads before their fetch (`_count_unsent`), so neither waits for the page.
+            self._new += 1
+            if self._new in (1, self._room + 1):
+                await self._flush()
 
     async def _put_one(self, one: _Upload) -> None:
         """Send `one` by put and count its answer."""
@@ -1239,10 +1251,11 @@ class _Turn:
         is counted as its put would be; so is what an answer left after `BATCH_SPLIT`.
         An entry answered `failed` for itself is counted, and the rest go in the next
         call; one answered `failed` with a wait, for a dependency that cannot answer
-        now, is waited for once a flush, and a second wait ends the turn as a rate
-        limit does. A server that does not serve the op takes these uploads, and the
-        turn's later ones, by put, as the put lane sends them: none past the turn's
-        deadline, where `_Spent` drops the rest and the page is read again."""
+        now, is waited for once a flush when the wait ends by the turn's deadline, and
+        a second wait, or one past the deadline, ends the turn as a rate limit does. A
+        server that does not serve the op takes these uploads, and the turn's later
+        ones, by put, as the put lane sends them: none past the turn's deadline, where
+        `_Spent` drops the rest and the page is read again."""
         pending = self._pending
         self._pending, self._pending_ids, self._pending_bytes = [], set(), 0
         take, waited = len(pending), False
@@ -1277,10 +1290,9 @@ class _Turn:
             if done == len(batch):
                 continue  # after a split the next part follows at the same size
             failed = results[done]
-            error = answered_error(failed.get("error_code"))
             if failed.get("status") != "failed":
                 raise LoomError("UNREADABLE")
-            wait = failed.get("retry_after_s")
+            error, wait = answered_error(failed.get("error_code")), failed.get("retry_after_s")
             if error.code in _ONE_PUT:  # that document alone: the rest go whole
                 self._counts["failed"] += 1
                 del pending[0]
@@ -1288,8 +1300,10 @@ class _Turn:
             elif error.code == _BATCH_SPLIT and len(batch) - done > 1:
                 take = (len(batch) - done + 1) // 2
             elif type(error) is LoomError and type(wait) is int and wait > 0:
-                # A dependency of the write cannot answer now.
-                if waited or wait > MAX_RATE_WAIT_S:
+                # A dependency of the write cannot answer now. A wait that ends past the
+                # deadline would leave the call after it less than the time kept for the
+                # last batch, and the claim could end before its write.
+                if waited or wait > MAX_RATE_WAIT_S or self._now() + wait > self._deadline:
                     raise RateLimited(error.code, wait)
                 waited = True
                 await self._sleep(wait)
