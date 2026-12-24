@@ -4,13 +4,16 @@ no handler of an operation, and of the functions a handler named `<function>_op`
 its call to only `memory.set`'s, which is called as a dry run. They reach corrections
 only to open one, record a stage, close it, cancel it and read where one stands, and
 never the module that accepts a plan. The module that counts a pass's findings names
-the handlers of the two reports it runs, which write nothing."""
+the handlers of `namespace.audit` and `namespace.validate`, two of the reports it runs,
+which write nothing."""
 
 from __future__ import annotations
 
 import ast
 import inspect
 from pathlib import Path
+
+import pytest
 
 from server.operations.registry import ALL_OPERATIONS
 
@@ -31,8 +34,8 @@ MODULES = sorted(
 ALLOWED = "handle_memory_set"
 # The functions the handlers of `memory.pin` and `knowledge.upsert` hand their writes to.
 OTHER_WRITES = {"handle_memory_pin", "handle_knowledge_upsert"}
-# The reports a pass counts, by the one module that runs them. Each is a read: its
-# operation declares that it changes nothing.
+# The reports of a pass that run through their operation's handler, by the one module
+# that runs them. Each is a read: its operation declares that it changes nothing.
 REPORTS = {"finding_counts.py": {"handle_namespace_audit", "handle_namespace_validate"}}
 # The module of the correction functions as a curator module imports it, and the module
 # that accepts and applies a plan.
@@ -66,19 +69,24 @@ def _handlers() -> set[str]:
         if name.endswith("_op"):
             behind = name.removesuffix("_op")
             # A renamed function would leave a name here that no module can import.
-            assert callable(inspect.unwrap(op.handler).__globals__.get(behind)), name
+            assert callable(inspect.unwrap(op.handler).__globals__.get(behind)), (
+                f"{name}: no function {behind} in its module"
+            )
             names.add(behind)
     return names
 
 
 def _named(tree: ast.AST) -> set[str]:
-    """Every name a module reads, imports or reaches as an attribute."""
+    """Every name a module reads, imports, reaches as an attribute or holds as text:
+    `getattr(module, "<name>")` reaches a function by its name as text."""
     names: set[str] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Name):
             names.add(node.id)
         elif isinstance(node, ast.Attribute):
             names.add(node.attr)
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            names.add(node.value)
         elif isinstance(node, (ast.Import, ast.ImportFrom)):
             names.update(alias.name.rsplit(".", 1)[-1] for alias in node.names)
             names.update(alias.asname for alias in node.names if alias.asname)
@@ -101,27 +109,54 @@ def _reads(node: ast.AST) -> bool:
     )
 
 
+def _true(node: ast.AST | None) -> bool:
+    return isinstance(node, ast.Constant) and node.value is True
+
+
 def _is_dry_run(call: ast.Call) -> bool:
-    """Whether the call's argument sets `dry_run` to the constant True: as a keyword,
-    or as an entry of the `update` a copy of the write is made with."""
-    for node in ast.walk(call):
-        if (
-            isinstance(node, ast.keyword)
-            and node.arg == "dry_run"
-            and isinstance(node.value, ast.Constant)
-            and node.value.value is True
-        ):
+    """Whether the write the call sends is a dry run: its first argument is itself a
+    call that sets `dry_run` to the constant True, as a keyword of the write it builds
+    or as an entry of the `update` it copies the write with."""
+    if not call.args or not isinstance(write := call.args[0], ast.Call):
+        return False
+    for keyword in write.keywords:
+        if keyword.arg == "dry_run" and _true(keyword.value):
             return True
-        if isinstance(node, ast.Dict):
-            for key, value in zip(node.keys, node.values, strict=True):
-                if (
-                    isinstance(key, ast.Constant)
-                    and key.value == "dry_run"
-                    and isinstance(value, ast.Constant)
-                    and value.value is True
-                ):
-                    return True
+        if keyword.arg == "update" and isinstance(keyword.value, ast.Dict):
+            entries = zip(keyword.value.keys, keyword.value.values, strict=True)
+            if any(
+                _true(v) for k, v in entries if isinstance(k, ast.Constant) and k.value == "dry_run"
+            ):
+                return True
     return False
+
+
+def _write_uses(tree: ast.AST) -> tuple[int, list[int]]:
+    """How many times a module calls `ALLOWED`, and the lines where it uses the function
+    any other way than as the function of a dry-run call: a call that is no dry run, a
+    read that binds it to another name or hands it on as a value, an import under
+    another name, and its name as text. Each of those would let the module call it
+    where this census sees no call."""
+    calls: set[int] = set()
+    wrong: list[int] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and _reads(node.func):
+            calls.add(id(node.func))
+            if not _is_dry_run(node):
+                wrong.append(node.lineno)
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Name, ast.Attribute)) and _reads(node):
+            if id(node) not in calls:
+                wrong.append(node.lineno)
+        elif isinstance(node, ast.Constant) and node.value == ALLOWED:
+            wrong.append(node.lineno)
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            wrong.extend(
+                node.lineno
+                for alias in node.names
+                if alias.name.rsplit(".", 1)[-1] == ALLOWED and alias.asname not in (None, ALLOWED)
+            )
+    return len(calls), sorted(wrong)
 
 
 def _correction_calls(tree: ast.AST) -> set[str]:
@@ -142,13 +177,13 @@ def _correction_calls(tree: ast.AST) -> set[str]:
 
 
 def test_the_curator_writes_only_drafts_and_corrections() -> None:
-    """Fails when a module of the curator imports or names the handler of any operation
-    other than the two reports a pass counts, or the function behind a handler named
-    `<function>_op` other than `memory.set`'s, names that one anywhere but as the
-    function of a call with `dry_run=True`, names the module that accepts a plan, or
-    calls a correction function other than open, checkpoint, close, cancel and the
-    three reads: each would let a pass change a fact, which only a person's review
-    may."""
+    """Fails when a module of the curator imports or names, as a name or as text, the
+    handler of any operation other than `namespace.audit` and `namespace.validate`, or
+    the function behind a handler named `<function>_op` other than `memory.set`'s, uses
+    that one any other way than as the function of a dry-run call, names the module
+    that accepts a plan, or calls a correction function other than open, checkpoint,
+    close, cancel and the three reads: each would let a pass change a fact, which only
+    a person's review may."""
     handlers = _handlers()
     assert {ALLOWED, *OTHER_WRITES} <= handlers and len(handlers) > 300
     assert {path.name for path in MODULES} >= {
@@ -175,18 +210,48 @@ def test_the_curator_writes_only_drafts_and_corrections() -> None:
         beyond = _correction_calls(tree) - CORRECTION_CALLS
         assert not beyond, (path.name, sorted(beyond))
         corrected |= _correction_calls(tree)
-        called: set[int] = set()
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Call) and _reads(node.func):
-                calls += 1
-                called.add(id(node.func))
-                assert _is_dry_run(node), f"{path.name}:{node.lineno} is not a dry run"
-        # The function is read only to be called there: never bound to another name or
-        # handed on as a value, to be called elsewhere.
-        for node in ast.walk(tree):
-            if _reads(node):
-                assert id(node) in called, f"{path.name}:{getattr(node, 'lineno', 0)}"
+        here, wrong = _write_uses(tree)
+        assert not wrong, f"{path.name}: lines {wrong} use {ALLOWED} outside a dry-run call"
+        calls += here
     # The draft step's one call, so the check above is over a call that exists.
     assert calls == 1
     # The correction step's calls, so the check of them is over calls that exist.
     assert corrected == CORRECTION_CALLS
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        pytest.param("async def f(w):\n    await handle_memory_set(w)\n", id="no dry run"),
+        pytest.param(
+            "async def f(w):\n    await handle_memory_set(w, why=g(dry_run=True))\n",
+            id="a dry run of another call",
+        ),
+        pytest.param("write_fact = handle_memory_set\n", id="bound to another name"),
+        pytest.param("write_fact = partial(write.handle_memory_set)\n", id="handed on"),
+        pytest.param(
+            "from server.memory.app.write import handle_memory_set as write_fact\n",
+            id="imported under another name",
+        ),
+        pytest.param('write_fact = getattr(write, "handle_memory_set")\n', id="named as text"),
+    ],
+)
+def test_a_use_of_the_write_function_outside_a_dry_run_call_is_found(source: str) -> None:
+    """Fails when the census passes a module that calls `memory.set`'s function with no
+    dry run, or that reaches it in a way the census counts no call for."""
+    _, wrong = _write_uses(ast.parse(source))
+    assert wrong
+
+
+@pytest.mark.parametrize(
+    "write",
+    ['w.model_copy(update={"dry_run": True})', "MemorySetInput(content=c, dry_run=True)"],
+)
+def test_a_dry_run_call_of_the_write_function_is_counted(write: str) -> None:
+    """Fails when the census refuses the call the draft step makes, or the same write
+    built in place."""
+    source = (
+        "from server.memory.app.write import handle_memory_set\n"
+        f"async def f(w, c):\n    return await handle_memory_set({write})\n"
+    )
+    assert _write_uses(ast.parse(source)) == (1, [])
