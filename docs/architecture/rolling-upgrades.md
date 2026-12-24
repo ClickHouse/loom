@@ -17601,6 +17601,7 @@ in ClickHouse as before.
      contributor leaves what N wrote and that a build that runs none of the new facet
      kinds digests `facets` as N does. The mixed-version gate does not check this rule:
      it syncs no source that takes a profile.
+
 750. **A frontmatter is read with its hidden passages blanked** (no migration; the spans
      are rule 266's). N's parse reads a document's frontmatter with the passages a
      default read leaves out blanked (every one but a hidden slide or sheet, whatever a
