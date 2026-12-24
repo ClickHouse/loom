@@ -170,7 +170,11 @@ BASELINE = {
     # other text.
     "server/knowledge/app/source_sync_github.py": 1,
     "server/knowledge/app/source_sync_notion.py": 1,
-    "server/knowledge/app/source_sync_recording.py": 3,
+    # One of them the wait of a meeting with no transcript whose media route could not be
+    # read: ExtractorUnavailable's text from a capabilities read, Loom-written, which holds
+    # of the service's answer only its status, 20 characters of its encoding header or an
+    # exception's type, as source_sync.py's wait keeps it for a file.
+    "server/knowledge/app/source_sync_recording.py": 4,
     "server/knowledge/app/sources.py": 5,
     "server/knowledge/app/upload_routes.py": 3,
     "server/knowledge/app/writes.py": 1,
