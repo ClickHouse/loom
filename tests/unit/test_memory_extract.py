@@ -125,8 +125,9 @@ def test_parse_fact_list_raises_its_own_error_for_json_the_reader_refuses(reply:
 def test_parse_fact_list_drops_a_number_too_large_to_convert() -> None:
     """Fails when a source index that is an infinite float, or a numeric value or a
     confidence past a float, raises `OverflowError` out of the parser, which no caller
-    handles, or when a numeric value that is not finite is kept as inf or nan: each is
-    dropped as a value that is no number is."""
+    handles, or when a numeric value that is not finite is kept as inf or nan: an index
+    or a value is dropped as one that is no number is, and the confidence is clamped as
+    an infinite one is."""
     values = ["1" + "0" * 400, "1e999", "Infinity", "-Infinity", "NaN", '"inf"', "7"]
     derived = ", ".join(
         f'{{"predicate": "raise", "object": "bake sale", "numeric_value": {value}}}'
@@ -139,7 +140,7 @@ def test_parse_fact_list_drops_a_number_too_large_to_convert() -> None:
     )
     [fact] = _parse_fact_list(raw)
     assert fact.source_message_indices == [2]
-    assert (fact.temporal_anchor, fact.temporal_confidence) == ("2026-01-01T00:00:00", 0.0)
+    assert (fact.temporal_anchor, fact.temporal_confidence) == ("2026-01-01T00:00:00", 1.0)
     assert [d["numeric_value"] for d in fact.derived] == [None] * 6 + [7.0]
 
 

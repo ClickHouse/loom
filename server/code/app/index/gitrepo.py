@@ -1071,9 +1071,10 @@ async def fetch_shas(
 # until `gc`.
 
 PULL_HEAD_PREFIX = "refs/pull/"
-# A PR number is one to nine ASCII digits: `\d` takes any Unicode digit, and `int` refuses
-# a run past 4300.
-_PULL_HEAD_RE = re.compile(r"^refs/pull/([0-9]{1,9})/head$")
+# A PR number is one to nine ASCII digits with no leading zero, as a subject's is
+# (`git_history`): `\d` takes any Unicode digit, `int` refuses a run past 4300, and a
+# padded number would name the pull request its digits spell.
+_PULL_HEAD_RE = re.compile(r"^refs/pull/([1-9][0-9]{0,8})/head$")
 
 
 def pull_head_ref(pr_number: int) -> str:
@@ -1831,7 +1832,8 @@ def _named_commits(text: str) -> Iterator[tuple[CommitRef, list[str]]]:
 async def first_parent_times(git_dir: str, sha: str, limit: int) -> list[tuple[str, int]]:
     """(sha, committer unix seconds) of `sha` and its first-parent ancestors, newest
     first, at most `limit`. An ancestor whose time is no Unix time a `datetime` holds is
-    left out, as a commit git did not list; a GitError when `sha`'s own is none."""
+    left out, as a commit git did not list; a GitError when `sha`'s own is none, since a
+    chain starts at its head."""
     out = await run(
         git_dir,
         "log",
@@ -1850,7 +1852,8 @@ async def first_parent_times(git_dir: str, sha: str, limit: int) -> list[tuple[s
         if when is not None:
             chain.append((commit, when))
         elif not chain:
-            # The head's time is the one a caller dates the chain by.
+            # No chain without its head: the history bound falls back to the head's
+            # time and a path snapshot's chain starts at it.
             raise GitError(f"commit {commit[:12]} has no committer time that is a Unix time")
     return chain
 

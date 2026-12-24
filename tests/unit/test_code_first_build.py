@@ -454,6 +454,29 @@ async def test_a_commit_whose_time_is_no_unix_time_is_left_to_the_ledger(wired, 
     assert out.sha == MERGE and out.ledger_known and not out.mirror_known
     assert out.commit_time == "" and out.containing_branches == []
     assert ("after", (T0, 72)) in src.calls
+    # No base of the window is checked against a commit the mirror did not place.
+    assert (out.verdict, out.causes, out.candidates_checked) == ("not_yet_built", [], 0)
+    del git.commits[MERGE]
+    absent = await h.handle_code_first_build(CodeFirstBuildInput(org=ORG, namespace=NS, sha=MERGE))
+    assert out.model_dump(exclude={"trace_run_id"}) == absent.model_dump(exclude={"trace_run_id"})
+
+
+@pytest.mark.asyncio
+async def test_a_commit_outside_the_indexed_head_is_outside_it_whatever_its_time(
+    wired, monkeypatch
+) -> None:
+    """Fails when the mirror's commit is dated before it is placed: one the indexed head
+    does not contain, with a time that is no Unix time, would be left to the tracker,
+    whose runs name it, where a commit outside the head is a sha nobody knows."""
+    repo, git, src, _ = wired
+    _readable(monkeypatch)
+    repo.heads = {NS: MERGE}
+    git.commits[NEXT] = ("9" * 12, ["master"])
+    src.naming = [_row(NEXT, MERGE, 118800, 30)]
+    out = await h.handle_code_first_build(CodeFirstBuildInput(org=ORG, namespace=NS, sha=NEXT))
+    assert (out.verdict, out.causes) == ("unknown", ["sha_unknown"])
+    assert out.first_build == {} and out.own_builds == [] and not out.mirror_known
+    assert src.calls == [], "no tracker read for a change outside the head"
 
 
 @pytest.mark.asyncio

@@ -28,7 +28,8 @@ log = logging.getLogger(__name__)
 
 # Truncate upstream error bodies before logging.
 LOG_ERROR_TEXT_LIMIT = 200
-# not a setting: the digits of a backend's major version
+# not a setting: a major version is a release count or a year, and four digits hold
+# either; a longer run is no version
 _MAJOR_DIGITS = 4
 
 
