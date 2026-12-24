@@ -15,6 +15,7 @@ from typing import Any
 import httpx
 import pytest
 from loom import _checkout, cli, cli_holds
+from loom.session_protection import SessionProtectionUnavailable
 
 from server.cli.login import SDK_COMMANDS
 from server.core.errors import ValidationError
@@ -59,7 +60,8 @@ WAITING = {
 
 
 class _Wire:
-    """A server that answers each op from a queue of (status, body) and keeps what it got."""
+    """A server that answers each op from a queue of (status, body) and keeps what it got.
+    A body that is an exception is raised in place of an answer."""
 
     def __init__(self, *replies: tuple[int, Any]) -> None:
         self.replies = list(replies)
@@ -68,6 +70,8 @@ class _Wire:
     def __call__(self, request: httpx.Request) -> httpx.Response:
         self.calls.append((request.url.path.removeprefix("/v1/"), json.loads(request.content)))
         status, body = self.replies.pop(0)
+        if isinstance(body, Exception):
+            raise body
         return httpx.Response(status, json=body)
 
 
@@ -219,10 +223,12 @@ def test_off_a_terminal_a_release_that_needs_confirming_names_the_matter_as_its_
 @pytest.mark.parametrize(
     "read",
     [
-        (403, {"detail": {"code": "FORBIDDEN", "message": "not an admin of legal"}}),
+        (403, {"detail": {"code": "AUTH_INSUFFICIENT", "message": "not an admin of legal"}}),
         (200, {"documents": [], "next_cursor": None}),
+        # What a declared command's capsule raises for an answer it could not check.
+        (0, SessionProtectionUnavailable()),
     ],
-    ids=["refused", "answered without a hold"],
+    ids=["refused", "answered without a hold", "withheld"],
 )
 def test_off_a_terminal_a_release_whose_hold_was_not_read_names_no_matter(
     wired: Any,

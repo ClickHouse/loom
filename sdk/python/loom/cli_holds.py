@@ -862,28 +862,42 @@ class _NoNamespace(Exception):
     """`list --all-namespaces` with no --namespace, for a token with no default one."""
 
 
-async def _call(
-    args: argparse.Namespace, base_url: str | None, body: dict[str, Any], *, cmd: str = ""
-) -> Any:
-    """Send `body` to the operation of the subcommand `cmd`, the one typed when not given."""
+async def _call(args: argparse.Namespace, base_url: str | None, body: dict[str, Any]) -> Any:
     # An org-wide listing names no namespace of its own: the server checks the caller's
     # admin role on the token's default one, which is not said, since it lists no less.
     every = args.holds_cmd == "list" and not args.namespace
     async with _session(args, base_url, defaults_namespace=every, quiet=every) as agent:
         if not agent.namespace:
             raise _NoNamespace
-        return await agent.call(OPS[cmd or args.holds_cmd], body)
+        return await agent.call(OPS[args.holds_cmd], body)
+
+
+# The longest a refused release's preview waits for the hold it names, in one attempt:
+# the refusal already carries everything else the preview prints.
+_HOLD_READ_S = 10.0
+
+
+async def _shown(args: argparse.Namespace, base_url: str | None) -> Mapping[str, Any] | None:
+    # The refused release already said which org the command acts in.
+    async with _session(args, base_url, quiet=True) as agent:
+        shown = await agent.call(
+            OPS["show"],
+            {"hold_id": args.hold_id},
+            timeout_s=_HOLD_READ_S,
+            retry={"max_attempts": 1},
+        )
+    hold: Mapping[str, Any] | None = shown.get("hold")
+    return hold
 
 
 def _read_hold(args: argparse.Namespace, base_url: str | None) -> Mapping[str, Any] | None:
-    """The hold as `show` reads it, without its documents. None when the read is refused
-    or answers no hold: the preview that reads it is printed without the hold's matter."""
+    """The hold as `show` reads it, without its documents. None when the read fails in
+    any way a request can or answers no hold: the preview that reads it is printed
+    without the hold's matter, and the read's own failure is not."""
     try:
-        shown = asyncio.run(_call(args, base_url, {"hold_id": args.hold_id}, cmd="show"))
-    except LoomError:
+        return asyncio.run(_shown(args, base_url))
+    except cli_output.FAILURES:
         return None
-    hold: Mapping[str, Any] | None = shown.get("hold")
-    return hold
 
 
 def _confirm_at_terminal(
