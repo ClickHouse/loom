@@ -5365,6 +5365,7 @@ type CollectionEntry struct {
 	PreferredNamespaces    *[]string                  `json:"preferred_namespaces,omitempty"`
 	ArchivedDownRankFactor Optional[float64]          `json:"archived_down_rank_factor,omitempty"`
 	AttributionOptOut      Optional[[]OptOutEntryOut] `json:"attribution_opt_out,omitempty"`
+	FacetPersonGrouping    Optional[string]           `json:"facet_person_grouping,omitempty"`
 }
 
 // CollectionListInput is the request to collection.list.
@@ -5419,6 +5420,7 @@ type CollectionSettingsSetInput struct {
 	ArchivedDownRankFactor  Optional[float64]  `json:"archived_down_rank_factor,omitempty"`
 	AttributionOptOutAdd    Optional[[]string] `json:"attribution_opt_out_add,omitempty"`
 	AttributionOptOutRemove Optional[[]string] `json:"attribution_opt_out_remove,omitempty"`
+	FacetPersonGrouping     Optional[string]   `json:"facet_person_grouping,omitempty"`
 	DryRun                  *bool              `json:"dry_run,omitempty"`
 	PreviewSHA256           Optional[string]   `json:"preview_sha256,omitempty"`
 }
@@ -20812,6 +20814,7 @@ type NamespaceGetOutput struct {
 	PreferredNamespaces                 Optional[[]string]                     `json:"preferred_namespaces,omitempty"`
 	ArchivedDownRankFactor              Optional[float64]                      `json:"archived_down_rank_factor,omitempty"`
 	AttributionOptOut                   Optional[[]OptOutEntryOut]             `json:"attribution_opt_out,omitempty"`
+	FacetPersonGrouping                 Optional[string]                       `json:"facet_person_grouping,omitempty"`
 	CreatedAt                           Optional[string]                       `json:"created_at,omitempty"`
 	UpdatedAt                           Optional[string]                       `json:"updated_at,omitempty"`
 }
@@ -21205,6 +21208,7 @@ type NamespaceRegisterInput struct {
 	ArchivedDownRankFactor     Optional[float64]                    `json:"archived_down_rank_factor,omitempty"`
 	AttributionOptOutAdd       Optional[[]string]                   `json:"attribution_opt_out_add,omitempty"`
 	AttributionOptOutRemove    Optional[[]string]                   `json:"attribution_opt_out_remove,omitempty"`
+	FacetPersonGrouping        Optional[string]                     `json:"facet_person_grouping,omitempty"`
 	DryRun                     *bool                                `json:"dry_run,omitempty"`
 	PreviewSHA256              Optional[string]                     `json:"preview_sha256,omitempty"`
 }

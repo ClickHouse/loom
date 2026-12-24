@@ -3183,8 +3183,9 @@ async def _attribution_optout(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The attribution opt-out reads: one namespace's stored list, a page of the namespaces
     that hold one (its cursor is bound, so one page renders the statement), the governance
     leg's state of namespaces across orgs, the org's lists a user erasure blanks the adder
-    in, and `collection.list`'s read-back of a page's lists. The case pins the ClickHouse
-    authority: under Postgres the registry reads go to its head and send no statement."""
+    in, `collection.list`'s read-back of a page's lists, and the person-grouping policies
+    whose answer decides a refused count. The case pins the ClickHouse authority: under
+    Postgres the registry reads go to its head and send no statement."""
     from server.erasure.store import steps_principals
     from server.identity.store import namespaces as namespaces_repo
     from server.knowledge.store import attribution_optout as store
@@ -3194,6 +3195,7 @@ async def _attribution_optout(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.read_leg_states([(ORG, NS), ("o2", "n2")], ch=ch)
     await steps_principals.opt_out_lists(ORG, ch=ch)
     await namespaces_repo.opt_out_lists(ORG, [NS, "n2"], ch=ch)
+    await namespaces_repo.person_grouping(ORG, [NS, "n2"], ch=ch)
 
 
 async def _waiting_corrections(ch: RecordingCH, c: dict[str, Any]) -> None:

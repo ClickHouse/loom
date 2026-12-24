@@ -237,7 +237,7 @@ that moves it.
 | `loom.jobs`                             | `(org, id)`                                                | each job of a queue that runs under this authority: its kind, state, lease, fencing token and payload ([jobs](#jobs))                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `loom.job_users`                        | `(org, user_id, job_id)`                                   | the users whose content a job's payload carries, for erasure                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `loom.job_memories`                     | `(org, namespace, memory_id, job_id)`                      | the memories whose content a job's payload carries and the user of each, for erasure and redaction                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| `loom.erasure_ledger`                   | `(org, id)`                                                | the erasures requested of the deployment: each one's scope, purge flag, urgency, request time, completion or abandonment time, and the Postgres steps that committed (`pg_steps`, each in its step's transaction), written before its first ClickHouse checkpoint, so a restore of either store runs again what it lost (`loom reconcile`); no content, kept `LOOM_ERASURE_LEDGER_DAYS`                                                                                                                                                                                                       |
+| `loom.erasure_ledger`                   | `(org, id)`                                                | the erasures requested of the deployment: each one's scope, purge flag, urgency, request time, completion or abandonment time, the Postgres steps that committed (`pg_steps`, each in its step's transaction) and a user erasure's pinned person hashes (`person_hashes`), written before its first ClickHouse checkpoint, so a restore of either store runs again what it lost (`loom reconcile`); no content, kept `LOOM_ERASURE_LEDGER_DAYS`                                                                                                                                               |
 | `loom.knowledge_datasets`               | `(org, namespace, source_uri, doc_version, dataset_id)`    | each dataset's catalog row at a document version: the snapshot that serves it, its schema and approval ([datasets](#datasets))                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `loom.conversation_threads`             | `(org, namespace, thread_id)`                              | each conversation thread's head: its title, metadata, run, user and times, changed in place, and whether it shows the titler's work; ClickHouse's table of the name is its projection ([storage layout](storage-layout.md#conversation-state))                                                                                                                                                                                                                                                                                                                                                |
 | `loom.threads_backfill`                 | one row                                                    | when the copy of ClickHouse's thread rows into the heads ended, or the walk in progress and the last thread it copied                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
@@ -300,7 +300,11 @@ namespace (`reads.get_by_id`), and an op addressed by the id alone (`memory.get_
 head of it that the caller can reach (`id_namespace.namespace_for_id`). It answers not
 found when the caller reaches more than one, counted by namespace access, so also when
 its own-user read scope hides one of the copies, and when the grant of any holder could
-not be read (the request is then the server's failure). A namespace restored into itself
+not be read (the request is then the server's failure). A soft-deleted namespace is no
+holder (`id_namespace.without_soft_deleted`): deleting a restored copy leaves the id to
+the namespace it was taken from, and an id only a deleted namespace holds answers not
+found, as every held id does while the soft-deleted namespaces could not be read (the
+server's failure too). A namespace restored into itself
 under another agent holds the id under a second key; an op by id then acts on the newest
 head holding it, so such a copy is addressed by its key. `memory.redact` names a
 version, which only one row holds, and acts on that row's key.
@@ -903,7 +907,7 @@ sequenceDiagram
 
 1. **Read.** The handler reads the key's head from Postgres
    (`memory_repo.get_by_key`, `get_by_id` and `memory_rows_by_identity_keys` read
-   Postgres under this authority; an `as_of` replay reads ClickHouse's history).
+   Postgres under this authority; a past-time read reads ClickHouse's history).
    Guards (lock, pin, blacklist, char limit) run as on the ClickHouse authority.
 2. **Capture.** The admission captures the policy generations and the namespace's
    published watermark: the last revision number below which every revision's memory
@@ -1326,7 +1330,7 @@ Read-your-writes: `memory.get` and the other point reads answer from Postgres, c
 at the commit. A `memory.search` scores the revisions the lanes have not sent yet from
 Postgres, beside what ClickHouse holds ([search](#search)), so it waits for no lane.
 `memory.list`, `memory.history`, `memory.definitions.disputes`, a `memory.get` or
-`memory.get_by_id` `as_of` replay and `namespace.rollback`'s plan wait at the barrier
+`memory.get_by_id` past-time read and `namespace.rollback`'s plan wait at the barrier
 for the lanes, at most a lane pass and an insert after the write. The graph's fences
 project a write's edges and facts only while the row holds its value (`graph_holders`):
 
@@ -1674,16 +1678,18 @@ ClickHouse retrieves and ranks; Postgres says what is current
   again); one whose row the leg did not name is judged by its passage alone. Both checks
   read the heads one asked key at a time by index (`pg_memory.live_versions`,
   `pg_memory.chunk_heads`), so their cost follows the page, not the org's number of heads.
-  The recent-first and anchor-first tier rows are checked the same way, even under an
-  `as_of` replay (they are current reads), and are not refilled; a tier does not count again
-  a version the page's check dropped, and counts the rows it read, before its window.
-  Promoted rows (`loom.shared`), standalone chunk hits (`source=chunk`), summaries, records,
-  entity summaries, the current-state observation leg and `memory.timeline` are not checked,
-  nor is the rest of an `as_of` replay, which reads ClickHouse's history.
-  `memory.search_trace` waits at the same barrier, reads sequentially on the same decision
-  and, outside an `as_of` replay, leaves out the candidates the authority no longer serves
-  and counts them in its `stale_dropped`, with no refill. `memory.ask` judges its finished
-  pool by the same rule, outside an `as_of` replay, and drops what fails with no refill and
+  The recent-first and anchor-first tier rows are checked the same way and are not
+  refilled; a tier does not count again a version the page's check dropped, and counts the
+  rows it read, before its window. Promoted rows (`loom.shared`), standalone chunk hits
+  (`source=chunk`), summaries, records, entity summaries, the current-state observation leg
+  and `memory.timeline` are not checked. A search with a time field runs none of these
+  checks: it ranks ClickHouse's version history and judges each candidate as a past-time
+  read by key does, with the head check on the authority's heads
+  ([past-time reads](../features/memory/past-time-reads.md#consistency)).
+  `memory.search_trace`, which takes no time field, waits at the same barrier, reads
+  sequentially on the same decision, leaves out the candidates the authority no longer
+  serves and counts them in its `stale_dropped`, with no refill. `memory.ask` with no time
+  field judges its finished pool by the same rule and drops what fails with no refill and
   no count: its own legs (identifier injection, bridge and facet completion) read ClickHouse
   after the search's page was checked, and a row they add carries the identity and version
   it was read at. Its precedent fast path, which would answer before retrieval from
@@ -2600,7 +2606,7 @@ goes on with the run.
 `memory.bulk_get` (and the OKF export, which reads values through it) answers from the
 authority's heads, as `memory.get` does, and so does `erasure.export`'s memory section.
 `memory.list`, in either order, starts once ClickHouse holds every memory row the namespace
-committed, at the barrier (503 `PROJECTION_BEHIND` past its wait; an `as_of` replay
+committed, at the barrier (503 `PROJECTION_BEHIND` past its wait; a past-time read
 too, since the history it reads holds a write only once flushed), so a write is listed once
 it answered. It serves a ClickHouse row only while it is the authority's live head at that
 version, redacted or not alike (`lifecycle.served_rows`), so a delete, a rewrite or a
@@ -2701,10 +2707,10 @@ clears the target; when that fails the answer is `PublicationPending`, and the d
 worker retires them under its lease. Either way a redaction of the key may be purging
 those rows while the retirement is in flight, so its tombstones keep only each row's sort
 key and partition, with no text or vector, and running it twice changes nothing. A
-`memory.restore` of such a key's deleted row mirrors a row with no text or vector, and an
-`as_of` replay from before the retirement does not find the key's vector.
+`memory.restore` of such a key's deleted row mirrors a row with no text or vector, and a
+past-time read from before the retirement does not find the key's vector.
 On the ClickHouse authority a retirement copies the retired rows as tombstones, so a
-restore and a replay keep their vectors.
+restore and a past-time read keep their vectors.
 
 A publication lane builds a search document while the key's head is the revision, or a newer
 live, embedded and unredacted copy of the same content (a pin, a touch, a status), which
@@ -2904,7 +2910,7 @@ erasure not yet in ClickHouse), and counts it. Held-back rows count against its
 after a pass reads the heads, and whose copies land before the pass's mirror re-reads
 the vectors, can still be reverted by that pass; a later `loom reconcile-status`, run
 after the publish, mirrors it back. A reject whose copy fails leaves the old rows live,
-which search outside an `as_of` replay drops as stale until a later write retires them.
+which search outside a past-time read drops as stale until a later write retires them.
 
 Outside the scrub, the redacted text stays where Postgres keeps old row images: the dead
 tuples a scrub's `UPDATE` leaves until vacuum, the WAL, its archive and base backups. A
@@ -3385,7 +3391,7 @@ such table and runs no statement on it.
 
 | Failure                                              | Effect                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Postgres unreachable                                 | writes, point reads, the reads of ClickHouse that wait at the barrier (`memory.list`, `memory.history`, `memory.definitions.disputes`, the `as_of` replays, `namespace.rollback`'s plan), the knowledge reads that check heads (`knowledge.search`, `knowledge.outline`, `knowledge.synthesize`, `knowledge.citations.check`) and the dataset ops (`knowledge.dataset_get`, `knowledge.dataset_approve`, `knowledge.query`) answer 503 `POSTGRES_UNAVAILABLE`, and a call sent with an idempotency key 503 `BACKEND_UNAVAILABLE` with `reason: "idempotency_unavailable"` before it runs; nothing falls back to ClickHouse's copy; every session-content op, `code.search` and the other code-plane reads included, answers 503 `BACKEND_UNAVAILABLE` (operation `session_protection`) before its own work to a caller whose process must run a mirror latch proof ([the session rule](document-sources.md#the-latch-under-the-postgres-authority)), and never falls back to the KeeperMap latch |
+| Postgres unreachable                                 | writes, point reads, the reads of ClickHouse that wait at the barrier (`memory.list`, `memory.history`, `memory.definitions.disputes`, the past-time reads, `namespace.rollback`'s plan), the knowledge reads that check heads (`knowledge.search`, `knowledge.outline`, `knowledge.synthesize`, `knowledge.citations.check`) and the dataset ops (`knowledge.dataset_get`, `knowledge.dataset_approve`, `knowledge.query`) answer 503 `POSTGRES_UNAVAILABLE`, and a call sent with an idempotency key 503 `BACKEND_UNAVAILABLE` with `reason: "idempotency_unavailable"` before it runs; nothing falls back to ClickHouse's copy; every session-content op, `code.search` and the other code-plane reads included, answers 503 `BACKEND_UNAVAILABLE` (operation `session_protection`) before its own work to a caller whose process must run a mirror latch proof ([the session rule](document-sources.md#the-latch-under-the-postgres-authority)), and never falls back to the KeeperMap latch |
 | A commit's answer lost                               | 503 `POSTGRES_UNAVAILABLE` with `outcome_unknown: true` (`BACKEND_UNAVAILABLE` when the bound of a claim cut the commit's wait): the write may be in force. A retry with the same idempotency key replays what committed for the memory writes that commit their key with their revisions (`memory.set`, `memory.bulk_set`, `memory.append_batch` and the update ops); any other op runs again ([a write sent alone](#a-write-sent-alone))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | ClickHouse unreachable before a commit               | a commit that reads the namespace's review rule ([the write path](#the-write-path), step 4) answers 503 `OVERLOADED` with nothing committed; the required regression suites are read from Postgres                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | ClickHouse unreachable after a commit                | the write is durable; its delivery is published once ClickHouse answers; semantic admissions and the reads that wait at the barrier in the namespace answer 503 `PROJECTION_BEHIND` until then                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |

@@ -240,12 +240,12 @@ async def test_what_a_summary_of_the_users_memories_fed_leaves_with_it(ch_client
     _seed_shared(ch_client, org, ("user_diet",), user="alice")  # a copy of her own row
     with erasure_mutations.saga_scope(f"erasure-{org}"):
         before = await erasure_census.residue_census(
-            org, "user_id", "alice", ch=ch, spellings=["alice"]
+            org, "user_id", "alice", ch=ch, contact_keys=[], spellings=["alice"]
         )
         assert {t: before[t] for t in _COUNTED} == _COUNTED
         await _run(_STEPS, org, ch)
         after = await erasure_census.residue_census(
-            org, "user_id", "alice", ch=ch, spellings=["alice"]
+            org, "user_id", "alice", ch=ch, contact_keys=[], spellings=["alice"]
         )
     assert {t: after[t] for t in _COUNTED} == dict.fromkeys(_COUNTED, 0)
 

@@ -18,7 +18,7 @@ import logging
 import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping, Sequence
-from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
+from contextlib import AsyncExitStack, asynccontextmanager, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -69,9 +69,12 @@ from server.erasure.app.saga_steps import (
     _step_verify_residue,
     authority_steps,
     beside_holds,
+    census_contact_keys,
     census_spellings,
     erased_scope,
     mirrors_reached,
+    pin_person_hashes,
+    pinning_in,
     record_held_waits,
 )
 from server.erasure.domain import receipts
@@ -246,7 +249,7 @@ SESSION_CARRIED_STEPS = frozenset(
 # The first schema whose builds write every saga's receipt before its completed row, and
 # a session saga's start before its ledger rows, failing the request, or the saga, when
 # one is not written (`begin_erasure`, `audit.receipt`).
-RECEIPTS_MIGRATION = 390  # tests/unit/test_erasure_session_scope.py ties it to the file
+RECEIPTS_MIGRATION = 392  # tests/unit/test_erasure_session_scope.py ties it to the file
 
 
 def audit_actor(row: Mapping[str, Any]) -> str:
@@ -872,11 +875,13 @@ async def _run_steps(run: _Run, residue: Mapping[str, Any] | str | None) -> Exce
         # Its row reads abandoned until a checkpoint: the fences would miss this run.
         await _checkpoint_running(row, run.completed)
     # The saga id names every mutation this run submits,
-    # so a resumed step finds its own pending mutation instead of adding one.
+    # so a resumed step finds its own pending mutation instead of adding one. A user
+    # saga's row pins the person hashes its entity step and census key.
     with (
         erasure_mutations.saga_scope(erasure_id),
         erasure_mutations.recorded_scope(run.requested_at),
         governance_journal.journalled_by("erasure.request"),
+        pinning_in(row) if input.scope_type == "user_id" else nullcontext(),
     ):
         try:
             if input.scope_type == "user_id":
@@ -1424,13 +1429,14 @@ async def _evidence_tail(
     """The census of a scope the evidence census counts: (counts, the stores unread, the
     mirrors reached), over the scope `erased_scope` expands, as the verify step counts."""
     spellings = await census_spellings(org, scope_type, scope_value)
+    contact_keys = await census_contact_keys(org, scope_type, scope_value)
     async with erased_scope(org, scope_type, scope_value) as scope:
         mirrors = 0
         if scope_type == "namespace":
             await _mark_mirrored(row, scope, completed)
             mirrors = mirrors_reached(scope)
         per_table, unread = await erasure_census.evidence_census(
-            org, scope_type, scope, spellings=spellings
+            org, scope_type, scope, spellings=spellings, contact_keys=contact_keys
         )
     return per_table, unread, mirrors
 
@@ -1554,6 +1560,10 @@ async def _saga_user_id(
                 step_name=name, step_fn=lambda: fn(*args), completed=completed, row=row, **kw
             )
         )
+
+    # Before any step: `personal.retire` unties the user's emails in the directory, and the
+    # entity step and every census key the person hashes pinned here.
+    await pin_person_hashes(org, user_id, row)
 
     # A user erasure mutates rows in every namespace of the org; the write
     # marks' views see inserts only. Mark the org as moved first so no

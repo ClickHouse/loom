@@ -603,6 +603,27 @@ async def _spellings_or_none(
         return None
 
 
+async def _census_values_or_none(
+    row: Mapping[str, Any], scope_type: str, scope_value: str | list[str]
+) -> tuple[list[str], list[str]] | None:
+    """The spellings and the entity person keys a user saga is counted under ([] each for
+    a namespace saga), the keys of the person hashes its row pins, or None, with the store
+    it could not read printed, when the directory or the entity hash key cannot be read:
+    the caller reports exit 1 and counts and deletes nothing for that saga."""
+    from server.erasure.app.saga_steps import census_contact_keys, pinning_in
+
+    if (spellings := await _spellings_or_none(row, scope_type, scope_value)) is None:
+        return None
+    try:
+        with pinning_in(row):
+            keys = await census_contact_keys(str(row["org"]), scope_type, scope_value)
+        return spellings, keys
+    except Exception as e:  # noqa: BLE001 — one saga's unread entity key must not end the run
+        where = f"{row['id']} {row['org']}/{row['scope_type']}"
+        print(f"  {where}: contact keys unreadable ({error_summary(e)})")
+        return None
+
+
 async def _re_verify_completed(ch: Any, row: Mapping[str, Any], *, resume: bool) -> int:
     """A completed saga gets no second run: everything in its scope may have been written
     after it finished. These are counted (and with `resume`, deleted or rewritten): the
@@ -1347,7 +1368,10 @@ async def _session_resume_from(ch: Any, row: Mapping[str, Any]) -> datetime | No
 async def _re_verify_speaker(row: Mapping[str, Any], *, resume: bool) -> int:
     """A failed speaker saga: its residue now (its own census, never the evidence
     census), and with `resume` a run again of the steps that census or the last one
-    reopens. 1 while residue is left, else 0."""
+    reopens. 1 while residue is left, or while the census fails with a Loom error (the
+    entity hash key or its lease unavailable, the person's entity rows past a plan
+    bound), which counts and deletes nothing for that saga; else 0."""
+    from server.core.errors import LoomServerError
     from server.erasure.app import speaker_saga
     from server.erasure.app.saga import input_from_ledger_row, request_row_template, run_saga
     from server.erasure.store import census as erasure_census
@@ -1356,8 +1380,12 @@ async def _re_verify_speaker(row: Mapping[str, Any], *, resume: bool) -> int:
     org, erasure_id = str(row["org"]), str(row["id"])
     run = await speaker_saga.start_run(org, erasure_id, str(row["scope_value"]), row)
     # The receipts and ledger rows count up to the second the erasure was recorded in.
-    with erasure_mutations.recorded_scope(row["requested_at"]):
-        residue = await speaker_saga.speaker_residue(run)
+    try:
+        with erasure_mutations.recorded_scope(row["requested_at"]):
+            residue = await speaker_saga.speaker_residue(run)
+    except LoomServerError as e:  # one saga's census must not end the run
+        print(f"  {erasure_id} {org}/speaker: census failed ({error_summary(e)})")
+        return 1
     done = set(row.get("steps_completed") or [])
     print(f"  {erasure_id} {org}/speaker attempts={row['attempts']} steps_done={len(done)}")
     print(f"    last: {str(row.get('failure_reason') or '')[:160]}")
@@ -1449,14 +1477,20 @@ async def _re_verify_run(ch: Any, args: argparse.Namespace) -> int:
             rc = max(rc, await _re_verify_speaker(row, resume=bool(args.resume)))
             continue
         scope_type, scope_value, _external = _re_verify_scope(row)
-        spellings = await _spellings_or_none(row, scope_type, scope_value)
-        if spellings is None:
+        values = await _census_values_or_none(row, scope_type, scope_value)
+        if values is None:
             rc = 1
             continue
+        spellings, contact_keys = values
         with erasure_mutations.recorded_scope(row["requested_at"]):
             async with erased_scope(str(row["org"]), scope_type, scope_value, ch=ch) as scope:
                 census, unread = await erasure_census.evidence_census(
-                    str(row["org"]), scope_type, scope, ch=ch, spellings=spellings
+                    str(row["org"]),
+                    scope_type,
+                    scope,
+                    ch=ch,
+                    spellings=spellings,
+                    contact_keys=contact_keys,
                 )
                 scope_names = len(erasure_mutations.namespaces_of(scope))
         residue = {t.removeprefix("loom."): n for t, n in census.items() if n}

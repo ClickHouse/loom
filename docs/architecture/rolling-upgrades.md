@@ -4372,17 +4372,33 @@ in ClickHouse as before.
      still asks for the grant on every call. N's `all_mine` fan-out, its
      `tracker.duplicate_check` sweep, the namespace a call that names none lands in,
      `memory.instructions_sync` without namespaces and `namespace.list_mine` skip every soft-deleted namespace, standard or restricted, where
-     N-1 reads or lists the ones a claim names. So during the rollout an N-1 replica still
+     N-1 reads or lists the ones a claim names. N's ops addressed by a memory id alone
+     (`memory.get_by_id`, `memory.update_by_id`, `decision.review`, and `memory.verify` and
+     `memory.apply_everywhere` by `memory_id`) leave a soft-deleted namespace out of the
+     holders of the id, where N-1 counts it; while the directory cannot be read N answers
+     such an op as for a missing row and marks the request the server's failure. N's
+     removal request, correction plan and decision extractor name the namespace of the
+     memory they read or tag by id and act on its row there, soft-deleted or not, where
+     N-1 resolves the id alone and answers them as for a missing row while two namespaces
+     the caller reaches hold it. So during
+     the rollout an N-1 replica still
      reads a soft-deleted namespace the caller's claim or grants reach in those places, a
-     restricted one an N sign-in names included, and its `namespace.list_mine` offers that
-     one to the dashboard; once every replica runs N, none of this happens. An N dashboard
+     restricted one an N sign-in names included, its `namespace.list_mine` offers that
+     one to the dashboard, it answers an op by id as for a missing row while the caller
+     reaches a live holder of the id and a soft-deleted one, and it reads or writes by id
+     the row of an id only a soft-deleted namespace holds; once every replica runs N, none
+     of this happens. An N dashboard
      lands only on a claim `namespace.list_mine` lists, so served by N-1 it may open on
-     such a namespace. After a rollback N-1 serves those reads again, and a token N minted
+     such a namespace. After a rollback N-1 serves those reads, and the reads and writes
+     by id, again, and a token N minted
      keeps the name until it expires, as a token minted before the delete does. A delete
      or a claim release reaches N's reads at once in the server process that served it
      and within 30 seconds in every other process (`namespace_kinds._TTL_S`), as a
-     namespace brought back does. `tests/integration/test_soft_deleted_reach.py` checks N's side, and the
-     mixed-version gate does not check this rule.
+     namespace that `namespace.register` or `namespace.restore` brings back or
+     soft-deletes does. `tests/integration/test_soft_deleted_reach.py`,
+     `tests/unit/test_id_namespace.py`, `tests/unit/test_by_id_named_namespace.py` and
+     `tests/integration/test_restored_memory_ids.py` check N's side, and the mixed-version
+     gate does not check this rule.
 
 210. **An undecided write disputes nothing, and a decision disputes no idea** (no
      migration): N leaves an undecided row out of every dispute. Its own `conflict` or
@@ -18157,8 +18173,88 @@ in ClickHouse as before.
      `tests/integration/test_erasure_legal_holds.py` check N's side; the mixed-version
      gate does not check this rule.
 
-769. **An erasure's audit rows around its ledger rows** (migration
-     `390_erasure_receipts.sql`, no schema change: its number tells N's heartbeats from
+769. **A namespace can deny grouping by person facets**
+     (`390_namespace_facet_person_grouping.sql`, and the namespace registry's
+     `158_namespace_facet_person_grouping.sql` under the Postgres authority;
+     `facet_grouping.FACET_GROUPING_MIGRATION`): a namespace gains
+     `facet_person_grouping`, `allow` by default. Under the ClickHouse authority N-1's
+     `namespace.register` writes the row without the column, which reads `allow` again,
+     and N-1 counts and groups by a person field wherever it serves. So N changes the
+     setting only once `machines.fleet_at` says every live replica runs the migration:
+     until then the call answers 503 `OVERLOADED` (`reason: "rollout_incomplete"`,
+     `retry_after_s` 30) and writes nothing. Under the Postgres authority an N-1 write
+     keeps the stored value, since its upsert names only the columns it knows. N reads a
+     row N-1 wrote, which holds the default, as `allow`, and N's `registry_row` and the
+     take-back's kept columns carry the stored value on every other write. N-1 ignores the
+     field and names it in `ignored_args`; `APPLIED_FIELDS` names it on both ops, told by
+     `ignored_args` alone, so the SDKs raise their not-applied error and
+     `loom namespace set` exits 1. A `collection.settings_set` that sends the field alone
+     sends no setting N-1 knows, so N-1 refuses it with a 422
+     (`supply at least one collection setting`) and stores nothing. N-1's `namespace.get`
+     and `collection.list` do not serve the field, so the dashboard shows the row
+     read-only. N's refusal, 422 `person_grouping_denied`, is a reason N-1 never sends; a
+     client that receives it stops counting person fields. A rollback leaves the column,
+     which N-1 neither serves nor enforces: after it, N-1 counts person fields in a
+     namespace that denies them, and under the ClickHouse authority an N-1 write resets
+     the setting to `allow`, so an administrator sets `deny` again once N serves.
+     `tests/unit/test_facet_grouping.py` checks the gate, the refusal and its audit rows,
+     and the mixed-version gate checks that N-1 names the field in `ignored_args`, that N
+     refuses a change while N-1 serves and that N stores it once N-1 stops
+     (`person_grouping_waits_for_the_fleet`).
+
+770. **A handler's `HTTPException` is recorded by its status and code on both
+     transports** (no migration, no statement; the stored form is `error` in the `args`
+     map of a failed call's row of `loom.agent_events`): N writes `<status>: <code>` for
+     a handler's `HTTPException` whose detail is a dict, over HTTP and over MCP, and the
+     status alone (`422:`) when the dict has no code or the detail is neither a dict nor
+     a string. For a string detail it writes the status and the string with its lines
+     joined, bounded as any error's text is: the quoted spans `bounded_error` pairs are
+     replaced, and the text, its status included, is cut at 200 characters. N-1 writes
+     the same text over HTTP for a dict with a code. Otherwise
+     its text can differ: over MCP it is the exception's own text bounded the same way,
+     of which the first line is kept, and over HTTP, for a dict without a code, a string
+     or any other detail, the first 80 characters of the detail as printed, its lines
+     joined, with the quoted spans that close inside them replaced. A one-line string of
+     at most 80 characters reads alike on both builds. `error_class`, `error_code` and
+     the row's `status_class` are the same on both builds, and both read the code of the
+     request metrics from the exception the caller was answered with. Each build writes
+     the rows of the calls it serves and no build rewrites one, so the rows of a rollout
+     hold both texts for one refusal. No server, dashboard, CLI or SDK reader parses the
+     text; a history rule whose leaf names `error` in `args_equal` compares the text of
+     the build that wrote the row. Rolled back to N-1: no step.
+     `tests/unit/test_request_metrics.py` checks N's text; the mixed-version gate does
+     not check this rule.
+
+771. **A person's erasure removes their entity rows** (`391_entity_person_erasure.sql`: the
+     index `idx_user` of `loom.entity_records`; `entity_kinds.ENTITY_PERSON_MIGRATION`): N's
+     user erasure step `entity.erase_person` deletes the person's entity records, the
+     records one hop joins to them, their alias rows, the pair rows naming them and the
+     mention links naming their addresses with their target checks, and N's speaker saga
+     runs the same as `speaker.entities`, a step name N-1 does not know; its census counts
+     the records and pairs by the person keys of the user's verified emails. N-1's
+     `entity.erase_person` only scrubs the user off the pair rows, its speaker saga has no
+     entity step, and its census does not count a record. So N writes no record of a person
+     kind until `machines.fleet_at` says every live replica runs migration 391 (503
+     `OVERLOADED`, `reason: "rollout_incomplete"`, `retry_after_s` 30): while N-1 serves, no
+     record of a person exists for its erasure to leave. A saga N-1 begins and N resumes
+     runs the entity steps it has not completed; a user saga that completed
+     `entity.erase_person` on N-1 does not run it again, which leaves nothing, since no
+     person record existed then. A speaker saga N-1 resumes after N completed
+     `speaker.entities` ignores that name. N pins the person hashes of the user's verified
+     emails in a user saga's ledger row (`detail`), which N-1 carries unchanged on its
+     checkpoints of that saga and reads only for a speaker saga, and under Postgres in its
+     Postgres ledger row (`person_hashes`, `159_erasure_ledger_person_hashes.sql`), a column
+     N-1 never names, so the rows it inserts leave it NULL. The index is metadata N-1 never
+     reads, added without `MATERIALIZE INDEX`, which would be a mutation: the parts written
+     or merged after the migration carry it, and a count reads an older part whole until a
+     merge rewrites it. A rollback below 384 after person records were written leaves them:
+     an erasure N-1 completes reports no residue for them, so request it again once N
+     serves alone. `tests/unit/test_entity_records_store.py` checks the gate. The
+     mixed-version gate does not check this rule: it drives each build over HTTP, and no op
+     writes entity records yet, so it has no person-kind write to send.
+
+772. **An erasure's audit rows around its ledger rows** (migration
+     `392_erasure_receipts.sql`, no schema change: its number tells N's heartbeats from
      N-1's): N writes a session saga's `erasure.started` audit row before its
      `in_progress` row and fails the request when the write fails, another before the
      steps of each run again, failing that run, then that run's `in_progress` row, and
@@ -18191,14 +18287,14 @@ in ClickHouse as before.
      request. N-1 writes both after those rows and passes a failed write, so a session
      erasure N-1 ran may have neither once the ledger's 6 days have passed, and the
      export neither carries nor names it. N-1 here is a build from migration
-     `205_session_erasure.sql`, which brought the session scope, to 389: a deployment
+     `205_session_erasure.sql`, which brought the session scope, to 391: a deployment
      upgraded from 1.4 by the full stop ran none before N. Every build before N writes
      any other saga's receipt after its completed row and passes a failed write, so an
      erasure it completed whose request is older than the export's ledger may have no
      receipt once the ledger's TTL drops its row, and the export does not name it. The
      export's file holds erasures from the last beat of a process of any build before N
      in `loom.instances`, plus a live window and the shutdown drain, or from when N's
-     first process applied migration 390 when that is later, or from when the last `loom`
+     first process applied migration 392 when that is later, or from when the last `loom`
      command of a build before N stopped when that is later, which beats into no row and
      which the export refuses to go without (`--older-commands-stopped`) once a process
      of such a build beat (`receipts_from`), and the apply refuses a point before then:
@@ -18231,7 +18327,7 @@ in ClickHouse as before.
      `tests/unit/test_audit_retention.py` and `tests/unit/test_retention_overrides.py`
      check N's side, and the mixed-version gate does not check this rule.
 
-770. **A delete's and a clear's audit rows name the tombstones they wrote** (no migration,
+773. **A delete's and a clear's audit rows name the tombstones they wrote** (no migration,
      no stored form, no statement): N's `memory.delete` answer adds `removed_agent` and
      `removed_session_id`, the identity of the row it tombstoned, and its audit row adds
      them with `tombstoned` and `version`, the tombstone's version as decimal text. N's
@@ -18425,6 +18521,12 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   Each is a process of its build with its server's environment that refreshes the
   sealing root as that build's servers do, the base build reading from ClickHouse whether
   the fleet seals under it (`sealed_values_across`, rule 658);
+- a base build without the person grouping column names `facet_person_grouping` in
+  `ignored_args` of `namespace.register` and stores nothing; while it serves, this build
+  refuses a change of the field with a 503 `rollout_incomplete` and a 30-second retry and
+  stores nothing, and once it stops, this build stores the change
+  (`person_grouping_waits_for_the_fleet`, rule 769; skipped where the base build has the
+  column);
 - a `knowledge.search` sent with `audience` in the field or the `X-Loom-Audience`
   header is served by a base build without the audience gate for the caller alone, with
   no echo and the field in `ignored_args`, which the Python SDK built with that audience

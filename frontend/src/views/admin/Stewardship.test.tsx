@@ -364,7 +364,7 @@ describe("the Stewardship tab", () => {
     seed("admin");
     render(<StewardshipPanel />);
     expect(await screen.findByText("No stewards yet")).toBeVisible();
-    expect(screen.getByText(/open a memory and choose Stewardship from its More menu/)).toBeVisible();
+    expect(screen.getByText(/Assign a writer, admin or group and set a review interval/)).toBeVisible();
     expect(screen.getByText("Fallback steward: none")).toBeVisible();
     expect(screen.getByRole("button", { name: "Open Memories" })).toBeVisible();
     cleanup();

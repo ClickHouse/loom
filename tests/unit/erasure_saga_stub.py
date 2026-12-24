@@ -167,6 +167,10 @@ class _TraceCH:
                     "resolved_at": datetime(2026, 1, 1),
                 }
             ]
+        # The erased user holds no entity record, so a person erasure's plan is empty and
+        # its step deletes by the user id alone (test_erasure_entity_steps plans more).
+        if "FROM loom.entity_records" in sql:
+            return []
         if (m := _KEY_READ.search(sql)) and m.group(1) in _KEYS:
             key = _KEYS[m.group(1)]
             return [{"k": [1 if t.startswith("UInt") else "x" for t in key.types]}]

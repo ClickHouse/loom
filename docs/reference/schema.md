@@ -121,9 +121,9 @@ These hold across the schema; a new table follows them.
   mirror: `loom.memory_versions`, filled by `memory_versions_mv` on every insert
   into `loom.memory`. A column added to `loom.memory` is added to the mirror and
   the view in the same migration.
-- **Time.** `created_at` and `updated_at` are server time; `valid_at`,
-  `valid_to` and `invalid_at` are the fact's own validity (valid time, not
-  transaction time).
+- **Time.** `created_at`, `updated_at`, `version` and `invalid_at` are server
+  time (record time); `valid_at` and `valid_to` are the fact's own validity
+  (world time). A past-time read asks about either clock.
 - **Derived columns** are `MATERIALIZED` (`value_preview`, `value_len` on
   `loom.memory`), computed at insert and never written by the application.
 
@@ -279,7 +279,7 @@ the `loom` tables each view reads, and, for each materialized view, its target, 
 | `entity_hash_key` | `ReplacingMergeTree(version)` | `id` |  |  |  |
 | `entity_name_keys` | `ReplacingMergeTree` | `(org, namespace, kind, key, clen, name)` |  |  |  |
 | `entity_pairs` | `ReplacingMergeTree(version)` | `(org, namespace, kind, left_address, right_address, decision_id)` |  |  | 4 skip index (bloom_filter) |
-| `entity_records` | `ReplacingMergeTree(version)` | `(org, namespace, kind, key)` |  |  | 4 skip index (bloom_filter, minmax) |
+| `entity_records` | `ReplacingMergeTree(version)` | `(org, namespace, kind, key)` |  |  | 5 skip index (bloom_filter, minmax) |
 | `entity_summaries` | `ReplacingMergeTree(version)` | `(org, namespace, agent, user_id, entity, embedding_model)` | `toYYYYMM(created_at)` |  |  |
 | `entity_triple_memories` | `ReplacingMergeTree(seen_at)` | `(org, namespace, subject, relation, object, memory_key)` | `toYYYYMM(seen_at)` |  |  |
 | `entity_triple_rows` | `ReplacingMergeTree` | `(org, namespace, memory_id, user_id, content_sha256, subject, relation, object, inferred)` |  |  | 1 skip index (bloom_filter); 1 projection |

@@ -229,7 +229,12 @@ async def test_a_user_erasure_removes_the_pages_their_token_stored(
         org, "carol@example.com", ["carol@example.com"], ch=store
     )
     residue = await census.residue_census(
-        org, "user_id", "carol@example.com", ch=store, spellings=["carol@example.com"]
+        org,
+        "user_id",
+        "carol@example.com",
+        ch=store,
+        contact_keys=[],
+        spellings=["carol@example.com"],
     )
     assert residue["loom.live_handles"] == 0
 

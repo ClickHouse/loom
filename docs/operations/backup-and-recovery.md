@@ -846,6 +846,10 @@ every insert into `loom.memory` (merges drop superseded versions from `loom.memo
 itself). The mirror keeps every version unless a
 [memory retention window](../features/memory/retention-and-erasure.md#configured-retention)
 is in force, which removes a key's versions one window after the key's first write.
+A rollback and a [past-time read](../features/memory/past-time-reads.md) turn an instant
+into a version stamp the same way: the last nanosecond of the microsecond named, so
+`known_as_of` on a read and `as_of` on a rollback count the same versions at one
+instant.
 Rollback:
 
 - refuses an `as_of` older than the namespace's retained history or in the future;
@@ -1626,7 +1630,7 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   start the deployment until the recovery worker completes a queued or running one, run a
   failed one with `loom erasure-re-verify --resume` until it completes, then stop the
   deployment and export again. On a deployment that ever ran a build before migration
-  `390_erasure_receipts.sql`, it refuses without `--older-commands-stopped <time>`, when
+  `392_erasure_receipts.sql`, it refuses without `--older-commands-stopped <time>`, when
   the last `loom` command of such a build stopped, or its last server when no such command
   ran after it (the file's `receipts_from`, below), and refuses a time later than now. The
   file holds every refusal fingerprint, the tombstone of each delete, clear and blacklist
@@ -1644,7 +1648,7 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   session's that the store completed and whose request is older than the ledger it
   reads, with its scope and its latest completion, by its
   `erasure.completed` receipt, which a saga writes before its completed row (a build
-  before migration 390 wrote it best effort after), or by its ledger row in the day before
+  before migration 392 wrote it best effort after), or by its ledger row in the day before
   the ledger's TTL drops it. A delete is told by the hash of the value its refusal holds,
   and a refusal names no key: an expiry or a supersession of a key keeps a value its
   identity deleted under another key, and no time tells them apart (a `memory.clear`
@@ -1778,13 +1782,13 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   `sessions_from` is at or after the export: the apply refuses every point unless
   `--past-erasure-window` is passed. A deleted org's are left out: its deletion erased the
   sessions, and an org a restore brings back is deleted again (the table above). A build
-  from migration `205_session_erasure.sql` to 389 wrote both audit rows after the ledger's
+  from migration `205_session_erasure.sql` to 391 wrote both audit rows after the ledger's
   and passed a failed write, so a session it erased may have neither once the ledger drops
-  the saga, and every build to 389 wrote any other saga's receipt the same way, so an
+  the saga, and every build to 391 wrote any other saga's receipt the same way, so an
   erasure it completed whose request is older than the ledger the export reads may have no
   receipt once the ledger drops its row. The file holds erasures from the last beat of a
-  process of any build to 389 in `loom.instances`, which keeps it for good, plus the time
-  it may have run on after it, or from when migration `390_erasure_receipts.sql` was
+  process of any build to 391 in `loom.instances`, which keeps it for good, plus the time
+  it may have run on after it, or from when migration `392_erasure_receipts.sql` was
   applied when that is later (`receipts_from`): this build's recovery worker writes the
   start row of a session saga it requested before running it again, and the receipt of
   each saga it completes before its completed row. A `loom` command of such a build beats
