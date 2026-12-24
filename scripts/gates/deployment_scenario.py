@@ -230,10 +230,18 @@ def _seed_volume(
 
 
 def seed(
-    api: Api, *, org: str, tag: str, namespaces: list[str], owner: str, volume: Volume = NO_VOLUME
+    api: Api,
+    *,
+    org: str,
+    tag: str,
+    namespaces: list[str],
+    owner: str,
+    volume: Volume = NO_VOLUME,
+    label_from: str = "",
 ) -> dict[str, Any]:
-    """Write one of each kind of state into every namespace, and `volume` more; return
-    what to expect."""
+    """Write one of each kind of state into every namespace, and `volume` more; with
+    `label_from`, a memory derived from that namespace into each other one; return what to
+    expect."""
     exp: dict[str, Any] = {"org": org, "tag": tag, "namespaces": {}}
     for ns in namespaces:
         print(f"seeding {org}/{ns}")
@@ -333,7 +341,28 @@ def seed(
             "procedure": procedure,
             "volume": _seed_volume(api, base, agent, tag, ns, volume),
         }
+        if label_from and label_from != ns:
+            exp["namespaces"][ns]["labelled"] = _labelled(api, base, agent, tag, label_from)
     return exp
+
+
+def _labelled(api: Api, base: dict[str, str], agent: str, tag: str, source: str) -> list[Any]:
+    """A memory written in a run that read `source`'s pinned memory. A build that labels
+    writes stores it in this namespace's derived shadow, which only a reader who holds
+    `source` too reads (docs/architecture/labels.md); an older build stores it here. Its
+    key, its value and the namespaces its label names."""
+    began = api.call("run.begin", {**base, "agent": agent, "goal": f"labelled write {tag}"})
+    run = _find(began, "run_id")
+    pinned = {**base, "namespace": source, "agent": agent, "memory_key": f"pinned-{tag}"}
+    api.call("memory.get", pinned, run=run)
+    key = f"labelled-{tag}"
+    value = f"{_words(tag, base['namespace'], 'label')}: drawn from {source}, word lb{tag}x."
+    body = {**base, "agent": agent, "memory_key": key, "value": value}
+    wrote = api.call("memory.set", body, run=run)
+    api.call("run.complete", {**base, "run_id": run, "status": "completed", "final_response": key})
+    names = _find(wrote, "input_namespaces") or []
+    print(f"labelled write {key} in {base['org']}/{base['namespace']}: label names {names}")
+    return [key, value, list(names)]
 
 
 def _find(answer: Any, key: str) -> Any:
@@ -391,6 +420,11 @@ def verify(
         key, value = n["pinned"]
         got = _try(api, "memory.get", {**scope, "memory_key": key})
         rep.check(value in _text(got), f"{where}: pinned memory {key} reads")
+        if n.get("labelled"):
+            key, value, names = n["labelled"]
+            got = _try(api, "memory.get", {**scope, "memory_key": key})
+            stored = f"its derived shadow, labelled {names}" if names else "the namespace"
+            rep.check(value in _text(got), f"{where}: memory {key}, stored in {stored}, reads")
         found = _search(
             api, "memory.search", {**base, "query": f"tide token zq{tag}1x"}, f"zq{tag}1x"
         )
@@ -417,7 +451,8 @@ def verify(
         # The deployment still writes and reads where it was moved. The write is made in a
         # run that read this namespace alone, as an agent's is: a bot's write takes the label
         # of what its run read, else of everything its token read, here the other
-        # namespaces too, and a labelled write is refused (docs/architecture/labels.md).
+        # namespaces too, and a labelled write is stored in the namespace's derived shadow
+        # (docs/architecture/labels.md).
         began = _try(api, "run.begin", {**scope, "goal": "write after the change"})
         run = began.get("run_id", "") if isinstance(began, dict) else ""
         _try(api, "memory.get", {**scope, "memory_key": n["pinned"][0]}, run=run)
@@ -558,6 +593,11 @@ def main(argv: list[str] | None = None) -> int:
             s.add_argument("--users", type=int, default=0, help="end users per namespace")
             s.add_argument("--memories", type=int, default=0, help="their memories, in all")
             s.add_argument("--documents", type=int, default=0, help="documents per namespace")
+            s.add_argument(
+                "--label-from",
+                default="",
+                help="a seeded namespace: each other namespace takes a memory derived from it",
+            )
         else:
             s.add_argument("--expect", action="append", required=True)
             s.add_argument("--rename", action="append", default=[], help="OLD=NEW")
@@ -577,6 +617,7 @@ def main(argv: list[str] | None = None) -> int:
             namespaces=args.namespaces or list(DEFAULT_NAMESPACES),
             owner=args.owner_email,
             volume=Volume(args.users, args.memories, args.documents),
+            label_from=args.label_from,
         )
         with open(args.out, "w") as f:
             json.dump(exp, f, indent=2)

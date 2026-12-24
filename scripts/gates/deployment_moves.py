@@ -440,16 +440,28 @@ def scenario(mode: str, url: str, token: str, *args: str) -> None:
 def seed(url: str, token: Callable[[], str] | None, *args: str, out: Path) -> None:
     """`scenario seed`, one namespace at a time, each on a token `token` mints for it, and
     their expectations in `out` as one. A bot's write takes the label of what its token
-    read, and a labelled write is refused: one token that seeded a namespace would label
-    its writes in the next."""
+    read, and a labelled write is stored in its target's derived shadow, which a reader of
+    the target alone does not read: one token that seeded a namespace would label its
+    writes in the next. Each namespace after the first takes one memory derived from the
+    first, so a move or an absorb carries a derived shadow too."""
     from scripts.gates.deployment_scenario import DEFAULT_NAMESPACES
 
+    first = DEFAULT_NAMESPACES[0]
     namespaces: dict[str, Any] = {}
     exp: dict[str, Any] = {}
     for ns in DEFAULT_NAMESPACES:
         part = out.with_name(f"{out.stem}-{ns}{out.suffix}")
+        label = ["--label-from", first] if ns != first else []
         scenario(
-            "seed", url, token() if token else "", *args, "--namespace", ns, "--out", str(part)
+            "seed",
+            url,
+            token() if token else "",
+            *args,
+            "--namespace",
+            ns,
+            *label,
+            "--out",
+            str(part),
         )
         exp = json.loads(part.read_text())
         namespaces |= exp["namespaces"]
@@ -1281,6 +1293,8 @@ def main(argv: list[str] | None = None) -> int:
     stores = Stores(args.keep)
     work = Path(args.work) if args.work else Path(tempfile.mkdtemp(prefix="loom-moves-"))
     work.mkdir(parents=True, exist_ok=True)
+    head = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], capture_output=True)
+    print(f"deployment-moves gate at {head.stdout.decode().strip() or 'an unknown commit'}")
     started = time.monotonic()
     try:
         if stages & {"all", "ladder"}:

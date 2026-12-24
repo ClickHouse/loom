@@ -2506,7 +2506,9 @@ def test_a_boot_refuses_stores_moved_away_from_and_names_where_they_went(
 class _Deployment(deployment_scenario.Api):
     """A deployment that keeps what the scenario writes in each org and namespace: a memory
     under its key with its versions, every other write as it was sent, which each listing,
-    search and other read answers."""
+    search and other read answers. A memory written in a run that read another namespace
+    is kept in its namespace's derived shadow, which a keyed read of the namespace reads
+    and a listing or search does not, as for a reader who holds every namespace."""
 
     def __init__(self) -> None:
         super().__init__("http://loom.test", "")
@@ -2530,15 +2532,20 @@ class _Deployment(deployment_scenario.Api):
         if op == "memory.set" and body["memory_key"].startswith("after-"):
             self.after.append((scope, run, set(self.read_in_run.get(run, ()))))
         if op in ("memory.set", "memory.pin"):
+            names = sorted(n for o, n in self.read_in_run.get(run, ()) if (o, n) != scope)
+            if names:
+                key = (scope[0], f"{scope[1]}~derived", *key[2:])
             row = self.memories.setdefault(
                 key, {"memory_id": f"m{next(self._ids)}", "versions": []}
             )
             row["versions"].append(body["value"])
-            return {"memory_id": row["memory_id"]}
+            return {"memory_id": row["memory_id"], "input_namespaces": names}
         if op == "memory.delete":
             del self.memories[key]
             return {}
         if op in ("memory.get", "memory.history"):
+            shadow = (key[0], f"{key[1]}~derived", *key[2:])
+            key = shadow if key not in self.memories and shadow in self.memories else key
             if key not in self.memories:
                 return {"found": False}
             row = self.memories[key]
@@ -2565,10 +2572,17 @@ class _Deployment(deployment_scenario.Api):
         self.written = {(new if k[0] == old else k[0], k[1]): r for k, r in self.written.items()}
 
 
-def _seeded(namespaces: tuple[str, ...] = ("team",)) -> tuple[_Deployment, dict[str, Any]]:
+def _seeded(
+    namespaces: tuple[str, ...] = ("team",), label_from: str = ""
+) -> tuple[_Deployment, dict[str, Any]]:
     deployment = _Deployment()
     expected = deployment_scenario.seed(
-        deployment, org="acme", tag="a", namespaces=list(namespaces), owner="owner@example.com"
+        deployment,
+        org="acme",
+        tag="a",
+        namespaces=list(namespaces),
+        owner="owner@example.com",
+        label_from=label_from,
     )
     return deployment, expected
 
@@ -2583,11 +2597,32 @@ def test_the_scenario_reads_back_every_seeded_item_under_the_org_a_merge_renamed
     # grant, the run, the task, the conversation, the procedure and a write after the change.
     assert (report.failures, report.passed) == ([], 2 * 18)
     # Each write after the change names a run of its own, which read its namespace alone:
-    # a bot's write takes the label of what its run read, and a labelled write is refused.
-    # With two namespaces, a run shared between them would read both.
+    # a bot's write takes the label of what its run read, and a labelled write goes to the
+    # namespace's derived shadow. With two namespaces, a run shared between them would
+    # read both.
     scopes = [("merged", ns) for ns in expected["namespaces"]]
     assert [(scope, bool(run), read) for scope, run, read in deployment.after] == [
         (scope, True, {scope}) for scope in scopes
+    ]
+
+
+def test_a_memory_derived_from_another_namespace_reads_back_from_its_shadow() -> None:
+    """A write in a run that read `team` is stored in the shadow of `notes`: the scenario
+    records its label and reads it back by naming `notes`, and a move that left the shadow
+    behind fails that check."""
+    deployment, expected = _seeded(("team", "notes"), label_from="team")
+    key, value, names = expected["namespaces"]["notes"]["labelled"]
+    assert (key, names) == ("labelled-a", ["team"])
+    assert "labelled" not in expected["namespaces"]["team"]
+    assert deployment.memories["acme", "notes~derived", "agent-a", key]["versions"] == [value]
+    report = deployment_scenario.Report()
+    deployment_scenario.verify(deployment, expected, {}, report)
+    assert (report.failures, report.passed) == ([], 2 * 18 + 1)
+    del deployment.memories["acme", "notes~derived", "agent-a", key]
+    report = deployment_scenario.Report()
+    deployment_scenario.verify(deployment, expected, {}, report)
+    assert report.failures == [
+        "acme/notes (a): memory labelled-a, stored in its derived shadow, labelled ['team'], reads"
     ]
 
 
@@ -2595,21 +2630,24 @@ def test_the_gate_seeds_each_namespace_on_a_token_of_its_own(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """A bot's write takes the label of what its token read: one token that seeded `team`
-    would have its writes in `notes` refused."""
+    would have its writes in `notes` stored in the shadow of `notes`, which a reader of
+    `notes` alone does not read."""
     from scripts.gates import deployment_moves
 
-    ran: list[tuple[str, str]] = []
+    ran: list[tuple[str, str, str]] = []
 
     def scenario(mode: str, url: str, token: str, *args: str) -> None:
         ns, out = args[args.index("--namespace") + 1], Path(args[args.index("--out") + 1])
-        ran.append((token, ns))
+        label = args[args.index("--label-from") + 1] if "--label-from" in args else ""
+        ran.append((token, ns, label))
         out.write_text(json.dumps({"org": "acme", "tag": "a", "namespaces": {ns: {"n": ns}}}))
 
     monkeypatch.setattr(deployment_moves, "scenario", scenario)
     minted = iter(["first", "second"])
     out = tmp_path / "exp-a.json"
     deployment_moves.seed("http://a", lambda: next(minted), "--org", "acme", out=out)
-    assert ran == [("first", "team"), ("second", "notes")]
+    # `notes` takes a memory derived from `team`, which a move must carry in its shadow.
+    assert ran == [("first", "team", ""), ("second", "notes", "team")]
     namespaces = {"team": {"n": "team"}, "notes": {"n": "notes"}}
     assert json.loads(out.read_text()) == {"org": "acme", "tag": "a", "namespaces": namespaces}
 
