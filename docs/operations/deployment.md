@@ -626,10 +626,13 @@ then drop the copy by hand. To keep the change only the copy holds, run
 `--rollback --yes`.
 
 1. Check that Loom's ClickHouse user gets the settings above before starting the rebuild.
-2. Rebuild each coded table with `scripts/ops/vector_codec_rebuild.py`. The tool is not in
-   the image: run it from a clone of the repository at the deployed version, after
-   `uv sync --locked`, with the deployment's `LOOM_*` environment (its `.env`), so
-   `LOOM_CH_*` and `LOOM_EMBEDDING_DIM` match the running Loom. Run the block in bash.
+2. Rebuild each coded table with `scripts/ops/vector_codec_rebuild.py`, run from a clone
+   of the repository at the deployed version, after `uv sync --locked`, with the
+   deployment's `LOOM_*` environment (its `.env`), so `LOOM_CH_*` and `LOOM_EMBEDDING_DIM`
+   match the running Loom. The image carries the tool too, but no Loom container serves
+   during the window, and a run keeps the record a later run reads in `LOOM_REBUILD_DIR`
+   (default the directory you run from), which a one-off container drops. Run the block in
+   bash.
    `mode` holds the action: run the block with `mode=--dry-run` to see each plan, then
    again with `mode=--yes` to rebuild. Set `cluster` to your cluster's name, or to `''` to
    check this server only:
@@ -1168,7 +1171,9 @@ keep the fake LLM.
   `status: degraded`). A `compatible` embedding endpoint takes
   `LOOM_EMBEDDING_API_KEY` only if it asks for one.
 - **Fallback.** `LOOM_LLM_FALLBACK_MODEL` names a second model (any provider) that
-  answers when the primary keeps failing after retries.
+  answers when the primary keeps failing after retries. Set its provider's key too: a
+  model that has its key gets no fallback without one, with a warning in the log and
+  `job_model_key_missing:llm_fallback_model` in `/v1/health`.
 - **Changing defaults.** Run `make bench-quick` before changing the model or embedder
   ([benchmarks](../benchmarks/running.md)). A new embedder is a new vector space: run
   `loom reembed` afterwards ([maintenance](./maintenance.md#re-embed-and-re-extract)).
@@ -1351,10 +1356,11 @@ so a job can run on Claude while the rest run on GPT, as long as both keys are s
 job naming `LOOM_LLM_MODEL` itself, or a name with no provider prefix, runs on
 `LOOM_LLM_PROVIDER`. An empty value uses `LOOM_LLM_MODEL`.
 
-A job whose model has no key does not move to the main model, except the session brief:
-`/v1/health` lists it as `job_model_key_missing:<setting>`, with what stops and the ways
-out. The conflict resolver does not move because it can retire memories and its confidence
-limits were set on its own model
+The calls of a job whose model has no key are refused; the job does not move to the main
+model. Only the session brief does. `/v1/health` lists each such job as
+`job_model_key_missing:<setting>`, with what stops and the ways out. The conflict
+resolver does not move because it can retire memories and its confidence limits were set
+on its own model
 ([the rule](../architecture/memory-architecture.md#the-conflict-resolver)).
 
 | Job                                   | Setting                                 | Default           |
@@ -1731,15 +1737,15 @@ serve` refuses to start with the settings set.
 
 The repository [`Dockerfile`](../../Dockerfile) builds the server image every rung uses:
 
-| Stage              | Produces                                                                                                                                                                                     |
-| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `py-builder`       | the server with the `aws`, `code`, `lemma` and `local-embedder` extras                                                                                                                       |
-| `local-models`     | the pinned files of `bge-small` and of the `jina-v1-tiny` reranker, fetched and checked by sha256 (`python -m server.embedding.local_models fetch bge-small`, `fetch-reranker jina-v1-tiny`) |
-| `frontend-builder` | the dashboard bundle in `frontend/dist/` (without it its pages return 503; `/v1/admin/*` still answers)                                                                                      |
-| `go-builder`       | a pinned, checksum-verified Go toolchain and scip-go for the Go compiler tier                                                                                                                |
-| `node-builder`     | pinned Node and npm, scip-typescript and pnpm for the TypeScript compiler tier; scip-python for the Python tier                                                                              |
-| `jvm-builder`      | the pinned, checksum-verified JDK, Maven and scip-java in `/opt/loom-jvm` for the JVM harness (`scripts/install-jvm-toolchain.sh`)                                                           |
-| runtime            | Python 3.12, non-root user `loom` (uid/gid 999), `git`, the `dev/` operator tools, the migrations, `bench/fixtures` for `code.calibrate`, the `local-models` files in `/app/models`          |
+| Stage              | Produces                                                                                                                                                                                                                                                                                          |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `py-builder`       | the server with the `aws`, `code`, `lemma` and `local-embedder` extras                                                                                                                                                                                                                            |
+| `local-models`     | the pinned files of `bge-small` and of the `jina-v1-tiny` reranker, fetched and checked by sha256 (`python -m server.embedding.local_models fetch bge-small`, `fetch-reranker jina-v1-tiny`)                                                                                                      |
+| `frontend-builder` | the dashboard bundle in `frontend/dist/` (without it its pages return 503; `/v1/admin/*` still answers)                                                                                                                                                                                           |
+| `go-builder`       | a pinned, checksum-verified Go toolchain and scip-go for the Go compiler tier                                                                                                                                                                                                                     |
+| `node-builder`     | pinned Node and npm, scip-typescript and pnpm for the TypeScript compiler tier; scip-python for the Python tier                                                                                                                                                                                   |
+| `jvm-builder`      | the pinned, checksum-verified JDK, Maven and scip-java in `/opt/loom-jvm` for the JVM harness (`scripts/install-jvm-toolchain.sh`)                                                                                                                                                                |
+| runtime            | Python 3.12, non-root user `loom` (uid/gid 999), `git`, the `dev/` operator tools, the `scripts/ops` tools the server names (`table_rebuild`, `vector_codec_rebuild`, `materialize_partitions`), the migrations, `bench/fixtures` for `code.calibrate`, the `local-models` files in `/app/models` |
 
 The runtime exposes 7777, has a built-in `/v1/health/ready` healthcheck (10 s interval,
 over HTTPS when `LOOM_TLS_CERT_FILE` is in its environment), and

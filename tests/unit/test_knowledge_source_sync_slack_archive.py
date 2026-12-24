@@ -1,4 +1,4 @@
-"""A `slack` source's sync turn previews its archive import after the live legs
+"""A `slack` source's sync turn previews and imports its archive after the live legs
 (`source_sync_slack._ArchiveSide`), over a fake Slack, an export built from it and job
 rows held in memory: channels are admitted by the statuses the turn probed, the floor is
 the channel's own, live sync's rules judge with nothing written or recorded in the gate
@@ -6,7 +6,11 @@ the channel's own, live sync's rules judge with nothing written or recorded in t
 rules, the authors it excludes and its secret policy), the leg asks Slack nothing a rule
 does not need, and a leg cut short by its pass's leg time asks for the next turn, in a
 sync turn of its own and in a request worker pass. The export's names stand in for a
-member lookup that turn alone."""
+member lookup that turn alone. A confirmed import writes each thread and channel-day at
+the address live sync composes, by its write and marked with its job, leaves an address
+another copy holds, and spends its own allowance, never the pass's document bound. Its
+undo retires the job's copies at the revision it read, on the same allowance, and keeps
+a held one."""
 
 from __future__ import annotations
 
@@ -27,7 +31,7 @@ from server.clients import slack as slack_client
 from server.code.app.index import repo_registry
 from server.code.app.index.pass_budget import PassBudget
 from server.core import leases, org_quota
-from server.core.errors import OverloadedError
+from server.core.errors import OverloadedError, SecretRefusedError
 from server.knowledge.app import (
     archive_leg,
     screening,
@@ -43,12 +47,14 @@ from server.knowledge.app import sources as source_ops
 from server.knowledge.app.archive_parts import ArchiveMember, ArchiveReader
 from server.knowledge.domain import screen
 from server.knowledge.domain import slack as slack_domain
-from server.knowledge.domain.archive_jobs import JobRow, new_job_id
+from server.knowledge.domain.archive_jobs import DecisionRow, JobRow, UndoCounts, new_job_id
+from server.knowledge.domain.legal_holds import HeldSet
 from server.knowledge.domain.slack import Person
 from server.knowledge.domain.slack_archive import ArchiveCounts, SkipReason
 from server.knowledge.domain.source_exclusions import UNREADABLE as EXCLUSIONS_UNREADABLE
 from server.knowledge.domain.source_exclusions import Exclusion, ExclusionsUnreadable
-from server.knowledge.domain.sources import KnowledgeSource
+from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource, home
+from server.knowledge.store import archive_imports, documents
 from server.workers import pass_context
 from tests.unit import test_knowledge_source_slack as slack_tests
 from tests.unit.archive_jobs_fake import FakeJobs
@@ -94,8 +100,16 @@ class Leg:
     shared: bool = False
     # Whether each leg that ran a job changed what the turn's gate records.
     gate_moved: list[bool] = field(default_factory=list)
+    # Heads a point read finds that the turn's read of every copy did not: address ->
+    # (actor, the import job in the copy's metadata).
+    unlisted: dict[str, tuple[str, str]] = field(default_factory=dict)
+    src: KnowledgeSource | None = None  # the source of the last job
+    # Per job a leg ran: the pass's document bound and the turn's changed count, before
+    # and after it.
+    charged: list[tuple[int, int, int, int]] = field(default_factory=list)
 
     def job(self, w: _World, src: KnowledgeSource) -> JobRow:
+        self.src = src
         export = build_export(w.slack, dms=False)
         shas = self.uploads.put_parts(src.org, src.namespace, split(export, 4096))
         at = w.now[0] - timedelta(hours=1)
@@ -114,6 +128,40 @@ class Leg:
 
     def row(self, job: JobRow) -> JobRow:
         return self.jobs.of(job.job_id).job
+
+    def run_counts(self, job: JobRow) -> ArchiveCounts:
+        """An import's counts without the channels it found changed since the preview, so
+        they compare with the preview's."""
+        counts = ArchiveCounts.from_json(self.row(job).counts)
+        counts.extra.pop("changed_channels", None)
+        return counts
+
+    def confirm(self, job: JobRow) -> None:
+        row = self.row(job)
+        assert row.state == "previewed"
+        self._decide(row, "confirm", sha256=row.preview_sha256)
+
+    def undo(self, job: JobRow, documents: int) -> None:
+        """An undo of the ended job, confirmed with a count of `documents`."""
+        row = self.row(job)
+        preview = json.dumps({"as_of": row.changed_at.isoformat(), "documents": documents})
+        self._decide(row, "undo", sha256="ab" * 32, preview=preview)
+
+    def _decide(self, row: JobRow, kind: str, *, sha256: str, preview: str = "{}") -> None:
+        self.jobs.decisions.setdefault((row.org, row.namespace, row.source_name, row.job_id), {})[
+            kind
+        ] = DecisionRow(
+            org=row.org,
+            namespace=row.namespace,
+            source_name=row.source_name,
+            source_id=row.source_id,
+            job_id=row.job_id,
+            row_kind=kind,
+            decided_by="human:ana@acme.example.com",
+            created_at=row.changed_at,
+            decided_sha256=sha256,
+            preview=preview,
+        )
 
 
 @pytest.fixture
@@ -148,14 +196,40 @@ def leg(world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch) -> Iterator
     async def ask_sync(src: KnowledgeSource) -> None:
         state.asked.append(src)
 
+    async def get_one(org: str, namespace: str, uri: str, **_: Any) -> Any:
+        """The head at `uri`: a copy the turn wrote, else one `unlisted` names."""
+        written = [i.metadata for _, i, _ in reversed(docs.items) if i.meta.address == uri]
+        if written:
+            actor, job = SYNC_WORKER_ACTOR, str(dict(written[0]).get("source_import_job") or "")
+        elif uri in state.unlisted:
+            actor, job = state.unlisted[uri]
+        else:
+            return None
+        tag = home(state.src)[1] if state.src else ""
+        metadata = json.dumps({"source_import_job": job} if job else {})
+        return documents.DocumentRow(
+            org=org,
+            namespace=namespace,
+            source_uri=uri,
+            doc_id="d1",
+            content="",
+            tags=[tag],
+            metadata=metadata,
+            version=1,
+            ingested_at=world.now[0],
+            actor=actor,
+        )
+
     real = archive_leg._run_job
 
     async def run_job(turn: Any, view: Any) -> bool:
         before, gate = len(world.slack.requests), source_gate.current()
         recorded = _recorded(gate)
+        left, changed = turn.t.run.left, turn.t.result.changed
         more = await real(turn, view)
         state.during.append([r.url.path for r in world.slack.requests[before:]])
         state.gate_moved.append(_recorded(gate) != recorded)
+        state.charged.append((left, turn.t.run.left, changed, turn.t.result.changed))
         return more
 
     monkeypatch.setattr(slack_tests, "_pass", make_pass)
@@ -164,6 +238,7 @@ def leg(world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch) -> Iterator
     monkeypatch.setattr(archive_leg, "_now", lambda: world.now[0])
     monkeypatch.setattr(screening, "screen_open", screen_open)
     monkeypatch.setattr(source_push, "ask_sync", ask_sync)
+    monkeypatch.setattr(documents, "get_one", get_one)
     yield state
 
 
@@ -285,7 +360,10 @@ def test_a_leg_reached_after_its_pass_s_end_reads_nothing_and_asks_for_a_turn(
     )
     result = source_sync.TurnResult()
     side = source_sync_slack._ArchiveSide(
-        cast(Any, SimpleNamespace(run=run, result=result)), src, TEAM
+        cast(Any, SimpleNamespace(run=run, result=result)),
+        src,
+        TEAM,
+        archive_leg.ARCHIVE_DOCUMENTS_PER_TURN,
     )
     asyncio.run(archive_leg.run_leg(side))
 
@@ -694,7 +772,8 @@ def test_every_status_a_turn_stops_a_channel_for_skips_it_under_its_own_word(
     # settled, as a public source's that turned private is: never `state_unreadable`,
     # which a walk stopped there would wait on until it stalls.
     t = SimpleNamespace(unreadable=set(), entries={ENG: {"status": status}}, items={ENG: {}})
-    side = source_sync_slack._ArchiveSide(cast(Any, t), cast(Any, None), TEAM)
+    allowance = archive_leg.ARCHIVE_DOCUMENTS_PER_TURN
+    side = source_sync_slack._ArchiveSide(cast(Any, t), cast(Any, None), TEAM, allowance)
 
     assert status in get_args(SkipReason) and side.admission(ENG) == status
 
@@ -847,3 +926,293 @@ def test_a_request_worker_pass_bounds_its_legs_and_serves_every_marker(
     # One leg ran a job; the second opened no export and wrote nothing.
     assert leg.row(jobs[1]) == jobs[1] and len(leg.during) == 1
     assert [s.name for s in leg.asked] == [first.name, second.name]
+
+
+# ---- a confirmed import -----------------------------------------------------------------
+
+OLD_DAY = slack_domain.day_address(TEAM, DESIGN, OLD.date())
+NEXT_DAY = slack_domain.day_address(TEAM, DESIGN, OLD.date() + timedelta(days=1))
+BOT = "U0000BOT1"
+
+
+def _metadata(docs: _Docs, uri: str) -> list[dict[str, Any]]:
+    return [dict(item.metadata) for _, item, _ in docs.items if item.meta.address == uri]
+
+
+def test_a_confirmed_import_writes_at_the_live_address_marked_with_its_job(
+    world: _World, docs: _Docs, leg: Leg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src = _added(world, links=LINKS)
+    _channels(world)
+    job = leg.job(world, src)
+    _turn(world, src, monkeypatch)
+    leg.confirm(job)
+    _turn(world, src, monkeypatch)
+
+    row = leg.row(job)
+    counts = ArchiveCounts.from_json(row.counts)
+    assert row.state == "done"
+    assert counts.extra.pop("changed_channels") == [] and counts.to_json() == row.preview
+    (md,) = _metadata(docs, OLD_DAY)
+    assert md["source_import_job"] == job.job_id
+    assert (md["source_item_type"], md["source_day"]) == ("slack_channel_day", str(OLD.date()))
+    assert (md["source_channel_id"], md["source_message_count"]) == (DESIGN, 2)
+    # The live legs' copies carry no job: the address is live sync's.
+    live = [m for _, item, _ in docs.items if item.meta.address != OLD_DAY for m in [item.metadata]]
+    assert live and all("source_import_job" not in m for m in live)
+    # The import asked Slack nothing, and spent none of the pass's document bound.
+    assert leg.during[-1] == []
+    before, after, changed_before, changed_after = leg.charged[-1]
+    assert before == after and changed_after == changed_before + 1
+
+
+def test_an_imported_thread_is_written_as_a_live_thread_with_the_export_s_names(
+    world: _World, docs: _Docs, leg: Leg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an archived thread is written at another address than live sync's, with
+    another revision, reply count or write call than a live thread's, without its job, or
+    with names a lookup reads instead of the export's, or when an app's turn is written as
+    a person's."""
+    world.slack.scopes = "channels:history,channels:read,users:read"  # names, no emails
+    source_sync_slack._CACHE.clear()
+    src = _added(world, links=LINKS)
+    world.slack.users[BOT] = {
+        "id": BOT,
+        "real_name": "Deploys",
+        "is_bot": True,
+        "profile": {"display_name": "deploys"},
+    }
+    ts = slack_domain.ts_of(OLD + timedelta(hours=2))
+    replies = [
+        _msg(OLD + timedelta(hours=3), "deployed", BOT, thread_ts=ts),
+        _msg(OLD + timedelta(days=1), "thanks", "U0000BEN1", thread_ts=ts),
+    ]
+    root = _msg(OLD + timedelta(hours=2), "the plan", thread_ts=ts, reply_count=2)
+    world.slack.messages[DESIGN] = [_msg(OLD, "kickoff"), root]
+    world.slack.threads[(DESIGN, ts)] = [root, *replies]
+    job = leg.job(world, src)
+    world.slack.users[BOT]["profile"]["display_name"] = "renamed"  # what a lookup reads now
+    _turn(world, src, monkeypatch)
+    leg.confirm(job)
+    _turn(world, src, monkeypatch)
+
+    assert leg.row(job).state == "done"
+    uri = slack_domain.thread_address(TEAM, DESIGN, ts)
+    assert docs.written() == [OLD_DAY, uri]  # the day's channel-day, then its thread
+    ((f, thread, kw),) = [x for x in docs.items if x[1].meta.address == uri]
+    md = dict(thread.metadata)
+    assert md["source_import_job"] == job.job_id
+    assert (md["source_item_type"], md["source_thread_ts"]) == ("slack_thread", ts)
+    assert (md["source_reply_count"], md["source_message_count"]) == (2, 3)
+    # Its revision is its newest message's time, as a live write of the thread stores it.
+    assert f["modifiedTime"] == source_sync.stamp_of(OLD + timedelta(days=1))
+    assert kw == {"ingested_format": "slack", "description": "Slack thread in #design"}
+    # The export's names stand in for a lookup, and the app's turn is a bot's.
+    assert [p.name for p in thread.turn_map.participants] == ["Ana Lima", "deploys", "Ben Ode"]
+    assert [t.author_kind for t in thread.turn_map.turns] == ["person", "bot", "person"]
+    assert leg.during[-1] == []
+
+
+@pytest.mark.parametrize(
+    ("head", "reason"),
+    [
+        ((SYNC_WORKER_ACTOR, ""), "exists_live"),
+        ((SYNC_WORKER_ACTOR, "ai_" + "d" * 24), "already_imported"),
+        (("human:ben@acme.example.com", ""), "write_refused"),
+    ],
+    ids=["live", "another job", "another writer"],
+)
+def test_a_head_the_turn_did_not_list_holds_its_address(
+    world: _World,
+    docs: _Docs,
+    leg: Leg,
+    monkeypatch: pytest.MonkeyPatch,
+    head: tuple[str, str],
+    reason: str,
+) -> None:
+    src = _added(world, links=LINKS)
+    _channels(world)
+    job = leg.job(world, src)
+    _turn(world, src, monkeypatch)
+    leg.confirm(job)
+    leg.unlisted[OLD_DAY] = head  # a copy whose delivery the turn's read of copies missed
+    _turn(world, src, monkeypatch)
+
+    counts = ArchiveCounts.from_json(leg.row(job).counts)
+    assert leg.row(job).state == "done" and OLD_DAY not in docs.written()
+    assert counts.skipped[reason] == 2 and counts.documents == 0
+    assert counts.documents_held_live == (1 if reason == "exists_live" else 0)
+
+
+def test_a_write_the_secret_policy_refuses_is_counted_and_the_import_goes_on(
+    world: _World, docs: _Docs, leg: Leg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src = _added(world, links=LINKS)
+    _channels(world)
+    world.slack.messages[DESIGN].append(_msg(OLD + timedelta(days=1), "next day"))
+    job = leg.job(world, src)
+    _turn(world, src, monkeypatch)
+    leg.confirm(job)
+    real = source_sync_slack.discussion_writes.write_item
+
+    async def write_item(src: KnowledgeSource, f: Any, item: Any, **kw: Any) -> bool:
+        if item.meta.address == OLD_DAY:
+            raise SecretRefusedError(kinds=["aws_access_key"])
+        return await real(src, f, item, **kw)
+
+    monkeypatch.setattr(source_sync_slack.discussion_writes, "write_item", write_item)
+    _turn(world, src, monkeypatch)
+
+    counts = ArchiveCounts.from_json(leg.row(job).counts)
+    assert leg.row(job).state == "done"
+    assert counts.skipped["secret_refused"] == 2 and counts.documents == 1
+    assert _metadata(docs, NEXT_DAY)[0]["source_import_job"] == job.job_id
+
+
+def test_an_import_spends_its_own_allowance_and_goes_on_next_turn(
+    world: _World, docs: _Docs, leg: Leg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src = _added(world, links=LINKS)
+    _channels(world)
+    world.slack.messages[DESIGN].append(_msg(OLD + timedelta(days=1), "next day"))
+    job = leg.job(world, src)
+    _turn(world, src, monkeypatch)
+    leg.confirm(job)
+    monkeypatch.setattr(archive_leg, "ARCHIVE_DOCUMENTS_PER_TURN", 1)
+
+    result = _turn(world, src, monkeypatch)
+    assert leg.row(job).state == "running" and result.continues
+    assert OLD_DAY in docs.written() and NEXT_DAY not in docs.written()
+
+    # A stop comes at a member boundary: the floor's day file is a later turn's.
+    for _ in range(3):
+        if leg.row(job).state == "done":
+            break
+        _turn(world, src, monkeypatch)
+    assert leg.row(job).state == "done"
+    assert [docs.written().count(u) for u in (OLD_DAY, NEXT_DAY)] == [1, 1]
+
+
+def _imported(docs: _Docs, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The reads of a job's copies answered from the turn's documents: each live copy
+    under the prefix whose stored row names the job, at its head's revision."""
+
+    def live(prefix: str, job_id: str) -> list[str]:
+        return sorted(
+            uri
+            for uri, row in docs.rows.items()
+            if row["import_job"] == job_id and uri.startswith(prefix)
+        )
+
+    async def import_copies(
+        org: str, ns: str, prefix: str, tag: str, job_id: str, *, after: str, **_: Any
+    ) -> list[tuple[str, int]]:
+        return [(uri, docs.heads[uri].revision) for uri in live(prefix, job_id) if uri > after]
+
+    async def undo_figures(
+        org: str, ns: str, prefix: str, tag: str, job_id: str, head: bytes, **_: Any
+    ) -> tuple[int, str]:
+        return len(live(prefix, job_id)), ""
+
+    async def removed_since(org: str, ns: str, prefix: str, *_: Any, **__: Any) -> int:
+        return sum(uri.startswith(prefix) for uri in docs.retired)
+
+    monkeypatch.setattr(archive_imports, "import_copies", import_copies)
+    monkeypatch.setattr(archive_imports, "undo_figures", undo_figures)
+    monkeypatch.setattr(archive_imports, "removed_since", removed_since)
+
+
+def _done(world: _World, docs: _Docs, leg: Leg, monkeypatch: pytest.MonkeyPatch) -> JobRow:
+    """An import of `design`'s two old days that ended done."""
+    src = _added(world, links=LINKS)
+    _channels(world)
+    world.slack.messages[DESIGN].append(_msg(OLD + timedelta(days=1), "next day"))
+    job = leg.job(world, src)
+    _turn(world, src, monkeypatch)
+    leg.confirm(job)
+    _turn(world, src, monkeypatch)
+    assert leg.row(job).state == "done"
+    assert {OLD_DAY, NEXT_DAY} <= set(docs.rows)
+    _imported(docs, monkeypatch)
+    docs.retired.clear()
+    return job
+
+
+def _undo_turn(world: _World, leg: Leg, monkeypatch: pytest.MonkeyPatch) -> list[tuple[int, int]]:
+    """A turn of the last job's source; the pass's document bound before and after each
+    undo leg it ran."""
+    charged: list[tuple[int, int]] = []
+    real = archive_leg._run_undo
+
+    async def run_undo(turn: Any, view: Any, now: datetime) -> bool:
+        left = turn.t.run.left
+        more = await real(turn, view, now)
+        charged.append((left, turn.t.run.left))
+        return more
+
+    monkeypatch.setattr(archive_leg, "_run_undo", run_undo)
+    assert leg.src is not None
+    _turn(world, leg.src, monkeypatch)
+    return charged
+
+
+def test_an_undo_retires_the_job_s_copies_and_leaves_live_sync_s(
+    world: _World, docs: _Docs, leg: Leg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    job = _done(world, docs, leg, monkeypatch)
+    live = sorted(uri for uri, row in docs.rows.items() if not row["import_job"])
+    leg.undo(job, 2)
+
+    charged = _undo_turn(world, leg, monkeypatch)
+
+    row = leg.row(job)
+    assert row.state == "undone"
+    assert docs.retired == [OLD_DAY, NEXT_DAY]
+    assert live and sorted(uri for uri in docs.rows if uri in live) == live
+    assert UndoCounts.of(json.loads(row.counts)) == UndoCounts(
+        documents=2, removed=2, outcome="undone"
+    )
+    # The undo spends the leg's own allowance, never the pass's document bound.
+    ((before, after),) = charged
+    assert before == after
+
+
+def test_an_undo_keeps_a_copy_rewritten_past_its_revision_and_a_held_one(
+    world: _World, docs: _Docs, leg: Leg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    job = _done(world, docs, leg, monkeypatch)
+    leg.undo(job, 2)
+    world.held = HeldSet({}, {OLD_DAY: (1,)})  # a hold covers one copy
+    real = archive_imports.import_copies
+
+    async def read_then_rewritten(*args: Any, **kw: Any) -> list[tuple[str, int]]:
+        page = await real(*args, **kw)
+        if (head := docs.heads.get(NEXT_DAY)) is not None:  # live sync writes it again
+            docs.heads[NEXT_DAY] = head._replace(revision=head.revision + 1)
+            docs.rows[NEXT_DAY]["import_job"] = ""
+        return page
+
+    monkeypatch.setattr(archive_imports, "import_copies", read_then_rewritten)
+
+    _undo_turn(world, leg, monkeypatch)
+
+    row = leg.row(job)
+    assert row.state == "undone" and docs.retired == []
+    assert {OLD_DAY, NEXT_DAY} <= set(docs.rows)
+    assert UndoCounts.of(json.loads(row.counts)) == UndoCounts(
+        documents=2, held=1, rewritten=1, outcome="undone"
+    )
+
+
+def test_an_undo_spends_its_own_allowance_and_goes_on_next_turn(
+    world: _World, docs: _Docs, leg: Leg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    job = _done(world, docs, leg, monkeypatch)
+    leg.undo(job, 2)
+    monkeypatch.setattr(archive_leg, "ARCHIVE_DOCUMENTS_PER_TURN", 1)
+
+    _undo_turn(world, leg, monkeypatch)
+    assert leg.row(job).state == "undoing" and docs.retired == [OLD_DAY]
+
+    _undo_turn(world, leg, monkeypatch)
+    assert leg.row(job).state == "undone" and docs.retired == [OLD_DAY, NEXT_DAY]

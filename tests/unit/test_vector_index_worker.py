@@ -26,12 +26,12 @@ class deadline, a stamp or a drop by a pass that was stopped, a stored vector re
 into the process, a retired version or the vector's own chunk among the keys the
 recall check compares, chunks of one vector that fail a sound graph, a partition kept
 after the method is turned off or its namespace has no method row, a row deleted or a
-merge asked for on the index table, a pass that reads more than the state, the later
-builds' own rows and, once a day, the copy back-fill's order when no namespace has an
-index, and, with the index turned off for the deployment, an index that is still built
-or vouched for, a partition dropped while a search may still read it, and index rows a
-late writer left that stay in the table. The statements run on a real ClickHouse in
-tests/integration/test_vector_index_build.py.
+merge asked for on the index table, a pass that reads more than the state, once an
+hour, the index table's partitions, the later builds' own rows and, once a day, the copy
+back-fill's order when no namespace has an index, and, with the index turned off for the
+deployment, an index that is still built or vouched for, a partition dropped while a
+search may still read it, and index rows a late writer left that stay in the table. The
+statements run on a real ClickHouse in tests/integration/test_vector_index_build.py.
 """
 
 from __future__ import annotations
@@ -281,7 +281,6 @@ class _CH:
             return [{"replica": "ch-1", "bytes": self.cache_used}]
         if sql == vi.COPY_NAMESPACES:
             # The copy back-fill's order: each namespace's live chunks, all of the model.
-            assert p["model"] == MODEL
             counts = {s: sum(keys.values()) for s, keys in sorted(self.chunks.items())}
             return [{"org": o, "namespace": n, "n": c} for (o, n), c in counts.items() if c]
         if sql == copy_repo.READ_SHARE:

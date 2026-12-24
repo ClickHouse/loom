@@ -83,8 +83,7 @@ NAME_NOT_SHOWN_AT = " (at a name that is not shown)"
 # An index never ends the place (`shown_loc`), so the indexes after the last name can take
 # it past this bound.
 LINE_PLACE_CHARS = 100  # not a setting: half the line, so the message follows the place
-# What the validation writes in an error's place for each byte of a key that is not valid
-# UTF-8, such as a lone surrogate.
+# What pydantic writes in an error's place for each byte of a lone surrogate in a key.
 _REPLACEMENT_CHAR = "\ufffd"
 
 

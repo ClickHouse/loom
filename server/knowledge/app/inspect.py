@@ -713,9 +713,8 @@ class _Inspect:
             self.documents_whole = False
             self.skipped.append(
                 f"{DOCUMENTS_PROJECTION}: {owed + parked} document commit(s) whose "
-                f"publication to ClickHouse has not finished, {parked} of them parked after "
-                "LOOM_PG_DELIVERY_MAX_ATTEMPTS refusals; the document sections may miss "
-                "them or still count older versions"
+                f"publication to ClickHouse has not finished, {parked} of them parked; the "
+                "document sections may miss them or still count older versions"
             )
 
     async def unprojected_jobs(self) -> None:

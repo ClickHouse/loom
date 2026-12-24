@@ -207,8 +207,8 @@ def read_your_writes_enabled() -> bool:
 
 
 def _is_full_row(row: dict[str, Any] | None) -> bool:
-    """A client that answers the whole row to a locating read (tests, a
-    future combined read) short-circuits the fetch."""
+    """Whether a located head holds the whole row: a head the Postgres authority serves
+    carries every column, so `whole_rows` does not read it again."""
     return row is not None and "value" in row
 
 

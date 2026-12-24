@@ -537,8 +537,10 @@ def resolve_audit_subject(input: GrantsResolveInput, response: Any) -> dict[str,
     }
 
 
-# At most _MAX_WINDOWS windows of at least _WINDOW rows a poll: past them, a request on a
-# namespace with no admin behind a longer run the gate refuses is not listed until it shrinks.
+# At most _MAX_WINDOWS windows of at least _WINDOW rows a poll: past them, a request behind a
+# longer run the gate refuses is not listed until it shrinks. The one read after the cap takes
+# only the room left from the caller's own namespaces, through the gate too, so a request
+# there can wait behind refused rows as well.
 _WINDOW = 500  # not a setting: one poll's statement size; the request's limit raises it
 _MAX_WINDOWS = 4  # not a setting: one poll's statement count, a cost bound per request
 
@@ -631,10 +633,10 @@ async def _decidable(
     request on a namespace with no admin waits on whoever the gate admits as its admin
     (the org's admins, whom `namespace.adopt` also admits, and a flat admin token whose
     claim covers it), so a restricted namespace, which no org authority or claim of `*`
-    reaches, is never named to them. The gate runs
-    after the read, so windows are read until `limit` rows pass, the rows run out or
-    `_MAX_WINDOWS` were read; then one more read takes the requests in the subject's own
-    namespaces from where the windows stopped, through the gate too."""
+    reaches, is never named to them. The gate runs after the read, so windows are read
+    until `limit` rows pass, the rows run out or `_MAX_WINDOWS` were read; then one more
+    read takes the requests in the subject's own namespaces from where the windows
+    stopped, through the gate too."""
     from server.auth import authz
 
     gate = authz.CachedGate(auth, org)

@@ -9,22 +9,36 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from datetime import datetime
-from typing import Any
+from typing import Any, Protocol
 
 from server.core import governance_journal
 from server.core.ch import decision_reads, own_write_reads, query_tag
+from server.core.ch_writes import committed_insert_settings
 from server.core.repo_base import _CHClient, _default_client
 from server.core.versions import next_version
 from server.knowledge.domain.group_cap import CAP_GROUP
-from server.knowledge.domain.sources import KnowledgeSource
 
 GROUPS = "loom.knowledge_group_members"
 # The longest the over-cap count may run: it scans every membership of the source.
 OVER_CAP_SECONDS = 60  # not a setting: bounds the last page of an identity turn
 
 
+class Keyed(Protocol):
+    """What membership rows are keyed by: a source (`KnowledgeSource`, in its mirror), or the
+    org identity source's org-wide key."""
+
+    @property
+    def org(self) -> str: ...
+    @property
+    def mirror(self) -> str: ...
+    @property
+    def source_id(self) -> str: ...
+    @property
+    def name(self) -> str: ...
+
+
 def membership_row(
-    src: KnowledgeSource,
+    src: Keyed,
     group: str,
     members: Sequence[str],
     read_at: datetime,
@@ -32,7 +46,7 @@ def membership_row(
     *,
     deleted: bool = False,
 ) -> dict[str, Any]:
-    """One whole membership row of `src`, in its mirror: every column of the table."""
+    """One whole membership row of `src`, under its key: every column of the table."""
     return {
         "org": src.org,
         "namespace": src.mirror,
@@ -56,11 +70,14 @@ async def version_for(org: str, mirror: str, source_id: str, *, ch: _CHClient | 
 
 
 async def insert(rows: list[dict[str, Any]], *, ch: _CHClient | None = None) -> None:
-    """Write `rows`, each a whole membership row, through the governance journal."""
+    """Write `rows`, each a whole membership row, through the governance journal, committed
+    before this returns, so the next read on any replica finds them."""
     if not rows:
         return
     client = ch or _default_client()
-    await governance_journal.governed_write(GROUPS, rows, lambda: client.insert(GROUPS, rows))
+    await governance_journal.governed_write(
+        GROUPS, rows, lambda: client.insert(GROUPS, rows, settings=committed_insert_settings())
+    )
 
 
 async def holds_cap(org: str, mirror: str, source_id: str, *, ch: _CHClient | None = None) -> bool:
