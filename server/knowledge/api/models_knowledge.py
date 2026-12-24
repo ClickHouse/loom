@@ -665,7 +665,9 @@ class _SearchHit(Evidence):
     facets: Annotated[dict[str, list[str]] | None, CONTENT] = None
     # The audience the namespace that stores the hit's row declares, read from its reach
     # settings: `public`, `internal`, `members`, `personal`, `restricted:<namespace>`,
-    # `item_access` or `labelled`; `unknown` when they could not be read.
+    # `item_access` or `labelled`; `unknown` when they could not be read. Under a named
+    # audience, `members`, `labelled` and `restricted:<namespace>` read as the audience the
+    # hit was served for (`group:<id>` or `user:<person>` as sent, `internal`, `public`).
     audience_label: str = UNKNOWN
     # True when the passage's stored author kind (`author_kind`) is a bot's or an agent's,
     # or a turn of a meeting or chat the hit cites was written by a bot, an app or an
@@ -952,9 +954,9 @@ class KnowledgeSearchInput(ReplyChars, PerItemInput, AudienceInput):
     # How many top per-item hits to recheck live at the source (0 to 50, capped by
     # knowledge_search_recheck_max_items); default 0.
     recheck_permissions: RecheckPermissions = 0
-    # Only these hit fields, by name, beside those every hit keeps: its `source_class`, a
-    # document hit's `source_uri`, `namespace`, `ref`, `next` and label
-    # (`audience_label`, `machine_authored`, `_meta`), a live result's `id`, `url` and
+    # Only these hit fields, by name, beside those every hit keeps: its `source_class` and
+    # `audience_label`, a document hit's `source_uri`, `namespace`, `ref`, `next` and the
+    # rest of its label (`machine_authored`, `_meta`), a live result's `id`, `url` and
     # `source`. An unknown name is refused (reason `unknown_field`). Unset = every field
     # but a document hit's `facets`, which are read only when named.
     fields: list[FieldName] | None = Field(default=None, max_length=FIELDS_MAX)
@@ -2161,7 +2163,9 @@ class DocumentAnswer(FetchEvidence):
     # The audience the namespace that stores the document's row declares, read from its
     # reach settings: `public`, `internal`, `members`, `personal`,
     # `restricted:<namespace>`, `item_access` or `labelled`; `unknown` when they could
-    # not be read.
+    # not be read. Under a named audience, `members`, `labelled` and
+    # `restricted:<namespace>` read as the audience the document was served for
+    # (`group:<id>` or `user:<person>` as sent, `internal`, `public`).
     audience_label: str = UNKNOWN
     # True when the document's stored author kind is a bot's or an agent's, or a turn of a
     # meeting or chat that shares a character with `range` was written by a bot, an app

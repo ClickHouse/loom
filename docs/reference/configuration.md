@@ -206,7 +206,7 @@ Authentication, tokens and identity providers.
 | `LOOM_RESTRICTED_SERVE` | `bool` | `True` |  | Kill switch for restricted namespaces. True requires a token naming the namespace and a live direct grant, except registered-repository viewer reads by a token that wields platform_admin (docs/architecture/security.md, who wields platform_admin). False refuses every restricted read while ingest continues. |
 | `LOOM_RESTRICTED_AUDIT_INLINE` | `bool` | `True` |  | Wait for the `namespace.restricted_access` audit row of each admitted restricted read before answering; false writes it beside the answer, lost if the process dies first. |
 | `LOOM_CORS_ORIGINS` | `str` | `''` |  | Comma-separated origin list. "*" allows all (acceptable when auth_required=True). Empty disables CORS entirely. |
-| `LOOM_MAX_REQUEST_BYTES` | `int` | `33554432` |  | Global request-body cap, bytes, enforced by ASGI middleware before parsing (413 PAYLOAD_TOO_LARGE). 0 disables the global cap; fixed cell administration caps remain. |
+| `LOOM_MAX_REQUEST_BYTES` | `int` | `33554432` |  | Global request-body cap, bytes, enforced by ASGI middleware before parsing (413 PAYLOAD_TOO_LARGE). 0 disables the global cap; fixed cell administration caps remain. Keep it at 16 MiB or more when the MCP source worker runs the org identity source. |
 | `LOOM_MAX_IN_FLIGHT_REQUESTS` | `int` | `512` | live | Requests in flight in one process that are not held calls or uploads; past it a request gets 429 SERVER_BUSY (server/core/admission.py). 0 = no limit. |
 | `LOOM_ADMISSION_SHARE_BATCH` | `float` | `0.5` | live | Share of max_in_flight_requests in flight at which batch requests (bulk writes, imports, re-embeds) get 429 SERVER_BUSY; 0 admits one only on an idle process. |
 | `LOOM_ADMISSION_SHARE_BACKGROUND` | `float` | `0.8` | live | Share of max_in_flight_requests in flight at which background requests (the source worker protocol, work handed off after a session) get 429; at least the batch share. |
@@ -324,6 +324,7 @@ Caps and pacing for insights.query. The statement caps are pinned as a MAX in th
 | `LOOM_BOOT_MIGRATE_LEASE_WAIT_S` | `float` | `900.0` |  | Seconds a contender waits for the holder before boot fails (exit 1, the container restarts); also how long a booting process or `loom migrate` waits for the provider configuration lock (a rebuild step may hold it). |
 | `LOOM_MIGRATE_MUTATION_WAIT_S` | `int` | `600` |  | Seconds a migration file waits for the mutations it started (MATERIALIZE, UPDATE, a column type change) to finish on every replica; past it the file fails unrecorded. |
 | `LOOM_MIGRATE_VIEW_DRAIN_TIMEOUT_S` | `int` | `900` |  | Seconds a migration that changes a refreshable view's query waits, with the view stopped, for a refresh still running on any replica; past it the file fails unrecorded and the view stays stopped until a retry. |
+| `LOOM_DOCTOR_ROLLBACK_SCAN_TIMEOUT_S` | `float` | `600.0` |  | Seconds `loom doctor --rollback-to` waits for each of its scans: the bot writers' reads of the request ledger and the audit rows, and the labelled state's read of every row of each labelled table. Past it the line fails; raise it where a scan runs longer. |
 
 ### Vector search
 

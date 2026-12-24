@@ -20,7 +20,7 @@ from functools import partial
 from typing import TYPE_CHECKING, Any, Final, Literal, cast
 
 from server.code.domain import units
-from server.core import ifc, invisible_chars, label_scope
+from server.core import ifc, invisible_chars, label_scope, pg
 from server.core.cursors import (
     decode_bound_cursor,
     decode_cursor,
@@ -1183,9 +1183,14 @@ async def _current_answer(
             draft_id=input.draft_id,
         )
     )
+    # The plan is awaited first even when the own document is found: it may mark the call
+    # mirrored. Under Postgres the own read waits for it, so the two never hold connections
+    # of the smaller pool (`pg_pool_max_size`) at once.
+    own_task = None if pg.enabled() else asyncio.create_task(_ordinary_get_row(input))
     try:
         plan = await source_access.prepare(input.org, [input.namespace])
-        row, output, mirrored = await _fetched(input, plan)
+        own = await own_task if own_task is not None else await _ordinary_get_row(input)
+        row, output, mirrored = await _fetched(input, plan, own)
         _price_turn_read(input, row)
         # A stale cursor is refused here, before any read the gather or `fresh` starts.
         start = discussion_hits.turns_start(row, input.turns_cursor) if row is not None else 0
@@ -1236,6 +1241,7 @@ async def _current_answer(
         _drop(marks_task)
         _drop(rules_task)
         _drop(drafts_task)
+        _drop(own_task)
 
 
 async def _past_answer(input: KnowledgeGetInput, keep: frozenset[str] | None) -> KnowledgeGetOutput:
@@ -1377,29 +1383,28 @@ def _graph_room(
 
 
 async def _fetched(
-    input: KnowledgeGetInput, plan: ReadPlan
+    input: KnowledgeGetInput, plan: ReadPlan, own: DocumentRow | None
 ) -> tuple[DocumentRow | None, KnowledgeGetOutput, bool]:
-    """The row `knowledge.get` answers and its output: the namespace's own document, else,
-    where a mirror is marked, the source's admitted copy; and whether it is a copy. With
-    `fresh`, a copy is read from its source before it is retained or receipted, and one
-    the source no longer lets its reader open answers as no document (the namespace's
-    own document is read from its source beside the reads that fill its answer,
-    `_verify_own`). The own document is noted; a copy is receipted from the answer
+    """The row `knowledge.get` answers and its output: `own`, the namespace's own document
+    (`_ordinary_get_row`), else, where a mirror is marked, the source's admitted copy; and
+    whether it is a copy. With `fresh`, a copy is read from its source before it is retained
+    or receipted, and one the source no longer lets its reader open answers as no document
+    (the namespace's own document is read from its source beside the reads that fill its
+    answer, `_verify_own`). The own document is noted; a copy is receipted from the answer
     (`_source_copy`)."""
     from server.knowledge.app import source_documents
 
-    row = await _ordinary_get_row(input)
-    if row is not None or not plan.marked:
-        if row is not None:
+    if own is not None or not plan.marked:
+        if own is not None:
             note_document(
-                row.namespace,
+                own.namespace,
                 input.source_uri,
-                revision=row.revision,
-                doc_version=row.version,
-                **row_label(row),
+                revision=own.revision,
+                doc_version=own.version,
+                **row_label(own),
             )
-        output = _get_output(row, input.source_uri, include_hidden=input.include_hidden, paged=True)
-        return row, output, False
+        output = _get_output(own, input.source_uri, include_hidden=input.include_hidden, paged=True)
+        return own, output, False
     checked = await source_documents.get(plan, input.namespace, input.source_uri)
     if checked is None:
         return None, _get_output(None, input.source_uri), False
@@ -1769,8 +1774,10 @@ def _check_turns(input: KnowledgeGetInput, *, past: bool) -> None:
         raise ValidationError(discussion_hits.TURNS_CURSOR_ALONE, reason="turns_cursor_alone")
 
 
-def _drop(task: asyncio.Task[Any]) -> None:
+def _drop(task: asyncio.Task[Any] | None) -> None:
     """Cancel a read no answer awaits; a finished one's error is retrieved, unread."""
+    if task is None:
+        return
     if not task.done():
         task.cancel()
     elif not task.cancelled():

@@ -5,7 +5,8 @@ memory, for leg tests that need no chat turn.
 status from `live` (`not_held` by default) and its read floor from `floors` (`FLOOR` by
 default), and holds the stored copies in `copies` (address -> the import job of the copy,
 '' for a live one), each address as the source stores it: with `suffix` appended.
-`room_left` is how many documents the source takes (None: no bound).
+`room_left` is how many documents the source takes and `org_room_left` how many the org's
+documents limit takes (None: no bound); each write takes one of both.
 The pass gives `leg_s` of leg time, and `stop_after` spends it at that many member
 boundaries of each leg; `lost` raises from every boundary, as a turn's own error does. The
 judge keeps every message unless `verdicts` answers the item's address, and `pause` makes
@@ -40,6 +41,7 @@ from server.knowledge.domain.slack_archive import (
     ArchiveItem,
     ArchivePaused,
     ArchiveUser,
+    Full,
     Judged,
     SkipReason,
     WriteOutcome,
@@ -61,6 +63,7 @@ class ArchiveTurnFake:
     copies: dict[str, str] = field(default_factory=dict)
     suffix: str = ""
     room_left: int | None = None
+    org_room_left: int | None = None
     leg_s: float = 300.0
     stop_after: int | None = None
     lost: Exception | None = None
@@ -102,8 +105,12 @@ class ArchiveTurnFake:
             return "", ""
         return ("imported", job) if job else ("live", "")
 
-    async def room(self, planned: int) -> bool:
-        return self.room_left is None or planned < self.room_left
+    async def full(self, planned: int) -> Full | None:
+        if self.room_left is not None and planned >= self.room_left:
+            return "source_full"
+        if self.org_room_left is not None and planned >= self.org_room_left:
+            return "org_full"
+        return None
 
     def start_leg(self) -> bool:
         if self.leg_s <= 0:
@@ -147,6 +154,8 @@ class ArchiveTurnFake:
             self.left -= 1
         if refused := self.refuse.get(item.uri):
             return refused
+        if self.org_room_left is not None:
+            self.org_room_left -= 1
         self.writes.append((item.uri, job_id))
         self.copies[item.uri] = job_id
         if self.room_left is not None:

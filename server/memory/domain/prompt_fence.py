@@ -311,8 +311,9 @@ UNTRUSTED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     "evidence": frozenset({"excerpt"}),
     # the start of a copied memory's value an inspection's newest row shows (`InspectRow`)
     "newest": frozenset({"excerpt"}),
-    # a link's evidence on a copied memory's provenance, where a decision's record writes
-    # its scenario (`MemoryProvenanceLink`), as it writes its outcome in the explanation
+    # a link's evidence on a copied memory's provenance (`MemoryProvenanceLink`), as its
+    # explanation: a `memory.link` caller's text, or a decision's scenario a stored edge
+    # quotes
     "links": frozenset({"evidence"}),
     # a copied definition's names and scope as its value writes them: a dispute's claim
     # (`DefinitionClaim`), and another claim a dispute's detail lists (`OtherClaim`); the
@@ -409,14 +410,14 @@ def _fence(
             untrusted = value["source_class"] in UNTRUSTED_CLASSES
         scoped = UNTRUSTED_FIELDS_UNDER.get(under, frozenset())
         any_class = frozenset() if own else _any_class_under(under)
-        headings = UNFENCED_FIELDS_UNDER.get(under, frozenset())
+        unfenced = UNFENCED_FIELDS_UNDER.get(under, frozenset())
         columns = None if own else _table_columns(value)
         changed: dict[Any, Any] = {}
         count = 0
         if columns is not None:
             changed, count = _fenced_table(value, columns, nonce, untrusted)
         for key, item in value.items():
-            if key in headings or (columns is not None and key in _TABLE_CELLS):
+            if key in unfenced or (columns is not None and key in _TABLE_CELLS):
                 continue
             if untrusted and key in RECORD_LIST_FIELDS and _records(item):
                 new, n = _fence(item, nonce, untrusted, str(key), own=own)

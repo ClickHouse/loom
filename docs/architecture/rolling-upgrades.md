@@ -15389,18 +15389,21 @@ in ClickHouse as before.
      URL with no repository path, a dot segment in the path, a port that is no
      number, port 0, a host outside ASCII, `git@[address]:path`, a square bracket
      anywhere but around the address in the host position, written or
-     percent-encoded, an SSH URL whose login holds a percent-encoded `/` or `:`, and
+     percent-encoded, an SSH URL whose user info holds a `:`, written or
+     percent-encoded, or a percent-encoded `/`, and
      a remote that reads as `local/<10 hex>/<name>`, the name of an entry added by
      path (rule 649). N's `code.repo.add` and `code.repo.remote_branches` refuse
-     port 0, such a login, such a path and a remote that holds a character that does
+     port 0, such a login, such a path, an SSH URL whose user info ends with a `:`
+     and a remote that holds a character that does
      not print with `BAD_REPO`, N's `code.repo.add_branch` refuses an entry whose
      remote is one of them with `REMOTE_REFUSED`, and N builds no URL of the
      Forgejo API and no pull request or issue link of a Forgejo entry whose remote
      the parser refuses for one of them; the parser, through which `code.repo.add`,
      `code.repo.remote_branches` and those URLs read a remote, drops the white
-     space at its ends first; N-1 takes a URL sent with port 0, or with a tab
-     inside it, and stores it
-     without the port or the tab, a row both builds read alike. The token goes in
+     space at its ends first; N-1 takes a URL sent with port 0, with a tab
+     inside it or with a `:` at the end of the user info of an SSH URL, and stores
+     it without the port, the tab or that `:`, a row both builds read alike. The
+     token goes in
      `github_token`: an operator entry whose URL keeps a user name under `https://`,
      or a password, is not read (rule 731). For an entry added with
      `code.repo.add` or `code.repo.add_branch` whose remote N starts no job for:
@@ -18900,8 +18903,10 @@ in ClickHouse as before.
      replica runs migration 401: while N-1 serves, no source is designated, so no N-1
      replica serves a page of a designated source's turn, and no source declares org
      evidence, so no read of N-1 admits by less than N's. N-1 answers the two ops 404 and
-     names the new fields in `ignored_args`; a `group_evidence` sent to it changes
-     nothing. A rollback after a designation leaves the option on the row, which N-1
+     names `group_evidence` in `ignored_args`; a `group_evidence` sent to it changes
+     nothing. It reads a `put_identities` user or group row as before and drops its new
+     keys without naming them: `ignored_args` names top-level keys alone. A rollback
+     after a designation leaves the option on the row, which N-1
      ignores: the source's turns write under its own key again, the org's memberships age
      past their bound and admit nobody, and its directory aliases stay `verified` until an
      admin removes them. Only N-1's re-assign and pause of the assigned source rebuild its
@@ -19070,7 +19075,8 @@ in ClickHouse as before.
      each proposal of `memory.proposals` and its `replaces[]` rows, on a `memory.move` dry
      run and on each `memory.stack` entry; N-1's answers carry none, which a client reads
      as `""`. N names `imported` there for a row that names no class, and still `""` on a
-     capped definition entry, a turn of `memory.evidence` and the stack's profile entry. On
+     capped definition entry and one the refusal check withholds, which serve no names, a
+     turn of `memory.evidence` and the stack's profile entry. On
      a record whose `source_class` is `imported` or `external`, N fences the start of a
      memory's text on `memory.brief`'s evidence anchors and `memory.inspect`'s newest rows
      (`excerpt`), a link's `evidence` and the words for the trace (`source_label`) on
@@ -19155,7 +19161,71 @@ in ClickHouse as before.
      `tests/unit/test_mcp_claimed_run.py` check N's side, and the mixed-version gate
      does not check this rule.
 
-801. **A Go module the tier moved past without building** (no migration): N's
+801. **Recording and Drive sources transcribe audio and video**
+     (`404_source_media_gate.sql`, no statement; the Postgres index
+     `loom.knowledge_jobs_by_source`, built online). N's recording config takes
+     `transcribe` (default false) and a Drive source's `include` and a filter's `kinds`
+     take `audio` and `video`. N writes such a config on `knowledge.source.add` and
+     `knowledge.source.update` only once `machines.fleet_at` says every live process runs
+     the marker (503 `OVERLOADED`, reason `rollout_incomplete`, `retry_after_s` 30 until
+     then), and queues a source media job (an ingestion job whose media record,
+     `media.source`, names the source item) only past the same gate, so no N-1 worker
+     takes one while both builds serve. A recording's machine copy has the revision
+     `stt:<start>`, a plain string to N-1. N-1 never reads the index.
+
+     Rolled back to N-1, a Drive turn of a source whose stored `include` names `audio` or
+     `video` fails, since N-1 has no MIME type for them. N-1's transcribe workers fail an
+     open source media job that has no transcript yet `original_gone`, since no upload
+     backs it, and the next N turn gives its item up as
+     `transcription_failed:original_gone`. N-1's ingest workers take an open job that
+     already holds its transcript (one put back `source_busy` or `rate_limited`) as an
+     upload's: they publish the transcript as a document at the job's `media:` address in
+     the job's namespace or mirror, which no source owns, so the source's governance,
+     access list and retirement never reach it. Before rolling back, the operator turns
+     `transcribe` off and removes `audio` and `video` from every source's `include`, so
+     N queues no new job and ends each open one at its next run with nothing fetched or
+     written, then waits until no source media job is open:
+
+     ```sql
+     SELECT org, namespace, toString(ingestion_id)
+     FROM loom.knowledge_ingestions FINAL
+     WHERE startsWith(source_uri, 'media:') AND state IN ('pending', 'processing')
+     ```
+
+     (the same rows of `loom.knowledge_jobs` under the Postgres authority). A source
+     whose job keeps waiting is removed, which ends its jobs `source_gone`. The machine
+     copies stay as source copies, retired and erased with the source's other copies.
+     N-1's store check and follow sweeps ask a machine copy's recording for a transcript
+     file it never had and answer the copy missing, so on a recording source that follows
+     the store the operator also turns `follow_store` off before rolling back, or the
+     governance pass removes its machine copies.
+     `tests/unit/test_media_sources.py`, `tests/unit/test_schema_baseline.py`,
+     `tests/unit/test_store_check.py` and `tests/unit/test_knowledge_source_recordings.py`
+     check N's side; the mixed-version gate does not check this rule.
+
+802. **The class a memory read names for the fence, and the text of a decision's edges**
+     (no migration). On the records rule 797 lists, N names only `imported` or `external`,
+     `imported` for a row that names no class, and `""` for text written in Loom, which an
+     MCP lean reply leaves out; N-1 names the stored class there, such as `asserted`. N
+     also names `imported` where N-1 names `""` for the stated source of a proposal whose
+     row names no class (`source.source_class`), and where N-1 names `unknown` for the
+     guidance of a stack entry whose row or document names none
+     (`use_guidance.source_class`): N fences the scope of a definition's dispute that such
+     an entry carries, and `context.pack` fences the stack section that prints it. A
+     record nested in another that names `""` is read by the class of the one that holds
+     it, so N fences a derived item of a copied memory's `memory.evidence` whose source was
+     written in Loom, and a row written in Loom that a copied proposal's keep replaces,
+     which N-1 serves as they are. On `memory.history` N names `expired:anonymize` alone
+     as the `redaction_reason` of a version an anonymized one redacts, where N-1 repeats
+     the anonymized version's reason with its expiry reason. N's `decision.record` writes
+     each edge with the evidence `decision.record` and no explanation, where N-1 writes the
+     decision's scenario and outcome there; both builds read either edge the same way, and
+     an edge N-1 stored keeps its text until the decision is recorded again. A rollback
+     needs no step. `tests/unit/test_untrusted_fence.py` and
+     `tests/unit/test_decision_ops.py` check N's side; the mixed-version gate does not
+     check this rule.
+
+803. **A Go module the tier moved past without building** (no migration): N's
      `code_scip_go_delta` marks each changed file of it that holds compiler rows, and
      every such file of it when the window changed its own `go.mod` or `go.sum`, a
      `go.work` or `go.work.sum` in its directory or above it, or, below a `go.work` the
@@ -19163,7 +19233,7 @@ in ClickHouse as before.
      value `unbuilt:` and the run's base), before it moves `scip_commit_go`, and a later
      run from that base that builds the module ends the mark, also for a file whose change
      was reverted, which no apply names, unless the file's fast-tier row holds bytes the
-     run's target lacks: the mark then becomes the target's revision mark (rule 802), one
+     run's target lacks: the mark then becomes the target's revision mark (rule 804), one
      an unbuilt mark may have replaced. N-1 reads
      the mark as in force, as it reads any non-empty one, and empties it when it applies
      the file. A base build older than rule 150 neither reads nor empties any mark, and
@@ -19194,7 +19264,7 @@ in ClickHouse as before.
      lacks or the batch's read of the builds' manifests passed 100,000 names before that
      build's. It takes and
      gives up the namespace's
-     file-rows fence (rule 802) before its first read, then inside the fence reads the rows
+     file-rows fence (rule 804) before its first read, then inside the fence reads the rows
      stamped since and writes the
      watermark, stamped two seconds before the second it took the fence in again. N-1's
      apply worker writes no mark, takes no fence and stamps the watermark when it writes
@@ -19233,7 +19303,7 @@ in ClickHouse as before.
      module it would run from a commit, or does not run: unless a run of the pass builds
      the module in full, the pass marks each file of the module with compiler rows
      (`scip_stale:go:<path>`, value `unbuilt:` and an empty base) before its move, keeps
-     a mark that stands there other than a revision mark (rule 802), which the move can
+     a mark that stands there other than a revision mark (rule 804), which the move can
      end, ends none of the module's marks after the move, and leaves the module owed in
      full past it. N also keeps each other entry another pass wrote there after its read:
      a module it does not name stays owed from that entry's base past its move unless a
@@ -19339,7 +19409,7 @@ in ClickHouse as before.
      N-1 alone, until a window N runs that changes the file or that config, or N's next
      full run. The mixed-version gate does not check this rule.
 
-802. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
+804. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
      compiler delta of any tier but the JVM's marks each file it applied whose fast-tier
      row, no newer than the tier's watermark, was indexed at a commit the delta's commit
      does not contain, with a blob other than the file's there, by the entry's mirror
@@ -19354,7 +19424,7 @@ in ClickHouse as before.
      commit, where N-1 reads the rows by their age. An apply that finds the row covered ends
      the mark, and so does a later N move that finds the row holding the bytes of the mark's
      commit; a Go module that does not build replaces the mark with its unbuilt one (rule
-     801), and so does an uploaded Go batch for a file of a module whose `go.mod` or
+     803), and so does an uploaded Go batch for a file of a module whose `go.mod` or
      `go.sum` changed, or in the directory of a `go.work` or `go.work.sum` that did or below
      it, or in that of any `go.work` of the batch's commit where any `go.mod` or `go.sum`
      changed, and a batch past an unbuilt window for a file it marks. N's fast tier stamps every live file row, and inserts it, inside the namespace's
