@@ -28,10 +28,9 @@ from server.knowledge.app.item_links_read import NodeLinks, SeedRef
 from server.tracker.domain import store_loom
 from server.tracker.domain.store_loom import EDGE_TYPE, StoreSpec
 
-# Refs one link read starts from, and the edges a reader call answers at most. Not
-# settings: the edge readers' own caps.
+# Refs one link read starts from, and the edges a reader call answers at most.
 REFS_PER_READ: Final = 64
-EDGES_MAX: Final = 2000
+EDGES_MAX: Final = 2000  # not a setting: the edge readers' own cap, each link read's row bound
 
 
 def _container(ref: str) -> str:
