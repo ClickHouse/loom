@@ -9,16 +9,16 @@ import yaml
 
 from tests.unit.workflow_expressions import expression_value
 
-_WORKFLOW = Path(__file__).resolve().parents[2] / ".github/workflows/ci.yml"
-_CI = yaml.load(_WORKFLOW.read_text(), Loader=yaml.BaseLoader)
+_WORKFLOWS = Path(__file__).resolve().parents[2] / ".github/workflows"
+_CI = yaml.load((_WORKFLOWS / "ci.yml").read_text(), Loader=yaml.BaseLoader)
+_CLOSE = yaml.load((_WORKFLOWS / "ci-pr-closed.yml").read_text(), Loader=yaml.BaseLoader)
 
 
 @pytest.mark.parametrize(
     ("event", "ref", "attempt", "expected"),
     [
         ("pull_request", "refs/pull/42/merge", "1", "ci-refs/pull/42/merge"),
-        # On merge github.ref names the base branch. Keep the pull request's group.
-        ("pull_request", "refs/heads/main", "1", "ci-refs/pull/42/merge"),
+        ("pull_request_target", "refs/heads/main", "1", "ci-refs/pull/42/merge"),
         ("push", "refs/heads/main", "1", "ci-refs/heads/main"),
         ("push", "refs/heads/release/1.2", "1", "ci-refs/heads/release/1.2"),
         ("push", "refs/heads/main", "2", "ci-abc"),
@@ -28,46 +28,42 @@ _CI = yaml.load(_WORKFLOW.read_text(), Loader=yaml.BaseLoader)
 def test_only_pull_requests_cancel_the_previous_run_in_their_group(
     event: str, ref: str, attempt: str, expected: str
 ) -> None:
+    workflow = _CLOSE if event == "pull_request_target" else _CI
     values = {
-        "github.workflow": _CI["name"],
+        "github.workflow": workflow["name"],
         "github.event_name": event,
-        "github.event": SimpleNamespace(number=42 if event == "pull_request" else None),
+        "github.event": SimpleNamespace(number=42),
         "github.ref": ref,
         "github.sha": "abc",
         "github.run_attempt": attempt,
-        "github.format": str.format,
     }
     context = {"N": None, "C": values.__getitem__}
 
     def render(match: re.Match[str]) -> str:
-        # Expose the workflow's format function through the evaluator's context.
-        expression = " ".join(match[1].split()).replace("format(", "github.format(")
-        return str(expression_value(expression, context))
+        return str(expression_value(match[1], context))
 
-    concurrency = _CI["concurrency"]
-    group = re.sub(r"\${{(.*?)}}", render, concurrency["group"], flags=re.DOTALL)
+    concurrency = workflow["concurrency"]
+    group = re.sub(r"\${{(.*?)}}", render, concurrency["group"])
     assert group == expected
-    assert expression_value(concurrency["cancel-in-progress"], context) is (event == "pull_request")
+    if workflow is _CLOSE:
+        assert concurrency["cancel-in-progress"] == "true"
+    else:
+        assert expression_value(concurrency["cancel-in-progress"], context) is (
+            event == "pull_request"
+        )
 
 
-@pytest.mark.parametrize(
-    ("action", "runs"),
-    [("closed", False), ("opened", True), ("synchronize", True), ("reopened", True), (None, True)],
-)
-def test_only_a_close_skips_validation_and_all_its_dependents(
-    action: str | None, runs: bool
-) -> None:
-    trigger = _CI["on"]["pull_request"]
-    assert set(trigger["types"]) == {"opened", "synchronize", "reopened", "closed"}
-    jobs = _CI["jobs"]
-    context = {"github.event": SimpleNamespace(action=action)}
-    assert (
-        expression_value(jobs["validate-ref"]["if"], {"N": None, "C": context.__getitem__}) is runs
-    )
-    for job in jobs.values():
-        if job is jobs["validate-ref"]:
-            continue
-        assert "validate-ref" in job["needs"]
-        condition = job.get("if", "")
-        if "cancelled()" in condition or "always()" in condition:
-            assert "needs.validate-ref.result == 'success'" in condition
+def test_close_uses_only_the_pr_number_and_runs_no_code() -> None:
+    assert _CLOSE["on"] == {
+        "pull_request_target": {
+            "types": ["closed"],
+            "branches": _CI["on"]["pull_request"]["branches"],
+        }
+    }
+    assert _CLOSE["permissions"] == {}
+    assert list(_CLOSE["jobs"]) == ["retire"]
+    job = _CLOSE["jobs"]["retire"]
+    values = {"github.event": SimpleNamespace(action="closed")}
+    assert expression_value(job["if"], {"N": None, "C": values.__getitem__}) is False
+    assert job["steps"] == [{"run": "exit 1"}]
+    assert "permissions" not in job
