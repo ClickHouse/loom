@@ -564,7 +564,15 @@
             "default": "codes_first",
             "embedding_model": "m",
             "embedding_dim": 3072,
-            "scopes": []
+            "scopes": [
+              {
+                "scope": "",
+                "configured": "codes_first",
+                "serving": "codes_first",
+                "phase": "ready",
+                "source": "default"
+              }
+            ]
           }
         ],
         "changed": false,
@@ -598,7 +606,15 @@
             "default": "codes_first",
             "embedding_model": "m",
             "embedding_dim": 3072,
-            "scopes": []
+            "scopes": [
+              {
+                "scope": "",
+                "configured": "codes_first",
+                "serving": "codes_first",
+                "phase": "ready",
+                "source": "default"
+              }
+            ]
           }
         ]
       }
