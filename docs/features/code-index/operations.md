@@ -294,12 +294,16 @@ parser resolved are not read. A recursive call is listed in `callers`, as a call
 site into the definition, and left out of `callees`. A type carries neither: the
 lines that name it are a grep of the whole index, which `code.symbol` lists for
 one type. An overload, a name with several definitions and several members a
-file clue matched carry neither. Both are read beside the body within one
-`LOOM_CODE_ENRICH_TIMEOUT_S` bound and counted in `tokens_returned`; a block
-whose read fails or runs past the bound is left out and named in `degraded`, and
-a callee has `signature: ""` when the index holds no readable signature for it
-or the signature read failed or ran past the bound, which is also named in
-`degraded`.
+file clue matched carry neither. When `callers` has a `count` of 0, `registrations`
+and `registrations_more` say where the definition is put in a table, handed to an
+event emitter or added to a list: what calls through those can call it although no
+caller outside the tests is recorded ([structure and change](#structure-and-change)).
+In a batch they are on the name's `edit_targets` entry. Callers and callees are
+read beside the body within one `LOOM_CODE_ENRICH_TIMEOUT_S` bound and counted
+in `tokens_returned`; a block whose read fails or runs past the bound is left
+out and named in `degraded`, and a callee has `signature: ""` when the index
+holds no readable signature for it or the signature read failed or ran past the
+bound, which is also named in `degraded`.
 
 `at_commit` reads the `path:line` and `path:symbol` names of `code.edit_context`
 at an older commit, such as a merged PR's merge commit, and answers them at the
@@ -942,8 +946,14 @@ handed to an event emitter or added to a list, in C, C++, JavaScript, TypeScript
 place can mean several functions, the text says so ("one of 3 functions named `init`"). Only
 the repository's functions are counted, so a function of a library is taken for the one of
 the repository that has its name. At most 20 are listed and `registrations_more` counts the
-rest, a floor when more than 200 places have the name. They are in no count: `code.impact`,
-`code.test_gate` and fan-in do not know them.
+rest, a floor when more than 200 places have the name.
+
+`code.impact`, `code.verify` and `code.edit_context` list them when no direct call is
+recorded: `code.impact` with the verdict `no_static_callers`, for the first five functions
+the change touches, `code.verify` for an `unused` claim that ends in `no_caller_edges`, and
+`code.edit_context` when `callers` counts none. `code.impact` does not list them when it has
+a radius. They are in no count and no verdict: the radius, `epistemic`, the claim's verdict,
+the tests `code.test_gate` obliges and fan-in are the same with and without them.
 
 `code.callers` and `code.impact` take `repo_group` to add a `cross_repo` block: the call
 sites in the group's other repositories that reach the target through an HTTP route it

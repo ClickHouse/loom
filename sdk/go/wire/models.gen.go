@@ -2988,6 +2988,8 @@ type CodeEditContextTarget struct {
 	DocumentedIn      *[]map[string]json.RawMessage            `json:"documented_in,omitempty"`
 	TraceRunID        *string                                  `json:"trace_run_id,omitempty"`
 	PickedBy          *string                                  `json:"picked_by,omitempty"`
+	Registrations     *[]RegistrationWire                      `json:"registrations,omitempty"`
+	RegistrationsMore *int64                                   `json:"registrations_more,omitempty"`
 }
 
 // CodeEditReadSite is a model used by Loom operations.
@@ -3381,6 +3383,9 @@ type CodeImpactOutput struct {
 	ResolvedBy           *string                       `json:"resolved_by,omitempty"`
 	Verdict              *string                       `json:"verdict,omitempty"`
 	PathsSeen            *[]map[string]string          `json:"paths_seen,omitempty"`
+	Registrations        *[]RegistrationWire           `json:"registrations,omitempty"`
+	RegistrationsMore    *int64                        `json:"registrations_more,omitempty"`
+	Note                 *string                       `json:"note,omitempty"`
 	Overlay              *bool                         `json:"overlay,omitempty"`
 	OverlayHeadSHA       *string                       `json:"overlay_head_sha,omitempty"`
 	OverlayAdded         *int64                        `json:"overlay_added,omitempty"`
@@ -5183,18 +5188,20 @@ type CodeVerifyInput struct {
 
 // CodeVerifyOutput is the response from code.verify.
 type CodeVerifyOutput struct {
-	IgnoredArgs  *[]string                     `json:"ignored_args,omitempty"`
-	DidYouMean   *map[string]string            `json:"did_you_mean,omitempty"`
-	Mirrored     *bool                         `json:"mirrored,omitempty"`
-	Degraded     *[]string                     `json:"degraded,omitempty"`
-	Audience     Optional[string]              `json:"audience,omitempty"`
-	Verdict      string                        `json:"verdict"`
-	Reason       *string                       `json:"reason,omitempty"`
-	Explanation  string                        `json:"explanation"`
-	Evidence     *[]map[string]json.RawMessage `json:"evidence,omitempty"`
-	Floors       *map[string]json.RawMessage   `json:"floors,omitempty"`
-	IndexVerdict *string                       `json:"index_verdict,omitempty"`
-	TraceRunID   *string                       `json:"trace_run_id,omitempty"`
+	IgnoredArgs       *[]string                     `json:"ignored_args,omitempty"`
+	DidYouMean        *map[string]string            `json:"did_you_mean,omitempty"`
+	Mirrored          *bool                         `json:"mirrored,omitempty"`
+	Degraded          *[]string                     `json:"degraded,omitempty"`
+	Audience          Optional[string]              `json:"audience,omitempty"`
+	Verdict           string                        `json:"verdict"`
+	Reason            *string                       `json:"reason,omitempty"`
+	Explanation       string                        `json:"explanation"`
+	Evidence          *[]map[string]json.RawMessage `json:"evidence,omitempty"`
+	Floors            *map[string]json.RawMessage   `json:"floors,omitempty"`
+	IndexVerdict      *string                       `json:"index_verdict,omitempty"`
+	Registrations     *[]RegistrationWire           `json:"registrations,omitempty"`
+	RegistrationsMore *int64                        `json:"registrations_more,omitempty"`
+	TraceRunID        *string                       `json:"trace_run_id,omitempty"`
 }
 
 // CodeWhyInput is the request to code.why.

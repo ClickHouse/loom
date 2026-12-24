@@ -65,7 +65,7 @@ STALE_LIST = (
 
 _CALLERS_DIAGRAM = "; code.diagram kind=calls draws them as a Mermaid diagram"
 _IMPACT_DIAGRAM = "; code.diagram kind=change draws a diff's or PR's blast radius in Mermaid"
-# shorter: the compact listing's cut keeps the coding text's `risk` sentence
+# shorter: the compact listing's cut keeps the coding text's `registrations` sentence
 _IMPACT_DIAGRAM_CODING = "; code.diagram kind=change draws diffs in Mermaid"
 # Where a `repo_group` value comes from, on the code.search, code.grep and code.symbol texts.
 _GROUP_SOURCE = " from code.repo_group.list"
@@ -2293,16 +2293,15 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "answer; `by_hop_counts` holds the true per-hop totals and rows are "
         "paged per hop (per_hop_limit/offset) so a hub's hop 1 never hides "
         "hop 2; summary_only returns counts, tests and co-change without "
-        "the rows. A `risk` of 'unknown' (empty walk, lower bound) means "
-        "grep before deleting or renaming. An empty radius always carries "
+        "the rows. Before you delete or rename on an empty radius, read "
+        "`verdict` and `registrations`: a table, an event or a list can still "
+        "call it, and grep for the name. An empty radius always carries "
         "a `verdict`: 'no_indexed_paths' (the change touches no indexed "
         "function — `paths_seen` lists every touched path as test | doc | "
         "config | unindexed | src; all-test = a test-only change, exact), "
         "'no_seeds_in_hunks' (source files, every hunk outside every "
         "function), 'no_static_callers' (no static call reaches the touched "
-        "functions) are answers; 'not_covered' / 'no_match' abstain. Before calling a "
-        "function unused, read `registrations` on code.callers: a table, an event or a "
-        "list can still call it. An "
+        "functions) are answers; 'not_covered' / 'no_match' abstain. An "
         "impacted row with `via: 'registration'` is the registration function "
         "that hands the touched class to a factory — a factory-registered "
         "function's one static caller, not a call site."
@@ -3102,9 +3101,10 @@ CODING_TOOL_DESCRIPTIONS: dict[str, str] = {
     "code.impact": (
         "Change impact for a symbol or diff: callers up to two hops, linked tests, and "
         f"files that co-change{_IMPACT_DIAGRAM_CODING}. "
-        "`epistemic` distinguishes exact and lower-bound results. "
-        "Grep before deleting or renaming when `risk` is 'unknown'. Empty results carry a "
-        "`verdict` and `paths_seen` classifies touched paths. Pass `pr_number` for an open PR. "
+        "`epistemic` says exact or lower bound. "
+        "On an empty radius read `registrations` and grep before deleting or renaming. "
+        "Empty results carry a `verdict` and `paths_seen` classifies touched paths. "
+        "Pass `pr_number` for an open PR. "
         "`repo_group` adds `cross_repo`, the group's repositories that consume it. "
         "For a rename, call code.rename_plan."
     ),

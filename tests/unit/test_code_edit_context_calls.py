@@ -210,6 +210,54 @@ def test_a_batch_reads_each_names_calls():
     assert sorted(map(tuple, repo.callee_reads)) == [("get-x",), ("open",)]
 
 
+class _RegisteredRepo(CallsRepo):
+    """CallsRepo whose `Reader.get` handles an event."""
+
+    async def registrations_of(self, org: str, ns: str, *_: Any) -> list[dict[str, Any]]:
+        row = {"role": "on", "key": "paid", "container": "bus", "receiver": "module:pkg#bus"}
+        return [{**row, "symbol": "pkg.a.x::Reader::get", "path": "pkg/a/x.py", "line": 30}]
+
+    async def registrations_at(self, org: str, ns: str, *_: Any) -> list[dict[str, Any]]:
+        return []
+
+
+@pytest.fixture
+def _any_repository(monkeypatch):
+    from server.code.app import registrations
+
+    monkeypatch.setattr(registrations, "repo_for_namespace", lambda org, ns: None)
+
+
+@pytest.mark.usefixtures("_any_repository")
+def test_a_definition_without_callers_says_where_it_is_registered():
+    text = "handles `'paid'` on `bus` at `pkg/a/x.py:30`"
+    into_open = _edge("main", "pkg.app::main", "open", "pkg.a.x::open_reader", "pkg/app.py", 9)
+    repo = _RegisteredRepo([GET_IN_X, OPEN, PARSE], [OUT_OF_GET[0], into_open])
+    out = run_edit_context(repo, name="pkg/a/x.py:get")
+    assert out.definitions[0].callers["count"] == 0
+    assert [r.text for r in out.registrations] == [text]
+    batch = run_edit_context(repo, names=["pkg/a/x.py:get", "pkg/a/x.py:open_reader"])
+    assert "registrations" not in batch.model_dump()
+    get, opened = (t.model_dump() for t in batch.edit_targets)
+    assert [r["text"] for r in get["registrations"]] == [text]
+    assert "registrations" not in opened
+
+
+@pytest.mark.usefixtures("_any_repository")
+@pytest.mark.parametrize("fail", ["", "callers"])
+def test_a_definition_whose_callers_are_known_or_unread_says_no_registration(fail):
+    repo = _RegisteredRepo([GET_IN_X, PARSE], INTO_GET, fail=fail)
+    wire = run_edit_context(repo, name="pkg/a/x.py:get").model_dump()
+    assert not wire.keys() & {"registrations", "registrations_more"}
+
+
+@pytest.mark.usefixtures("_any_repository")
+def test_several_definitions_say_no_registration():
+    other = edit_row("get-lib", "lib.b::Cache::get", "lib/b.py")
+    out = run_edit_context(_RegisteredRepo([GET_IN_X, other], []), name="get")
+    assert len(out.definitions) == 2 and "registrations" not in out.model_dump()
+
+
 class _TwoTierRepo:
     """A Python callee the compiler tier names with the `()` placeholder under its own
     id; the parser tier's row of it has the parameters. `fail` makes the parser read
