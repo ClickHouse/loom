@@ -917,8 +917,8 @@ then constraints. `LOOM_CODE_REVIEW_BRIEF_RATIONALE_TOKENS` defaults to `0` (unl
 a positive setting or request token budget trims whole rows to fit. Each row
 carries the pre-edit block's line for it with its value cut at the line length (source,
 `(pinned)` and the code-change note kept), `pinned`, `code_state` and a `verdict`. A
-copied row's text, with a decision's source, is fenced on its line after the labels Loom
-writes, the line, fence included, cut to 300 characters
+copied row's text and a decision's source are fenced together on its line after the labels
+Loom writes and cut together so that the line, fence included, fits in 300 characters
 ([copied text](../provenance.md#copied-text-reaching-a-model)). The
 line shows a code state that is not `fresh`; `code_state` holds the state of every row.
 When a served row has a code state, `fresh` too, the section's `note` says what it was

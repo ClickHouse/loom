@@ -439,22 +439,26 @@ def _body(
     (`replaced_names.lead`), are added after the cut, so no cut takes them. With `fence`, the
     text of a row copied from outside Loom, and a decision's source after it, are fenced on
     the line after the lead (`_fenced_on_line`), with what it names of a replaced decision
-    opening the fenced text: the mark quotes names that writers chose."""
+    opening the fenced text: the mark quotes names that writers chose. At `text_chars` the
+    cut takes such a row's text and source together, which its writer sized."""
     mtype = str(hit.get("memory_type") or "")
     value = served_label.text(value_text(hit), st.stage, mtype, json_text=False)
+    # Only a line break would break the one-line-per-row layout; spaces stay as cited.
+    source = " ".join(str(hit.get("source_resource_id") or "").splitlines())
+    cited = f" — source: {source}" if decision and source else ""
+    # A copied decision's source is its writer's text too: it is fenced with the value.
+    fenced = fence and _copied(hit)
     lead = ""
     if whole and _is_whole(hit) and text_chars is None:
         text = " ".join(value.split())
     else:
         cut = _LINE_CHARS if text_chars is None else text_chars
         lead = _fix_lead(hit, value, chars=cut)
+        if fenced and text_chars is not None:
+            value, cited = value + cited, ""  # a listing's cut takes the source too
         text = _one_line(lead + value, cut)
     names = replaced_names.lead(hit)
-    # Only a line break would break the one-line-per-row layout; spaces stay as cited.
-    source = " ".join(str(hit.get("source_resource_id") or "").splitlines())
-    cited = f" — source: {source}" if decision and source else ""
-    if fence and _copied(hit):
-        # A copied decision's source is its writer's text too: it is fenced with the value.
+    if fenced:
         text = _fenced_on_line(text + cited, " ".join(lead.split()), names)
         names = cited = ""
     return served_label.lead(st.printed) + names + text + cited
@@ -691,10 +695,11 @@ def listing_line(hit: dict[str, Any], *, chars: int) -> str:
     or constraint: for a listing over several files that keeps its own budget. On every
     transport, a row copied from outside Loom has its text, and what it names of a replaced
     decision, fenced as data after Loom's labels and warnings, as the block prints it
-    (`_fenced_on_line`), at the longest cut, at most the block's, that keeps the line
-    within `chars`, so a reader's cut there never takes the closing marker. When the labels
-    leave the text less than `_LISTING_TEXT_MIN`, the line is fenced whole
-    (`prompt_fence.fenced_line`). Any other line is left as it is."""
+    (`_fenced_on_line`), at the longest cut, at most the block's, of the text and a
+    decision's source together (`_body`) that keeps the line within `chars`, so a reader's
+    cut there never takes the closing marker. Only when Loom's own labels leave those less
+    than `_LISTING_TEXT_MIN` is the line fenced whole (`prompt_fence.fenced_line`). Any
+    other line is left as it is."""
     home = str(hit.get("namespace") or "")
     now, st = naive_utc_now(), _stage_of(hit)
 

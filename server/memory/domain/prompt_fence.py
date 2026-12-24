@@ -243,7 +243,8 @@ _DECISION_TEXT: Final = frozenset(
 # run's decisions, a precedent search (as `decision.precedents` and `question.ask` serve
 # it), a chain's seed, the review queue's rows or an erasure preview's decisions serve
 # (`_DECISION_TEXT`), and of a question's answer a copied decision settled or wrote
-# (`QuestionAnswer`: its label, text, note and decision maker).
+# (`QuestionAnswer`: its label, note and decision maker; its `text` is one of
+# `UNTRUSTED_TEXT_FIELDS`).
 # Not every `name`, `revision` or `excerpt`: a source's, a coverage note's or a code
 # place's name is Loom's, and so is a document's revision number and a code chunk's
 # excerpt.
@@ -263,7 +264,7 @@ UNTRUSTED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     "rows": frozenset({"scenario", "outcome"}),
     "decisions_quoting": frozenset({"outcome"}),
     "decisions_naming": frozenset({"outcome"}),
-    "answer": frozenset({"label", "text", "note", "answered_by"}),
+    "answer": frozenset({"label", "note", "answered_by"}),
 }
 # The fields of `UNTRUSTED_TEXT_FIELDS` left as they are on a record held under one key:
 # the title of an outline's entry, which is the section's heading, held as written in its
@@ -315,8 +316,10 @@ def fence_untrusted(value: Any, nonce: str) -> tuple[Any, int]:
     fenced as the items its rows stand for (`_fenced_table`). The fields of
     `UNTRUSTED_ANY_CLASS_FIELDS`, and on a record under a key of
     `UNTRUSTED_ANY_CLASS_FIELDS_UNDER` its fields there, are fenced on a mapping of any
-    class. Pure: a part that fences nothing is the same object, and only the containers
-    above a fenced field are copied."""
+    class, but not below a field of `UNTRUSTED_KEYED_FIELDS` of a trusted one, whose
+    writer chose its keys (a memory's JSON value naming a `decision`). Pure: a part that
+    fences nothing is the same object, and only the containers above a fenced field are
+    copied."""
     return _fence(value, nonce, False, "")
 
 
@@ -331,16 +334,21 @@ def may_fence_rows(names: Collection[str], rows: Iterable[Sequence[Any]]) -> boo
     return any(isinstance(cell, Mapping | list | tuple) for row in rows for cell in row)
 
 
-def _fence(value: Any, nonce: str, untrusted: bool, under: str) -> tuple[Any, int]:
+def _fence(
+    value: Any, nonce: str, untrusted: bool, under: str, *, own: bool = False
+) -> tuple[Any, int]:
     """`fence_untrusted` of `value`, held under the key `under` ('' at the top, and a
-    list's items under the list's key)."""
+    list's items under the list's key). `own`: `value` sits in a field of
+    `UNTRUSTED_KEYED_FIELDS` of a trusted record, JSON its writer shaped, whose keys name
+    nothing Loom serves, so no field is fenced on any class there
+    (`UNTRUSTED_ANY_CLASS_FIELDS`, `UNTRUSTED_ANY_CLASS_FIELDS_UNDER`) nor read as a table."""
     if isinstance(value, Mapping):
         if value.get("source_class"):
             untrusted = value["source_class"] in UNTRUSTED_CLASSES
         scoped = UNTRUSTED_FIELDS_UNDER.get(under, frozenset())
-        any_class = UNTRUSTED_ANY_CLASS_FIELDS_UNDER.get(under, frozenset())
+        any_class = frozenset() if own else _any_class_under(under)
         headings = HEADING_FIELDS_UNDER.get(under, frozenset())
-        columns = _table_columns(value)
+        columns = None if own else _table_columns(value)
         changed: dict[Any, Any] = {}
         count = 0
         if columns is not None:
@@ -349,13 +357,14 @@ def _fence(value: Any, nonce: str, untrusted: bool, under: str) -> tuple[Any, in
             if key in headings or (columns is not None and key in _TABLE_CELLS):
                 continue
             if untrusted and key in RECORD_LIST_FIELDS and _records(item):
-                new, n = _fence(item, nonce, untrusted, str(key))
+                new, n = _fence(item, nonce, untrusted, str(key), own=own)
             elif untrusted and (key in UNTRUSTED_TEXT_FIELDS or key in scoped):
                 new, n = _fenced_text(item, str(key), nonce)
-            elif key in UNTRUSTED_ANY_CLASS_FIELDS or key in any_class:
+            elif key in any_class:
                 new, n = _fenced_text(item, str(key), nonce)
             elif isinstance(item, Mapping | list | tuple):
-                new, n = _fence(item, nonce, untrusted, str(key))
+                held = own or (not untrusted and key in UNTRUSTED_KEYED_FIELDS)
+                new, n = _fence(item, nonce, untrusted, str(key), own=held)
             else:
                 continue
             if n:
@@ -366,13 +375,19 @@ def _fence(value: Any, nonce: str, untrusted: bool, under: str) -> tuple[Any, in
         out: list[Any] | None = None
         count = 0
         for i, item in enumerate(value):
-            new, n = _fence(item, nonce, untrusted, under)
+            new, n = _fence(item, nonce, untrusted, under, own=own)
             if n:
                 out = out if out is not None else list(value)
                 out[i] = new
                 count += n
         return (value if out is None else out), count
     return value, 0
+
+
+def _any_class_under(under: str) -> frozenset[str]:
+    """The fields fenced on a record of any class held under `under`
+    (`UNTRUSTED_ANY_CLASS_FIELDS`, and `UNTRUSTED_ANY_CLASS_FIELDS_UNDER` for that key)."""
+    return UNTRUSTED_ANY_CLASS_FIELDS | UNTRUSTED_ANY_CLASS_FIELDS_UNDER.get(under, frozenset())
 
 
 def _records(value: Any) -> bool:
@@ -440,7 +455,8 @@ def _fenced_cells(
     are: the cell of a text column (`_text_label`) when the item is untrusted, under the
     label its field takes in the item, the cell of a column fenced on an item of any class
     (`_any_class_label`) whatever the item's class, a record or a list in any other as held
-    under its column (`_fence`); and how many strings were fenced."""
+    under its column (`_fence`, as a trusted item's own JSON under a column of
+    `UNTRUSTED_KEYED_FIELDS`); and how many strings were fenced."""
     out: list[Any] | None = None
     count = 0
     for i, (name, cell) in enumerate(zip(names, cells, strict=False)):
@@ -449,7 +465,8 @@ def _fenced_cells(
         elif label := _any_class_label(name):
             new, n = _fenced_text(cell, label, nonce)
         elif isinstance(cell, Mapping | list | tuple):
-            new, n = _fence(cell, nonce, untrusted, name)
+            own = not untrusted and name.partition(".")[0] in UNTRUSTED_KEYED_FIELDS
+            new, n = _fence(cell, nonce, untrusted, name, own=own)
         else:
             continue
         if n:
