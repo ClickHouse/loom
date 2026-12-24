@@ -61,9 +61,9 @@ and answers `documents_pending` 0, as for any mirrored source. An assigned sourc
 its own rule for who removes it and what the answer counts.
 `knowledge.source.check`, `rotate`, `push_configure`, `push_status` and
 `push_confirm` refuse a worker source with `SOURCE_WORKER_OWNED`, and so does `update`
-for a change the source does not take. A worker source takes `paused`, which pauses or
-resumes it, its card and its secret policy; a source assigned to a worker subject also
-takes `rate_budget`, `discover_org_wide` and, where it is mirrored, `reads_as`.
+for a change the source does not take, where the field's own refusal does not answer
+first; `paused`, which pauses or resumes it, is one of
+[the changes it takes](../features/knowledge.md#a-source-assigned-to-a-worker-subject).
 `sync_now` records a refresh
 request for a registration that keeps copies
 ([pause, resume and refresh on request](mcp-source-worker-boundary.md#pause-resume-and-refresh-on-request))
