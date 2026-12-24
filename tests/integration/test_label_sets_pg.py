@@ -7,10 +7,10 @@ that hold a person entry of the user, plain (`user:<p>`) or in a bot's form
 (`user:<p>/<bot>`), in any case and under any of the user's spellings, with the run reads
 of such an entry; a rerun's count of what was written since finds the same sets, the
 census counts none of them left, and the sets of another person or of namespaces alone
-stay. The first boot's copy (`label_state_boot`) stores each set ClickHouse holds as it is,
-whatever its entry count, and a run again keeps each set already stored. Runs in a database
-of its own; needs LOOM_PG_DSN, and LOOM_CH_HOST for the namespace label state a write
-reads."""
+stay. The first boot's copies (`label_state_boot`) store each set ClickHouse holds as it
+is, whatever its entry count, and each removal entry, a cleared one with its estimate; a
+second copy keeps each row already stored. Runs in a database of its own; needs
+LOOM_PG_DSN, and LOOM_CH_HOST for the namespace label state a write reads."""
 
 from __future__ import annotations
 
@@ -22,6 +22,7 @@ from typing import Any
 
 import pytest
 
+from server import boot
 from server.auth import namespace_labels
 from server.core import boot_copies, grant_cache, label_scope, mode_steps, pg, set_ids
 from server.erasure.domain.scopes import unfinished
@@ -255,18 +256,14 @@ HELD_REMOVALS = [
 ]
 
 
-# Each copied table's step: its name and how it is made.
-_STEPS = {
-    "loom.label_sets": (label_state_boot.SETS, label_state_boot.sets_step),
-    "loom.label_removals": (label_state_boot.REMOVALS, label_state_boot.removals_step),
-}
-
-
 async def _copy(
-    monkeypatch: pytest.MonkeyPatch, held: list[dict[str, Any]], table: str = "loom.label_sets"
+    monkeypatch: pytest.MonkeyPatch,
+    held: list[dict[str, Any]],
+    name: str = label_state_boot.SETS,
+    table: str = "loom.label_sets",
 ) -> int:
-    """Run the step that copies `table` over one page holding `held`, given to its walk in
-    place of a ClickHouse read; the rows it inserted."""
+    """Run the one-time step `name` as the boot registers it over one page holding `held`,
+    given to its walk of `table` in place of a ClickHouse read; the rows it inserted."""
 
     async def walk(
         _ch: Any, walked: str, _key: Any, _columns: Any, after: Any
@@ -275,8 +272,7 @@ async def _copy(
         return (held, json.dumps(["last"])) if after is None else ([], None)
 
     monkeypatch.setattr(boot_copies, "walk", walk)
-    name, make = _STEPS[table]
-    return await mode_steps.run_once(name, make(None, unfinished([])))
+    return await mode_steps.run_once(name, boot.MODE_STEPS[name](None, unfinished([])))
 
 
 async def _stored(admin: Any) -> list[dict[str, Any]]:
@@ -323,7 +319,8 @@ async def test_the_boot_copy_stores_each_removal_entry_as_clickhouse_holds_it(
         for r in HELD_REMOVALS
     ]
     async with _own_postgres(monkeypatch) as admin:
-        assert await _copy(monkeypatch, HELD_REMOVALS, "loom.label_removals") == 2
+        removals = (label_state_boot.REMOVALS, "loom.label_removals")
+        assert await _copy(monkeypatch, HELD_REMOVALS, *removals) == 2
         assert [dict(r) for r in await admin.fetch(read)] == copied
 
         changed = [{**r, "est_rows": 1, "cleared": 1 - r["cleared"]} for r in HELD_REMOVALS]
