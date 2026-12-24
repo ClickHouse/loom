@@ -1742,6 +1742,20 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &["org"],
         &["namespace"],
     ),
+    (
+        "namespace.set_inherited_ontology",
+        true,
+        false,
+        &["org"],
+        &["namespace"],
+    ),
+    (
+        "namespace.ontology_verbs",
+        true,
+        true,
+        &["org"],
+        &["namespace"],
+    ),
     ("mentor.brief", true, true, &["namespace", "org"], &[]),
     ("mentor.guide", true, true, &["org"], &[]),
     ("ops.capabilities", true, true, &["org"], &[]),
@@ -4127,8 +4141,16 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
         &[("reply_offset", ""), ("audience", "audience")],
     ),
     (
+        "namespace.ontology_verbs",
+        &[("reply_offset", ""), ("audience", "audience")],
+    ),
+    (
         "namespace.search_categories",
         &[("reply_offset", ""), ("audience", "audience")],
+    ),
+    (
+        "namespace.set_inherited_ontology",
+        &[("audience", "audience")],
     ),
     ("namespace.snapshot", &[("audience", "audience")]),
     (
@@ -118903,6 +118925,20 @@ pub enum OntologyEntryOrigin {
     Namespace,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum OntologyEntryCopyOf {
+    #[serde(rename = "seed")]
+    Seed,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct TermWarning {
+    pub code: String,
+    pub text: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MatchKeySpec {
@@ -118993,6 +119029,16 @@ pub struct OntologyEntry {
     pub aliases: Vec<String>,
     #[serde(default = "default_ontology_entry_origin")]
     pub origin: OntologyEntryOrigin,
+    #[serde(default = "default_ontology_entry_copy_of")]
+    pub copy_of: Option<OntologyEntryCopyOf>,
+    #[serde(default = "default_ontology_entry_hidden")]
+    pub hidden: bool,
+    #[serde(default = "default_ontology_entry_memory_facts")]
+    pub memory_facts: Option<bool>,
+    #[serde(default = "default_ontology_entry_memory_facts_own")]
+    pub memory_facts_own: bool,
+    #[serde(default = "default_ontology_entry_warnings")]
+    pub warnings: Vec<TermWarning>,
     #[serde(default = "default_ontology_entry_usage_notes")]
     pub usage_notes: String,
     #[serde(default = "default_ontology_entry_code_refs")]
@@ -119035,6 +119081,13 @@ pub struct VocabularyDelivery {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct ExtractionOffer {
+    pub types_accepted: Integer,
+    pub offered_per_input: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct NamespaceListOntologyOutput {
     #[serde(default = "default_namespace_list_ontology_output_audience")]
     pub audience: Option<String>,
@@ -119045,6 +119098,10 @@ pub struct NamespaceListOntologyOutput {
     pub derived_max_path: Option<Integer>,
     #[serde(default = "default_namespace_list_ontology_output_delivery")]
     pub delivery: Option<VocabularyDelivery>,
+    #[serde(default = "default_namespace_list_ontology_output_extraction")]
+    pub extraction: Option<ExtractionOffer>,
+    #[serde(default = "default_namespace_list_ontology_output_section_warnings")]
+    pub section_warnings: Vec<TermWarning>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -119333,6 +119390,200 @@ impl NamespaceMarkSeenInput {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<NamespaceMarkSeenOutput>, crate::CallFailure> {
         client.call("namespace.mark_seen", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OntologyVerb {
+    pub stored: String,
+    pub facts: Integer,
+    pub memories: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum NamespaceOntologyVerbsOutputSkipped {
+    #[serde(rename = "not_memory")]
+    NotMemory,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct NamespaceOntologyVerbsOutput {
+    #[serde(default = "default_namespace_ontology_verbs_output_audience")]
+    pub audience: Option<String>,
+    pub org: String,
+    pub namespace: String,
+    #[serde(default = "default_namespace_ontology_verbs_output_verbs")]
+    pub verbs: Vec<OntologyVerb>,
+    #[serde(default = "default_namespace_ontology_verbs_output_truncated")]
+    pub truncated: bool,
+    #[serde(default = "default_namespace_ontology_verbs_output_stored_forms")]
+    pub stored_forms: std::collections::HashMap<String, String>,
+    #[serde(default = "default_namespace_ontology_verbs_output_skipped")]
+    pub skipped: Option<NamespaceOntologyVerbsOutputSkipped>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct NamespaceOntologyVerbsInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub audience: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reply_chars: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reply_offset: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reply_item_offset: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reply_set: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub limit: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub stored_form_of: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
+}
+impl Default for NamespaceOntologyVerbsInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl NamespaceOntologyVerbsInput {
+    pub fn new() -> Self {
+        Self {
+            audience: None,
+            reply_chars: None,
+            reply_offset: None,
+            reply_item_offset: None,
+            reply_set: None,
+            org: None,
+            namespace: None,
+            limit: None,
+            stored_form_of: None,
+            include_per_item: None,
+        }
+    }
+    pub fn audience(mut self, audience: impl Into<String>) -> Self {
+        self.audience = Some(Some(audience.into()));
+        self
+    }
+    pub fn audience_null(mut self) -> Self {
+        self.audience = Some(None);
+        self
+    }
+    pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
+        self.reply_chars = Some(Some(reply_chars.into()));
+        self
+    }
+    pub fn reply_chars_null(mut self) -> Self {
+        self.reply_chars = Some(None);
+        self
+    }
+    pub fn reply_offset(mut self, reply_offset: impl Into<Integer>) -> Self {
+        self.reply_offset = Some(Some(reply_offset.into()));
+        self
+    }
+    pub fn reply_offset_null(mut self) -> Self {
+        self.reply_offset = Some(None);
+        self
+    }
+    pub fn reply_item_offset(mut self, reply_item_offset: impl Into<Integer>) -> Self {
+        self.reply_item_offset = Some(Some(reply_item_offset.into()));
+        self
+    }
+    pub fn reply_item_offset_null(mut self) -> Self {
+        self.reply_item_offset = Some(None);
+        self
+    }
+    pub fn reply_set(mut self, reply_set: impl Into<String>) -> Self {
+        self.reply_set = Some(Some(reply_set.into()));
+        self
+    }
+    pub fn reply_set_null(mut self) -> Self {
+        self.reply_set = Some(None);
+        self
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
+        self.limit = Some(limit.into());
+        self
+    }
+    pub fn stored_form_of(
+        mut self,
+        stored_form_of: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.stored_form_of = Some(stored_form_of.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<NamespaceOntologyVerbsOutput>, crate::CallFailure> {
+        client
+            .call("namespace.ontology_verbs", &self, options)
+            .await
     }
 }
 
@@ -120785,6 +121036,15 @@ impl NamespaceRegisterCategoryInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum NamespaceRegisterOntologyOutputLayerEffect {
+    #[serde(rename = "follows")]
+    Follows,
+    #[serde(rename = "copies")]
+    Copies,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct NamespaceRegisterOntologyOutput {
@@ -120804,6 +121064,8 @@ pub struct NamespaceRegisterOntologyOutput {
     pub sha256: String,
     #[serde(default = "default_namespace_register_ontology_output_written")]
     pub written: bool,
+    #[serde(default = "default_namespace_register_ontology_output_layer_effect")]
+    pub layer_effect: Option<NamespaceRegisterOntologyOutputLayerEffect>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -122665,6 +122927,179 @@ impl NamespaceSearchCategoriesInput {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum NamespaceSetInheritedOntologyOutputAction {
+    #[serde(rename = "follow")]
+    Follow,
+    #[serde(rename = "hide")]
+    Hide,
+    #[serde(rename = "show")]
+    Show,
+    #[serde(rename = "use_for_memory_facts")]
+    UseForMemoryFacts,
+    #[serde(rename = "stop_using_for_memory_facts")]
+    StopUsingForMemoryFacts,
+    #[serde(rename = "inherit_memory_facts")]
+    InheritMemoryFacts,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct NamespaceSetInheritedOntologyOutput {
+    #[serde(default = "default_namespace_set_inherited_ontology_output_audience")]
+    pub audience: Option<String>,
+    pub org: String,
+    pub namespace: String,
+    pub kind: String,
+    pub name: String,
+    pub action: NamespaceSetInheritedOntologyOutputAction,
+    pub entry: OntologyEntry,
+    pub previous: OntologyEntry,
+    pub written: bool,
+    pub consequence: String,
+    #[serde(default = "default_namespace_set_inherited_ontology_output_folds")]
+    pub folds: Vec<String>,
+    #[serde(default = "default_namespace_set_inherited_ontology_output_dry_run")]
+    pub dry_run: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum NamespaceSetInheritedOntologyInputKind {
+    #[serde(rename = "entity_type")]
+    EntityType,
+    #[serde(rename = "relation_verb")]
+    RelationVerb,
+    #[serde(rename = "attribute")]
+    Attribute,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum NamespaceSetInheritedOntologyInputAction {
+    #[serde(rename = "follow")]
+    Follow,
+    #[serde(rename = "hide")]
+    Hide,
+    #[serde(rename = "show")]
+    Show,
+    #[serde(rename = "use_for_memory_facts")]
+    UseForMemoryFacts,
+    #[serde(rename = "stop_using_for_memory_facts")]
+    StopUsingForMemoryFacts,
+    #[serde(rename = "inherit_memory_facts")]
+    InheritMemoryFacts,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct NamespaceSetInheritedOntologyInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub audience: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    pub kind: NamespaceSetInheritedOntologyInputKind,
+    pub name: String,
+    pub action: NamespaceSetInheritedOntologyInputAction,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub if_match_sha256: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub dry_run: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
+}
+impl NamespaceSetInheritedOntologyInput {
+    pub fn new(
+        kind: NamespaceSetInheritedOntologyInputKind,
+        name: impl Into<String>,
+        action: NamespaceSetInheritedOntologyInputAction,
+    ) -> Self {
+        Self {
+            audience: None,
+            org: None,
+            namespace: None,
+            kind,
+            name: name.into(),
+            action,
+            if_match_sha256: None,
+            dry_run: None,
+            include_per_item: None,
+        }
+    }
+    pub fn audience(mut self, audience: impl Into<String>) -> Self {
+        self.audience = Some(Some(audience.into()));
+        self
+    }
+    pub fn audience_null(mut self) -> Self {
+        self.audience = Some(None);
+        self
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn if_match_sha256(mut self, if_match_sha256: impl Into<String>) -> Self {
+        self.if_match_sha256 = Some(Some(if_match_sha256.into()));
+        self
+    }
+    pub fn if_match_sha256_null(mut self) -> Self {
+        self.if_match_sha256 = Some(None);
+        self
+    }
+    pub fn dry_run(mut self, dry_run: bool) -> Self {
+        self.dry_run = Some(dry_run);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<NamespaceSetInheritedOntologyOutput>, crate::CallFailure> {
+        client
+            .call("namespace.set_inherited_ontology", &self, options)
+            .await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum NamespaceSnapshotOutputSnapshotMemoryRowStatus {
     #[serde(rename = "active")]
     Active,
@@ -123408,6 +123843,15 @@ pub struct TryPreview {
     pub code_refs_declared: Vec<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum NamespaceTryOntologyOutputLayerEffect {
+    #[serde(rename = "follows")]
+    Follows,
+    #[serde(rename = "copies")]
+    Copies,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct NamespaceTryOntologyOutput {
@@ -123436,6 +123880,8 @@ pub struct NamespaceTryOntologyOutput {
     pub budget_tokens: Integer,
     #[serde(default = "default_namespace_try_ontology_output_preview")]
     pub preview: Option<TryPreview>,
+    #[serde(default = "default_namespace_try_ontology_output_layer_effect")]
+    pub layer_effect: Option<NamespaceTryOntologyOutputLayerEffect>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -123458,6 +123904,17 @@ pub enum TryEntryStatus {
     Pending,
     #[serde(rename = "tombstoned")]
     Tombstoned,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum TryEntryCardinality {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "one")]
+    One,
+    #[serde(rename = "many")]
+    Many,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -123511,6 +123968,12 @@ pub struct TryEntry {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub cardinality: Option<Option<TryEntryCardinality>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub inverse: Option<Option<String>>,
     #[serde(
         default,
@@ -123559,6 +124022,7 @@ impl TryEntry {
             usage_notes: None,
             code_refs: None,
             transitive: None,
+            cardinality: None,
             inverse: None,
             direction: None,
             authority_class: None,
@@ -123606,6 +124070,14 @@ impl TryEntry {
     }
     pub fn transitive_null(mut self) -> Self {
         self.transitive = Some(None);
+        self
+    }
+    pub fn cardinality(mut self, cardinality: TryEntryCardinality) -> Self {
+        self.cardinality = Some(Some(cardinality));
+        self
+    }
+    pub fn cardinality_null(mut self) -> Self {
+        self.cardinality = Some(None);
         self
     }
     pub fn inverse(mut self, inverse: impl Into<String>) -> Self {
@@ -169657,6 +170129,21 @@ fn default_ontology_entry_aliases() -> Vec<String> {
 fn default_ontology_entry_origin() -> OntologyEntryOrigin {
     serde_json::from_str("\"namespace\"").expect("schema default")
 }
+fn default_ontology_entry_copy_of() -> Option<OntologyEntryCopyOf> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_ontology_entry_hidden() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_ontology_entry_memory_facts() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_ontology_entry_memory_facts_own() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_ontology_entry_warnings() -> Vec<TermWarning> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_ontology_entry_usage_notes() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -169744,6 +170231,29 @@ fn default_namespace_list_ontology_output_derived_max_path() -> Option<Integer> 
 fn default_namespace_list_ontology_output_delivery() -> Option<VocabularyDelivery> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_namespace_list_ontology_output_extraction() -> Option<ExtractionOffer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_namespace_list_ontology_output_section_warnings() -> Vec<TermWarning> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_namespace_ontology_verbs_output_audience() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_namespace_ontology_verbs_output_verbs() -> Vec<OntologyVerb> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_namespace_ontology_verbs_output_truncated() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_namespace_ontology_verbs_output_stored_forms(
+) -> std::collections::HashMap<String, String> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_namespace_ontology_verbs_output_skipped() -> Option<NamespaceOntologyVerbsOutputSkipped>
+{
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_namespace_register_output_visibility() -> NamespaceRegisterOutputVisibility {
     serde_json::from_str("\"private\"").expect("schema default")
 }
@@ -169786,6 +170296,10 @@ fn default_namespace_register_ontology_output_sha256() -> String {
 fn default_namespace_register_ontology_output_written() -> bool {
     serde_json::from_str("true").expect("schema default")
 }
+fn default_namespace_register_ontology_output_layer_effect(
+) -> Option<NamespaceRegisterOntologyOutputLayerEffect> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_namespace_restore_output_publication_pending() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
@@ -169815,6 +170329,15 @@ fn default_namespace_rollback_output_held_total() -> Integer {
 }
 fn default_namespace_search_categories_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_namespace_set_inherited_ontology_output_audience() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_namespace_set_inherited_ontology_output_folds() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_namespace_set_inherited_ontology_output_dry_run() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_namespace_snapshot_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
@@ -170058,6 +170581,10 @@ fn default_try_preview_code_refs_declared() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_namespace_try_ontology_output_preview() -> Option<TryPreview> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_namespace_try_ontology_output_layer_effect(
+) -> Option<NamespaceTryOntologyOutputLayerEffect> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_namespace_tune_output_audience() -> Option<String> {

@@ -13269,6 +13269,11 @@ fn namespace_register_ontology() {
         serde_json::from_str::<serde_json::Value>("true").unwrap(),
         "namespace.register_ontology:written"
     );
+    assert_eq!(
+        encoded["layer_effect"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "namespace.register_ontology:layer_effect"
+    );
 }
 #[test]
 fn namespace_list_ontology() {
@@ -13295,6 +13300,16 @@ fn namespace_list_ontology() {
         encoded["delivery"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "namespace.list_ontology:delivery"
+    );
+    assert_eq!(
+        encoded["extraction"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "namespace.list_ontology:extraction"
+    );
+    assert_eq!(
+        encoded["section_warnings"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "namespace.list_ontology:section_warnings"
     );
 }
 #[test]
@@ -13564,6 +13579,71 @@ fn namespace_try_ontology() {
         encoded["preview"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "namespace.try_ontology:preview"
+    );
+    assert_eq!(
+        encoded["layer_effect"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "namespace.try_ontology:layer_effect"
+    );
+}
+#[test]
+fn namespace_set_inherited_ontology() {
+    let value: clickhouse_loom::NamespaceSetInheritedOntologyInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"kind\":\"entity_type\",\"name\":\"sample\",\"action\":\"follow\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::NamespaceSetInheritedOntologyOutput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"kind\":\"sample\",\"name\":\"sample\",\"action\":\"follow\",\"entry\":{\"kind\":\"sample\",\"name\":\"sample\",\"status\":\"sample\",\"description\":\"sample\",\"created_by\":\"sample\",\"updated_at\":\"sample\"},\"previous\":{\"kind\":\"sample\",\"name\":\"sample\",\"status\":\"sample\",\"description\":\"sample\",\"created_by\":\"sample\",\"updated_at\":\"sample\"},\"written\":false,\"consequence\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["audience"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "namespace.set_inherited_ontology:audience"
+    );
+    assert_eq!(
+        encoded["folds"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "namespace.set_inherited_ontology:folds"
+    );
+    assert_eq!(
+        encoded["dry_run"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "namespace.set_inherited_ontology:dry_run"
+    );
+}
+#[test]
+fn namespace_ontology_verbs() {
+    let value: clickhouse_loom::NamespaceOntologyVerbsInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::NamespaceOntologyVerbsOutput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["audience"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "namespace.ontology_verbs:audience"
+    );
+    assert_eq!(
+        encoded["verbs"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "namespace.ontology_verbs:verbs"
+    );
+    assert_eq!(
+        encoded["truncated"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "namespace.ontology_verbs:truncated"
+    );
+    assert_eq!(
+        encoded["stored_forms"],
+        serde_json::from_str::<serde_json::Value>("{}").unwrap(),
+        "namespace.ontology_verbs:stored_forms"
+    );
+    assert_eq!(
+        encoded["skipped"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "namespace.ontology_verbs:skipped"
     );
 }
 #[test]
