@@ -107,15 +107,15 @@ async def test_under_the_postgres_authority_the_own_document_is_read_after_the_p
     assert order == ["plan started", "plan read", "own document read"]
 
 
-async def test_a_failed_plan_answers_its_error_and_retrieves_the_own_read_error(
+async def test_a_get_cancelled_after_its_own_read_failed_retrieves_that_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The plan's error is the get's, and the own read's earlier error is retrieved."""
+    """A get cancelled during the plan, a deadline or a caller that went away, takes the
+    own read's earlier error."""
     own_failed = asyncio.Event()
 
     async def prepare(*_: Any, **__: Any) -> Any:
-        await asyncio.wait_for(own_failed.wait(), 10)
-        raise RuntimeError("the plan failed")
+        await asyncio.Event().wait()
 
     async def get_one(*_: Any, **__: Any) -> documents.DocumentRow:
         own_failed.set()
@@ -129,21 +129,29 @@ async def test_a_failed_plan_answers_its_error_and_retrieves_the_own_read_error(
     gc.collect()  # what earlier tests left is reported before the handler is set
     loop.set_exception_handler(lambda _, context: unretrieved.append(context))
     try:
-        with pytest.raises(RuntimeError, match="the plan failed"):
-            await document_reads.handle_knowledge_get(_get())
+        get = asyncio.create_task(document_reads.handle_knowledge_get(_get()))
+        await asyncio.wait_for(own_failed.wait(), 10)
+        await asyncio.sleep(0)  # the own read's task has ended with its error
+        get.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await get
+        # This step holds the cut until it ends, and the cut's traceback the get's frame,
+        # whose locals hold the own read.
+        await asyncio.sleep(0)
         gc.collect()  # a task whose error nobody retrieved reports it when collected
     finally:
         loop.set_exception_handler(previous)
     assert not [c for c in unretrieved if "the own read failed" in str(c.get("exception"))]
 
 
-async def test_a_failed_plan_cancels_the_own_read(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_a_get_cancelled_during_the_plan_cancels_the_own_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     own_started = asyncio.Event()
     cancelled: list[str] = []
 
     async def prepare(*_: Any, **__: Any) -> Any:
-        await asyncio.wait_for(own_started.wait(), 10)
-        raise RuntimeError("the plan failed")
+        await asyncio.Event().wait()
 
     async def get_one(*_: Any, **__: Any) -> documents.DocumentRow:
         own_started.set()
@@ -156,8 +164,11 @@ async def test_a_failed_plan_cancels_the_own_read(monkeypatch: pytest.MonkeyPatc
 
     monkeypatch.setattr(source_access, "prepare", prepare)
     monkeypatch.setattr(documents, "get_one", get_one)
-    with pytest.raises(RuntimeError, match="the plan failed"):
-        await document_reads.handle_knowledge_get(_get())
+    get = asyncio.create_task(document_reads.handle_knowledge_get(_get()))
+    await asyncio.wait_for(own_started.wait(), 10)
+    get.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await get
     await asyncio.sleep(0)  # the cancellation is delivered on the read's next step
     assert cancelled == ["own document read"]
 
@@ -217,7 +228,7 @@ async def test_a_failed_read_of_the_answer_cancels_the_legal_holds_read(
     assert cancelled == ["legal holds read"]
 
 
-async def test_a_failed_legal_holds_read_is_the_get_s_error(
+async def test_a_failed_admin_check_of_the_legal_holds_is_the_get_s_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     async def admin_held_sets(org: str, namespaces: Any) -> dict[str, HeldSet]:
