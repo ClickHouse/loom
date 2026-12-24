@@ -1203,7 +1203,7 @@ class KnowledgeSourceCheck(BaseModel):
 class KnowledgeSourceTranscription(BaseModel):
     """What transcribing a source's audio and video would take, projected from a listing
     bounded by the probe's time: hours of audio, the namespace's daily quota, and the
-    first sync's or backfill's hours, days and cost. A floor when `cut` or `estimated`
+    first sync's or backfill's hours, days and cost. Not exact when `cut` or `estimated`
     is set, and a ceiling when `meeting_transcripts` alone is; it never blocks an add."""
 
     audio_hours_per_window: float | None = Field(
@@ -1241,8 +1241,10 @@ class KnowledgeSourceTranscription(BaseModel):
     )
     cut: bool = Field(
         default=False,
-        description="The listing stopped at its bound or at the probe's time limit, or a "
-        "recording scope's count was scaled from the people listed; the hours are a floor.",
+        description="The hours are not exact: a floor when the count stopped at its bound, the "
+        "probe's time limit, a rate limit, a store search or listing that did not finish or a "
+        "recursive folder's subfolders; an estimate when a recording scope's count was scaled "
+        "from the people read.",
     )
     backfill_hours: float = Field(
         description="Hours of audio the first sync (a Drive source) or the first backfill (a "

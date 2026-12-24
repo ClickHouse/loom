@@ -13158,7 +13158,7 @@ export interface KnowledgeSourceTranscription {
   files_counted?: number;
   /** Some lengths were estimated from file size, or were not given. */
   estimated?: boolean;
-  /** The listing stopped at its bound or at the probe's time limit, or a recording scope's count was scaled from the people listed; the hours are a floor. */
+  /** The hours are not exact: a floor when the count stopped at its bound, the probe's time limit, a rate limit, a store search or listing that did not finish or a r */
   cut?: boolean;
   /** Hours of audio the first sync (a Drive source) or the first backfill (a recording source, over backfill_days) transcribes. */
   backfill_hours: number;
