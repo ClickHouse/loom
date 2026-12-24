@@ -376,11 +376,10 @@ async def evidence_recorded_by(
     `agent` (a merge, an identity duplicate or a restatement; an agent's label carries
     its actor): one this process still buffers, or one stored inside the usage window.
     The buffer is read first, since an event only moves from it to the table; one that a
-    flush has taken and not yet stored is in neither. The statement reads the events its
-    ids hold inside the window, found by the leading columns of the table's sort key,
-    whether or not `agent` holds one: its `LIMIT` bounds the answer at one row an id, not
-    the read. No statement is sent when the buffer answers for every id. A failed read
-    raises."""
+    flush has taken and not yet stored is in neither. The statement reads the granules
+    that hold its ids' events, found by the leading columns of the table's sort key,
+    whether or not `agent` holds one: its `LIMIT` is no bound on the read. No statement is
+    sent when the buffer answers for every id. A failed read raises."""
     wanted = {str(i) for i in memory_ids if i}
     buffered = wanted & {
         str(e["memory_id"])
