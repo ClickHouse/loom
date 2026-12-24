@@ -46,6 +46,11 @@ _SOURCE_CONTROLS = (
     "owner's source does not carry, and the namespace erasure deletes them"
 )
 
+_RUN_READS = (
+    "read back only by run key (`reads_of`), so no read serves them to an owner of the "
+    "name; names, no content, kept `run_reads_retention_days`"
+)
+
 _GOVERNANCE_OUTBOX = (
     "one record per removal: ids, offsets and hashes, no content; no read serves a "
     "namespace's rows from it, so a later owner of the name inherits nothing"
@@ -178,6 +183,7 @@ EXEMPT: dict[str, str] = {
     "loom.service_accounts": "its authority on a name is its creator's or its own live grant",
     "loom.oauth_state": "flows, clients and refresh tokens for names a registered row holds",
     "loom.user_state": "a person's default pick; no authority",
+    "loom.run_reads": _RUN_READS,
     # requests
     "loom.agent_cost_rollup_daily": _REQUEST,
     "loom.agent_events": _REQUEST,
@@ -307,10 +313,7 @@ PG_EXEMPT: dict[str, str] = {
     "loom.job_memories": "which memories a job names; its job's own namespace is read",
     "loom.record_fields": "a record head's field rows; held through their head, which is read",
     "loom.run_claims": "a run id claimed until its run row is written; ids, no content",
-    "loom.run_reads": (
-        "the namespaces a run read, each with the incarnation it was read at, which a later "
-        "owner of the name does not hold; names, no content, and they expire with the run"
-    ),
+    "loom.run_reads": _RUN_READS,
     "loom.task_counts": "counts of loom.tasks rows, which the in-use check reads; no content",
     "loom.task_outbox": "task events not yet sent, each beside its task in loom.tasks",
     "loom.idempotency": _STORED_ANSWER,

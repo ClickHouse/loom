@@ -313,6 +313,7 @@ def test_the_lookup_leaves_out_only_the_tables_it_names() -> None:
         "loom.item_link_ends",  # beside loom.item_links rows, ordered by end
         "loom.address_aliases",  # beside loom.address_alias_owners rows, ordered by alias
         "loom.link_audit_labels",  # its own predicate: a sample, by either namespace
+        "loom.run_reads",  # read back only by run key: no read serves it to the name's owner
     }
     assert {"loom.memory", "loom.documents", "loom.chunks", "loom.code_chunks"} <= read
 
@@ -431,6 +432,22 @@ def test_a_row_a_request_wrote_about_itself_counts_unless_the_caller_skips_them(
     traced = _local_ch(f"INSERT INTO {table} (org, namespace, ts) VALUES ('dev', 'team', now())")
     assert _directory_in_use(traced)
     assert not _directory_in_use(traced, skip_request_traces=True)
+
+
+_RUN_READ = (
+    "INSERT INTO loom.run_reads (org, run_key, kind, namespace, expires_at)"
+    " VALUES ('dev', 'r1', 'read', 'team', now() + INTERVAL 1 DAY)"
+)
+
+
+@needs_clickhouse
+def test_a_runs_read_of_a_name_alone_does_not_mark_it_in_use() -> None:
+    """A run's record of the namespaces it read is read back only by run key, so a read of
+    a name that holds nothing leaves the name free; a memory row beside it still counts."""
+    # `_local_ch` creates only the tables the lookup reads, and the lookup leaves this one out.
+    run_reads = clickhouse_local.ddl("run_reads").replace("TABLE", "TABLE IF NOT EXISTS", 1)
+    assert not _in_use(_local_ch(run_reads, _RUN_READ))
+    assert _in_use(_local_ch(run_reads, _RUN_READ, _MEMORY))
 
 
 @needs_clickhouse
