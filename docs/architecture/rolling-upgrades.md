@@ -19042,7 +19042,7 @@ in ClickHouse as before.
      `tests/unit/test_erasure_late_steps.py` and `tests/unit/test_erasure_step_order.py`
      check N's side; the mixed-version gate does not check this rule.
 
-798. **What the memory reads fence of a copied record** (no migration, no stored form). N's
+796. **What the memory reads fence of a copied record** (no migration, no stored form). N's
      answers name a `source_class` on `memory.evidence` (the answer and each item), on each
      entry of `memory.definitions.list`, on a `memory.change_requests` card's `current`, on
      each proposal of `memory.proposals` and its `replaces[]` rows, on a `memory.move` dry
