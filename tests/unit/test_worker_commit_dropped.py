@@ -8,7 +8,6 @@ the field ignored. The registry, the sync states and the lease table are in memo
 from __future__ import annotations
 
 import asyncio
-import dataclasses
 import importlib
 from pathlib import Path
 from types import SimpleNamespace
@@ -16,13 +15,9 @@ from typing import Any
 
 import pydantic
 import pytest
-from pydantic import create_model
 
 from server.core.errors import LoomServerError
-from server.knowledge.api.models_source_worker import (
-    KnowledgeSourceWorkerCommitInput,
-    KnowledgeSourceWorkerCommitOutput,
-)
+from server.knowledge.api.models_source_worker import KnowledgeSourceWorkerCommitOutput
 from server.knowledge.api.models_sources import (
     KnowledgeSourceInspectInput,
     KnowledgeSourceListInput,
@@ -32,6 +27,7 @@ from server.knowledge.domain.source_worker_schedule import DROPPED_KINDS
 from server.knowledge.domain.sources import MIRRORED_ACCESS
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.transport import arg_check
+from tests.unit import test_source_worker_commit_mixed as mixed
 from tests.unit import test_source_worker_ops as ops
 from tests.unit.principals import acting_as, principal
 from tests.unit.test_source_worker_ops import library as library  # the fixture
@@ -45,11 +41,11 @@ _WORKER = Path(__file__).resolve().parents[2] / "source_worker"
 
 def test_the_server_takes_the_kinds_the_converter_counts(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails when the worker's converter counts a kind the commit refuses, which would
-    refuse every commit of a turn that met one, or the server takes a kind no converter
-    counts."""
+    refuse every commit of a turn that met one. The server's set may hold a kind the
+    converter does not count yet: a kind reaches the server a release before it."""
     monkeypatch.syspath_prepend(str(_WORKER))
     converter = importlib.import_module("loom_source_worker.readers.html_text")
-    assert converter.DROPPED_KINDS == DROPPED_KINDS
+    assert converter.DROPPED_KINDS <= DROPPED_KINDS
     assert max(map(len, DROPPED_KINDS)) <= 32
 
 
@@ -137,21 +133,6 @@ def test_list_and_inspect_show_the_counts_to_every_viewer(
     assert source_ops._assigned_sync(mirrored, detail, ops.START).dropped_elements == {}
 
 
-def _behind() -> Any:
-    """The commit op as a server one build behind declares it: without the field."""
-    fields: Any = {
-        name: (field.annotation, field)
-        for name, field in KnowledgeSourceWorkerCommitInput.model_fields.items()
-        if name != "dropped_elements"
-    }
-    model = create_model(
-        "KnowledgeSourceWorkerCommitInput",
-        __config__=KnowledgeSourceWorkerCommitInput.model_config,
-        **fields,
-    )
-    return dataclasses.replace(_COMMIT, input_model=model)
-
-
 def test_a_server_one_build_behind_names_the_field_ignored() -> None:
     """Fails when a server without the field refuses a commit that carries it, which
     would end every turn of a worker one build ahead, or answers without naming it in
@@ -166,7 +147,7 @@ def test_a_server_one_build_behind_names_the_field_ignored() -> None:
         "dropped_elements": {"img": 2},
     }
     answer = KnowledgeSourceWorkerCommitOutput(status="ok", source_id="source-1")
-    behind = _behind()
+    behind = mixed._behind(("dropped_elements",))
     assert arg_check.named_argument_error(behind, args) is None
     assert arg_check.response_body(behind, args, answer)["ignored_args"] == ["dropped_elements"]
     assert arg_check.named_argument_error(_COMMIT, args) is None

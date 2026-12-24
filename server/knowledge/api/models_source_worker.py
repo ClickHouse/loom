@@ -700,10 +700,10 @@ class KnowledgeSourceWorkerCommitInput(BaseModel):
         default_factory=dict,
         max_length=len(DROPPED_KINDS),
         fail_fast=True,
-        description="The elements the HTML conversion of the turn's documents left out so "
-        "far, by kind, such as `script`, `img` or `table_in_cell`; a kind the server does "
-        "not count refuses the commit. Stored with each commit and shown on the source as "
-        "`sync.dropped_elements`; empty when the turn left none out.",
+        description="The elements the HTML conversion of the documents the turn fetched left "
+        "out so far, by kind, such as `script`, `img` or `table_in_cell`; a kind the server "
+        "does not count refuses the commit. Stored with each commit and shown on the source "
+        "as `sync.dropped_elements`; empty when the turn left none out.",
     )
     budget_want_rps: float | None = _want_rps()
     rate_limit_answers: list[KnowledgeSourceWorkerRateLimitAnswer] = _rate_limit_answers()

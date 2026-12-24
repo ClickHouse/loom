@@ -867,7 +867,7 @@ class _Turn(_Paced):
         # documents of the turn that did not pass it.
         self._profiled: Profiled | None = None
         self._profile_refused = 0
-        # The elements the HTML conversion of the turn's documents left out, by kind.
+        # The elements the HTML conversion of the documents the turn fetched left out, by kind.
         self._dropped: Counter[str] = Counter()
         # The digest of the field profile the bound reader reads through, '' for none;
         # None until a reader is bound, so a turn that bound none names no profile.
@@ -1619,7 +1619,7 @@ class _Turn(_Paced):
                 self._profile_refused += 1
                 return "", ""
             document = dataclasses.replace(document, revision=self._revision(document.revision))
-        self._dropped.update(document.dropped)
+        self._dropped.update(dict(document.dropped))
         if document.id == item.id:
             await self._put(document, held)
             return "", ""

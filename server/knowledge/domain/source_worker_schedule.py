@@ -93,8 +93,9 @@ EXPIRED_WEEK_SECONDS = 7 * 86_400  # not a setting: the week the source list cou
 # (`server.knowledge.app.conformance.requested`).
 QUALIFY_REQUESTED_KEY = "qualify_requested_at"
 # The kinds of element a worker's HTML conversion leaves out and counts, which a commit's
-# `dropped_elements` names: the worker's converter holds the same set, and a kind outside
-# it is a defect of the converter, never a new key of the wire.
+# `dropped_elements` names; a commit that names another is refused. A new kind joins this
+# set a release before the worker's converter counts it, so a server one release behind
+# a worker never refuses its commits, and leaves it a release after the converter stops.
 DROPPED_KINDS = frozenset(
     {
         "script",

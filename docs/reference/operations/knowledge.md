@@ -2594,7 +2594,7 @@ Record a claimed turn's progress, and with `done` its outcome, which ends the tu
 | `link_pattern` | `str \| None` | `None` | With `done`, from a worker whose claim answer lists `link_patterns`: the link pattern the bound spec declares, '' for none. |
 | `link_pattern_check` | `KnowledgeSourceWorkerLinkPatternCheck \| None` | `None` | With `done` and `qualification`, from a worker whose claim answer lists `link_patterns`, for a spec that declares a link pattern: the harness's check of it on the recorded fixtures, stored with the report. |
 | `revision_contract` | `DeclaredContract \| None` | `None` | With `done`, on a turn whose claim named `qualify.revision`: the contract the revision declares, sent in place of `contract`, which such a turn does not store. |
-| `dropped_elements` | `dict[str, int]` | *(computed)* | The elements the HTML conversion of the turn's documents left out so far, by kind, such as `script`, `img` or `table_in_cell`; a kind the server does not count refuses the commit. |
+| `dropped_elements` | `dict[str, int]` | *(computed)* | The elements the HTML conversion of the documents the turn fetched left out so far, by kind, such as `script`, `img` or `table_in_cell`; a kind the server does not count refuses the commit. |
 | `budget_want_rps` | `float \| None` | `None` | The reader steps a second the turn could use, sent when its budget share is due for renewal; the answer's `budget` is the share it may spend. |
 | `rate_limit_answers` | `list[KnowledgeSourceWorkerRateLimitAnswer]` | *(computed)* | The upstream's rate-limit answers the turn met since its last exchange, at most 16; every process that calls the upstream with the source's credential waits as they say. |
 

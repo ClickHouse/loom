@@ -595,7 +595,7 @@ loom knowledge source assign --namespace team-docs --name product-docs \
   navigation, page headers and footers, asides, forms, images and embedded media.
   Headings, nested lists, code blocks with their language, tables (as GFM tables) and
   link texts are kept, and the source's `sync.dropped_elements` counts by kind what the
-  last turn's pages left out
+  pages the last turn fetched left out, `{}` when it fetched none
   ([HTML conversion](../architecture/source-mapping.md#html-conversion)). A page without
   a `<lastmod>`, or with one that is not a date, is fetched every turn and uploaded when
   the SHA-256 of its text changed.

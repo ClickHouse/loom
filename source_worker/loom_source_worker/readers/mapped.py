@@ -971,7 +971,7 @@ class MappedReader:
             modified = date_at(value, fetch.modified_path, fetch.date_format)
             created = date_at(value, fetch.created_path, fetch.date_format)
             author = optional(value, fetch.author_path)
-        dropped: dict[str, int] = {}
+        dropped: tuple[tuple[str, int], ...] = ()
         if mime_type == "text/html":
             converted = to_markdown(text)
             text, mime_type, dropped = converted.text, "text/markdown", converted.dropped

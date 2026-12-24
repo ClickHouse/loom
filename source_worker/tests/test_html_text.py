@@ -101,16 +101,16 @@ def test_headings_lists_code_and_tables_survive() -> None:
 
 
 def test_a_table_cell_is_one_line_over_paragraphs_line_breaks_lists_and_headings() -> None:
-    """Fails when a paragraph, a `<div>`, a line break, a list, a heading or a code
-    block inside a table cell ends the row's line, when a `|` in a cell is not escaped,
-    or when a block after a row or after the table no longer starts its own."""
+    """Fails when a paragraph, a `<div>`, a line break, a list or a heading inside a
+    table cell ends the row's line, when a `|` in a cell is not escaped, or when a block
+    after a row or after the table no longer starts its own."""
     wrapped = (
         "<table>"
         "<tr><th><p>Flag</p></th><th><div>Meaning</div></th></tr>"
         "<tr><td><p>--yes</p></td><td><p>No prompt.</p><p>Runs as root.</p></td></tr>"
         "<tr><td><div><code>--dir</code></div></td>"
         "<td>Where to<br>unpack<ul><li>a path</li><li>or <code>-</code></li></ul></td></tr>"
-        "<tr><td><h3>Pipes</h3></td><td><pre>a | b\n  c</pre></td></tr>"
+        "<tr><td><h3>Pipes</h3></td><td>a | b<br>  c</td></tr>"
         "</table>"
     )
     assert to_markdown(wrapped).text.split("\n") == [
@@ -163,6 +163,113 @@ def test_the_header_is_as_wide_as_the_widest_row() -> None:
     assert to_markdown("<table><tr><th>k</th><td>v").text == "| k | v |\n| --- | --- |"
 
 
+def test_what_a_table_holds_in_no_row_keeps_its_blocks_before_the_table() -> None:
+    """Fails when a heading, a paragraph, a list or a code block that a page leaves in a
+    table but in no row, as after a table it never closes, loses its block or its line
+    breaks, or comes after the table's rows."""
+    unclosed = (
+        "<table><tr><td>a</td></tr><h2>Next</h2><p>Para</p><ul><li>item</li></ul><pre>x\n  y</pre>"
+    )
+    assert to_markdown(unclosed).text.split("\n") == [
+        "## Next",
+        "",
+        "Para",
+        "",
+        "- item",
+        "",
+        "```",
+        "x",
+        "  y",
+        "```",
+        "",
+        "| a |",
+        "| --- |",
+    ]
+
+
+def test_a_code_block_in_a_row_makes_the_table_the_pages_layout() -> None:
+    """Fails when a code block inside a table cell, as a highlighter's line-numbered
+    table sets one, loses its line breaks, its indentation or its language, or becomes
+    part of a GFM row; or when a row read before it loses its text."""
+    numbered = (
+        '<div class="highlight"><table class="lntable"><tr>'
+        '<td class="lntd"><pre><code><span class="lnt">1\n</span>'
+        '<span class="lnt">2\n</span></code></pre></td>\n'
+        '<td class="lntd"><pre><code class="language-python">'
+        '<span class="line">def f():\n</span>'
+        '<span class="line">    return 1\n</span></code></pre></td>'
+        "</tr></table></div><p>After.</p>"
+    )
+    assert to_markdown(numbered).text.split("\n") == [
+        "```",
+        "1",
+        "2",
+        "```",
+        "",
+        "```python",
+        "def f():",
+        "    return 1",
+        "```",
+        "",
+        "After.",
+    ]
+
+    examples = (
+        "<table><tr><th>Call</th><th>Example</th></tr>"
+        "<tr><td>List | all</td><td><pre>curl /v1/list</pre></td></tr>"
+        "<tr><td>Get</td><td><p>Run:</p><pre>curl /v1/get\n  -H x</pre></td></tr>"
+        "</table><p>After.</p>"
+    )
+    assert to_markdown(examples).text.split("\n") == [
+        "Call Example",
+        "",
+        "List | all",
+        "",
+        "```",
+        "curl /v1/list",
+        "```",
+        "",
+        "Get",
+        "",
+        "Run:",
+        "",
+        "```",
+        "curl /v1/get",
+        "  -H x",
+        "```",
+        "",
+        "After.",
+    ]
+
+
+def test_a_region_inside_a_table_is_the_pages_text() -> None:
+    """Fails when a `<main>` inside a table cell, on a page laid out in a table, is not
+    the region its text is taken from, when what it left out is not counted in it, or
+    when the end of a `<main>` read inside a table it began outside of closes it."""
+    laid_out = (
+        "<body><table><tr><td>Sidebar <img src='/logo.png'></td><td><main><h1>Guide</h1>"
+        "<p>Step <img src='/step.png'></p><ul><li>one</li></ul>"
+        "<table><tr><th>k</th><td>v</td></tr></table></main></td></tr></table>"
+        "<p>Footer note</p></body>"
+    )
+    converted = to_markdown(laid_out)
+    assert converted.text.split("\n") == [
+        "# Guide",
+        "",
+        "Step",
+        "",
+        "- one",
+        "",
+        "| k | v |",
+        "| --- | --- |",
+    ]
+    assert converted.dropped == (("img", 1),)
+
+    # A browser reads no end of a `<main>` inside a table it began outside of.
+    unclosed = "<body><p>Before.</p><main><table><tr><td>x</td></tr></main><p>More.</p>"
+    assert to_markdown(unclosed).text == "More.\n\n| x |\n| --- |"
+
+
 def test_a_table_in_a_cell_reads_as_its_text_and_is_counted() -> None:
     """Fails when a table inside a table cell ends the row around it or loses its text,
     when it is not counted as `table_in_cell`, or when a list around a table loses its
@@ -173,7 +280,7 @@ def test_a_table_in_a_cell_reads_as_its_text_and_is_counted() -> None:
     )
     converted = to_markdown(in_a_cell)
     assert converted.text.split("\n") == ["| one q r two | s |", "| --- | --- |"]
-    assert converted.dropped == {"table_in_cell": 1}
+    assert converted.dropped == (("table_in_cell", 1),)
 
     around_the_table = (
         "<ol><li>A<table><tr><td><ul><li>x<table><tr><td>q</td></tr></table></li></ul>"
@@ -181,7 +288,7 @@ def test_a_table_in_a_cell_reads_as_its_text_and_is_counted() -> None:
     )
     converted = to_markdown(around_the_table)
     assert converted.text.split("\n") == ["1. A", "", "| x q |", "| --- |", "", "2. B"]
-    assert converted.dropped == {"table_in_cell": 1}
+    assert converted.dropped == (("table_in_cell", 1),)
 
 
 def test_a_code_block_keeps_the_language_its_class_names() -> None:
@@ -212,7 +319,7 @@ def test_each_dropped_element_is_counted_by_kind() -> None:
         "</main><footer>Footer</footer></body></html>"
     )
     converted = to_markdown(page)
-    assert converted.dropped == {"script": 1, "img": 2}
+    assert dict(converted.dropped) == {"script": 1, "img": 2}
     assert converted.text.split("\n") == [
         "Before after",
         "",
@@ -237,7 +344,7 @@ def test_each_dropped_element_is_counted_by_kind() -> None:
     )
     converted = to_markdown(media)
     assert converted.text == "a\n\nb" and converted.title == ""
-    assert converted.dropped == {
+    assert dict(converted.dropped) == {
         kind: 1
         for kind in (
             "iframe",
@@ -252,8 +359,10 @@ def test_each_dropped_element_is_counted_by_kind() -> None:
             "aside",
         )
     }
-    # Every kind the converter counts is one of the kinds it declares.
-    assert set(to_markdown(_PAGE).dropped) | set(converted.dropped) <= DROPPED_KINDS
+    # Every kind the converter counts is one of the kinds it declares, in order of kind.
+    counted = [kind for kind, _ in (*to_markdown(_PAGE).dropped, *converted.dropped)]
+    assert set(counted) <= DROPPED_KINDS
+    assert [kind for kind, _ in converted.dropped] == sorted(dict(converted.dropped))
 
 
 def test_lists_inside_lists_keep_the_text_near_the_pages_size() -> None:
@@ -270,11 +379,25 @@ def test_lists_inside_lists_keep_the_text_near_the_pages_size() -> None:
     assert lines[8] == lines[9] == lines[-1] == "  " * 8 + "- x"
 
 
+def test_tables_keep_the_text_near_the_pages_size() -> None:
+    """Fails when the text of tables inside tables, or of a long table with one wide row
+    whose header and `| --- |` row are padded to its width, grows past a small multiple
+    of the page's size."""
+    nested = "<table><tr><td>x" * 20_000
+    text = to_markdown(nested).text
+    assert text.startswith("| x x x ") and len(text) <= len(nested)
+
+    wide = "<table><tr><td>a" + "<tr>" + "<td>" * 50_000 + "w" + "<tr><td>b" * 50_000
+    text = to_markdown(wide).text
+    assert text.count("\n") == 50_000 + 2
+    assert len(text) <= 3 * len(wide)
+
+
 def test_a_page_without_main_falls_back_to_body() -> None:
     """Fails when a page with no `<main>` loses its text, when `<article>` is not
     preferred to the body around it, or when text outside `<main>` is kept beside it."""
     plain = "<html><head><title>Notes</title></head><body><h1>Notes</h1><p>Body text.</p>"
-    assert to_markdown(plain) == ("Notes", "# Notes\n\nBody text.", {})
+    assert to_markdown(plain) == ("Notes", "# Notes\n\nBody text.", ())
 
     article = (
         "<body><div>Cookie banner</div>"
@@ -287,4 +410,4 @@ def test_a_page_without_main_falls_back_to_body() -> None:
     both = "<body><p>Outside.</p><main><p>Inside.</p><article><p>Nested.</p></article></main>"
     assert to_markdown(both).text == "Inside.\n\nNested."
     # A page that names no title has none, and a fragment with no body is all text.
-    assert to_markdown("<p>Only a fragment.</p>") == ("", "Only a fragment.", {})
+    assert to_markdown("<p>Only a fragment.</p>") == ("", "Only a fragment.", ())

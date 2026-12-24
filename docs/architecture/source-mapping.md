@@ -494,7 +494,10 @@ a mapping's `text/html` fetch. It reads the page in one pass with the standard l
 parser, and the bounds below keep the text within a small multiple of the page's size.
 
 - **Region.** The text is that of the page's `<main>` elements, of its `<article>`
-  elements when it has no `<main>`, and of its body otherwise.
+  elements when it has no `<main>`, and of its body otherwise. A region may open inside
+  a table, as on a page laid out in table cells (see the layout tables below). The end
+  tag of a region that opened outside a table closes nothing inside that table, as in a
+  browser.
 - **Left out.** Scripts, styles, navigation, page headers and footers, asides, forms,
   images, `<svg>` and `<canvas>` drawings, and `<iframe>`, `<video>`, `<audio>`,
   `<object>` and `<embed>` elements leave no text, nor does an address a link points to.
@@ -508,18 +511,28 @@ parser, and the bounds below keep the text within a small multiple of the page's
   row. The header is as wide as the widest row; a shorter row is not filled, as GFM
   reads its missing cells as empty. A row whose cells are all empty is left out, and a
   `|` in a cell is written `\|`. A GFM cell is one line, so inside it a paragraph, a
-  line break, a list, a heading and a code block read as a space, and a table inside a
-  cell reads as its text. Text inside a table but in no row is a block before the
-  table.
+  line break, a list and a heading read as a space, and a table inside a cell reads as
+  its text. What a table holds in no row, as after a table the page never closes, is
+  read as outside a table and comes before the table's rows, where a browser shows it.
+- **Layout tables.** A `<pre>` inside a table row, and a `<main>` or `<article>`
+  anywhere inside a table, make the table the page's layout rather than its data: a
+  highlighter's line-numbered code and a page laid out in table cells are such tables.
+  Each row read before that element is a line of its cells' texts, and from there on
+  the table is read as outside a table: each `<pre>` is a fenced block with its
+  language, and each cell's text is apart from the one before it.
 
 `Converted.dropped` counts what the text left out, by kind: each element the second item
 above names, by its tag (`img`, `script`, `svg` and the rest), and each table inside a
-table cell as `table_in_cell`. The kinds are `DROPPED_KINDS`, a set the commit op holds
-too. An element inside one already left out is not counted, nor is one in the page's
-head or outside the region the text is taken from, so a site's navigation around a
-page's `<main>` counts nothing. The reader gives the counts to the engine as
-`SyncDocument.dropped`, and each commit carries the turn's total
+table cell as `table_in_cell`. An element inside one already left out is not counted,
+nor is one in the page's head or outside the region the text is taken from, so a site's
+navigation around a page's `<main>` counts nothing. The reader gives the counts to the
+engine as `SyncDocument.dropped`, and each commit carries the turn's total
 ([the engine's turn](#the-engines-turn)).
+
+The kinds are `DROPPED_KINDS`, a set the commit op holds too, and the server refuses a
+commit that names a kind outside its set. A new kind therefore joins the server's set a
+release before the converter counts it, and leaves it a release after the converter
+stops counting it, so no server of a rolling upgrade refuses a worker's commits.
 
 ## Removal
 

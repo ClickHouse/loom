@@ -7,8 +7,11 @@ leave no text. Headings, list items, code blocks, tables and link texts stay; an
 a link points to does not. A list inside a list is indented two spaces a level. A code
 block is fenced, with the language a `language-<name>` class of its `<pre>` or `<code>`
 names. A table is a GFM table whose first row is its header. A cell holds one line, so
-inside it a paragraph, a line break, a list, a heading and a code block read as a space,
-and a table inside a cell reads as its text.
+inside it a paragraph, a line break, a list and a heading read as a space, and a table
+inside a cell reads as its text. A code block inside a row, and a `<main>` or `<article>`
+anywhere inside a table, make the table the page's layout: each row read before it is a
+line of its cells' texts, and from there on the table is read as blocks. Text inside a
+table but in no row is read as outside it, before the table.
 
 What the text leaves out is counted by kind (`DROPPED_KINDS`): each element above that
 leaves no text, and each table inside a table cell (`table_in_cell`). An element inside
@@ -43,8 +46,9 @@ _DROPPED = frozenset(
 )
 # Elements without content that the text leaves out.
 _VOID_DROPPED = frozenset({"img", "embed"})
-# Every kind a conversion counts. The commit op takes no other: the server holds the
-# same set.
+# Every kind a conversion counts. The commit op refuses any other: a kind joins the
+# server's set a release before the converter counts it, so no server of a rolling
+# upgrade refuses a commit of a worker one release ahead.
 DROPPED_KINDS = _DROPPED | _VOID_DROPPED | {"table_in_cell"}
 # The elements a page's own text is taken from, the first that the page has.
 _REGIONS = ("main", "article")
@@ -68,9 +72,8 @@ _BLOCKS = frozenset(
         "summary",
     }
 )
-# Elements that read as a space inside a table: a cell is one line, and a region inside
-# a table is no region of the page.
-_IN_TABLE = _BLOCKS.union(_HEADINGS, _REGIONS, ("br", "li", "ol", "pre", "td", "th", "tr", "ul"))
+# Elements that read as a space inside a table row: a GFM cell is one line.
+_IN_ROW = _BLOCKS.union(_HEADINGS, ("br", "li", "ol", "td", "th", "tr", "ul"))
 _BACKTICKS = re.compile(r"`+")
 # A code block's language, from a class of its `<pre>` or of the `<code>` inside it.
 _LANGUAGE = re.compile(r"language-([A-Za-z0-9_+-]{1,32})")
@@ -81,11 +84,12 @@ _MAX_INDENT = 8
 
 class Converted(NamedTuple):
     """A page's title, '' when it has none, its text, and how many elements of each kind
-    in `DROPPED_KINDS` the text left out, a kind it left none of absent."""
+    in `DROPPED_KINDS` the text left out, as `(kind, count)` pairs in order of kind, a
+    kind it left none of absent."""
 
     title: str
     text: str
-    dropped: dict[str, int]
+    dropped: tuple[tuple[str, int], ...]
 
 
 def _language(attrs: list[tuple[str, str | None]]) -> str:
@@ -108,15 +112,16 @@ def _table(rows: list[list[str]]) -> list[str]:
 
 
 def _row(cells: list[str]) -> str:
-    return "|" + "".join(f" {cell} |" if cell else " |" for cell in cells)
+    """A row of a GFM table, a `|` in a cell escaped."""
+    return "|" + "".join(" " + cell.replace("|", r"\|") + " |" if cell else " |" for cell in cells)
 
 
 class _Converter(HTMLParser):
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
         self.title = ""
-        # Finished lines; '' stands between two blocks, and a code block and a table are
-        # one entry each.
+        # Finished lines; '' stands between two blocks, a code block is one entry and a
+        # table one entry a line.
         self._lines: list[str] = []
         # The text of the line or the table cell being read, and what that line starts
         # with.
@@ -131,8 +136,8 @@ class _Converter(HTMLParser):
         self._language = ""
         # One number an open list: the last item's for an ordered list, -1 otherwise.
         self._lists: list[int] = []
-        # How many tables are open; the rows of the outermost, its open row's cells and
-        # whether that row has a cell open, whose text is `_inline`.
+        # How many tables are open; the rows of the outermost, its open row's cells (None
+        # in no row) and whether that row has a cell open, whose text is `_inline`.
         self._tables = 0
         self._rows: list[list[str]] = []
         self._cells: list[str] | None = None
@@ -196,29 +201,41 @@ class _Converter(HTMLParser):
             elif tag == "code" and not self._language:
                 self._language = _language(attrs)
         elif tag == "table":
-            if self._tables:
+            if self._cells is not None:
                 # A cell holds one line: a table inside one is read as its text.
                 self._drop("table_in_cell")
                 self._inline.append(" ")
             else:
                 self._break()
             self._tables += 1
-        elif self._tables:
-            if self._tables == 1 and tag == "tr":
+        elif self._tables == 1 and tag == "tr":
+            self._start_row()
+        elif self._tables == 1 and tag in ("td", "th"):
+            if self._cells is None:
                 self._start_row()
-            elif self._tables == 1 and tag in ("td", "th"):
-                if self._cells is None:
-                    self._start_row()
-                elif self._in_cell:
-                    self._cells.append(self._cell())
-                self._in_cell = True
-            elif tag in _IN_TABLE:
-                self._inline.append(" ")
+            elif self._in_cell:
+                self._cells.append(self._cell())
+            self._in_cell = True
         elif tag in _REGIONS:
+            if self._tables:
+                # The page's own text is no part of a table: the table around it is the
+                # page's layout.
+                self._unfold()
             self._break()
             if not self._open[tag]:
                 self._began[tag] = len(self._lines)
             self._open[tag] += 1
+        elif tag == "pre":
+            if self._cells is not None:
+                # A GFM cell is one line, which a code block is not: the table around it
+                # is the page's layout.
+                self._unfold()
+            self._break()
+            self._pre = []
+            self._language = _language(attrs)
+        elif self._cells is not None:
+            if tag in _IN_ROW:
+                self._inline.append(" ")
         elif tag in _HEADINGS:
             self._break()
             self._prefix = "#" * _HEADINGS[tag] + " "
@@ -227,10 +244,6 @@ class _Converter(HTMLParser):
             self._lists.append(0 if tag == "ol" else -1)
         elif tag == "li":
             self._item()
-        elif tag == "pre":
-            self._break()
-            self._pre = []
-            self._language = _language(attrs)
         elif tag == "br":
             self._flush()
         elif tag in ("td", "th"):
@@ -250,8 +263,8 @@ class _Converter(HTMLParser):
             self._prefix = indent + "- "
 
     def _cell(self) -> str:
-        """The text read since the cell began, as one line of a GFM cell."""
-        text = " ".join("".join(self._inline).split()).replace("|", r"\|")
+        """The text read since the cell began, as one line."""
+        text = " ".join("".join(self._inline).split())
         self._inline.clear()
         return text
 
@@ -272,6 +285,15 @@ class _Converter(HTMLParser):
         if any(self._cells):
             self._rows.append(self._cells)
         self._cells, self._in_cell = None, False
+
+    def _unfold(self) -> None:
+        """Read the open tables as the page's layout from here on: each row read so far
+        is a line of its cells' texts, and what follows is read as outside a table."""
+        self._end_row()
+        self._break()
+        for row in self._rows:
+            self._lines += [" ".join(filter(None, row)), ""]
+        self._tables, self._rows = 0, []
 
     def _end_table(self) -> None:
         """End the open table: the outermost one's rows are written as a GFM table."""
@@ -304,16 +326,22 @@ class _Converter(HTMLParser):
         elif tag == "table":
             if self._tables:
                 self._end_table()
-        elif self._tables:
-            if self._tables == 1 and tag == "tr":
-                self._end_row()
-            elif tag in _IN_TABLE:
+            else:
+                # A table read as the page's layout ends the block of its last cell.
+                self._break()
+        elif tag in _REGIONS:
+            # A region that opens inside a table unfolds it, so one open in a table began
+            # outside it: a browser reads its end there as none.
+            if self._open[tag] and not self._tables:
+                self._break()
+                self._open[tag] -= 1
+                if not self._open[tag]:
+                    self._ranges[tag].append((self._began[tag], len(self._lines)))
+        elif self._tables == 1 and tag == "tr":
+            self._end_row()
+        elif self._cells is not None:
+            if tag in _IN_ROW:
                 self._inline.append(" ")
-        elif tag in _REGIONS and self._open[tag]:
-            self._break()
-            self._open[tag] -= 1
-            if not self._open[tag]:
-                self._ranges[tag].append((self._began[tag], len(self._lines)))
         elif tag in ("ul", "ol"):
             self._flush()
             self._prefix = ""
@@ -368,7 +396,7 @@ class _Converter(HTMLParser):
             for line in [*self._lines[start:end], ""]:
                 if line or (kept and kept[-1]):
                     kept.append(line)
-        return Converted(self.title, "\n".join(kept).strip("\n"), dict(dropped))
+        return Converted(self.title, "\n".join(kept).strip("\n"), tuple(sorted(dropped.items())))
 
 
 def to_markdown(html: str) -> Converted:

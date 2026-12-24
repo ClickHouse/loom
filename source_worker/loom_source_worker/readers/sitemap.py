@@ -702,7 +702,7 @@ class SitemapReader:
                     text, stripped = _strip_leading_note(text, prefix)
                     if stripped:
                         self._count("leading_notes_stripped")
-                return self._document(path, Converted(title, text, {}))
+                return self._document(path, Converted(title, text, ()))
         return await self._page(path, self._config.max_page_bytes, deadline)
 
     def _document(self, path: str, page: Converted) -> SyncDocument:
