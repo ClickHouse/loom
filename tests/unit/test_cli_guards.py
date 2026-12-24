@@ -327,11 +327,13 @@ def test_repo_cfg_refuses_the_default_namespace_whose_entry_another_check_skippe
     monkeypatch.setattr(settings, "code_repos_json", json.dumps(entries))
     with pytest.raises(SystemExit) as ex:
         code_run._repo_cfg(_args(None))
+    # The exit names the field and what it takes, never the value the entry gave.
     assert str(ex.value) == (
         "namespace clickhouse/code-clickhouse is not a configured code repo entry "
-        "(configured: code-other). code repo code-clickhouse skipped: indexer 'remote' is "
-        "not local|external."
+        "(configured: code-other). code repo code-clickhouse skipped: indexer is not "
+        "local|external."
     )
+    assert "remote" not in str(ex.value)
 
 
 def test_an_entry_index_is_not_read_as_a_namespace(monkeypatch: pytest.MonkeyPatch) -> None:

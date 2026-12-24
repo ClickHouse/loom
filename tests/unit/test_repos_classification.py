@@ -50,7 +50,13 @@ def test_unknown_classification_fails_closed(cfg) -> None:
     got = cfg([{"namespace": "p", "classification": "secretish"}])
     assert got["p"].classification == "restricted"
     assert got["p"].org_readable is False
-    assert "classification:p" in repos._config_errors
+    # The field and what it takes, never the value read: the reason is logged.
+    reason = repos._config_errors["classification:p"]
+    assert reason == (
+        "code repo p: classification is not standard|restricted — treated as restricted "
+        "(fail closed)"
+    )
+    assert "secretish" not in reason
 
 
 def test_scalar_config_is_standard(cfg, monkeypatch: pytest.MonkeyPatch) -> None:

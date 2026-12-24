@@ -206,13 +206,15 @@ def drift() -> list[str]:
 
 
 def readiness_check() -> readiness.CheckResult:
-    """Reported, not required: an entry served with no audience grants, or a configuration
-    changed without a new generation, serves narrower than the operator meant, never
-    wider."""
+    """Reported, not required: an entry whose `audience_grants` cannot be used, which is
+    served with none or not at all, and a configuration changed without a new generation
+    serve narrower than the operator meant, never wider."""
     errors = repos.audience_error_count()
     if errors:
         return readiness.result(
-            False, f"code repo audience grants: {errors} entries served with none (see the log)"
+            False,
+            f"code repo audience grants: {errors} entries have audience_grants that cannot "
+            "be used; an entry that is served is served with none (see the log)",
         )
     return readiness.result(
         not _drift,

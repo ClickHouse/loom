@@ -853,6 +853,55 @@ async def test_a_retry_after_names_the_wait(fake: FakeGitHub) -> None:
     assert limited.value.retry_after_s == 30
 
 
+def _answer(status: int, headers: dict[str, str]) -> httpx.Response:
+    """An answer whose header values travel as UTF-8 bytes: `httpx.Response` takes a `str`
+    value in ASCII only."""
+    return httpx.Response(status, headers=[(k.encode(), v.encode()) for k, v in headers.items()])
+
+
+# Digits `str.isdigit` passes outside ASCII: a superscript two, which `float` refuses, and
+# an Arabic-Indic three, which it reads as 3.
+OTHER_DIGITS = {"superscript": "\u00b2", "arabic-indic": "\u0663"}
+
+
+@pytest.mark.parametrize("digit", OTHER_DIGITS.values(), ids=OTHER_DIGITS)
+async def test_a_retry_after_in_digits_outside_ascii_leaves_the_wait_to_the_reset(
+    fake: FakeGitHub, digit: str
+) -> None:
+    assert digit.isdigit() and not digit.isascii()
+    reset = str(int(time.time()) + 120)
+    fake.queue("/graphql", _answer(429, {"retry-after": digit, "x-ratelimit-reset": reset}))
+    with pytest.raises(github_issues.RateLimited) as limited:
+        await github_issues.comments(_inst(), REPO, 1, max_bytes=100)
+    assert 110 <= limited.value.retry_after_s <= 120
+
+
+@pytest.mark.parametrize("digit", OTHER_DIGITS.values(), ids=OTHER_DIGITS)
+@pytest.mark.parametrize("header", ["retry-after", "x-ratelimit-reset"])
+async def test_a_wait_in_digits_outside_ascii_reads_as_no_wait_named(
+    fake: FakeGitHub, header: str, digit: str
+) -> None:
+    fake.queue("/graphql", _answer(429, {header: digit}))
+    with pytest.raises(github_issues.RateLimited) as limited:
+        await github_issues.comments(_inst(), REPO, 1, max_bytes=100)
+    assert limited.value.retry_after_s == github_issues.DEFAULT_RETRY_AFTER_S
+
+
+# A wait of thousands of years, then counts of digits past what a float and an int hold.
+LONG_WAITS = {"years": "99999999999", "400 digits": "9" * 400, "5000 digits": "9" * 5000}
+
+
+@pytest.mark.parametrize("digits", LONG_WAITS.values(), ids=LONG_WAITS)
+@pytest.mark.parametrize("header", ["retry-after", "x-ratelimit-reset"])
+async def test_a_wait_past_the_longest_pause_is_the_longest_pause(
+    fake: FakeGitHub, header: str, digits: str
+) -> None:
+    fake.queue("/graphql", httpx.Response(429, headers={header: digits}))
+    with pytest.raises(github_issues.RateLimited) as limited:
+        await github_issues.comments(_inst(), REPO, 1, max_bytes=100)
+    assert limited.value.retry_after_s == gcra.MAX_PAUSE_S
+
+
 async def test_a_secondary_limit_named_in_its_message_alone_is_a_rate_limit(
     fake: FakeGitHub,
 ) -> None:

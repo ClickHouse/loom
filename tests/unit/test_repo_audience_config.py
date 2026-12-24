@@ -324,6 +324,13 @@ def test_a_maintainers_value_is_kept_until_the_configuration_sets_the_key(
     assert world.journal == [] and store.stored(world.rows["app"]).source == "op"
 
 
+# The readiness line for one entry whose `audience_grants` cannot be used.
+_UNUSABLE = (
+    "code repo audience grants: 1 entries have audience_grants that cannot be used; an "
+    "entry that is served is served with none (see the log)"
+)
+
+
 def test_public_on_a_restricted_entry_serves_none_and_says_so(
     monkeypatch: pytest.MonkeyPatch, world: _World
 ) -> None:
@@ -354,4 +361,37 @@ def test_public_on_a_restricted_entry_serves_none_and_says_so(
     check = ac.readiness_check()
     ok, why = check.ok, check.reason
     assert not ok
-    assert why == "code repo audience grants: 1 entries served with none (see the log)"
+    assert why == _UNUSABLE
+
+
+def test_an_entry_the_loader_skips_is_counted_for_its_unusable_audience_grants(
+    monkeypatch: pytest.MonkeyPatch, world: _World
+) -> None:
+    """Fails when the readiness line says every entry it counts is served: the loader
+    records an entry's unusable `audience_grants` before a later check skips the entry."""
+    monkeypatch.setattr(settings, "code_self_service_enabled", False)
+    monkeypatch.setattr(
+        settings,
+        "code_repos_json",
+        json.dumps(
+            [
+                {"org": "acme", "namespace": "code-up", "repo": "acme/widgets"},
+                # A fork derives its upstream's clone directory, so the loader skips it.
+                {
+                    "org": "acme",
+                    "namespace": "code-fork",
+                    "repo": "other/widgets",
+                    "audience_grants": "group:eng",
+                },
+            ]
+        ),
+    )
+    errors: dict[str, str] = {}
+    served = repos._configured_from_env(settings, errors)
+    assert [c.namespace for c in served] == ["code-up"]
+    assert set(errors) == {"audience_grants:code-fork", "git_dir:code-fork"}
+    monkeypatch.setattr(repos, "_config_errors", {})
+    repos._publish_config_errors(errors)
+    check = ac.readiness_check()
+    assert not check.ok
+    assert check.reason == _UNUSABLE

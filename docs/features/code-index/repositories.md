@@ -1443,10 +1443,11 @@ with every change ([upgrades](../../operations/upgrades.md#repository-audience-g
 and never lower it: an entry whose generation is below the stored one is never applied,
 which `loom doctor` reports too.
 Removing the key hands the repository back to its maintainers with no grants. An entry
-whose `audience_grants` cannot be used is served with none: the readiness check counts
-it, and the log names the entry and why (`audience_grants_spelling` for a value that is
-not a list of `group:<id>` and `public` entries, `audience_grants_everyone`,
-`audience_grants_too_many` for more than 16 entries, or `public` on a restricted entry).
+whose `audience_grants` cannot be used is served with none, unless another check skips
+the entry: the readiness check counts it either way, and the log names the entry and why
+(`audience_grants_spelling` for a value that is not a list of `group:<id>` and `public`
+entries, `audience_grants_everyone`, `audience_grants_too_many` for more than 16 entries,
+or `public` on a restricted entry).
 
 ## Repository groups
 

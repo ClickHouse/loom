@@ -258,13 +258,15 @@ class IssueLookup:
 
 def _retry_after(headers: httpx.Headers) -> float:
     """The wait a rate-limit answer names: its Retry-After, else its reset time less now
-    (1 s to the longest pause), else DEFAULT_RETRY_AFTER_S."""
+    (1 s at least), else DEFAULT_RETRY_AFTER_S; never more than the longest pause
+    (`gcra.MAX_PAUSE_S`). A header counts only as ASCII digits, which `float` reads at
+    any length: `str.isdigit` alone passes digits that `float` refuses."""
     after = headers.get("retry-after", "")
-    if after.isdigit():
-        return float(after)
+    if after.isascii() and after.isdigit():
+        return min(float(after), gcra.MAX_PAUSE_S)
     reset = headers.get("x-ratelimit-reset", "")
-    if reset.isdigit():
-        return min(max(int(reset) - time.time(), 1.0), gcra.MAX_PAUSE_S)
+    if reset.isascii() and reset.isdigit():
+        return min(max(float(reset) - time.time(), 1.0), gcra.MAX_PAUSE_S)
     return DEFAULT_RETRY_AFTER_S
 
 
