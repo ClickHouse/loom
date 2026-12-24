@@ -120,6 +120,27 @@
        }
       ]
      }
+    },
+    "_meta": {
+     "ifc": {
+      "source_classes": [
+       "unknown"
+      ],
+      "audience_labels": [
+       "unknown"
+      ],
+      "machine_authored": false,
+      "items": [
+       {
+        "ref": "",
+        "namespace": "team",
+        "source_class": "unknown",
+        "audience_label": "unknown",
+        "machine_authored": false
+       }
+      ],
+      "unlabelled": 5
+     }
     }
    },
    "asked": {
@@ -270,6 +291,27 @@
         "namespace": "team"
        }
       ]
+     }
+    },
+    "_meta": {
+     "ifc": {
+      "source_classes": [
+       "unknown"
+      ],
+      "audience_labels": [
+       "unknown"
+      ],
+      "machine_authored": false,
+      "items": [
+       {
+        "ref": "",
+        "namespace": "team",
+        "source_class": "unknown",
+        "audience_label": "unknown",
+        "machine_authored": false
+       }
+      ],
+      "unlabelled": 5
      }
     }
    },
@@ -423,6 +465,27 @@
         "namespace": "team"
        }
       ]
+     }
+    },
+    "_meta": {
+     "ifc": {
+      "source_classes": [
+       "unknown"
+      ],
+      "audience_labels": [
+       "unknown"
+      ],
+      "machine_authored": false,
+      "items": [
+       {
+        "ref": "",
+        "namespace": "team",
+        "source_class": "unknown",
+        "audience_label": "unknown",
+        "machine_authored": false
+       }
+      ],
+      "unlabelled": 5
      }
     }
    },
@@ -579,6 +642,27 @@
        }
       ]
      }
+    },
+    "_meta": {
+     "ifc": {
+      "source_classes": [
+       "unknown"
+      ],
+      "audience_labels": [
+       "unknown"
+      ],
+      "machine_authored": false,
+      "items": [
+       {
+        "ref": "",
+        "namespace": "team",
+        "source_class": "unknown",
+        "audience_label": "unknown",
+        "machine_authored": false
+       }
+      ],
+      "unlabelled": 5
+     }
     }
    },
    "asked": {
@@ -731,6 +815,27 @@
         "content_excerpt": "the other thread"
        }
       ]
+     }
+    },
+    "_meta": {
+     "ifc": {
+      "source_classes": [
+       "unknown"
+      ],
+      "audience_labels": [
+       "unknown"
+      ],
+      "machine_authored": false,
+      "items": [
+       {
+        "ref": "",
+        "namespace": "team",
+        "source_class": "unknown",
+        "audience_label": "unknown",
+        "machine_authored": false
+       }
+      ],
+      "unlabelled": 5
      }
     }
    },
@@ -893,6 +998,27 @@
        }
       ]
      }
+    },
+    "_meta": {
+     "ifc": {
+      "source_classes": [
+       "unknown"
+      ],
+      "audience_labels": [
+       "unknown"
+      ],
+      "machine_authored": false,
+      "items": [
+       {
+        "ref": "",
+        "namespace": "team",
+        "source_class": "unknown",
+        "audience_label": "unknown",
+        "machine_authored": false
+       }
+      ],
+      "unlabelled": 5
+     }
     }
    },
    "asked": {
@@ -1044,6 +1170,27 @@
         "namespace": "team"
        }
       ]
+     }
+    },
+    "_meta": {
+     "ifc": {
+      "source_classes": [
+       "unknown"
+      ],
+      "audience_labels": [
+       "unknown"
+      ],
+      "machine_authored": false,
+      "items": [
+       {
+        "ref": "",
+        "namespace": "team",
+        "source_class": "unknown",
+        "audience_label": "unknown",
+        "machine_authored": false
+       }
+      ],
+      "unlabelled": 5
      }
     }
    },
@@ -1227,6 +1374,27 @@
         "namespace": "team"
        }
       ]
+     }
+    },
+    "_meta": {
+     "ifc": {
+      "source_classes": [
+       "unknown"
+      ],
+      "audience_labels": [
+       "unknown"
+      ],
+      "machine_authored": false,
+      "items": [
+       {
+        "ref": "",
+        "namespace": "team",
+        "source_class": "unknown",
+        "audience_label": "unknown",
+        "machine_authored": false
+       }
+      ],
+      "unlabelled": 6
      }
     }
    },
@@ -1598,6 +1766,27 @@
        }
       ]
      }
+    },
+    "_meta": {
+     "ifc": {
+      "source_classes": [
+       "unknown"
+      ],
+      "audience_labels": [
+       "unknown"
+      ],
+      "machine_authored": false,
+      "items": [
+       {
+        "ref": "",
+        "namespace": "team",
+        "source_class": "unknown",
+        "audience_label": "unknown",
+        "machine_authored": false
+       }
+      ],
+      "unlabelled": 5
+     }
     }
    },
    "asked": {
@@ -1751,6 +1940,27 @@
        }
       ]
      }
+    },
+    "_meta": {
+     "ifc": {
+      "source_classes": [
+       "unknown"
+      ],
+      "audience_labels": [
+       "unknown"
+      ],
+      "machine_authored": false,
+      "items": [
+       {
+        "ref": "",
+        "namespace": "team",
+        "source_class": "unknown",
+        "audience_label": "unknown",
+        "machine_authored": false
+       }
+      ],
+      "unlabelled": 6
+     }
     }
    },
    "asked": {
@@ -1903,6 +2113,27 @@
         "namespace": "team"
        }
       ]
+     }
+    },
+    "_meta": {
+     "ifc": {
+      "source_classes": [
+       "unknown"
+      ],
+      "audience_labels": [
+       "unknown"
+      ],
+      "machine_authored": false,
+      "items": [
+       {
+        "ref": "",
+        "namespace": "team",
+        "source_class": "unknown",
+        "audience_label": "unknown",
+        "machine_authored": false
+       }
+      ],
+      "unlabelled": 6
      }
     }
    },
