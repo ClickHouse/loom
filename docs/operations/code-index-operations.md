@@ -1095,9 +1095,11 @@ their contents. Use a separate empty path for the compiler checkout, or point
 `scip_checkout_dir` at an existing standalone checkout root. A tier other than the entry's
 primary one needs a directory of its own: a `<scip_checkout_dir>.<producer>` that is a
 link, one that `scip_checkout_dir` links to even while it is missing, one another entry
-names as its `scip_checkout_dir`, or one that holds the checkout or the mirror of any entry
-is refused before any Git command. The JVM tier cleans its checkout, so it refuses such a
-tree as the entry's `scip_checkout_dir` too. The mirror may be the checkout's own `.git`.
+names as its `scip_checkout_dir` is refused before any Git command. So is every tier's
+checkout, the entry's `scip_checkout_dir` included, that holds the checkout or the mirror of
+any entry, that is the filesystem root, or whose path goes up by `..` from something that is
+not a directory. The mirror may be the checkout's own `.git`. The Loom checkout this host runs
+from may hold what is under its `var/`, except as a JVM checkout, which is cleaned.
 `scip_checkout_dir` itself may be a link, and so may a directory above both.
 A worker whose project prerequisites are absent records a skip in `workers.status`; the Tree-sitter tier
 remains available. The text a pass records there (a skip, a failed installer and its
@@ -1207,8 +1209,8 @@ memory the workers process has. The full index of such a tree takes about an hou
   delta pass, which prints a `RESULT:` line. `--checkout` names another tree for that run.
   A tree that another tier or another entry works in is refused, also through a link, and so
   is one that holds an entry's checkout or mirror, whether git ignores it there or not: the
-  commit the tree goes to may track files at that path. Two trees may hold one: the entry's
-  own checkout, and the Loom checkout this host runs from, for what is under its `var/`.
+  commit the tree goes to may track files at that path. The Loom checkout this host runs from
+  may hold what is under its `var/`.
   `run_python_delta.sh` refuses the same trees.
 - **C/C++ submodules.** The tier fetches submodule pins with the entry's access
   token, so a private submodule whose `.gitmodules` URL is an absolute https URL under
@@ -1691,11 +1693,14 @@ readable `scip_commit_jvm_note` row, _Notes_ below) empties the entry first, the
 kept, so it downloads the entry's dependencies again. The tier refuses, with kind
 `permission`, an existing entry directory that holds anything and that it did not mark,
 and leaves it as it was. The root must be a directory of its own: one that is or holds
-HOME, the Loom install or the env file, or that is, holds or sits in
-`LOOM_CODE_REPOS_ROOT`, `LOOM_CODE_SCIP_CHECKOUT_DIR`, a tier checkout beside it
+HOME, the Loom install or the env file, whose path goes up by `..` from something that is not
+a directory, or that is, holds or sits in `LOOM_CODE_REPOS_ROOT`,
+`LOOM_CODE_SCIP_CHECKOUT_DIR`, a tier checkout beside it
 (`<LOOM_CODE_SCIP_CHECKOUT_DIR>.<tier>`) or `LOOM_CODE_SCIP_GO_MODCACHE`, is a skip naming
 the reason: a tier job can write its checkout, so a root inside a checkout or the
-repositories' root would let one repository's build write every other entry's cache. The
+repositories' root would let one repository's build write every other entry's cache. A pass
+fails with kind `permission` before it would remove a directory that holds an entry's
+checkout or mirror. The
 cache sweep removes an entry's directory once no active entry names it ([tier cache
 directories](#tier-cache-directories)).
 
