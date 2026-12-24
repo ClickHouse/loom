@@ -17871,7 +17871,7 @@ in ClickHouse as before.
      the row a top-level read tombstones, and `tests/unit/test_code_link_deps.py` the
      callee a top-level read names; the mixed-version gate does not check this rule.
 
-757. **A derive reads the text a read serves, and every item is derived again once the
+761. **A derive reads the text a read serves, and every item is derived again once the
      fleet does** (`385_served_text_derive_gate.sql`, no statement;
      `item_links.SERVED_TEXT_MIGRATION`). N derives an item's links, mentions and facet
      values from the text a read serves of it, without the hidden passages a read leaves

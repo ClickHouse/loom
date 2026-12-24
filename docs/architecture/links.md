@@ -2414,7 +2414,7 @@ source's record versions written since its last read or the last lap's start, fi
 such an item and starts a catch-up lap, which derives each of them again; a sync turn
 of a source whose turns compare their copies may derive one first. A source whose lap a
 namespace administrator cancelled starts no catch-up lap: its items are derived again
-once the lap resumes or the profile changes ([rule 757](rolling-upgrades.md#the-rules)).
+once the lap resumes or the profile changes ([rule 761](rolling-upgrades.md#the-rules)).
 
 A shipped extractor's version is part of every build's `extractors` digest and of the
 `extractor:<source key>/<id>@<version>` asserter it writes, and each build owns every
