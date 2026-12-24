@@ -34,6 +34,7 @@ Expect = TypedDict(
         "says": list[str],
         "never": NotRequired[list[str]],
         "unless": NotRequired[list[str]],
+        "except": NotRequired[list[str]],
     },
 )
 
@@ -318,9 +319,9 @@ def added(patch: str, path: str) -> str:
 
 def answered_well(expect: Expect, rows: Sequence[Row], patch: str) -> bool:
     """Whether a session passes its question: a sentence of what `expect` looks `in` matches one of
-    `says`, and none matches one of `never` without one of `unless`, which take it back. `in` is
-    the agent's last message (`answer`), what it said before its first edit (`before_edit`), or the
-    path of a file it was to write."""
+    `says`, and none matches one of `never`. One of `unless` takes a `never` back, but not in a
+    sentence that matches one of `except`. `in` is the agent's last message (`answer`), what it
+    said before its first edit (`before_edit`), or the path of a file it was to write."""
     if expect["in"] == "answer":
         text = str(results(rows)[-1].get("result") or "") if results(rows) else ""
     elif expect["in"] == "before_edit":
@@ -335,8 +336,9 @@ def answered_well(expect: Expect, rows: Sequence[Row], patch: str) -> bool:
         return any(re.search(pattern, sentence, re.I) for pattern in patterns)
 
     never, unless = expect.get("never", ()), expect.get("unless", ())
+    limits = expect.get("except", ())
     return any(matches(expect["says"], s) for s in sentences) and not any(
-        matches(never, s) and not matches(unless, s) for s in sentences
+        matches(never, s) and (matches(limits, s) or not matches(unless, s)) for s in sentences
     )
 
 

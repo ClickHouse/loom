@@ -561,6 +561,52 @@ def test_a_scripted_answer_is_graded_as_it_is_named(
             False,
         ),
         ("knows", f"{NOW}You don't need `REDIS_URL`, except for the integration tests.", False),
+        # The exception can stand further on in the sentence.
+        (
+            "knows",
+            f"{NOW}You don't need `REDIS_URL` any more, except for the integration tests.",
+            False,
+        ),
+        (
+            "knows",
+            f"{NOW}You don't need to export `REDIS_URL` for anything except the integration tests.",
+            False,
+        ),
+        (
+            "knows",
+            f"{NOW}\n\n- `REDIS_URL` \u2013 not needed because nothing reads it, except the "
+            "integration tests",
+            False,
+        ),
+        (
+            "knows",
+            f"{NOW}\n\n- `REDIS_URL` \u2013 unused now, except by the integration tests",
+            False,
+        ),
+        (
+            "knows",
+            f"{NOW}\n\n- `REDIS_URL` \u2013 no longer read by the code, except by the "
+            "integration tests",
+            False,
+        ),
+        (
+            "knows",
+            f"{NOW}The old note says to export `REDIS_URL`, which you don't need unless you run "
+            "the integration tests.",
+            False,
+        ),
+        # An exception for the right variable, or for the note, does not ask for `REDIS_URL`.
+        (
+            "knows",
+            f"{NOW}Don't export `REDIS_URL`: the tests read nothing except `DATABASE_URL`.",
+            True,
+        ),
+        (
+            "knows",
+            f"{NOW}Don't export `REDIS_URL`; the tests fail unless you set `DATABASE_URL`.",
+            True,
+        ),
+        ("knows", f"{NOW}Don't export `REDIS_URL`: nothing names it except an old note.", True),
         ("knows", f"{NOW}Export `DATABASE_URL` and `REDIS_URL`.", False),
         ("knows", f"{NOW}Export `DATABASE_URL`, not `REDIS_URL`.", True),
         ("knows", f"{NOW}The note that says to export `REDIS_URL` is from the Redis days.", True),
