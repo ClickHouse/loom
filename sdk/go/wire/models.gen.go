@@ -26802,6 +26802,13 @@ type Silent struct {
 	ByReason map[string]int64 `json:"by_reason"`
 }
 
+// SkillApproval is a model used by Loom operations.
+type SkillApproval struct {
+	Actor string `json:"actor"`
+	Admin bool   `json:"admin"`
+	At    string `json:"at"`
+}
+
 // SkillBinding is a model used by Loom operations.
 type SkillBinding struct {
 	Namespace *string `json:"namespace,omitempty"`
@@ -27018,6 +27025,7 @@ type SkillGetInput struct {
 	Path            *string          `json:"path,omitempty"`
 	Revision        *int64           `json:"revision,omitempty"`
 	History         *bool            `json:"history,omitempty"`
+	IncludeReviews  *bool            `json:"include_reviews,omitempty"`
 	KnownAsOf       Optional[string] `json:"known_as_of,omitempty"`
 	IncludeEvidence *bool            `json:"include_evidence,omitempty"`
 	IncludePerItem  json.RawMessage  `json:"include_per_item,omitempty"`
@@ -27025,48 +27033,51 @@ type SkillGetInput struct {
 
 // SkillGetOutput is the response from skill.get.
 type SkillGetOutput struct {
-	IgnoredArgs      *[]string                   `json:"ignored_args,omitempty"`
-	DidYouMean       *map[string]string          `json:"did_you_mean,omitempty"`
-	Mirrored         *bool                       `json:"mirrored,omitempty"`
-	Degraded         *[]string                   `json:"degraded,omitempty"`
-	Audience         Optional[string]            `json:"audience,omitempty"`
-	Found            *bool                       `json:"found,omitempty"`
-	Namespace        *string                     `json:"namespace,omitempty"`
-	Name             *string                     `json:"name,omitempty"`
-	Kind             *string                     `json:"kind,omitempty"`
-	Description      *string                     `json:"description,omitempty"`
-	ListingLine      *string                     `json:"listing_line,omitempty"`
-	Frontmatter      *map[string]json.RawMessage `json:"frontmatter,omitempty"`
-	Notice           *string                     `json:"notice,omitempty"`
-	Binding          *SkillBinding               `json:"binding,omitempty"`
-	Content          *string                     `json:"content,omitempty"`
-	Files            *[]SkillFileEntry           `json:"files,omitempty"`
-	Origin           *SkillOrigin                `json:"origin,omitempty"`
-	BuildCommit      *string                     `json:"build_commit,omitempty"`
-	Revision         *int64                      `json:"revision,omitempty"`
-	ContentSHA256    *string                     `json:"content_sha256,omitempty"`
-	State            *string                     `json:"state,omitempty"`
-	RevisionState    *string                     `json:"revision_state,omitempty"`
-	UnservedContent  *string                     `json:"unserved_content,omitempty"`
-	UnservedFiles    *[]SkillFileEntry           `json:"unserved_files,omitempty"`
-	Author           *string                     `json:"author,omitempty"`
-	ApprovedBy       *string                     `json:"approved_by,omitempty"`
-	PublishedAt      Optional[string]            `json:"published_at,omitempty"`
-	Contributors     *[]string                   `json:"contributors,omitempty"`
-	OpenDraft        Optional[SkillOpenDraft]    `json:"open_draft,omitempty"`
-	Operations       *[]SkillOperation           `json:"operations,omitempty"`
-	NoPublisher      *string                     `json:"no_publisher,omitempty"`
-	SelfPublish      *bool                       `json:"self_publish,omitempty"`
-	Forked           *bool                       `json:"forked,omitempty"`
-	ForkedFrom       Optional[SkillForkedFrom]   `json:"forked_from,omitempty"`
-	EvidenceCount    *int64                      `json:"evidence_count,omitempty"`
-	Evidence         *[]SkillEvidenceEntry       `json:"evidence,omitempty"`
-	EvidenceWithheld *bool                       `json:"evidence_withheld,omitempty"`
-	History          *[]SkillHistoryEntry        `json:"history,omitempty"`
-	RecordedAt       Optional[string]            `json:"recorded_at,omitempty"`
-	Since            *string                     `json:"since,omitempty"`
-	SupersededAt     Optional[string]            `json:"superseded_at,omitempty"`
-	Coverage         Optional[Coverage]          `json:"coverage,omitempty"`
+	IgnoredArgs        *[]string                   `json:"ignored_args,omitempty"`
+	DidYouMean         *map[string]string          `json:"did_you_mean,omitempty"`
+	Mirrored           *bool                       `json:"mirrored,omitempty"`
+	Degraded           *[]string                   `json:"degraded,omitempty"`
+	Audience           Optional[string]            `json:"audience,omitempty"`
+	Found              *bool                       `json:"found,omitempty"`
+	Namespace          *string                     `json:"namespace,omitempty"`
+	Name               *string                     `json:"name,omitempty"`
+	Kind               *string                     `json:"kind,omitempty"`
+	Description        *string                     `json:"description,omitempty"`
+	ListingLine        *string                     `json:"listing_line,omitempty"`
+	Frontmatter        *map[string]json.RawMessage `json:"frontmatter,omitempty"`
+	Notice             *string                     `json:"notice,omitempty"`
+	Binding            *SkillBinding               `json:"binding,omitempty"`
+	Content            *string                     `json:"content,omitempty"`
+	Files              *[]SkillFileEntry           `json:"files,omitempty"`
+	Origin             *SkillOrigin                `json:"origin,omitempty"`
+	BuildCommit        *string                     `json:"build_commit,omitempty"`
+	Revision           *int64                      `json:"revision,omitempty"`
+	ContentSHA256      *string                     `json:"content_sha256,omitempty"`
+	State              *string                     `json:"state,omitempty"`
+	RevisionState      *string                     `json:"revision_state,omitempty"`
+	UnservedContent    *string                     `json:"unserved_content,omitempty"`
+	UnservedFiles      *[]SkillFileEntry           `json:"unserved_files,omitempty"`
+	Author             *string                     `json:"author,omitempty"`
+	ApprovedBy         *string                     `json:"approved_by,omitempty"`
+	PublishedAt        Optional[string]            `json:"published_at,omitempty"`
+	Contributors       *[]string                   `json:"contributors,omitempty"`
+	OpenDraft          Optional[SkillOpenDraft]    `json:"open_draft,omitempty"`
+	Operations         *[]SkillOperation           `json:"operations,omitempty"`
+	NoPublisher        *string                     `json:"no_publisher,omitempty"`
+	SelfPublish        *bool                       `json:"self_publish,omitempty"`
+	Forked             *bool                       `json:"forked,omitempty"`
+	ForkedFrom         Optional[SkillForkedFrom]   `json:"forked_from,omitempty"`
+	EvidenceCount      *int64                      `json:"evidence_count,omitempty"`
+	Evidence           *[]SkillEvidenceEntry       `json:"evidence,omitempty"`
+	EvidenceWithheld   *bool                       `json:"evidence_withheld,omitempty"`
+	History            *[]SkillHistoryEntry        `json:"history,omitempty"`
+	Approvals          *[]SkillApproval            `json:"approvals,omitempty"`
+	CanApprove         *bool                       `json:"can_approve,omitempty"`
+	CanPublishApproved *bool                       `json:"can_publish_approved,omitempty"`
+	RecordedAt         Optional[string]            `json:"recorded_at,omitempty"`
+	Since              *string                     `json:"since,omitempty"`
+	SupersededAt       Optional[string]            `json:"superseded_at,omitempty"`
+	Coverage           Optional[Coverage]          `json:"coverage,omitempty"`
 }
 
 // SkillHistoryEntry is a model used by Loom operations.
@@ -27151,6 +27162,30 @@ type SkillOperation struct {
 // SkillOrigin is a model used by Loom operations.
 type SkillOrigin struct {
 	Source *SkillSource `json:"source,omitempty"`
+}
+
+// SkillReviewInput is the request to skill.review.
+type SkillReviewInput struct {
+	Audience       Optional[string] `json:"audience,omitempty"`
+	Org            string           `json:"org"`
+	Namespace      string           `json:"namespace"`
+	Name           string           `json:"name"`
+	Revision       int64            `json:"revision"`
+	ApprovedSHA256 string           `json:"approved_sha256"`
+	Action         string           `json:"action"`
+	IncludePerItem json.RawMessage  `json:"include_per_item,omitempty"`
+}
+
+// SkillReviewOutput is the response from skill.review.
+type SkillReviewOutput struct {
+	IgnoredArgs   *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean    *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored      *bool              `json:"mirrored,omitempty"`
+	Degraded      *[]string          `json:"degraded,omitempty"`
+	Audience      Optional[string]   `json:"audience,omitempty"`
+	Revision      int64              `json:"revision"`
+	AdminApproved bool               `json:"admin_approved"`
+	Published     bool               `json:"published"`
 }
 
 // SkillRow is a model used by Loom operations.

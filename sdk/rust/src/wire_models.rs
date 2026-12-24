@@ -2831,6 +2831,7 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
     ("skill.fork", true, false, &["namespace", "org"], &[]),
     ("skill.delete", true, false, &["namespace", "org"], &[]),
     ("skill.decide", true, false, &["namespace", "org"], &[]),
+    ("skill.review", true, false, &["namespace", "org"], &[]),
     ("skill.usage", true, true, &["namespace", "org"], &[]),
     (
         "stewardship.assign",
@@ -140733,6 +140734,14 @@ pub struct SkillHistoryEntry {
     pub note: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SkillApproval {
+    pub actor: String,
+    pub admin: bool,
+    pub at: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum SkillGetOutputSince {
@@ -140817,6 +140826,12 @@ pub struct SkillGetOutput {
     pub evidence_withheld: bool,
     #[serde(default = "default_skill_get_output_history")]
     pub history: Vec<SkillHistoryEntry>,
+    #[serde(default = "default_skill_get_output_approvals")]
+    pub approvals: Vec<SkillApproval>,
+    #[serde(default = "default_skill_get_output_can_approve")]
+    pub can_approve: bool,
+    #[serde(default = "default_skill_get_output_can_publish_approved")]
+    pub can_publish_approved: bool,
     #[serde(default = "default_skill_get_output_recorded_at")]
     pub recorded_at: Option<String>,
     #[serde(default = "default_skill_get_output_since")]
@@ -140915,6 +140930,12 @@ pub struct SkillGetInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub include_reviews: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub known_as_of: Option<Option<String>>,
@@ -140947,6 +140968,7 @@ impl SkillGetInput {
             path: None,
             revision: None,
             history: None,
+            include_reviews: None,
             known_as_of: None,
             include_evidence: None,
             include_per_item: None,
@@ -141018,6 +141040,10 @@ impl SkillGetInput {
     }
     pub fn history(mut self, history: bool) -> Self {
         self.history = Some(history);
+        self
+    }
+    pub fn include_reviews(mut self, include_reviews: bool) -> Self {
+        self.include_reviews = Some(include_reviews);
         self
     }
     pub fn known_as_of(mut self, known_as_of: impl Into<String>) -> Self {
@@ -141364,6 +141390,108 @@ impl SkillListInput {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<SkillListOutput>, crate::CallFailure> {
         client.call("skill.list", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SkillReviewOutput {
+    #[serde(default = "default_skill_review_output_audience")]
+    pub audience: Option<String>,
+    pub revision: Integer,
+    pub admin_approved: bool,
+    pub published: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum SkillReviewInputAction {
+    #[serde(rename = "approve")]
+    Approve,
+    #[serde(rename = "publish")]
+    Publish,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SkillReviewInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub audience: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    pub name: String,
+    pub revision: Integer,
+    pub approved_sha256: String,
+    pub action: SkillReviewInputAction,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
+}
+impl SkillReviewInput {
+    pub fn new(
+        name: impl Into<String>,
+        revision: impl Into<Integer>,
+        approved_sha256: impl Into<String>,
+        action: SkillReviewInputAction,
+    ) -> Self {
+        Self {
+            audience: None,
+            org: None,
+            namespace: None,
+            name: name.into(),
+            revision: revision.into(),
+            approved_sha256: approved_sha256.into(),
+            action,
+            include_per_item: None,
+        }
+    }
+    pub fn audience(mut self, audience: impl Into<String>) -> Self {
+        self.audience = Some(Some(audience.into()));
+        self
+    }
+    pub fn audience_null(mut self) -> Self {
+        self.audience = Some(None);
+        self
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<SkillReviewOutput>, crate::CallFailure> {
+        client.call("skill.review", &self, options).await
     }
 }
 
@@ -172092,6 +172220,15 @@ fn default_skill_history_entry_note() -> String {
 fn default_skill_get_output_history() -> Vec<SkillHistoryEntry> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_skill_get_output_approvals() -> Vec<SkillApproval> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_skill_get_output_can_approve() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_skill_get_output_can_publish_approved() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_skill_get_output_recorded_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -172148,6 +172285,9 @@ fn default_skill_list_output_coverage() -> Option<Coverage> {
 }
 fn default_skill_list_output_namespaces_not_listed() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_skill_review_output_audience() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_skill_save_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")

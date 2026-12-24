@@ -480,7 +480,7 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (D, "loom._migration_lock"),
         ),
     ),
-    ("skills.delete", ((D, "loom.skills"),)),
+    ("skills.delete", ((D, "loom.skill_reviews"), (D, "loom.skills"))),
     (
         "knowledge_suites.delete",
         (
