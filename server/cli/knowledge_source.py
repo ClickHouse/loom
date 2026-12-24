@@ -18,12 +18,13 @@ An add of follow and propose items alone needs none, since nothing of a followed
 offered channel is read before its notice is confirmed, and an offered one is read once
 a person adds the app; Loom never joins a channel. `add --private-channels
 members|namespace` reads private channels on a restricted namespace, and `namespace`
-access needs `--audience-attested`; both are set when the source is added. A field an
-older server did not apply ends the command with 1. `add --retention-days` and
-`--retention-scope` set the retention a source starts with, `add --rule-json` the
-exclusion rules, and `--follow-store` makes a recording source delete what Zoom deleted,
-read back with `knowledge.source.inspect` after the add; the SDK CLI's `loom sources
-retention` and `loom sources rules` change them later.
+access needs `--audience-attested`; both are set when the source is added, as is a
+`linear` source's `--private-teams-attested`, which its `private_teams` access `namespace`
+(`--kind-option`) needs. A field an older server did not apply ends the command with 1.
+`add --retention-days` and `--retention-scope` set the retention a source starts with,
+`add --rule-json` the exclusion rules, and `--follow-store` makes a recording source
+delete what Zoom deleted, read back with `knowledge.source.inspect` after the add; the SDK
+CLI's `loom sources retention` and `loom sources rules` change them later.
 `update --pause` and `--resume` pause and resume a source, and `update
 --description`, `--tag`, `--item-description`, `--item-tag`, `--authority`,
 `--example-json`, `--archived-on` and `--preferred` set a source's card, alone in their
@@ -392,6 +393,7 @@ def _register_add(ssub: Any) -> None:
     )
     _attesting(p_add)
     _private_channels(p_add)
+    _private_teams(p_add)
     _kind_option(p_add)
     _rating(p_add)
     p_add.set_defaults(func=_cmd_add)
@@ -417,25 +419,42 @@ def _private_channels(p: argparse.ArgumentParser) -> None:
     )
 
 
+def _private_teams(p: argparse.ArgumentParser) -> None:
+    # On add only: a source's access is set when it is added.
+    p.add_argument(
+        "--private-teams-attested",
+        action="store_true",
+        default=False,
+        help="linear: attest that every reader of the namespace may read the issues of the "
+        'private teams the source reads, which --kind-option private_teams:=\'{"access": '
+        '"namespace"}\' needs; only a person gives it',
+    )
+
+
 def _private_options(args: argparse.Namespace) -> dict[str, Any]:
-    """The `kind_options` the private-channel and private-repository flags give."""
+    """The `kind_options` the private-channel, private-team and private-repository flags
+    give."""
     out: dict[str, Any] = {}
     if access := getattr(args, "private_channels", None):
         out["private_channels"] = {"access": access}
     if getattr(args, "audience_attested", False):
         out["audience_attested"] = True
+    if getattr(args, "private_teams_attested", False):
+        out["private_teams_attested"] = True
     if getattr(args, "private_repositories_attested", None):
         out["private_repositories_attested"] = True
     return out
 
 
 def _private_flags(args: argparse.Namespace) -> list[str]:
-    """The run's private-channel and private-repository flags, for a command that runs it
-    again."""
+    """The run's private-channel, private-team and private-repository flags, for a command
+    that runs it again."""
     access = getattr(args, "private_channels", None)
     flags = option("--private-channels", access) if access else []
     if getattr(args, "audience_attested", False):
         flags.append("--audience-attested")
+    if getattr(args, "private_teams_attested", False):
+        flags.append("--private-teams-attested")
     if getattr(args, "private_repositories_attested", None):
         flags.append("--private-repositories-attested")
     return flags

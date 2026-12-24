@@ -343,8 +343,15 @@ export interface KnowledgeSourceTeam {
   private: boolean;
   /** A private team's issues left out at its last full listing; null before one. */
   withheld?: number | null;
-  /** The copies the source holds of the team's issues; null to a caller shown its name alone. */
+  /** The team's copies the caller may read; null to a caller shown its name alone. */
   documents?: number | null;
+  /** A source that keeps private teams for their members: fresh, stale or unknown
+   *  (`containerStateWords`); "" or absent for any other source. */
+  listing_state?: string;
+  /** The same source's read of a private team's members, to a caller shown the team in
+   *  full: ok, unread or members_over_limit (`containerStateWords`); "" or absent
+   *  otherwise. */
+  acl_state?: string;
 }
 
 /** One repository of a github source, as its sync turns left it. */
@@ -421,16 +428,21 @@ const TEAM_STATUS_WORDS: Record<string, string> = {
   not_visible: "Not visible to the key: its copies stay",
 };
 
-/** One team's line in a source's details: its status in words, then its counts. A team the
- *  key no longer sees is taken as private when `private` says so, and its copies go. */
+/** One team's line in a source's details: its status in words, then its counts, then how
+ *  a source that keeps private teams for their members read its lists. A team the key no
+ *  longer sees is taken as private when `private` says so, and its copies go. */
 export function teamLine(t: KnowledgeSourceTeam): string {
-  const words =
-    t.status === "not_visible" && t.private
-      ? "Not visible to the key: taken as private; its copies are removed"
-      : (TEAM_STATUS_WORDS[t.status] ?? t.status);
+  let words = TEAM_STATUS_WORDS[t.status] ?? t.status;
+  if (t.status === "not_visible" && t.private) {
+    words = "Not visible to the key: taken as private; its copies are removed";
+  } else if (t.status === "ok" && t.private) {
+    words = "Private: its issues are read";
+  }
   const parts = [words];
   if (t.documents != null) parts.push(`${fmtInt(t.documents)} ${t.documents === 1 ? "copy" : "copies"}`);
   if (t.withheld != null) parts.push(`${fmtInt(t.withheld)} ${t.withheld === 1 ? "issue" : "issues"} withheld`);
+  if (t.acl_state) parts.push(containerStateWords(t.acl_state));
+  if (t.listing_state && t.listing_state !== "fresh") parts.push(containerStateWords(t.listing_state));
   return parts.join("; ");
 }
 

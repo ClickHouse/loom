@@ -1103,24 +1103,22 @@ def _derive_input(
     *,
     notes: int = 0,
     turn_maps: Mapping[tuple[str, str, int], TurnMap | None] | None = None,
-    cuts: Sequence[tuple[int, int]] | None = None,
+    served: hidden_text.Served | None = None,
 ) -> DeriveInput:
-    """What the contributors read of `d`'s row: the text a read serves of it
-    (`served_text`), or, with `cuts`, the row's own text, served already by a dry run
-    (`source_profile._as_served`) from a stored text that held the `cuts` it leaves out.
-    Block rules read the row's text as it is, with its turn map (`DeriveInput.block_text`)."""
+    """What the contributors read of `d`'s row: the text a read serves of it, the passages
+    that text keeps and the ranges of the stored text it leaves out. That is `served`
+    when a dry run served the row already (`source_profile._as_served`, whose row holds
+    `served.text`), else `served_text` of the stored row. Block rules read the row's text
+    as it is, with its turn map (`DeriveInput.block_text`)."""
     row = d.row
-    if cuts is None:
+    if served is None:
         served = served_text(row)
-        text, kept, cuts = served.text, [(p.start, p.end) for p in served.passages], served.cuts
-    else:
-        text, kept = row.content, hidden_text.row_ranges(row)
     blocks = bool(profile.profile.blocks)
     return DeriveInput(
         item=d.item,
         owner_address=owner_address(row.source_uri),
         title=row.title,
-        text=text,
+        text=served.text,
         tags=tuple(row.tags),
         metadata=json_object(row.metadata),
         profile=profile,
@@ -1132,8 +1130,8 @@ def _derive_input(
         notes=notes,
         facet_compiled=ext.facet_compiled,
         facet_limit=settings.knowledge_facets_per_item_max,
-        hidden=tuple(kept),
-        cuts=tuple(cuts),
+        hidden=tuple((p.start, p.end) for p in served.passages),
+        cuts=served.cuts,
         block_text=row.content if blocks else "",
         block_hidden=tuple(hidden_text.row_spans(row)) if blocks else (),
         turn_map=(turn_maps or {}).get((row.namespace, row.source_uri, row.revision)),
@@ -2067,19 +2065,19 @@ async def preview_plan[T](
     *,
     notes: int = 0,
     beside: Callable[[DeriveInput], T] | None = None,
-    cuts: Mapping[str, Sequence[tuple[int, int]]] | None = None,
+    served: Mapping[str, hidden_text.Served] | None = None,
 ) -> tuple[Plan, list[T]]:
     """What a derive of `rows`, stored copies of one source in one namespace, under
     `profile` would do to their links: the registered contributors over the input a
     derive reads of each row (`_derive_input`), the extractors of `ext`, read by the
     caller, keeping the first `notes` matches of each, then `plan` alone, one owner a row
     in their order, nothing written and no record read. With it, `beside` over each row's
-    input in the contributors' step, its results in the rows' order. `cuts`, by address,
-    holds the ranges of the stored text a row a dry run served already leaves out
+    input in the contributors' step, its results in the rows' order. `served`, by address,
+    holds what a dry run served of a row from a stored text it cut ranges out of
     (`source_profile._as_served`): the row is read as a derive reads its stored row, and
     a discussion's turn map, whose offsets are into the stored text, is carried across
-    them onto the row's text (`machine_blocks.remap_turns`), so each block is its own
-    turn's. A row it does not name is served here, as a derive serves it."""
+    those cuts onto the row's text (`machine_blocks.remap_turns`), so each block is its
+    own turn's. A row it does not name is served here, as a derive serves it."""
     derived = [
         _Derived(
             r,
@@ -2092,14 +2090,14 @@ async def preview_plan[T](
         for r in rows
     ]
     org, namespace = rows[0].org, rows[0].namespace
-    cuts = cuts or {}
+    served = served or {}
+    cut = {uri: [(a, b, "") for a, b in s.cuts] for uri, s in served.items()}
     stored_maps = await read_turn_maps(org, rows) if profile.profile.blocks else {}
-    maps = {
-        k: machine_blocks.remap_turns(tm, [(a, b, "") for a, b in cuts.get(k[1], ())])
-        for k, tm in stored_maps.items()
-    }
+    maps = {k: machine_blocks.remap_turns(tm, cut.get(k[1], [])) for k, tm in stored_maps.items()}
     inputs = [
-        _derive_input(d, profile, ext, notes=notes, turn_maps=maps, cuts=cuts.get(d.row.source_uri))
+        _derive_input(
+            d, profile, ext, notes=notes, turn_maps=maps, served=served.get(d.row.source_uri)
+        )
         for d in derived
     ]
     made, extra = await _contribute_beside(inputs, beside)
