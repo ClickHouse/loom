@@ -1197,6 +1197,51 @@ async def test_a_copy_only_the_words_leg_returned_takes_its_texts_stored_vector(
     ]
 
 
+async def test_a_private_hit_and_a_shared_copy_of_one_key_take_each_its_own_stored_vector(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With the private scope the words leg alone returns the private key `k` and the
+    namespace's shared copy of `k`, the vector legs having ranked both past their limit.
+    Each is served at its own text's stored vector: the private hit from the read of the
+    identity's versions, the copy from the read of the served copies. Fails when the two
+    hits are split or matched by their key alone, which gives both one distance or reads
+    the copy as a private version."""
+    _copies_held(monkeypatch, 1)
+    shared_key = (*store.SHARED_IDENTITY, "k")
+
+    async def _shared_at(*_a: Any) -> reads.SharedSet:
+        return reads.SharedSet({"k": reads.SharedCopy("k", 300, "current", None)}, oldest=100)
+
+    async def _shared_candidates(
+        sql: str, params: dict[str, Any], pairs: Any, measure: str
+    ) -> list[Candidate]:
+        return [Candidate(shared_key, "", 1.0)] if measure == "score" else []
+
+    read: list[tuple[str, Any]] = []
+
+    async def _candidates(
+        sql: str, params: dict[str, Any], measure: str, **_k: Any
+    ) -> list[Candidate]:
+        if "{held:Array" in sql:
+            read.append(("held", params["held"]))
+            return [Candidate(KEY, "abc", 0.2)]
+        if "pairs" in params:
+            read.append(("copies", params["pairs"]))
+            return [Candidate(shared_key, "", 0.4)]
+        return [] if measure == "value_distance" else [Candidate(KEY, "abc", 2.0)]
+
+    monkeypatch.setattr(reads, "shared_at", _shared_at)
+    monkeypatch.setattr(store, "shared_candidates", _shared_candidates)
+    monkeypatch.setattr(store, "candidates", _candidates)
+    with degradations.unit():
+        out = await past_time.search_at(_asked(), INSTANTS)
+    assert read == [("held", [(*KEY, "abc")]), ("copies", [("k", 300)])]
+    assert [(h._row_identity, h.matched_on, h.similarity, h.distance) for h in out.results] == [
+        (KEY[:3], "vector", 0.8, 0.2),
+        (store.SHARED_IDENTITY, "vector", 0.6, 0.4),
+    ]
+
+
 async def test_candidates_total_counts_the_ranked_shared_copies(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
