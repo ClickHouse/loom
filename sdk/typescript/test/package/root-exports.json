@@ -96,5 +96,6 @@
   "sameServer",
   "toolDefinitions",
   "whoami",
-  "withLevel"
+  "withLevel",
+  "writeLabelsOf"
 ]

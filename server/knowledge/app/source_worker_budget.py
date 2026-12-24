@@ -59,12 +59,22 @@ class TurnBudget:
     declared: Declared | None
 
     @classmethod
-    def of(cls, src: KnowledgeSource, holder: str, detail: Mapping[str, Any]) -> TurnBudget:
+    def of(
+        cls,
+        src: KnowledgeSource,
+        holder: str,
+        detail: Mapping[str, Any],
+        *,
+        method_class: str = "default",
+    ) -> TurnBudget:
         """The hold of the turn `holder` on `src`, with the rate declared in `detail`, the
-        sync state its caller read. A worker turn draws one method class."""
+        sync state its caller read. A worker turn draws one method class: a document turn
+        `default`, an identity turn `identity`, so reading users and groups never spends
+        the share of the source's document reads. Both are paced to the source's declared
+        rate."""
         credential, upstream = source_draw.key_parts(src)
         declared = source_draw.declared_of(src, detail).get("default")
-        return cls(BudgetKey(src.org, credential, upstream), holder, declared)
+        return cls(BudgetKey(src.org, credential, upstream, method_class), holder, declared)
 
     async def observe(self, answers: Sequence[KnowledgeSourceWorkerRateLimitAnswer]) -> None:
         """Count each rate-limit answer of an exchange, then teach the budget all of them

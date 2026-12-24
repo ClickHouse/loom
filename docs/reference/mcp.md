@@ -1092,7 +1092,7 @@ The default listing is 9 tools, 22,679 bytes (22.7 KB) and 5,669 tokens. The bud
 | --- | ---: | ---: | ---: | ---: |
 | Default: `core`, `standard` | 9 | 22,679 | 22.7 | 5,669 |
 | `core`, `compact` | 9 | 14,040 | 14.0 | 3,510 |
-| `core`, `full` | 9 | 105,539 | 105.5 | 26,384 |
+| `core`, `full` | 9 | 105,808 | 105.8 | 26,452 |
 | `core`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 17 | 36,543 | 36.5 | 9,135 |
 | `coding`, `standard` | 24 | 42,627 | 42.6 | 10,656 |
 | `coding`, `compact` | 24 | 29,775 | 29.8 | 7,443 |
@@ -1105,7 +1105,7 @@ The default listing is 9 tools, 22,679 bytes (22.7 KB) and 5,669 tokens. The bud
 | `tracker`, `standard` | 16 | 24,984 | 25.0 | 6,246 |
 | `readonly`, `standard` | 47 | 58,548 | 58.5 | 14,637 |
 | `assistant`, `standard` | 37 | 67,602 | 67.6 | 16,900 |
-| `all`, `standard` | 80 | 123,487 | 123.5 | 30,871 |
+| `all`, `standard` | 80 | 123,606 | 123.6 | 30,901 |
 | `context`, `standard` | 4 | 12,809 | 12.8 | 3,202 |
 | `core+context`, `standard` | 11 | 30,410 | 30.4 | 7,602 |
 | `coding+context`, `standard` | 26 | 51,831 | 51.8 | 12,957 |
@@ -1119,16 +1119,16 @@ Other combinations of the selectors:
 | `tracker`, `compact` | 16 | 14,892 | 14.9 | 3,723 |
 | `readonly`, `compact` | 47 | 45,496 | 45.5 | 11,374 |
 | `assistant`, `compact` | 37 | 54,284 | 54.3 | 13,571 |
-| `all`, `compact` | 80 | 90,988 | 91.0 | 22,747 |
+| `all`, `compact` | 80 | 91,098 | 91.1 | 22,774 |
 | `context`, `compact` | 4 | 10,908 | 10.9 | 2,727 |
 | `core+context`, `compact` | 11 | 21,717 | 21.7 | 5,429 |
 | `coding+context`, `compact` | 26 | 39,636 | 39.6 | 9,909 |
-| `all`, `full` | 80 | 520,738 | 520.7 | 130,184 |
+| `all`, `full` | 80 | 521,344 | 521.3 | 130,336 |
 | `coding+tracker`, `standard` | 34 | 53,685 | 53.7 | 13,421 |
-| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 97 | 146,359 | 146.4 | 36,589 |
+| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 97 | 146,478 | 146.5 | 36,619 |
 | `readonly`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 64 | 81,420 | 81.4 | 20,355 |
 | `core+context`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 19 | 44,274 | 44.3 | 11,068 |
-| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true`, `LOOM_MCP_CODE_UPLOAD_TOOLS=true` | 99 | 147,394 | 147.4 | 36,848 |
+| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true`, `LOOM_MCP_CODE_UPLOAD_TOOLS=true` | 99 | 147,513 | 147.5 | 36,878 |
 | `coding`, `plugin`, `X-Loom-Tool-Loading: on-demand` | 21 | 26,754 | 26.8 | 6,688 |
 | `coding`, `plugin`, `mode=code`, `X-Loom-Tool-Loading: on-demand` | 14 | 16,072 | 16.1 | 4,018 |
 
@@ -1393,8 +1393,8 @@ arguments."` followed by each field error, every unknown key with the field
   ```
 
   `structuredContent` carries the same parts: `errors`, `op`, `required`,
-  `optional`, `unknown` (key → suggestion) and `example`. `errors` lists up to
-  the first 20 errors as the HTTP `detail.errors` does, none with `input`, and
+  `optional`, `unknown` (key → suggestion) and `example`. `errors` lists the
+  first 20 errors as the HTTP `detail.errors` does, none with `input`, and
   `errors_more` counts the errors left out
   ([the error envelope](./errors.md#the-error-envelope-over-http)). The text
   shows the first four errors and then `(+N more errors)`, a count of every

@@ -496,12 +496,14 @@ runs the revocation leg first, starting no entry past a quarter of the pass
 ([revocation of a rolling source](#revocation-of-a-rolling-source)), then the sources leg,
 then the rolling leg ([rolling sources](#rolling-sources)), then the release leg (what
 released legal holds let go), then the catalogue leg ([card tags](#card-tags)), then the
-opt-out leg ([attribution opt-out](#attribution-opt-out-leg)), and last the advice leg
+opt-out leg ([attribution opt-out](#attribution-opt-out-leg)), then the floor leg, which
+counts the current extractor versions below the precision floor
+([extractor audits](links.md#extractor-audits)), and last the advice leg
 ([mode advice](source-contract.md#mode-advice)), which starts no namespace in the pass's
 last 5 minutes. The sources leg starts no source past half the pass's deadline and the
 rolling leg none past 70% of it. A failed revocation, sources or rolling leg is noted on
-the pass and the release leg still runs; a failed catalogue, opt-out or advice leg is
-noted and the other legs' counts stand. A pass whose only failures are the advice leg's
+the pass and the release leg still runs; a failed catalogue, opt-out, floor or advice leg
+is noted and the other legs' counts stand. A pass whose only failures are the advice leg's
 waits the worker's interval, not the sooner retry a failed pass gets: a namespace whose
 advice failed is due again a day later. Five deployment-wide reads (the active sources,
 the governance rows, the controls that can delete, the sources with an active exclusion
@@ -1008,9 +1010,11 @@ same lease, so of the two writes, the one that comes second refuses.
 
 ### Evidence of deletion
 
-Loom acts on positive evidence only. The store check asks Zoom's "get meeting recordings"
-(`GET /meetings/{uuid}/recordings`, `recording.recording_state`) for each stored
-transcript's meeting instance (`metadata.ingested_from`):
+Loom acts on positive evidence only. The store check reads cloud transcripts alone: a
+copy read from a meeting transcript (revision `<start>#meeting`) has no cloud recording
+to ask about, and a meeting's summary retires with its transcript. It asks Zoom's "get
+meeting recordings" (`GET /meetings/{uuid}/recordings`, `recording.recording_state`) for
+each stored transcript's meeting instance (`metadata.ingested_from`):
 
 | Zoom's answer                      | Series visible to the credential | Verdict                                                    |
 | ---------------------------------- | -------------------------------- | ---------------------------------------------------------- |

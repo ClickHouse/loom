@@ -266,13 +266,17 @@ async def offered(
     for its answer or its renewed hold. A job passed over is not leased, read or written,
     except one with no value in the column the read leaves a route out by (an earlier
     build queued it): its route format is written (`fill_route_format`), so the next read
-    leaves it out and its namespace offers its next job."""
+    leaves it out and its namespace offers its next job. A job of an org the pass takes no
+    work of (`org_registry.takes_work` over `refused`), which the read could not leave
+    out, is left out first: it is neither kept, passed over nor written, and probes no
+    route."""
     jobs = await due(
         limit, stale_after_s=stale_after_s, refused=refused, lane=lane, probing=probing
     )
     kept: list[dict[str, Any]] = []
     passed: Counter[str] = Counter()
-    for job in jobs:
+    # The read misses a deleted org's job under ClickHouse, and on a cell an org with no row.
+    for job in org_registry.taken(jobs, refused, lambda j: j["org"]):
         route = route_of(job)
         released = bool(route) and dependency_holds.service_released(route)
         if released and route not in probing:

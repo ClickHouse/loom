@@ -101,7 +101,7 @@ async def test_skill_binding(monkeypatch: pytest.MonkeyPatch) -> None:
     with acting_as(ALICE):
         draft = await handle_skill_save(save_input(_folder("plain", NAMESPACE_TOKEN), 1))
     unserved = await _get(ALICE, "plain", revision=draft.revision)
-    assert "not reviewed" in unserved.notice and NAMES in unserved.notice
+    assert "is a draft." in unserved.notice and NAMES in unserved.notice
     assert unserved.binding.writable is True
 
     for unbound in (

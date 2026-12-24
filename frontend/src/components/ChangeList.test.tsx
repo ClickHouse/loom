@@ -112,7 +112,7 @@ describe("ChangeList", () => {
     expect(screen.getByRole("button", { name: "deploy/freeze" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "deploy/window" })).toBeTruthy();
     expect(screen.getByTestId("change-list-coverage").textContent).toContain(COVERAGE.summary);
-    expect(list.textContent).toContain("2029-12-30T10:00:00Z · human:ana");
+    expect(list.textContent).toContain("2029-12-30T10:00:00Z · written by human:ana");
     expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
   });
 

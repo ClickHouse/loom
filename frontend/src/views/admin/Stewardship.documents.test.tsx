@@ -112,7 +112,7 @@ const served = (over: Partial<KnowledgeDocument> = {}): KnowledgeDocument => ({
 /** The rows of the register that name the address, in order. */
 async function rows() {
   render(<StewardshipPanel />);
-  const table = await screen.findByRole("table", { name: "Stewardship" });
+  const table = await screen.findByRole("table", { name: "Owners & review dates" });
   return within(table).getAllByRole("row", { name: new RegExp(URI.replace(".", "\\.")) });
 }
 
@@ -159,14 +159,14 @@ describe("a document in the register", () => {
     expect(within(memory).queryByText("Document")).toBeNull();
 
     await userEvent.click(within(document).getByRole("button", { name: `Actions for ${URI}` }));
-    await userEvent.click(await screen.findByRole("menuitem", { name: "End stewardship" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Stop tracking reviews" }));
     await waitFor(() =>
       expect(assignStewardship).toHaveBeenCalledWith(SCOPE, TARGET, { steward: "", review_every_days: 0 }),
     );
     expect(vi.mocked(confirmAction).mock.calls[0][0].message).toMatch(/^The document stays as it is\./);
 
     await userEvent.click(within(memory).getByRole("button", { name: `Actions for ${URI}` }));
-    await userEvent.click(await screen.findByRole("menuitem", { name: "End stewardship" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Stop tracking reviews" }));
     await waitFor(() =>
       expect(assignStewardship).toHaveBeenLastCalledWith(
         SCOPE,
@@ -188,7 +188,7 @@ describe("a document in the register", () => {
     });
     seed("viewer");
     render(<StewardshipPanel />);
-    const table = await screen.findByRole("table", { name: "Stewardship" });
+    const table = await screen.findByRole("table", { name: "Owners & review dates" });
     const [marked] = within(table).getAllByRole("row", { name: new RegExp(URI.replace(".", "\\.")) });
     expect(within(marked).getByText("Open marks: 2")).toBeVisible();
     expect(within(table).getAllByText(/^Open marks:/)).toHaveLength(1);
@@ -198,7 +198,7 @@ describe("a document in the register", () => {
   it("an unavailable document says why in a document's words", async () => {
     seed("viewer");
     render(<StewardshipPanel />);
-    const table = await screen.findByRole("table", { name: "Stewardship" });
+    const table = await screen.findByRole("table", { name: "Owners & review dates" });
     const gone = within(table).getByRole("row", { name: /handbook\/gone\.md/ });
     await userEvent.hover(within(gone).getByText("Item unavailable"));
     expect(
@@ -425,10 +425,10 @@ describe("the item dialog of a document", () => {
     render(
       <StewardshipDialog org="acme" namespace="team" target={{ kind: "document", uri: URI }} onClose={() => {}} />,
     );
-    const box = await screen.findByRole("dialog", { name: `Stewardship · ${URI}` });
+    const box = await screen.findByRole("dialog", { name: `Owner & review date · ${URI}` });
     expect(box).toHaveTextContent("Who answers for this document, and how often it is reviewed.");
     expect(getStewardship).toHaveBeenCalledWith(SCOPE, TARGET, expect.anything());
-    await userEvent.type(await within(box).findByRole("combobox", { name: "Steward" }), "ana@example.com");
+    await userEvent.type(await within(box).findByRole("combobox", { name: "Review owner" }), "ana@example.com");
     expect(within(box).getByRole("spinbutton", { name: "Review every (days)" })).toHaveValue(90);
     await userEvent.click(within(box).getByRole("button", { name: "Save" }));
     await waitFor(() =>
@@ -495,7 +495,7 @@ describe("a document whose text was stored again since its review", () => {
     vi.mocked(listStewardship).mockResolvedValue(list(CARRIES.map(([state]) => reviewed(state, true))));
     seed("viewer");
     render(<StewardshipPanel />);
-    const table = await screen.findByRole("table", { name: "Stewardship" });
+    const table = await screen.findByRole("table", { name: "Owners & review dates" });
     for (const [state, label] of CARRIES) {
       const row = within(table).getByRole("row", { name: new RegExp(`handbook/${state}\\.md`) });
       // The State cell holds the state's own badge, then the mark. The Last review cell
@@ -517,7 +517,7 @@ describe("a document whose text was stored again since its review", () => {
     vi.mocked(listStewardship).mockResolvedValue(list([reviewed("current"), reviewed("due", false)]));
     seed("viewer");
     render(<StewardshipPanel />);
-    const table = await screen.findByRole("table", { name: "Stewardship" });
+    const table = await screen.findByRole("table", { name: "Owners & review dates" });
     expect(within(table).getByText("Up to date")).toBeVisible();
     expect(within(table).getByText("Due soon")).toBeVisible();
     expect(within(table).queryByText(MARK)).toBeNull();
@@ -554,7 +554,7 @@ describe("a document whose text was stored again since its review", () => {
     const view = render(
       <StewardshipDialog org="acme" namespace="team" target={{ kind: "document", uri: URI }} onClose={onClose} />,
     );
-    const box = await screen.findByRole("dialog", { name: `Stewardship · ${URI}` });
+    const box = await screen.findByRole("dialog", { name: `Owner & review date · ${URI}` });
     expect(await within(box).findByText("Up to date")).toBeVisible();
     expect(within(box).getByText(MARK)).toBeVisible();
     await userEvent.hover(within(box).getByText(MARK));
@@ -569,7 +569,7 @@ describe("a document whose text was stored again since its review", () => {
     render(
       <StewardshipDialog org="acme" namespace="team" target={{ kind: "document", uri: URI }} onClose={() => {}} />,
     );
-    const plain = await screen.findByRole("dialog", { name: `Stewardship · ${URI}` });
+    const plain = await screen.findByRole("dialog", { name: `Owner & review date · ${URI}` });
     expect(await within(plain).findByText("Up to date")).toBeVisible();
     expect(within(plain).queryByText(MARK)).toBeNull();
   });
@@ -593,7 +593,7 @@ describe("a document whose text was stored again since its review", () => {
         onOpenDocument={() => order.push("open")}
       />,
     );
-    const box = await screen.findByRole("dialog", { name: `Stewardship · ${URI}` });
+    const box = await screen.findByRole("dialog", { name: `Owner & review date · ${URI}` });
     await userEvent.click(await within(box).findByRole("button", { name: "Open the document" }));
     expect(order).toEqual(["open", "close"]);
     expect(useStore.getState().view).toBe("admin:review_queue");
@@ -618,7 +618,7 @@ describe("a document with agent drafts waiting", () => {
     });
     seed("writer");
     render(<StewardshipPanel />);
-    const table = await screen.findByRole("table", { name: "Stewardship" });
+    const table = await screen.findByRole("table", { name: "Owners & review dates" });
     const row = within(table).getByRole("row", { name: /handbook\/a\.md/ });
     expect(within(row).getByText("2 drafts waiting")).toBeVisible();
     expect(within(table).getAllByText(/drafts? waiting/)).toHaveLength(1);

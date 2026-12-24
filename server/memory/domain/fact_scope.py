@@ -154,10 +154,14 @@ def private_to(tags: Iterable[str]) -> str:
 
 
 def wire_of(tags: Iterable[str]) -> tuple[FactScope, str]:
-    """(scope, branch) as a read serves them: the branch of a branch row, else ""."""
+    """(scope, branch) as a read serves them: the branch of a branch row as a branch name
+    (`normalize_branch`), "" for any other row or a tag that names none. A write without
+    `only_for` keeps its tags as sent, so a copied row's `branch:` tag is its writer's
+    text: a read, and every label that quotes the branch, serves only a name a request's
+    line could match (`in_line`)."""
     tags = [str(t) for t in tags]
     scope = fact_scope_of(tags)
-    return scope, tag_value(tags, BRANCH_PREFIX) if scope == "branch" else ""
+    return scope, normalize_branch(tag_value(tags, BRANCH_PREFIX)) if scope == "branch" else ""
 
 
 def kept_tags(tags: Sequence[str]) -> list[str]:

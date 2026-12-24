@@ -162,6 +162,7 @@ def test_first_python_file_keeps_its_revision_entrypoint(
         "code_caller_guards",
         "code_test_facets",
         "code_contract_facets",
+        "code_registrations",  # the key-diff of a Python file's registration facts
     ]:
         ch.on(f"FROM loom.{table}", [])
     repo: Any = CodeRepo(ch)

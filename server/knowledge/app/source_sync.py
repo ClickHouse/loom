@@ -146,7 +146,7 @@ from collections.abc import (
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from enum import Enum, StrEnum
-from typing import TYPE_CHECKING, Any, overload
+from typing import TYPE_CHECKING, Any, Literal, overload
 from uuid import UUID
 
 from server.auth import machines
@@ -173,6 +173,7 @@ from server.core.pg_lease import PublicationPending
 from server.core.secrets_at_rest import SealingUnavailable
 from server.core.vectors.index.domain import PURGE_DUE_BY
 from server.identity.app import namespace_classification
+from server.knowledge.api.models_anchors import DerivedFromIn
 from server.knowledge.api.models_knowledge import KnowledgeDeleteInput, KnowledgeUpsertInput
 from server.knowledge.app import (
     catalog_leg,
@@ -221,6 +222,7 @@ from server.knowledge.domain.document_gate import SATISFIED, held_record
 from server.knowledge.domain.item_links import LinkTally
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable, source_names_of
 from server.knowledge.domain.mcp_worker_source import HINTED_AT, worker_copied
+from server.knowledge.domain.recording_copies import SUMMARY_FORMAT
 from server.knowledge.domain.removals import Decided, Mechanism
 from server.knowledge.domain.source_controls import (
     RULES_UNREADABLE,
@@ -307,6 +309,9 @@ _BUDGET_FRACTION = 0.75  # not a setting: the shape every cursor-resumed worker 
 _MIRROR_SHARE = 1 / 3  # not a setting: the design's split of a pass
 # How a file whose write a required regression suite holds is counted.
 CHECKS_HELD_REASON = "write_refused:CHECKS_REQUIRED"
+# The `ingested_format`s the extraction leg never mines: a meeting's summary is the store's
+# machine-written account of a transcript that is mined itself.
+UNMINED_FORMATS = frozenset({SUMMARY_FORMAT})
 # The sync-state keys of a waiting sync request (`source_ops._asked`): a mirrored source's
 # namespace row keeps them and its turn reads them beside the mirror's own state, and the
 # complete turn that served the request clears them.
@@ -2452,6 +2457,51 @@ async def _source_full(src: KnowledgeSource, turn: TurnResult) -> bool:
     return turn.room <= 0
 
 
+async def room_for_new(src: KnowledgeSource, turn: TurnResult) -> bool:
+    """Whether a new copy a kind writes beside an item `sync_item` handled (a meeting's
+    summary) fits under the source's bound and the org's documents limit, as a new item
+    must (`_source_full`, `_org_full`); one that does not is counted `held` or
+    `quota_held` and waits for room, unfetched. A copy then written takes its room
+    (`took_room`)."""
+    if await _source_full(src, turn):
+        turn.held += 1
+        return False
+    if await _org_full(src.org, turn):
+        turn.quota_held += 1
+        return False
+    return True
+
+
+def took_room(turn: TurnResult) -> None:
+    """A new copy written beside an item takes one of the turn's room, as a new item
+    `sync_item` writes does (`_written`)."""
+    if turn.room is not _Unread.UNREAD:
+        turn.room -= 1
+
+
+async def fetch_refused(
+    src: KnowledgeSource,
+    f: dict[str, Any],
+    uri: str,
+    prior: dict[str, str] | None,
+    turn: TurnResult,
+    *,
+    meta: ItemMeta,
+) -> bool:
+    """Whether a copy a kind writes beside an item `sync_item` handled (a meeting's
+    summary, `f` at `uri`, its stored copy `prior`) is left unfetched by the checks
+    `sync_item` makes before a fetch: the turn's gate keeps it out (`_gate_keeps`,
+    recorded in kept_out), or another writer holds its address or the source's exclusion
+    list names it (`_may_write`). A list that cannot be read fails the turn, as there."""
+    if _gate_keeps(src, f, uri, prior, turn, unchanged=False, meta=meta):
+        return True
+    try:
+        return not await _may_write(src, uri)
+    except ExclusionsUnreadable:
+        turn.fail("failed", EXCLUSIONS_UNREADABLE)
+        return True
+
+
 def start_waits(turn: TurnResult, detail: dict[str, Any]) -> None:
     """The turn's file waits, from the stored ones, and the upstream hold the last turn
     recorded (`TurnResult.upstream_hold`, `_stored_hold`), which a renewal at this turn's
@@ -2700,7 +2750,7 @@ async def _retire_doomed(
 async def _cancel_relisted(src: KnowledgeSource, uris: set[str], pass_id: str) -> None:
     """Cancel the `store_retired` deferrals of the source's documents a complete listing
     names at their own address again: the store has them, so nothing runs on release. A
-    keep-out's deferral stays (`_retire_kept_out`): the store still having the document is
+    keep-out's deferral stays (`retire_kept_out`): the store still having the document is
     no reason to keep its copy."""
     namespace = home(src)[0]
     after = ("", "")
@@ -2774,7 +2824,7 @@ async def _retire_moved(src: KnowledgeSource, uri: str, run: Pass, turn: TurnRes
     turn.deferred += deferred
 
 
-async def _retire_kept_out(src: KnowledgeSource, uri: str) -> None:
+async def retire_kept_out(src: KnowledgeSource, uri: str) -> None:
     """Retire the source's copy at `uri`, whose new version a keep-out entry holds, as the
     erasure decided (`_retire_or_defer`), so no earlier version reads as current. Where the
     source holds no copy nothing is recorded: a kept-out item is tested again at each
@@ -3773,6 +3823,9 @@ async def write_document(
     item_meta: ItemMeta | None = None,
     kind_tags: Sequence[str] = (),
     suppressor: suppression.Suppressor | None = None,
+    derived_from: list[DerivedFromIn] | None = None,
+    source_class: Literal["imported", "derived"] = "imported",
+    author_kind: str = "",
 ) -> bool:
     """Write one item (`f`: its `id`, `name`, `modifiedTime`, with an original its
     `mimeType`, and what the upstream says of it: `createdTime`, `author` and `item_type`,
@@ -3780,9 +3833,12 @@ async def write_document(
     `uri` in the source's home (`domain.home`) with `knowledge.upsert`, as the sync worker:
     tagged `source-kind:design_doc`, `source:<name>`, in a mirror `source-id:<id>`, its
     kind's own tags (`kind_tags`), and the managed tags of its card and facets
-    (`card_tags.stamp`: a served source's `repo:<id>` among them), class `imported`, with
-    the source's kind and name, the item's id and revision and the conversion in its
-    metadata, and the permission list its turn read (`unread` outside a mirror). The item's
+    (`card_tags.stamp`: a served source's `repo:<id>` among them), class `source_class`
+    (`imported`; `derived` for text built from another copy, which `derived_from` names
+    with its revision), its text's author kind `author_kind` ('' for an item that states
+    none: a chat's or meeting's turns state theirs), with the source's kind and name, the
+    item's id and revision and the conversion in its metadata, and the permission list its
+    turn read (`unread` outside a mirror). The item's
     link at the store (`webViewLink`) and its change time (`modifiedTime`) are the
     document's source link and source date when a write would store them (`source_fields`);
     an item whose link or revision is not one is written without. False, writing nothing,
@@ -3807,7 +3863,7 @@ async def write_document(
     (`Gate.wrote`). A version a keep-out entry of the namespace holds (a document a person
     erasure erased whole, whose title or text writes one of the person's forms) is not
     written and its stored copy is retired, or deferred under a legal hold
-    (`_retire_kept_out`; False); `suppressor` is the one the caller applied (`write_item`),
+    (`retire_kept_out`; False); `suppressor` is the one the caller applied (`write_item`),
     else the turn's. A rolling source's copy (`rolling.rolling_of`) is stamped
     `source_terms: rolling` and the time it was derived (`derived_at`), and embedded with
     no stored vector reused. ExclusionsUnreadable as `_may_write`; RulesUnreadable when
@@ -3870,7 +3926,7 @@ async def write_document(
     title = str(f.get("name") or "")
     suppress = suppressor or await discussion_writes.turn_suppressor(src)
     if await suppress.kept_out_by(uri, title, content):
-        await _retire_kept_out(src, uri)
+        await retire_kept_out(src, uri)
         return False
     pass_context.check_stop()  # a stopped pass or a lost lease writes nothing
     request = KnowledgeUpsertInput(
@@ -3893,7 +3949,8 @@ async def write_document(
         original_bytes_b64=base64.b64encode(original).decode() if original else None,
         original_filename=str(f.get("name") or "") if original else "",
         blob_content_type=str(f.get("mimeType") or "") if original else "",
-        source_class="imported",
+        source_class=source_class,
+        derived_from=derived_from,
     )
     # A refusal of the source's secret policy (SecretRefusedError, a ValidationError) is
     # counted by the turn's screen and given up on its revision by the caller, as any
@@ -3913,7 +3970,7 @@ async def write_document(
             turn_map=turn_map,
             embed_path="discussion" if turn_map is not None else "sync",
             screen_policy=screening.turn_policy(),
-            author_kind="",  # an item states no kind; a chat's or meeting's turns state theirs
+            author_kind=author_kind,
             # A stored vector is a copy derived earlier: a rolling source embeds again.
             reuse_vectors=window is None,
         )
@@ -4552,7 +4609,8 @@ def _unmined(
 ) -> list[dict[str, str]]:
     """The documents whose stored revision is not the one last mined, and that are `ripe`
     when it is given: one whose last try ran out of read time first, so it gets the most
-    of the next pass, then oldest first."""
+    of the next pass, then oldest first. A copy of a format in UNMINED_FORMATS is never
+    mined."""
     mined, waits = _mined_of(detail), _extract_waits(detail)
 
     def order(d: dict[str, str]) -> tuple[bool, str, str]:
@@ -4563,7 +4621,9 @@ def _unmined(
     todo = [
         d
         for d in docs
-        if mined.get(d["source_uri"]) != _mined_revision(d) and (ripe is None or ripe(d))
+        if mined.get(d["source_uri"]) != _mined_revision(d)
+        and d.get("ingested_format") not in UNMINED_FORMATS
+        and (ripe is None or ripe(d))
     ]
     return sorted(todo, key=order)
 
@@ -5038,6 +5098,7 @@ __all__ = [
     "CHECKS_HELD_REASON",
     "REQUEST_WORKER",
     "STAMP_SKEW_S",
+    "UNMINED_FORMATS",
     "WORKER",
     "NoPromptTurn",
     "Pass",
@@ -5047,6 +5108,7 @@ __all__ = [
     "capped",
     "client_error",
     "counted",
+    "fetch_refused",
     "file_gone",
     "forget_files",
     "full_due",
@@ -5061,6 +5123,8 @@ __all__ = [
     "require_current",
     "retire",
     "retire_absent",
+    "retire_kept_out",
+    "room_for_new",
     "run_sync",
     "source_uri_of",
     "stamp_of",
@@ -5068,6 +5132,7 @@ __all__ = [
     "stored_copies_with_room",
     "sync_file",
     "sync_item",
+    "took_room",
     "turn_holds",
     "unchanged_copy",
     "valid_stamp",

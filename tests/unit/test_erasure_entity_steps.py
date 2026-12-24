@@ -41,6 +41,7 @@ from server.knowledge.domain.link_checks import TABLE as CHECKS_TABLE
 from server.memory.app import entity_key
 from server.memory.app import entity_person_erasure as plans
 from server.memory.domain import entity_kinds as ek
+from server.memory.domain.person_identity import email_keys
 from tests.unit import speaker_world as sw
 from tests.unit.ch_fake import RecordingCH
 
@@ -572,6 +573,21 @@ async def test_a_root_rotation_keeps_the_keys_a_record_written_before_it_holds(
     after = ek.record_input(ORG, "employee", spec, key="ana", match_values=values)
     assert after.match_keys == before.match_keys
     assert after.lookup_aliases == before.lookup_aliases
+
+
+async def test_a_speaker_scopes_keys_are_the_person_keys_of_its_clear_emails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the entity step keys a stored scope otherwise than a preview keys the
+    clear emails it was built from, or keys it while the entity hash key is not loaded."""
+    directory = Directory(monkeypatch, [])
+    run = sw.run_of(sw.stored(sw.request(emails=["ana@ACME.com", "dee@example.com"])))
+    keys = await saga_steps.scope_entity_keys(run.scope.emails)
+    assert tuple(keys) == email_keys(sw.ORG, ["dee@example.com", "Ana@acme.com"])
+    assert directory.ensured == 1
+    directory.unloaded = True
+    with pytest.raises(keyed_hash.EntityKeyUnavailable):
+        await saga_steps.scope_entity_keys(run.scope.emails)
 
 
 async def test_a_user_with_no_verified_email_needs_no_entity_key(
