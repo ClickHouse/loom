@@ -19,7 +19,8 @@ replaced.
 
 The list is built behind the reads, never on a request's path: at most once a minute a
 process and namespace, from the whole namespace, in its own context. The caller waits
-`COLD_WAIT_S` for the first one. `marks` never raises: a first list that is late, failed or
+`COLD_WAIT_S` for the first one. `marks` never raises, and takes at most half of what is left
+before the caller cuts the read (`cut_deadline`): a first list that is late, failed or
 still being built marks by what it holds, a confirmation that fails or outruns its slice
 marks none of its own rows, and a mark that needs a name or a text the request did not read,
 or a row past the `ROWS_MAX` it confirms, is left out. Each names `names_replaced_unread` in
@@ -42,6 +43,7 @@ from typing import Final, NamedTuple
 
 from server.auth.authz import Role
 from server.auth.context import current_auth
+from server.core import cut_deadline
 from server.core.ch import plain_reads, set_query_tag, set_quota_key, statement_timeout
 from server.core.single_flight import SingleFlight
 from server.core.ttl_cache import TtlCache
@@ -602,7 +604,9 @@ async def marks(
 
     async def marked(decided_in: str, page: Sequence[Noted]) -> dict[RowRef, RowMarks]:
         try:
-            found = await _page_marks(org, decided_in, page, scope, op)
+            # Past the cut the read answers nothing at all; half leaves it time to answer.
+            async with asyncio.timeout(cut_deadline.left_s() / 2):
+                found = await _page_marks(org, decided_in, page, scope, op)
             return {
                 ref: RowMarks(
                     tuple(mark(c, form) for c in confirmed[:shown]), max(0, len(confirmed) - shown)

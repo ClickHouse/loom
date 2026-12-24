@@ -96,7 +96,8 @@ def counted(ctx: SearchContext, page: Sequence[_MemorySearchHit]) -> tuple[str, 
 async def finish(ctx: SearchContext, output: MemorySearchOutput) -> None:
     """Join the read `launch` started and set `private_results`, less what `output` already
     lists, and the read's own verdict, waiting `taken_up.BUDGET_S` at most, and half of what
-    is left before the caller cuts the search: past that cut it serves no hit at all."""
+    is left before the caller cuts the search: past that cut it serves no hit at all. The
+    notes' marks keep to that cut too (`names_replaced.marks`)."""
     if ctx.private is None:
         return
     try:

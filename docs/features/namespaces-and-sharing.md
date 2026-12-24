@@ -1185,8 +1185,8 @@ every answer keeps it: conflicts, disputed definitions, memories contradicted by
 changed evidence, changed upstreams, stale document sections, possibly stale terms,
 reports, stale
 verifications, reviews, meeting and chat decisions,
-proposals, link suggestions, duplicates, learnings, drafted answers, skill drafts,
-document drafts, suite drafts, channels waiting for their notice, questions,
+proposals, link suggestions, change requests, duplicates, learnings, drafted answers,
+skill drafts, document drafts, suite drafts, channels waiting for their notice, questions,
 corrections, then memories that name something of a replaced decision, so
 what is served wrong comes first, then what waits unserved, then what may only need a look. The
 conflict total counts conflicted rows, and the kind's `open_conflicts` counts the open
