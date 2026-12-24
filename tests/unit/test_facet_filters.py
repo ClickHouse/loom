@@ -513,6 +513,52 @@ async def test_the_source_list_names_the_declared_fields_and_null_when_unread(
     assert "knowledge.source.list: facets_unread (ConnectionError)" in degradations.current()
 
 
+async def test_a_search_that_selects_nothing_resolves_its_facets_without_the_declared_fields(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A search whose source filter selects no item reads no declared field: it keeps no
+    condition, and each asked field, named once, counts empty in a value list of its own,
+    with the field bound and the value ceiling still applied. Fails when such a search
+    reads the facet rules, refuses a field as undeclared, or its empty counts share one
+    list."""
+    from server.knowledge.app import knowledge_search, search
+    from server.knowledge.app.knowledge_search import SearchScope
+    from server.knowledge.app.source_filter import SourceSelection
+
+    async def unread(*_: Any, **__: Any) -> Any:
+        raise AssertionError("a search that reads nothing reads no declared field")
+
+    monkeypatch.setattr(coverage_sources, "live_sources", unread)
+    monkeypatch.setattr(settings, "knowledge_facet_count_max_values", 20)
+    sent = KnowledgeSearchInput(
+        org="acme",
+        namespace="eng",
+        query="",
+        kinds=["tracker"],
+        facets={"nope": "x"},
+        facet_counts=["component", "points", "component"],
+        facet_values=500,
+    )
+    await knowledge_search.compile_facets(sent, scope=SearchScope((), (), SourceSelection.of([])))
+    ask = sent._facets
+    assert ask is not None
+    assert (ask.filters, ask.count_fields, ask.count_values) == ((), ("component", "points"), 20)
+    assert [a.field for a in ask.applied] == ["facet_values"]
+    nothing = search.HybridSearchQuery(
+        org="acme", namespaces=(), embedding_model="m", query_vec=[], top_k=1
+    )
+    counts = (await facet_reads.counts(nothing, ask, None)).counts
+    assert set(counts) == {"component", "points"}
+    assert all((c.values, c.other_count, c.missing) == ([], 0, 0) for c in counts.values())
+    assert counts["component"].values is not counts["points"].values
+    monkeypatch.setattr(settings, "knowledge_facet_count_max_fields", 1)
+    with pytest.raises(ValidationError) as limited:
+        await facet_reads.resolve(
+            "acme", [], None, ["component", "points"], None, selects_nothing=True
+        )
+    assert limited.value.extra["reason"] == "limit_exceeded"
+
+
 def test_the_wire_refuses_a_range_without_a_bound_and_stops_at_too_many_fields() -> None:
     base = {"org": "acme", "namespace": "eng", "query": "q"}
     with pytest.raises(pydantic.ValidationError):

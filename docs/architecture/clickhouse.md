@@ -3769,9 +3769,12 @@ token or a reader a row's access list leaves out, or passes an erasure with rows
 live. Such a statement runs inside `ch.decision_reads()`, which adds
 `use_query_condition_cache = 0` over a caller's own value as each statement in the block
 is built, tasks spawned inside it included, or sends `ch.decision_settings()` itself. The
-funnels that do are the erasure residue census, the speaker erasure's census, its reads of
-the passages its preview showed in a listed document whose head holds none of the person's
-selected turns and of the copies below that head, which decide whether the rewrite records
+funnels that do are the erasure residue census, the speaker erasure's census, its copy of
+the preview record under the erasure's id, which every step erases by, and the reads of the
+record's marker and the copy's that say whether it copies a namespace or fails
+`preview_stale` (`_copy_preview`, `_preview_held`), its reads of the passages its preview
+showed in a listed document whose head holds none of the person's selected turns, or that
+has no head, and of the copies below that head, which decide whether the rewrite records
 the document `erased` or `already_removed` (`_copies_holding`), its judgement of the
 decisions mined from a document's versions (`_judged_decisions` in
 `server/erasure/app/speaker_saga.py`, which its steps, the release runner and
