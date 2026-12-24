@@ -1118,6 +1118,22 @@ describe("the memory steps and the cost", () => {
     expect(rows(steps())).toHaveLength(9);
   });
 
+  // Fails when the reads of 30 days sit beside the code steps of 180, as if both were whole.
+  it.each<[string, () => Promise<SessionReceipt>]>([
+    ["lacks the memory steps", async () => receiptOf([], { reads: null, totals: null })],
+    ["fails", () => Promise.reject(new ApiError({ status: 500, message: "boom" }))],
+  ])("a read of a wider window that %s leaves no memory step of the narrower one", async (_, wider) => {
+    const user = userEvent.setup();
+    vi.mocked(codeSessionTimeline).mockResolvedValueOnce(timeline([]));
+    vi.mocked(sessionReceipt).mockResolvedValueOnce(receiptOf(READS)).mockImplementationOnce(wider);
+    show();
+    await user.click(await screen.findByRole("button", { name: "Code 0" }));
+    await user.click(screen.getByRole("button", { name: "Look back 180 days" }));
+    expect(await screen.findByText(/^Couldn't load the memory steps/)).toBeInTheDocument();
+    await waitFor(() => expect(kindsSaid()).toEqual(["All", "Code 4", "Memory"]));
+    expect(screen.queryByText(/^Showing the last read/)).toBeNull();
+  });
+
   it("a change in the drawer after a failed re-read drops the failure and keeps the receipt", async () => {
     const again = pending<SessionReceipt>();
     vi.mocked(sessionReceipt)

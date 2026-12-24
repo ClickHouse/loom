@@ -25,7 +25,7 @@ import {
   TimeoutError,
   ValidationError,
 } from "./errors.js";
-import { keepingNumbers, PROTOCOL_VERSION } from "./mcp-client.js";
+import { keepingNumbers, mcpAgent, PROTOCOL_VERSION } from "./mcp-client.js";
 import { AgentTools, frameworkTools } from "./tools.js";
 import { ToolsetTools } from "./toolset-tools.js";
 
@@ -553,6 +553,13 @@ describe("ToolsetTools", () => {
     expect((err as LoomError).message).toContain("answered MCP as a stream");
     expect((err as LoomError).requestId).toBe("rid-9");
     expect(cancelled).toBe(true);
+  });
+
+  it("collapses punctuation and trims both ends before the agent id limit and alias lookup", () => {
+    const edge = "-".repeat(5000);
+    expect(mcpAgent(edge)).toBe("");
+    expect(mcpAgent(`${edge}Codex__MCP...Client${edge}`)).toBe("codex");
+    expect(mcpAgent(`${edge}${"a".repeat(63)}__b${edge}`)).toBe(`${"a".repeat(63)}-`);
   });
 
   it("warns when the server would file the Agent's calls under another agent id", () => {

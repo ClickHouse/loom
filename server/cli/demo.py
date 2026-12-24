@@ -356,8 +356,7 @@ def _cmd_demo(args: argparse.Namespace) -> int:
 
     llm_model = str(health.get("llm_model") or "real")
     print(
-        f"→ {server_shown(base_url)}  org={org} namespace={namespace} token={token_from} "
-        f"llm={'fake' if fake_llm else 'none' if no_llm else llm_model}"
+        f"→ {server_shown(base_url)}  llm={'fake' if fake_llm else 'none' if no_llm else llm_model}"
     )
     source_uri, out, err = ingest_file(
         base_url=base_url,

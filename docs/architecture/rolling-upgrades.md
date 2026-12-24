@@ -17549,9 +17549,105 @@ in ClickHouse as before.
      checked by `tests/unit/test_notion_source_sync.py` and
      `tests/unit/test_notion_workspace_turn.py`; the mixed-version gate does not check
      this rule.
+749. **Source profiles read machine blocks and strip boilerplate** (no migration; rows
+     of kinds `machine_block` and `boilerplate` in `loom.knowledge_source_rules`, the
+     facet rule kinds `block`, `stack_signature` and `dictionary`, and a stored copy's
+     metadata keys `stripped_by`, `strip_profile` and `strip_capped`; wire change): N-1
+     reserves both row kinds (`PROFILE_RULE_KINDS`), so its exclusion readers skip them,
+     and it keeps them and a facet rule of a new kind as stored across its applies, runs
+     none of them and counts such a facet rule `rule_unknown` on each item it derives.
+     Its derive owns no `block:` link, so it keeps N's and retracts them only with their
+     item's deletion or their source's removal. N-1 strips nothing: a copy it writes
+     holds its whole text and no `strip_profile`, and its derivation record no `blocks`
+     digest, so N marks it behind and strips it again from the stored text at its next
+     catch-up, its stored vectors reused. N-1 compares the upstream text whole with a
+     stripped copy's hash, so its fresh read of a copy with no revision to compare
+     answers `changed`. N-1 refuses a profile that sends `blocks`, `boilerplate` or a
+     facet rule of a new kind with 422 `VALIDATION_FAILED`; its dry run answers no
+     `stripped`, `blocks` or `refetch`, and its `knowledge.source.list` and `inspect` no
+     `block_issues`, which its sync turns keep as stored. No gate holds the rollout: N
+     digests the facet rules of the new kinds under the `blocks` class, which N-1 does
+     not know, so both builds digest `facets` alike and N-1 reads N's derivation records
+     and laps as current. N-1's derive keeps the values of the new kinds, which rules it
+     does not read wrote, and gives the item a record with no `blocks` digest, so N
+     derives it once: the cost is one derive by N of each item N-1 derived. A rollback
+     leaves the rows, which the earlier build skips. The stored copies keep their
+     stripped text and metadata until a fetch writes a copy again, the `block:` links
+     stay as they were until their item is deleted or their source removed, and the
+     values of the new facet kinds stay while their rules are stored
+     ([links](links.md#machine-blocks-and-boilerplate)).
+     `tests/unit/test_source_profile_blocks.py` checks that a derive without the blocks
+     contributor leaves what N wrote and that a build that runs none of the new facet
+     kinds digests `facets` as N does. The mixed-version gate does not check this rule:
+     it syncs no source that takes a profile.
+750. **Search ranks what is settled and holds here above what does not** (no migration; a new
+     score component): N's `memory.search` and `search.query` move an undecided memory, one
+     that applies only to another session, branch or person than the request's, and one
+     tagged only with other repositories than the request's below the next
+     `memory_search_code_changed_places` rows (`score_components.not_here_places`), and take
+     the settled rows just past a small window in beside it. N-1 serves them by relevance, so
+     the order of the same search, and with a small `top_k` its rows, differ by replica while
+     both serve. Either build reads a page the other parked, in the order it was parked.
+     Clients read `score_components` as an open map. A pack, `memory.ask` and every other op
+     search as on N-1. Rollback: nothing stored. The mixed-version gate does not check this
+     rule.
 
-749. **An erasure's audit rows around its ledger rows** (migration
-     `381_erasure_receipts.sql`, no schema change: its number tells N's heartbeats from
+750. **A frontmatter is read with its hidden passages blanked** (no migration; the spans
+     are rule 266's). N's parse reads a document's frontmatter with the passages a
+     default read leaves out blanked (every one but a hidden slide or sheet, whatever a
+     person shows), and N-1's reads it with them in, so N records no property, link,
+     decision, anchor, switch or repository a line in such a passage declares, and N-1
+     does. Neither the parse version nor the parse inputs (`row_inputs`) change, so
+     neither build parses a record again because the other wrote it, and a record keeps
+     the reading of the build that last parsed it. A hidden `loom-repo:` line is the
+     exception: when it gives the two builds different repository scopes, a write's parse
+     compares the scope it reads with the record's (`anchoring._current`), so each write
+     the other build serves parses the document again and swaps the scope, with the
+     anchors it resolves and the marks they make. The reconcile leg does not compare the
+     scope, so it swaps nothing, and the first write once N serves alone leaves N's scope.
+     N's `knowledge.get` reads `properties`, `rests_on` and the frontmatter's `replaces`
+     from the frontmatter of the text it serves; N-1's reads them from the whole stored
+     frontmatter and the record. A rollback leaves N's records, which N-1 reads as
+     current. `tests/unit/test_anchoring.py` checks N's side; the mixed-version gate does
+     not check this rule.
+
+751. **Link target checks** (`381_link_target_checks.sql`: the table
+     `loom.link_target_checks`; `link_checks.LINK_CHECKS_MIGRATION`; the profile field
+     `unresolvable_schemes`; wire change): N's `link_target_check` worker keeps one row per
+     link a source's item asserts, and N's source profile takes the schemes a source never
+     resolves. N-1 knows neither: its erasure has no step for the table, its census does
+     not count it, and it refuses `profile.unresolvable_schemes` on `knowledge.source.add`
+     and `knowledge.source.update` with 422 `VALIDATION_FAILED`, naming the field. So N's
+     worker writes no row until `machines.fleet_at` says every live replica runs migration
+     381, and until then N answers an add of a profile that declares schemes, or an apply
+     that changes them to a non-empty list, 503 `OVERLOADED`
+     (`reason: "rollout_incomplete"`, `retry_after_s` 30): no replica stores a declaration
+     another refuses. An apply that leaves the stored schemes as they are, or removes
+     them, goes through, so a declaration kept across a rollback does not hold back a
+     source's other edits. A profile that declares none is applied as before, and its row
+     and digest stay as they were. N writes the field into the `p_profile` row only when
+     it is set; N-1's decode keeps a key it does not know in the
+     row's `extra` and its apply writes it back, so a stored declaration survives an apply
+     N-1 serves, and N-1's sync skips the profile rows (rule 719). The worker keeps two
+     `loom.code_index_state` rows a namespace under the state namespace
+     `link_target_check`, keyed by the org and namespace as JSON: its cursor, which names
+     the key of the last row each step read, an item address among it, and its fence, the
+     keys of a page's rows, written before its first insert, until the turn ends. N's
+     namespace erasure deletes both rows of the namespace and its org deletion every one of
+     the org's; N-1's deletes none, and needs to delete none, since the worker writes
+     neither before every live replica runs 381. A rollback below 381 after rows were
+     written leaves them unread: an erasure N-1 completes leaves the erased user's or
+     namespace's check rows, which carry the link's identity tuple and target address, and
+     reports no residue. So the table is truncated before the rollback and again once the
+     last process of N has exited, with the worker's cursors, so N checks every namespace's
+     links again when it returns ([upgrades](../operations/upgrades.md)). An org deletion
+     N-1 runs reaches the table through its `org` column (`org_scope.org_tables`), and the
+     worker's rows go with the truncation. `tests/unit/test_link_checks_pass.py` and
+     `tests/unit/test_source_profile.py` check the gates; the mixed-version gate checks the
+     profile field (`link_target_checks_across`).
+
+752. **An erasure's audit rows around its ledger rows** (migration
+     `382_erasure_receipts.sql`, no schema change: its number tells N's heartbeats from
      N-1's): N writes a session saga's `erasure.started` audit row before its
      `in_progress` row and fails the request when the write fails, another before the
      steps of each run again, failing that run, then that run's `in_progress` row, and
@@ -17584,14 +17680,14 @@ in ClickHouse as before.
      request. N-1 writes both after those rows and passes a failed write, so a session
      erasure N-1 ran may have neither once the ledger's 6 days have passed, and the
      export neither carries nor names it. N-1 here is a build from migration
-     `205_session_erasure.sql`, which brought the session scope, to 380: a deployment
+     `205_session_erasure.sql`, which brought the session scope, to 381: a deployment
      upgraded from 1.4 by the full stop ran none before N. Every build before N writes
      any other saga's receipt after its completed row and passes a failed write, so an
      erasure it completed whose request is older than the export's ledger may have no
      receipt once the ledger's TTL drops its row, and the export does not name it. The
      export's file holds erasures from the last beat of a process of any build before N
      in `loom.instances`, plus a live window and the shutdown drain, or from when N's
-     first process applied migration 381 when that is later, or from when the last `loom`
+     first process applied migration 382 when that is later, or from when the last `loom`
      command of a build before N stopped when that is later, which beats into no row and
      which the export refuses to go without (`--older-commands-stopped`) once a process
      of such a build beat (`receipts_from`), and the apply refuses a point before then:
@@ -17624,7 +17720,7 @@ in ClickHouse as before.
      `tests/unit/test_audit_retention.py` and `tests/unit/test_retention_overrides.py`
      check N's side, and the mixed-version gate does not check this rule.
 
-750. **A delete's and a clear's audit rows name the tombstones they wrote** (no migration,
+753. **A delete's and a clear's audit rows name the tombstones they wrote** (no migration,
      no stored form, no statement): N's `memory.delete` answer adds `removed_agent` and
      `removed_session_id`, the identity of the row it tombstoned, and its audit row adds
      them with `tombstoned` and `version`, the tombstone's version as decimal text. N's
@@ -17928,6 +18024,13 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   reads it under the undeclared prompt `''`; the base build refuses `cost.agent_summary`
   grouped by `prompt_id` with a 422, and where it groups by it the turn keeps its id
   (`agent_turn_prompts_across`, rule 508);
+- a source profile that declares unresolvable schemes is refused by this build with a
+  503 `rollout_incomplete` and a 30-second retry while a base build without the link
+  target checks serves, where this build applies a profile that declares none, and by
+  the base build with a 422 naming `profile.unresolvable_schemes`; once the base build
+  stops, this build stores the schemes, and the base build, started again, reads the
+  source (`link_target_checks_across`, rule 751; skipped where the base build has the
+  table or applies no profile);
 - a build on a ledger newer than itself logs the WARNING;
 - every asset each dashboard page names loads from a replica of the other build
   (rule 9);

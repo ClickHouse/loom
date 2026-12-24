@@ -25,7 +25,7 @@ import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
-from typing import Any, Literal, NamedTuple
+from typing import Any, Final, Literal, NamedTuple
 
 from server.core import github_values
 from server.core.errors import BadConfigError, ValidationError
@@ -1950,6 +1950,9 @@ SYNC_FIELDS: dict[str, type] = {
     # probe while it failed (`source_probe_state`).
     "disabled": dict,
     "probe": dict,
+    # The last machine blocks the last turn's derives ignored, each {address, block,
+    # reason}.
+    "block_issues": list,
 }
 
 
@@ -1969,6 +1972,9 @@ def clear_disabled(detail: dict[str, Any]) -> bool:
     detail.pop("disabled", None)
     detail["status"] = detail["error"] = ""
     return True
+
+
+_BLOCK_ISSUE_KEYS: Final = ("address", "block", "reason")
 
 
 def meeting_id_of(metadata: Mapping[str, Any], title: str) -> str:
@@ -2016,6 +2022,12 @@ def sync_of_state(state: dict[str, Any]) -> dict[str, Any]:
 
     if (traversal := traversal_shown(state)) is not None:
         shown["traversal"] = traversal
+    if isinstance(issues := shown.get("block_issues"), list):
+        shown["block_issues"] = [
+            {k: i[k] for k in _BLOCK_ISSUE_KEYS}
+            for i in issues
+            if isinstance(i, dict) and all(isinstance(i.get(k), str) for k in _BLOCK_ISSUE_KEYS)
+        ]
     # Governed state Loom could not read blocks the source whatever its last turn did:
     # governance can block a source whose sync is off.
     blocked = state.get("blocked")

@@ -111,6 +111,7 @@ DELETE_SITES: dict[str, str] = {
     "server.knowledge.store.held_items:retire_absent": "knowledge.reingest",
     "server.knowledge.store.ingestions:clear_uploads": "store.settled",
     "server.knowledge.store.legal_holds:delete_older_versions": "store.superseded",
+    "server.knowledge.store.link_checks:delete_keys": "erasure.fence",
     "server.knowledge.store.pg_blobs:delete": "knowledge.document_purge",
     "server.knowledge.store.pg_blobs:delete_uploads": "knowledge.document_purge",
     "server.knowledge.store.pg_blobs:forget_uploads": "knowledge.blob_gc",

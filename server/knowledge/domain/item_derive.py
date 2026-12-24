@@ -34,6 +34,9 @@ REPAIR_EVERY_S: Final = 3_600
 # The reason an item whose claim another writer held counts under, once the retry list
 # cannot hold it and no later read finds it again.
 BUSY: Final = "busy"
+# The reason a copy counts under when a changed strip rule left it without text that
+# only a fetch from the upstream restores.
+REFETCH_PENDING: Final = "refetch_pending"
 
 WireState = Literal["current", "backfill", "catch_up", "cancelled"]
 

@@ -1247,6 +1247,39 @@ def exclusion_rows(monkeypatch):
     yield rows
 
 
+class AuditRetirements:
+    """The extractor audits retired, in memory, in order: the sources a removal or a
+    retirement retired as `(org, namespace, names)`, and the versions a profile apply
+    stopped running as `(org, namespace, source, versions)`."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str, tuple[str, ...]]] = []
+        self.versions: list[tuple[str, str, str, tuple[tuple[str, int], ...]]] = []
+
+    async def retire_sources(self, org: str, namespace: str, names: Any, **_: Any) -> None:
+        self.calls.append((org, namespace, tuple(names)))
+
+    async def retire_versions(
+        self, org: str, namespace: str, source: str, versions: Any, **_: Any
+    ) -> None:
+        self.versions.append((org, namespace, source, tuple(versions)))
+
+
+@pytest.fixture(autouse=True)
+def audit_retirements(monkeypatch):
+    """A source's removal, and its retirement with its namespace or for its owner, retire
+    its extractor audits, and a profile apply those of the inline versions it stops
+    running (`server.knowledge.store.link_audits.retire_sources`, `retire_versions`):
+    recorded in memory here, so no test reaches a ClickHouse listening on this host. A
+    test of the statements calls the functions it imported itself."""
+    from server.knowledge.store import link_audits
+
+    rows = AuditRetirements()
+    monkeypatch.setattr(link_audits, "retire_sources", rows.retire_sources)
+    monkeypatch.setattr(link_audits, "retire_versions", rows.retire_versions)
+    yield rows
+
+
 @pytest.fixture
 def stub_model_command(monkeypatch):
     """Isolate native CLI business/connection tests from provider policy/CH.

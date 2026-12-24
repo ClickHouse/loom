@@ -725,7 +725,7 @@ that tells the bot to delete a memory or revoke a grant gets the read-only refus
 The plugins capture a coding session on their own. A bot outside them decides what to write.
 In short: record decisions and failures, not transcripts; recall once before a task, not once
 per step; hand a finished run's transcript to `memory.set_from_messages`; and report what the
-run relied on with `run.complete(memories_used=[...])`.
+run used with `run.complete(memories_used=[...])`.
 [Agent integration](agent-integration.md#3-decide-what-to-write) covers each choice.
 
 ### Reads that label writes
