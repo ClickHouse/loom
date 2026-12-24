@@ -981,50 +981,40 @@ class RunClient:
         )
 
 
-def _named(
-    item: str | Mapping[str, Any] | MemorySearchHit | None, namespace: str
-) -> tuple[str, Any]:
-    """The memory key an item names for a run of `namespace` and the version it prints,
-    None for a key alone: the item itself, or the `memory_key` and `version` of a hit, as
-    the mapping an op answers or as the object `memory.search` returns.
+def _named(item: str | Mapping[str, Any] | MemorySearchHit | None) -> tuple[str, Any]:
+    """The memory key an item names and the version it prints, None for a key alone: the
+    item itself, or the `memory_key` and `version` of a hit, as the mapping an op answers
+    or as the object `memory.search` returns. A hit on a passage (it names a
+    `parent_memory_key`, or its `source` is `chunk`) names the memory the passage is of
+    with no version, and nothing when it is of none: a run reports memories, and a
+    passage id is none.
 
-    Two hits name another key than their own, or none:
-
-    - a hit on a passage (it names a `parent_memory_key`, or its `source` is `chunk`)
-      names the memory the passage is of with no version, and nothing when it is of
-      none: a run reports memories, and a passage id is none;
-    - a hit of another namespace (its `namespace`, which a search over several fills)
-      names nothing: a run reports keys of its own namespace, where the same name is
-      another memory.
-
-    A hit of any other kind is named by its `memory_key`, and the server keeps the keys
-    that are live memories. None, an empty key, an empty mapping and a mapping with no
-    `memory_key` name nothing. An item that is neither a key, a mapping nor a hit, and a
-    `memory_key` that is no text, are refused where they are named: kept as a key, either
-    would fail the close of the run instead."""
+    A hit of any other kind is named by its `memory_key`, whatever namespace it came
+    from: the server reads a report as keys of the run's namespace and of the caller's
+    private notes, and keeps the keys that are live memories there. None, an empty key,
+    an empty mapping and a mapping with no `memory_key` name nothing. An item that is
+    neither a key, a mapping nor a hit, and a key of a hit that is no text, are refused
+    where they are named: kept as a key, either would fail the close of the run or name
+    no memory."""
     if item is None:
         return "", None
     if isinstance(item, str):
         return item, None
-    fields = ("memory_key", "parent_memory_key", "version", "source", "namespace")
+    fields = ("memory_key", "parent_memory_key", "version", "source")
     if isinstance(item, Mapping):
-        key, parent, version, source, held_in = (item.get(f) for f in fields)
-        if key is not None and not isinstance(key, str):
-            raise TypeError(f"a hit names its memory by a text memory_key: got {_kind(key)}")
+        key, parent, version, source = (item.get(f) for f in fields)
+        key = "" if key is None else key
     else:
-        key, parent, version, source, held_in = (getattr(item, f, None) for f in fields)
+        key, parent, version, source = (getattr(item, f, None) for f in fields)
         if not isinstance(key, str):
-            raise TypeError(f"a run names a memory by its key or by a hit: got {_kind(item)}")
-    if held_in and held_in != namespace:
-        return "", None
+            kind = type(item).__name__
+            raise TypeError(f"a run names a memory by its key or by a hit: got {kind}")
+    for name in (key, parent):
+        if name is not None and not isinstance(name, str):
+            raise TypeError(f"a hit names its memory by a text key: got {type(name).__name__}")
     if parent or source == "chunk":
-        return str(parent or ""), None
-    return key or "", version
-
-
-def _kind(value: object) -> str:
-    """The type of `value`, for a refusal that prints none of it."""
-    return type(value).__name__
+        return parent or "", None
+    return key, version
 
 
 class RunScope:
@@ -1087,9 +1077,9 @@ class RunScope:
         """Name memories the run used (in addition to what recall cited): each a
         memory key, or a hit (a mapping with `memory_key` and `version`, or the hit
         `memory.search` returns), which also names the version used. A hit on a passage
-        names the memory the passage is of, and a hit of another namespace names nothing."""
+        names the memory the passage is of."""
         for item in items:
-            self._use(*self._named(item))
+            self._use(*_named(item))
 
     def misled(self, *items: str | Mapping[str, Any] | MemorySearchHit | None) -> None:
         """Name memories that sent the run the wrong way, each a memory key or a hit as
@@ -1098,12 +1088,9 @@ class RunScope:
         predates the field closes the run without them: `run.completed` then has no
         `misled_applied`."""
         for item in items:
-            key, _ = self._named(item)
+            key, _ = _named(item)
             if key and key not in self.misled_keys:
                 self.misled_keys.append(key)
-
-    def _named(self, item: str | Mapping[str, Any] | MemorySearchHit | None) -> tuple[str, Any]:
-        return _named(item, self._client._agent.namespace)
 
     def _use(self, key: str, version: Any) -> None:
         if not key:
@@ -1121,7 +1108,7 @@ class RunScope:
         kept), and run.complete carries only those, however many were shown."""
         # Every item is named before the credit is bounded: a call that refuses an item
         # bounds nothing.
-        named = [self._named(item)[0] for item in items]
+        named = [_named(item)[0] for item in items]
         self.delivered_keys = self.delivered_keys or []
         for key in named:
             if key and key not in self.delivered_keys:

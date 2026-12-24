@@ -634,11 +634,12 @@ What an agent framework holds between turns:
   (`memory_key_versions`), or the `version` of a hit passed to `used()`, which takes a
   key or a hit (a mapping with `memory_key` and `version`, or the hit `memory.search`
   returns); a hit on a passage names the memory the passage is of, with no version, and
-  nothing when it is of none, and a hit of another namespace (its `namespace`) names
-  nothing, since a run reports keys of its own namespace. A hit of any other kind is
-  named by its `memory_key`, and the server keeps the keys that are live memories.
+  nothing when it is of none. A hit of any other kind is named by its `memory_key`,
+  whatever namespace it came from: the server reads a report as keys of the run's
+  namespace and of the caller's private notes and keeps the keys that are live memories
+  there, so leave out a hit of another namespace that a search over several returned.
   `None`, an empty key and a mapping with no `memory_key` name nothing; any other item,
-  and a `memory_key` that is no text, raise `TypeError` at the call. The first version
+  and a key of a hit that is no text, raise `TypeError` at the call. The first version
   recorded for a key stays, and an absent, zero or non-numeric version is unknown. On exit it
   sends `used_versions` as decimal text beside the keys it sends, `"0"` for a key with
   no version, and leaves the field out when no key has one. `misled()` takes the same items
@@ -669,7 +670,7 @@ What an agent framework holds between turns:
   ([served is not used](../features/runs.md#served-is-not-used)).
   A run id that is not a header value (a character outside printable ASCII) is not sent as
   the header, and a call whose body carries no `run_id` goes out unlabelled. Once the scope's
-  `delivered(*keys)` names the keys the client put in front of the model (each a key or
+  `delivered(*items)` names the keys the client put in front of the model (each a key or
   a hit, as for `used()`), only the used
   keys among them and the cited ones earn credit. `await bot.run.retract_credit(run_id)`
   (or `since=`, `until=` for the caller's own labels in a window, `dry_run=True` to only

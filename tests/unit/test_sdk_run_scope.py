@@ -376,38 +376,39 @@ async def test_a_refusal_in_delivered_bounds_no_credit(agent: Agent) -> None:
     assert (done["status"], done["memories_used"]) == ("failed", ["k"])
 
 
-@pytest.mark.parametrize("key", [7, ["k"], {"k": 1}])
+@pytest.mark.parametrize("key", [7, ["k"], {"k": 1}, 0, False, []])
 async def test_a_hit_whose_key_is_no_text_is_refused(agent: Agent, key: Any) -> None:
-    """Fails when the key is sent as its printed form, which names no memory."""
+    """Fails when the key is sent as its printed form, which names no memory, or when a
+    key that is no text names nothing in silence."""
+    refusal = f"by a text key: got {type(key).__name__}$"
     async with agent.run_scope(goal="g") as run:
         for name in (run.used, run.misled, run.delivered):
-            with pytest.raises(TypeError, match=f"text memory_key: got {type(key).__name__}$"):
+            with pytest.raises(TypeError, match=refusal):
                 name({"memory_key": key, "version": V})
+            with pytest.raises(TypeError, match="by a text key: got "):
+                name({"memory_key": "chunk:s1:0", "parent_memory_key": key or 7})
     assert (run.used_keys, run.misled_keys, run.delivered_keys) == ([], [], None)
 
 
-async def test_a_hit_of_another_namespace_names_nothing(agent: Agent) -> None:
-    """Fails when a hit of another namespace is reported by its key: the run's own
-    namespace reads the report, so a memory of the same name there would take the
-    credit, with the other row's version."""
+async def test_a_hit_is_named_by_its_key_whatever_namespace_it_names(agent: Agent) -> None:
+    """Fails when a hit that carries a namespace is left out of the report: the server
+    stamps one on every hit, the run's own and the caller's private notes included, and
+    credits a private note in the namespace that holds it."""
     t: Any = agent.transport
-    here, there = agent.namespace, f"{agent.namespace}-other"
     async with agent.run_scope(goal="g") as run:
         run.used(
-            MemorySearchHit("shared-name", "semantic", "x", version=V, namespace=there),
-            {"memory_key": "theirs", "version": V, "namespace": there},
-            MemorySearchHit("ours", "semantic", "x", version=V + 1, namespace=here),
+            MemorySearchHit("ours", "semantic", "x", version=V, namespace=agent.namespace),
+            MemorySearchHit("note", "semantic", "x", version=V + 1, namespace="u-private"),
+            {"memory_key": "resolved", "namespace": "the-name-an-alias-resolves-to"},
         )
-        run.misled({"memory_key": "shared-name", "namespace": there})
-        run.delivered(MemorySearchHit("shared-name", "semantic", "x", namespace=there), "ours")
+        run.delivered(MemorySearchHit("note", "semantic", "x", namespace="u-private"), "ours")
     done = t.payload("/v1/run.complete")
-    assert done["memories_used"] == ["ours"]
-    assert done["used_versions"] == [str(V + 1)]
-    assert "memories_misled" not in done
-    assert run.delivered_keys == ["ours"]
+    assert done["memories_used"] == ["ours", "note"]
+    assert done["used_versions"] == [str(V), str(V + 1)]
+    assert run.completed["undelivered"] == 1
 
 
-@pytest.mark.parametrize("item", [None, "", {}, {"key": "k"}])
+@pytest.mark.parametrize("item", [None, "", {}, {"key": "k"}, MemorySearchHit("", "semantic", "x")])
 async def test_an_item_with_no_key_names_nothing(agent: Agent, item: Any) -> None:
     """Fails when an item with no key, such as the key a row did not hold, fails the
     run."""
