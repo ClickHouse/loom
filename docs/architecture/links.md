@@ -1169,24 +1169,25 @@ keeps those whose newest version is live, as the write path reads them.
 
 A link is kept only when the caller may read its owner and both ends, and when the
 extractor's match that asserts it is found in the owner's live text: the extractor runs on
-the title and on the body as the derive runs it, the span counts characters in the two
-joined by a blank line, and a match's output is compared with the stored row as the write
-path stores it, its addresses in their stored form, its relation under its registered name
-and its ends swapped for an inverse spelling. The matching of a round's owners runs in one
-worker thread once their text passes 16,384 characters, as the derive's does. An arm keeps
-one sample a round and stops at it, and each link it examines before that moves it past
-the link, left out (an owner or end the caller cannot read, an end Loom does not store, a
-match no longer in the text), so a draw reads on for up to three rounds until it has the
-samples wanted, and the next draw reads on from there; an arm that reads to the end of
-the version's links is not read again until the positions expire. The positions are kept
-per replica, by owner namespace and asserter, for the hour from the draw that first moved
-them, however often later draws move them, so a link one admin's draw left out waits at
-most that hour for another admin. They move once
-the draw's samples are stored, so a failed insert leaves them where they were. A mirrored
-source's links are drawn from its namespace's live mirror, and none while it has none.
-They are read only where the caller's read plan binds the source's copies in the mirror
-([the reader's scope](#the-readers-scope)); a plan that binds another source of the same
-mirror admits none of them. A call whose plan does not bind them, as under an
+the title and on the body as the derive runs it, over the text a read serves
+(`item_links_write.served_text`), so a link only a hidden passage states is not found; the
+span counts characters in the stored title and body joined by a blank line, and a match's
+output is compared with the stored row as the write path stores it, its addresses in their
+stored form, its relation under its registered name and its ends swapped for an inverse
+spelling. The matching of a round's owners runs in one worker thread once their text
+passes 16,384 characters, as the derive's does. An arm keeps one sample a round and stops
+at it, and each link it examines before that moves it past the link, left out (an owner or
+end the caller cannot read, an end Loom does not store, a match no longer in the text), so
+a draw reads on for up to three rounds until it has the samples wanted, and the next draw
+reads on from there; an arm that reads to the end of the version's links is not read again
+until the positions expire. The positions are kept per replica, by owner namespace and
+asserter, for the hour from the draw that first moved them, however often later draws move
+them, so a link one admin's draw left out waits at most that hour for another admin. They
+move once the draw's samples are stored, so a failed insert leaves them where they were. A
+mirrored source's links are drawn from its namespace's live mirror, and none while it has
+none. They are read only where the caller's read plan binds the source's copies in the
+mirror ([the reader's scope](#the-readers-scope)); a plan that binds another source of the
+same mirror admits none of them. A call whose plan does not bind them, as under an
 `include_per_item` of `false` or `"own"`, reads no sample and draws none, so it moves no
 arm. A label of one of the source's samples then answers as a missing sample, as
 `knowledge.get` answers a copy its read plan does not serve.

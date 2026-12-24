@@ -1843,7 +1843,7 @@ async def unstamped_since(
     A version a later one replaced may be among them."""
     part = f"{TEXT_CLASS}={SERVED_TEXT}"
     return await store.unstamped_since(
-        src.org, namespace, _record_key(src), part, since=since, limit=limit
+        src.org, namespace, record_key(src), part, since=since, limit=limit
     )
 
 

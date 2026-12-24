@@ -63,7 +63,7 @@ from server.knowledge.app import (
 from server.knowledge.app import worklist as knowledge_worklist
 from server.knowledge.app.item_links_read import EVERY_EXTRACTOR, LinkScope, Resolved, StrongOnly
 from server.knowledge.app.source_access import Admitted
-from server.knowledge.domain import reference_rules
+from server.knowledge.domain import hidden_text, reference_rules
 from server.knowledge.domain.addresses import key
 from server.knowledge.domain.link_audits import Verdict
 from server.knowledge.domain.source_profile import SourceProfile, StoredProfile, extractor_specs
@@ -667,6 +667,40 @@ async def test_a_link_whose_match_is_gone_is_not_drawn(world: World) -> None:
     world.candidates = [_link(A, sample_id="00000000000000a1")]
     answer = await link_audits.handle_knowledge_links_audit(_input(action="sample", count=1))
     assert answer.samples == [] and world.inserted == []
+
+
+def _hiding(doc: DocumentRow, passage: str) -> DocumentRow:
+    """`doc` with `passage` of its text marked as one its file hid (`vanish`), which no
+    person showed to agents."""
+    at = doc.content.index(passage)
+    span = hidden_text.HiddenSpan(
+        hidden_text.passage_sha256(passage), "vanish", "", at, at + len(passage)
+    )
+    return doc.model_copy(
+        update={"hidden_json": hidden_text.spans_json([span], checked=True), "hidden_checked": 1}
+    )
+
+
+async def test_the_match_is_found_in_the_text_a_read_serves(world: World) -> None:
+    """The extractor runs over the text the derive reads, without the passages a read
+    leaves out: a link only such a passage states, which the derive does not give, is
+    not drawn, and a match past one is cut from the stored text at its stored place, not
+    at the first match in the stored text, inside the passage."""
+    passage = "Waits on OPS-7."
+    only = _hiding(_doc(A, "Login fails", f"Slow.\n\n{passage}\n\nStill slow."), passage)
+    after = _hiding(_doc(B, "Login fails", f"{passage}\n\nBlocked by OPS-7."), passage)
+    world.docs = {A: only, B: after, TARGET: _doc(TARGET, "Root", "x")}
+    world.candidates = [
+        _link(A, sample_id="00000000000000a1"),
+        _link(B, sample_id="00000000000000b1"),
+    ]
+
+    answer = await link_audits.handle_knowledge_links_audit(_input(action="sample", count=2))
+
+    [shown] = answer.samples
+    assert shown.from_.address == B and shown.span is not None
+    at = len("Login fails\n\n") + after.content.index("Blocked by OPS-7") + len("Blocked by ")
+    assert (shown.span.start, shown.span.end, shown.span.text) == (at, at + 5, "OPS-7")
 
 
 async def test_a_revised_owner_is_cut_again_or_its_sample_retired(world: World) -> None:
