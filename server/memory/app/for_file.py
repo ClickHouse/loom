@@ -1669,7 +1669,7 @@ async def guided_file_rows(
     memory_id. `names` also sets on each row its marks of a replaced decision
     (`names_replaced`), which a listing of standing guidance has no legend for."""
     noted = {id(row): _noted(row) for row in rows} if names else {}
-    # Nested: gather's types name six awaitables at most.
+    # Nested: `gather` is typed for six awaitables at most.
     (code_states, source_states, flags, upstream, trust, marked), _ = await asyncio.gather(
         asyncio.gather(
             guidance_code_states(org, rows),
@@ -1727,11 +1727,11 @@ def _noted(row: dict[str, Any]) -> names_replaced.Noted:
 
 async def _set_procedure_fields(org: str, rows: list[dict[str, Any]]) -> None:
     """Set `procedure_fields`, which `procedure_status_for_row` reads, on each procedural
-    row, from the row's own version: a row whose head moved on since its read gets none,
-    so its status is `unknown`, as is every row's when the read fails. The rows' own reads
-    leave the expression out (`memory_reads.procedure_fields`), so rows that hold no
-    procedure read no `value_json`. Under Postgres the merged head already carries them
-    (`current_file_rows`)."""
+    row, from the row's own version: a row whose head moved on since its read gets empty
+    fields (''), so its status is `unknown`, as is every row's when the read fails. The
+    rows' own reads leave the expression out (`memory_reads.procedure_fields`), so rows that
+    hold no procedure read no `value_json`. Under Postgres the merged head already carries
+    them (`current_file_rows`)."""
     if pg.enabled():
         return
     wanted = [

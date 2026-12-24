@@ -34,10 +34,11 @@ and `dispute` for the underlying facts. The first applicable rule selects the st
 | Other served claims, including authored claims without review and process-verified claims            | `validate_lead`        |
 
 A procedure's lifecycle is read from its stored body. When the body of the revision a read
-serves cannot be read, because the read fails or a newer revision replaced it in between,
-`lifecycle.procedure_status` is `unknown`, which counts as unavailable required evidence: a
-quarantined procedure loses `inspect_only` and no procedure reads `follow_if_applicable`. A
-failed read is also noted in `degraded`, as `use_guidance: procedure_state_unknown`.
+serves cannot be read, because the read fails or a newer revision replaced it after the row
+was read, `lifecycle.procedure_status` is `unknown`, which counts as unavailable required
+evidence: a quarantined procedure loses `inspect_only` and no procedure reads
+`follow_if_applicable`. A failed read is also noted in `degraded`, as
+`use_guidance: procedure_state_unknown`.
 
 A memory nobody decided (`stage=undecided`, see
 [stage and speaker](extraction.md#stage-and-speaker)) adds `stage_undecided` after the
