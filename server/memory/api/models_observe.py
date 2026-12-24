@@ -103,6 +103,10 @@ class ObserveRecordOutput(AudienceEcho):
     # loom itself or a harness meta tool), "blacklisted" (the content matched
     # a blacklist pattern); "" otherwise.
     skipped_reason: str = ""
+    # True when the row waits in the capture inbox and reads find it only once it lands,
+    # usually within a second, unless a refusal or a blacklist pattern added since drops it;
+    # false when it was written before the answer.
+    queued: bool = False
 
 
 class ObserveCrystallizeInput(BaseModel):

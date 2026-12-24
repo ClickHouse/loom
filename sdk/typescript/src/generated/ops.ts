@@ -25376,6 +25376,7 @@ export interface ObserveRecordOutput {
   has_error?: boolean;
   narrative_chars?: number;
   skipped_reason?: string;
+  queued?: boolean;
 }
 
 export interface OpsCapabilitiesInput {

@@ -826,6 +826,6 @@ def test_the_rolling_upgrade_rule_names_every_step() -> None:
     rule = page[page.index("**The one-time steps of the first Postgres-mode boot**") :]
     rule = rule[: rule.index("\n\n")]
     # By a step name's shape, not by `MODE_STEPS`, so a name it no longer holds fails too.
-    step = re.compile(r"\w+_(copied|carried|copy|unpartition)(:\w+)?")
+    step = re.compile(r"\w+_(copied|carried|copy|unpartition|landed)(:\w+)?")
     named = [n for n in re.findall(r"`([^`]+)`", rule) if step.fullmatch(n)]
     assert named == list(boot.MODE_STEPS)

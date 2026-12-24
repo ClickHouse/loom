@@ -725,7 +725,7 @@ Raised in `server/knowledge/app/ingest_lane.py`.
 
 #### `BLACKLISTED`
 
-Raised in `server/memory/app/blacklist_guard.py`. What to do: [common errors](#common-errors-and-what-to-do).
+Raised in `server/memory/app/blacklist_guard.py`, `server/memory/app/capture_landing.py`. What to do: [common errors](#common-errors-and-what-to-do).
 
 #### `BLACKLIST_PATTERN_INVALID`
 

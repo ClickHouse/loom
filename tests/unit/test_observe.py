@@ -43,6 +43,17 @@ class StubCH:
         return self.query_one_returns.pop(0) if self.query_one_returns else None
 
 
+@pytest.fixture(autouse=True)
+def _no_inbox_entries(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The session has no capture left in the inbox unless a test puts one there
+    (tests/unit/test_capture_inbox.py)."""
+
+    async def _none(**_scope: str) -> bool:
+        return False
+
+    monkeypatch.setattr(observe_handlers.capture_landing, "land_session", _none)
+
+
 def _explode_embedder(*_a, **_k):  # pragma: no cover
     raise AssertionError("observe.record must NOT call the embedder on the hot path")
 
@@ -57,6 +68,13 @@ def install_ch(monkeypatch: pytest.MonkeyPatch):
 
         # No blacklist pattern matches unless a test installs one.
         monkeypatch.setattr("server.memory.app.blacklist_guard.find_match", _no_pattern)
+
+        # The row is written before the answer unless a test queues it in the capture inbox
+        # (tests/unit/test_capture_inbox.py): the row is the same either way.
+        async def _not_queued(_row: Any) -> bool:
+            return False
+
+        monkeypatch.setattr(observe_handlers.capture_landing, "may_queue", _not_queued)
         return ch
 
     return _install

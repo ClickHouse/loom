@@ -23,6 +23,10 @@ ANCHOR = 8
 # Tokens one hash call covers for about the cost of the call itself: a 300-token run
 # hashes in about 2.5 times an 8-token one.
 _TOKENS_PER_CALL = 200
+# An erasure requested less than this long before a capture's acceptance covers the capture
+# too, since hosts' clocks differ: its landing is refused and the erasure deletes its inbox
+# entry, both comparing the erasure's stored second with the acceptance less this.
+CAPTURE_SKEW_S = 5  # not a setting: a safety margin; a larger one only refuses more
 
 
 def tokens(text: str) -> list[str]:
