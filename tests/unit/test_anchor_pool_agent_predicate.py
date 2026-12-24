@@ -197,7 +197,7 @@ async def test_an_anchor_row_carries_its_version(monkeypatch) -> None:
 
     monkeypatch.setattr(ch_mod, "get_client", lambda: _CH())
     ctx = SimpleNamespace(
-        input=_inp(top_k=5),
+        input=_inp(namespace="n", top_k=5),
         all_hits=[],
         actual_work={},
         namespaces=["n"],
@@ -240,7 +240,7 @@ async def test_an_anchor_row_of_another_writer_joins_though_its_excerpt_matches(
     )
     pooled._row_identity = ("a", "u1", "s1")
     ctx = SimpleNamespace(
-        input=_inp(top_k=5),
+        input=_inp(namespace="n", top_k=5),
         all_hits=[pooled],
         actual_work={},
         namespaces=["n"],

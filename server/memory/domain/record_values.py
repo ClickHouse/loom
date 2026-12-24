@@ -10,7 +10,8 @@ from fastapi import HTTPException
 
 from server.memory.domain import record_constraints
 
-FIELD_RE = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]{0,63}$")
+# Matched with `fullmatch`: a pattern ending in `$` passes a name with a final newline.
+FIELD_RE = re.compile(r"[a-zA-Z_][a-zA-Z0-9_]{0,63}")
 # The texts a boolean field takes as true, lowercased; the record-time read matches the same.
 TRUE_TOKENS: Final = frozenset({"true", "yes", "1", "t", "y"})
 _FALSE_TOKENS = {"false", "no", "0", "f", "n"}

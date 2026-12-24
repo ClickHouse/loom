@@ -1206,7 +1206,8 @@ class ClickHouseSettings(BaseModel):
     ch_batched_insert_wait_max_ms: Annotated[int, LIVE] = Field(default=50, gt=0, le=1000)
     # Longest wait, ms, of the usage-event flusher's ticks and shutdown drain, the
     # write-mark timer's flush and the read-receipt sender's inserts, which no request
-    # waits on, except run.retract_credit while a tick is already sending.
+    # waits on, except run.retract_credit, and a run.complete that waits for its labels,
+    # while a tick is already sending.
     ch_batched_insert_background_wait_max_ms: Annotated[int, LIVE] = Field(
         default=200, gt=0, le=5000
     )
@@ -3238,6 +3239,9 @@ RELATION_ATTRIBUTES_CEILING: Final = 64
 # The most linked items one search hit may ever carry: the wire bound of
 # `expand.links.limit` and knowledge_links_expand_max's ceiling.
 LINKS_EXPAND_CEILING: Final = 100
+# The most facet rules one source profile may ever declare: the wire bound of
+# `profile.facets` and knowledge_facet_rules_per_source_max's ceiling.
+FACET_RULES_CEILING: Final = 2_048
 
 
 class KnowledgeSettings(BaseModel):
@@ -4070,6 +4074,17 @@ class KnowledgeSettings(BaseModel):
     knowledge_extractor_matches_per_item_max: Annotated[int, LIVE] = Field(
         default=500, ge=10, le=10_000
     )
+    # The facet values one item holds over all its profile's facet rules, 8 to 1,024; the
+    # rest are dropped and counted under their rule (`cap`).
+    knowledge_facets_per_item_max: Annotated[int, LIVE] = Field(default=64, ge=8, le=1_024)
+    # The facet rules one source profile declares, 1 to 2,048; a profile past it is
+    # refused with 422 `facet_rules_max`.
+    knowledge_facet_rules_per_source_max: Annotated[int, LIVE] = Field(
+        default=256, ge=1, le=FACET_RULES_CEILING
+    )
+    # The frontmatter properties a document's `properties` hold, 1 to 256; the rest are
+    # listed in its skipped properties.
+    knowledge_frontmatter_properties_max: Annotated[int, LIVE] = Field(default=32, ge=1, le=256)
 
     def document_extractor_routes(self) -> dict[str, str]:
         """The operator's per-format extractor URLs, format or media type → URL;

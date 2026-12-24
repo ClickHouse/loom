@@ -22,11 +22,20 @@ from server.memory.domain.excerpt import readable_json
 from server.memory.domain.fact_scope import private_to
 from server.memory.domain.files import MAX_FILE_CHARS, MAX_FILES
 from server.memory.domain.past_time import StartBasis, Verdict
+from server.memory.domain.sensitivity import holds_high_text
+from server.operations.base import LedgerWithheld
 
 # Open string at the wire so operators can register custom taxonomies via
 # tag_registry. Core four (semantic/procedural/preference = searchable+embedded,
 # episodic = session-scoped) remain a runtime convention the handlers key off.
 MemoryType = str
+
+
+# Text a write keeps out of its listings or refuses when it reads as high (`reads_high`):
+# a conversation turn, a transcript, a correction's reason. A text written into a memory
+# value is `LEDGER_WITHHELD` instead: a held row's tier carries over to a write that
+# restates it, and a refused write restates it too.
+HIGH_TEXT = LedgerWithheld(holds_high_text)
 
 
 def version_number(v: int | str) -> int:

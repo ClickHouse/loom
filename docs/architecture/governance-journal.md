@@ -122,11 +122,12 @@ with nothing set: one row per removal (one per page of ids), of some 200 bytes p
 of ids, usually under 1 KB. A deployment that serves ten removals a second adds under a
 million rows, a few hundred MB before compression, a day.
 
-`record_id`, `kind`, `effect` (`restrictive` for a removal), `filed_on` (`namespace`,
-`org` or `deployment`), `change_id` (the request id), `actor`, `config_generation` (the
-configuration generation a change the deployment's configuration made applied, inside
-`governance_journal.configuration`; empty for any other change) and the identity columns
-`agent`, `user_id` and `session_id` sit beside `body`.
+`record_id` (a fresh id for each record, or `stable_record_id` for a removal that may be
+recorded again and for an evidence record), `kind`, `effect` (`restrictive` for a removal),
+`filed_on` (`namespace`, `org` or `deployment`), `change_id` (the request id), `actor`,
+`config_generation` (the configuration generation a change the deployment's configuration
+made applied, inside `governance_journal.configuration`; empty for any other change) and
+the identity columns `agent`, `user_id` and `session_id` sit beside `body`.
 
 ## Quorum writes
 
@@ -689,9 +690,10 @@ lacks are read whether or not the outbox's store was restored, appended, and rep
 the journal's own records: restored, they are changes the drainer had not appended when
 the backup was taken; not, those it had not appended when the workers stopped, and nothing
 else makes them again in the restored store. Each record is taken once, from its first row,
-as the drainer appends it once: a ClickHouse outbox keeps a row for each attempt at a record
-whose id every attempt shares (`stable_record_id`). A record read from the store the
-journal followed is taken from there alone. An evidence record
+as the drainer keeps the first row of an id, also when one batch holds several: a
+ClickHouse outbox keeps a row for each attempt at a record whose id every attempt shares
+(`stable_record_id`), and an erasure receipt's rows carry different bodies. A record read
+from the store the journal followed is taken from there alone. An evidence record
 ([evidence records](#evidence-records)) changes nothing and is never made again. Governed
 writes run before every removal, so holds and revocations are in force first. A genesis
 whose coverage start is after the earliest replay start, or no genesis, leaves the

@@ -1878,7 +1878,10 @@ A rule is `effect` + `actions` + `condition`:
 Each leaf takes `within` (`30s`, `15m`, `1h`, `7d`; capped by `LOOM_POLICY_MAX_WINDOW_SECONDS`), `operation`, and
 `key`: `agent` (default), `session` or `user` (`breadth_within` defaults to `actor`, the verified token subject). The
 compiler pins the caller, so a rule never reads another principal's events. `args_equal` compares event arguments to
-a literal or to `$args.<field>` of the current call.
+a literal or to `$args.<field>` of the current call. A `$args.<field>` that names a field the ledger withholds or an
+argument named for a SHA-256 ([ledger arguments](../architecture/security.md#secrets)) is unresolved, and its leaf
+never holds (`skipped: args reference unresolved`): a `require` rule that needs it is never met and denies, and a
+`forbid` rule that needs it never fires.
 
 The session of a call that names none, or sends an empty one, is the conversation its client declared
 (`X-Loom-Conversation-Id`, or `conversation_id` in an MCP call's `_meta.loom`). A history rule keyed on session counts

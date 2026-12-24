@@ -18,6 +18,9 @@ export interface SourceProfile {
   extractors?: ProfileRule[];
   /** How an item's own container is read from its address; null for none. */
   container?: ProfileRule | null;
+  /** Facet rules: typed field values read of each item, the first rule of a field with a
+   *  value winning it. */
+  facets?: ProfileRule[];
   [key: string]: unknown;
 }
 
@@ -65,6 +68,15 @@ export interface PreviewKey {
   span: [number, number];
 }
 
+/** One facet value a change would give, take from or keep on a previewed item. */
+export interface PreviewFacet {
+  field: string;
+  value: string;
+  type: string;
+  rule_id: string;
+  change: "added" | "removed" | "unchanged";
+}
+
 export interface PreviewItem {
   source_uri: string;
   title?: string;
@@ -85,6 +97,10 @@ export interface PreviewItem {
    *  output. */
   keys?: PreviewKey[] | null;
   keys_total?: number | null;
+  /** Its facet values under the change, added and removed first, at most 50; null or
+   *  absent when neither the stored profile nor the change has a facet rule. Its facet
+   *  drops are in `dropped` as `facet:<rule id>:<reason>`. */
+  facets?: PreviewFacet[] | null;
 }
 
 /** The rule ids one key of a change adds, removes and changes. */
@@ -103,7 +119,7 @@ export interface ProfilePreview {
   items: PreviewItem[];
   totals: Record<string, number>;
   rules: Record<string, RuleChanges>;
-  /** An item, a link list or an item's keys were cut at their bound. */
+  /** An item, a link list, an item's keys or its facets were cut at their bound. */
   truncated: boolean;
   /** What the backfill an apply starts would re-derive: the source's stored items, 0 when
    *  no profile class changes or where the source's sync counts are not shown (a mirrored
@@ -112,7 +128,15 @@ export interface ProfilePreview {
 }
 
 /** The keys this editor changes, in the order it shows them. */
-export const PROFILE_KEYS = ["link_edges", "person_edges", "links", "trust", "extractors", "container"] as const;
+export const PROFILE_KEYS = [
+  "link_edges",
+  "person_edges",
+  "links",
+  "trust",
+  "extractors",
+  "container",
+  "facets",
+] as const;
 export type ProfileKey = (typeof PROFILE_KEYS)[number];
 
 /** The same value as JSON with each object's keys sorted: two bodies that differ only in

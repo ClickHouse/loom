@@ -275,10 +275,12 @@ version of a key whose newest one was the user's.
 
 Every top-level key of a document's YAML frontmatter other than the anchor keys, the link
 keys (`replaces`, `supersedes`) and the `loom-repo`, `loom-auto-anchors` and `loom-check`
-switches is a property: its scalar value as text, keyed as written, at most 32 keys of 64
-characters with values of up to 256 (`frontmatter.read_frontmatter`). A list, a mapping,
-a null and anything past a bound is left out and named in the write's
-`properties_skipped`; nothing about properties refuses a write or edits its text.
+switches is a property: its scalar value as text, keyed as written, keys of up to 64
+characters with values of up to 256, and at most `knowledge_frontmatter_properties_max`
+keys (32 by default; `frontmatter.read_frontmatter`). A list, a mapping, a null and
+anything past a bound is left out and named in the write's `properties_skipped`; nothing
+about properties refuses a write or edits its text. The key bound is read when the text
+is read, so a changed setting applies to the next write and the next `knowledge.get`.
 
 `knowledge.get` reads the properties from the text it returns. A `knowledge.list` row and
 the `property_equals` filter read them from the parse record, and only from a record

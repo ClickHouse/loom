@@ -1871,14 +1871,68 @@ def test_a_host_called_with_no_key_is_a_runtime_problem(monkeypatch: pytest.Monk
     assert len(_endpoint_problems(s, model_endpoints_seen=other, endpoint_names="hosts")) == 2
 
 
-def test_a_closed_sql_surface_is_a_warning_that_names_its_cause(
+def test_a_closed_sql_surface_is_a_warning_that_names_its_cause_where_shown(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     s = _settings(monkeypatch)
     for closed in (None, ""):
-        problems = collect_problems(s, HealthState(env={}, sql_surface_closed=closed))
-        assert "sql_surface_unprovisioned" not in _codes(problems)
-    state = HealthState(env={}, sql_surface_closed="the role holds CREATEROLE")
-    problem = _by_code(collect_problems(s, state), "sql_surface_unprovisioned")
-    assert problem.severity == "warn" and problem.message.endswith("the role holds CREATEROLE")
-    assert "`loom migrate`" in problem.fix
+        for shown in (False, True):
+            state = HealthState(env={}, sql_surface_closed=closed, sql_surface_cause_shown=shown)
+            assert "sql_surface_unprovisioned" not in _codes(collect_problems(s, state))
+    cause = "the role holds CREATEROLE"
+    hidden = _by_code(
+        collect_problems(s, HealthState(env={}, sql_surface_closed=cause)),
+        "sql_surface_unprovisioned",
+    )
+    assert (hidden.severity, hidden.message) == ("warn", "The SQL surface's views admit no row.")
+    assert hidden.fix.startswith("Run `loom migrate`") and "`loom doctor`" in hidden.fix
+    state = HealthState(env={}, sql_surface_closed=cause, sql_surface_cause_shown=True)
+    shown = _by_code(collect_problems(s, state), "sql_surface_unprovisioned")
+    assert (shown.severity, shown.message) == (
+        "warn",
+        f"The SQL surface's views admit no row: {cause}",
+    )
+    assert shown.fix.startswith("Act on the cause above, then run `loom migrate`")
+
+
+# ClickHouse's error line for a Postgres connection it could not open, as the SQL surface's
+# setup keeps it: the host, its address, the role and the database.
+_PG_HOST, _PG_ADDR, _PG_ROLE, _PG_DB = "pg-1.db.example", "192.0.2.10", "loom_sql_ab12", "loom_db"
+_PG_REFUSED = (
+    f"Code: 614. DB::Exception: Try 3. Connection to `{_PG_HOST}:5432` failed with error: "
+    f'connection to server at "{_PG_HOST}" ({_PG_ADDR}), port 5432 failed: FATAL:  password '
+    f'authentication failed for user "{_PG_ROLE}" (database "{_PG_DB}"). '
+    "(POSTGRESQL_CONNECTION_FAILURE)"
+)
+
+
+@pytest.mark.parametrize("platform_admin", [False, True])
+def test_health_names_the_sql_surfaces_cause_to_a_platform_admin_alone(
+    monkeypatch: pytest.MonkeyPatch, platform_admin: bool
+) -> None:
+    """`/v1/health` answers without a token: anyone but a platform admin reads that the
+    views admit no row and what to run, and none of the host, address, role or database
+    ClickHouse's error line names."""
+    import server.core.ch as ch_mod
+    from server import health
+    from server.insights.app import sql_surface_pg
+
+    class _Up:
+        async def query_one(self, *a: Any, **k: Any) -> Any:
+            return {"one": 1}
+
+    async def admin(_request: Request) -> object | None:
+        return object() if platform_admin else None
+
+    monkeypatch.setattr(ch_mod, "get_client", lambda: _Up())
+    monkeypatch.setattr(sql_surface_pg, "_closed", _PG_REFUSED)
+    monkeypatch.setattr(health, "_platform_admin", admin)
+    body = asyncio.run(health.health(Request({"type": "http", "headers": []}), Response()))
+    (problem,) = [p for p in body["problems"] if p["code"] == "sql_surface_unprovisioned"]
+    assert "`loom migrate`" in problem["fix"] and "`loom doctor`" in problem["fix"]
+    if platform_admin:
+        assert problem["message"] == f"The SQL surface's views admit no row: {_PG_REFUSED}"
+    else:
+        assert problem["message"] == "The SQL surface's views admit no row."
+        told = json.dumps(body)
+        assert [s for s in (_PG_HOST, _PG_ADDR, _PG_ROLE, _PG_DB) if s in told] == []

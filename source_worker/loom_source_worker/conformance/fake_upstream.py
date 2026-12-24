@@ -19,6 +19,7 @@ from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any, Final, Literal, get_args
 
 import httpx
@@ -176,10 +177,10 @@ ToolKey = tuple[str, bytes]
 class Recorded:
     """One epoch's exchanges, matched on the whole request: method, path, sorted query and
     body for HTTP; tool name and canonical arguments for the protocol's tools. `scope` is the
-    container item the recording listed, '' for none; `misses` counts the requests no
-    exchange answered. `files` names the file each exchange was recorded in, and
-    `last_match` the one that answered the last request, '' before one or for an exchange
-    with no file."""
+    container item the recording listed, '' for none; `clock` when the recording was made,
+    None when it names no time; `misses` counts the requests no exchange answered. `files`
+    names the file each exchange was recorded in, and `last_match` the one that answered
+    the last request, '' before one or for an exchange with no file."""
 
     def __init__(
         self,
@@ -189,14 +190,22 @@ class Recorded:
         tools: tuple[ToolDefinition, ...] = (),
         calls: Mapping[ToolKey, ToolResult] | None = None,
         files: Mapping[HttpKey | ToolKey, str] | None = None,
+        clock: datetime | None = None,
     ) -> None:
         self.scope = scope
+        self.clock = clock
         self._http = dict(http or {})
         self._tools = tools
         self._calls = dict(calls or {})
         self._files = dict(files or {})
         self.misses = 0
         self.last_match = ""
+
+    def now(self) -> datetime:
+        """The clock a replayed reader reads: the recording's time, so a request that
+        names a time derived from it replays as recorded; the wall clock for a recording
+        that names none."""
+        return self.clock if self.clock is not None else datetime.now(UTC)
 
     def _miss(self) -> FixtureMiss:
         self.misses += 1
