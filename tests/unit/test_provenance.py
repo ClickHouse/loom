@@ -367,3 +367,33 @@ def test_a_trace_that_names_nothing_has_no_reference(trace: str, kind: str) -> N
     assert source == prov.TraceSource(kind, ())
     assert prov.settled_state(source) == "none"
     assert prov.classify_trace("conversation:" + "t" * 512).refs == ("t" * 512,)
+
+
+@pytest.mark.parametrize(
+    ("chunks", "served"),
+    [
+        # A parent written in Loom, with a plain trace or none: the chunk names no class.
+        ([(["asserted"], "")], ""),
+        ([(["extracted"], "memory.set_from_messages:s1")], ""),
+        ([(["asserted"], "memory.set:refund_policy")], ""),
+        ([(["asserted"], "https://example.com/refunds")], ""),
+        # An OKF import's trace is copied text, whatever the parent.
+        ([(["asserted"], "okf:sessions/s1.md")], "imported"),
+        # A copied parent, whatever the trace.
+        ([(["imported"], "")], "imported"),
+        ([(["external"], "memory.set_from_messages:s1")], "external"),
+        ([(["asserted", "external"], "okf:sessions/s1.md")], "imported"),
+        # A parent row that names no class is read as copied.
+        ([([""], "")], "imported"),
+        # A chunk whose parent the read finds no row of.
+        ([([], "")], "imported"),
+        # Several chunks: the strictest, and a passage with one parentless chunk is copied.
+        ([(["asserted"], ""), (["external"], "")], "external"),
+        ([(["asserted"], ""), ([], "")], "imported"),
+    ],
+)
+def test_a_chunk_is_served_under_the_strictest_of_its_parent_classes_and_its_trace(
+    chunks: list[tuple[list[str], str]], served: str
+) -> None:
+    rows = [{"parent_classes": classes, "source_url": trace} for classes, trace in chunks]
+    assert prov.chunk_class(*rows) == served

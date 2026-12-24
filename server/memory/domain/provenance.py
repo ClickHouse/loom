@@ -26,12 +26,13 @@ otherwise dropped before the row.
 from __future__ import annotations
 
 import uuid
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import Final, Literal, NamedTuple, TypeGuard, get_args
+from typing import Any, Final, Literal, NamedTuple, TypeGuard, get_args
 
 from server.core.errors import ValidationError
+from server.core.ifc import copied_class
 from server.memory.domain.delete_marks import AMEND_TRACE, trace_body
 
 SOURCE_CLASSES: Final[frozenset[str]] = frozenset(
@@ -53,6 +54,15 @@ def fenced_class(stored: str) -> str:
     `SOURCE_CLASSES`, else `imported`, so a row written before rows stored a class, or
     one a read names `unknown`, is fenced as copied text."""
     return stored if stored in SOURCE_CLASSES else "imported"
+
+
+def copied_of(*stored: str) -> str:
+    """The class text built from records of the `stored` classes is served under, the
+    copied class only (`ifc.copied_class`): `imported` when one of them names it or no
+    known class (`fenced_class`), else `external` when one names it, else '' (every one
+    was written in Loom, or there is none)."""
+    copied = {copied_class(fenced_class(s)) for s in stored} - {""}
+    return "imported" if "imported" in copied else "external" if copied else ""
 
 
 # The mark of an OKF import (`loom import`). It starts the `source_trace` of every row
@@ -375,3 +385,18 @@ def repo_from_tags(tags: Iterable[str]) -> str:
         if text.startswith(REPO_TAG_PREFIX) and len(text) > len(REPO_TAG_PREFIX):
             return text[len(REPO_TAG_PREFIX) :]
     return ""
+
+
+def chunk_class(*chunks: Mapping[str, Any]) -> str:
+    """The class the text of verbatim chunks is served under, each chunk a row of a chunk
+    statement: the strictest (`copied_of`) of the classes its parent key's live rows store
+    (`parent_classes`), since a chunk is cut from a memory's value or from the messages its
+    memories were extracted from, and of the class its own trace (`source_url`) implies
+    (`class_from_trace`, such as an OKF import's `okf:<file>`); a trace that implies none
+    adds none. `imported` when the read found no live row of a chunk's parent, so a chunk
+    no readable memory stands behind is fenced as copied text."""
+    parents = [list(c.get("parent_classes") or ()) for c in chunks]
+    if not parents or not all(parents):
+        return "imported"
+    traced = [t for c in chunks if (t := class_from_trace(str(c.get("source_url") or "")))]
+    return copied_of(*(stored for classes in parents for stored in classes), *traced)

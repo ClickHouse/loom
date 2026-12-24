@@ -4444,33 +4444,38 @@ class ParentHead:
 
 
 @dataclass(frozen=True)
-class KeyDates:
-    """The newest `temporal_anchor` and `valid_at` over a key's live heads."""
+class KeyHeads:
+    """What a key's live heads say under any identity: their newest `temporal_anchor` and
+    `valid_at`, and the classes they store."""
 
     temporal_anchor: datetime | None
     valid_at: datetime | None
+    classes: tuple[str, ...]
 
 
 @dataclass(frozen=True)
 class ParentRead:
-    """A `parent_heads` read: the exact keys' heads, and the parent keys' dates."""
+    """A `parent_heads` read: the exact keys' heads, and what the parent keys' live heads
+    say."""
 
     heads: dict[KeyInNamespace, ParentHead]
-    dates: dict[str, KeyDates]
+    keys: dict[str, KeyHeads]
 
 
 # 'head' rows: the heads of exact keys ($1..$6, `_EXACT_KEYS`), a head the label condition
-# (`/*label*/`) leaves out read as deleted. 'dates' rows: the newest dates over the live
-# heads of keys $8 under any identity of org $7 inside the label condition.
+# (`/*label*/`) leaves out read as deleted. 'key' rows: the newest dates and the classes
+# over the live heads of keys $8 under any identity of org $7 inside the label condition.
 _PARENT_HEADS = f"""
 SELECT 'head' AS kind, c.agent, c.user_id, c.session_id, c.memory_key,
        coalesce(c.row->>'status', 'active') AS status,
        c.row->>'tombstoned_at' IS NOT NULL OR NOT coalesce(/*label*/, false) AS deleted,
-       NULL::timestamp AS temporal_anchor, NULL::timestamp AS valid_at
+       NULL::timestamp AS temporal_anchor, NULL::timestamp AS valid_at,
+       NULL::text[] AS classes
 {_EXACT_KEYS}
 UNION ALL
-SELECT 'dates', NULL, NULL, NULL, c.memory_key, NULL, NULL,
-       max((c.row->>'temporal_anchor')::timestamp), max((c.row->>'valid_at')::timestamp)
+SELECT 'key', NULL, NULL, NULL, c.memory_key, NULL, NULL,
+       max((c.row->>'temporal_anchor')::timestamp), max((c.row->>'valid_at')::timestamp),
+       array_agg(DISTINCT coalesce(c.row->>'source_class', ''))
 FROM loom.memory_current c
 WHERE c.org = $7 AND /*label*/ AND c.memory_key = ANY($8::text[])
   AND c.row->>'tombstoned_at' IS NULL
@@ -4483,9 +4488,9 @@ async def parent_heads(
     """What the chunk leg reads of its chunks' parents, in one statement. `heads` holds the
     head of each (agent, user_id, session_id, memory_key) of `keys`, deleted ones included;
     a key with no head is absent, and a head the request's label scope leaves out reads as
-    deleted. `dates` holds, for each of `memory_keys`, the newest `temporal_anchor` and
-    `valid_at` over its live heads under any identity inside that scope, as ClickHouse's
-    parent-date join gives them; a key with no such head is absent."""
+    deleted. `keys` holds, for each of `memory_keys`, the newest `temporal_anchor` and
+    `valid_at` and the classes over its live heads under any identity inside that scope,
+    as ClickHouse's parent-date join gives them; a key with no such head is absent."""
     exact = [(org, namespace, *k) for k in keys if not pg.unstorable((org, namespace, *k))]
     memory_keys = [k for k in memory_keys if not pg.unstorable(k)]
     out = ParentRead({}, {})
@@ -4495,8 +4500,10 @@ async def parent_heads(
     in_label = await label_scope.where_pg(args, org=org, targets=[namespace], alias="c")
     rows = await pg.fetch(_PARENT_HEADS.replace("/*label*/", in_label), *args)
     for r in rows:
-        if r["kind"] == "dates":
-            out.dates[r["memory_key"]] = KeyDates(r["temporal_anchor"], r["valid_at"])
+        if r["kind"] == "key":
+            out.keys[r["memory_key"]] = KeyHeads(
+                r["temporal_anchor"], r["valid_at"], tuple(r["classes"])
+            )
         else:
             out.heads[key_in_namespace(r)] = ParentHead(str(r["status"]), bool(r["deleted"]))
     return out

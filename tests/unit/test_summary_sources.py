@@ -261,3 +261,34 @@ async def test_many_sources_are_qualified_in_one_exact_key_read(monkeypatch, cou
     expected = [] if retired_last else [row]
     assert await current_summary_sources(None, [row], org="o", namespace="ns") == expected
     assert len(calls) == 1 and len(calls[0]) == count
+
+
+@pytest.mark.parametrize(
+    ("other", "served"),
+    [("asserted", ""), ("extracted", ""), ("external", "external"), ("imported", "imported")],
+)
+async def test_a_digest_hit_names_the_copied_class_of_its_strictest_source(
+    sources: Any, other: str, served: str
+) -> None:
+    """A digest repeats its memories word for word, so its hit names the copied class of the
+    strictest memory its text was checked against, `""` when Loom wrote every one."""
+    source = sources["source"] = sources["source"].model_copy(update={"source_class": "asserted"})
+    second = sources["other"] = _row(value="another fact", memory_key="other").model_copy(
+        update={"source_class": other}
+    )
+    row = digest(
+        source,
+        derived_from=["source", "other"],
+        key_facts=[source.value, second.value],
+        summary_text=f"{source.value}\n{second.value}",
+    )
+
+    class Shortlist:
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            return [row]
+
+    where = {"org": "o", "namespace": "ns", "agent": "*", "user_id": source.user_id}
+    (hit,) = await fetch_session_summaries(
+        Shortlist(), **where, query_vec=[0.1], embedding_model="m"
+    )
+    assert (hit.memory_key, hit.source_class) == (f"summary:{source.session_id}", served)

@@ -17,6 +17,7 @@ from server.memory.app.ask.question_shapes import (
     is_mention_time_question,
 )
 from server.memory.app.ask.result import _is_chunk_hit
+from server.memory.domain.provenance import chunk_class
 from server.memory.domain.query_planner import IDENTIFIER_STOP_WORDS, technical_identifiers
 from server.memory.domain.search_types import row_identity
 from server.memory.domain.sensitivity import HELD_MARGIN, without_high
@@ -183,6 +184,7 @@ async def _mention_window_chunks(search_input: Any, question: str, ranked: list[
                     similarity=0.95,
                     rank_score=0.95,
                     source="chunk",
+                    source_class=chunk_class(r),
                     valid_at=str(r.get("valid_at") or "")[:19],
                 )
             )
@@ -488,7 +490,8 @@ async def _read_latest_word(
 
 def _injected_hits(rows: list[Any], ranked: list[Any]) -> list[Any]:
     """The rows `ranked` does not hold yet as hits, deduped by key: a fact at rank 1.0 and a
-    chunk just under it."""
+    chunk just under it, which names the class its text is served under
+    (`provenance.chunk_class`)."""
     have = {getattr(h, "memory_key", "") for h in ranked}
     out: list[Any] = []
     for r in rows:
@@ -496,16 +499,18 @@ def _injected_hits(rows: list[Any], ranked: list[Any]) -> list[Any]:
         if not k or k in have:
             continue
         have.add(k)
+        chunk = k.startswith("chunk:")
         try:
             hit = _MemorySearchHit(
                 memory_key=k,
                 memory_type=str(r.get("memory_type") or "semantic"),
                 content_excerpt=str(r.get("content_excerpt") or ""),
-                distance=0.0 if not k.startswith("chunk:") else 0.05,
-                similarity=1.0 if not k.startswith("chunk:") else 0.95,
+                distance=0.05 if chunk else 0.0,
+                similarity=0.95 if chunk else 1.0,
                 # Injected chunks rank just under the injected facts.
-                rank_score=1.0 if not k.startswith("chunk:") else 0.95,
-                source="chunk" if k.startswith("chunk:") else "fact",
+                rank_score=0.95 if chunk else 1.0,
+                source="chunk" if chunk else "fact",
+                source_class=chunk_class(r) if chunk else "",
                 # The fact's own clock (valid_at), not the ingest wall-clock:
                 # the latest-statement verifier compares this against the
                 # `[user @ ...]` turn stamps in chunks, and created_at is

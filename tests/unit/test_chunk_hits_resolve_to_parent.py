@@ -144,6 +144,56 @@ async def test_memory_get_resolves_a_memory_set_chunk_id(monkeypatch: pytest.Mon
     assert (ch.calls[0]["lo"], ch.calls[0]["hi"]) == (0, 1)
 
 
+def _chunk(index: int, classes: list[str], trace: str = "") -> dict[str, Any]:
+    return {
+        "chunk_index": index,
+        "content": f"passage {index}",
+        "parent_memory_key": "lesson_0c5d",
+        "embedding_dim": 2,
+        "source_url": trace,
+        "parent_classes": classes,
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("rows", "served"),
+    [
+        ([_chunk(0, ["asserted"], "memory.set:lesson_0c5d"), _chunk(1, ["extracted"])], ""),
+        ([_chunk(0, ["asserted", "imported"]), _chunk(1, ["asserted"])], "imported"),
+        # a neighbour copied from outside Loom makes the passage copied
+        ([_chunk(0, ["asserted"]), _chunk(1, ["external"])], "external"),
+        # an OKF import's chunk under a parent written in Loom
+        ([_chunk(0, ["asserted"], "okf:sessions/s.md")], "imported"),
+        # a chunk whose parent the read finds no live row of
+        ([_chunk(0, [])], "imported"),
+    ],
+)
+async def test_memory_get_of_a_chunk_names_the_class_of_its_passage(
+    monkeypatch: pytest.MonkeyPatch, rows: list[dict[str, Any]], served: str
+) -> None:
+    """A chunk's passage, its neighbours included, names the copied class of the strictest
+    of its chunks' parents and traces, read in the statement that reads the chunks."""
+    from server.memory.api.models_crud import MemoryGetInput
+    from server.memory.app import handlers as M
+
+    sqls: list[str] = []
+
+    class _Recording(_CH):
+        async def query_all(self, sql: str, params: dict[str, Any] | None = None):
+            sqls.append(sql)
+            return await super().query_all(sql, params)
+
+    monkeypatch.setattr(M, "get_client", lambda: _Recording(rows))
+    out = await M._get_chunk_with_neighbors(
+        MemoryGetInput(org="o", namespace="n", agent="a", memory_key="chunk:s1:0")
+    )
+    assert out.found is True and out.source_class == served
+    (sql,) = sqls
+    assert "source_url" in sql and "pc.parent_classes AS parent_classes" in sql
+    assert "groupUniqArray(source_class) AS parent_classes" in sql
+
+
 # ------------------------------------------------------------- bulk_get
 
 

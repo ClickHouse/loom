@@ -271,10 +271,117 @@ def test_chunk_read_collapses_versions_across_partitions() -> None:
     assert "PREWHERE" not in sql and "arrayZip" not in sql
     assert "FROM loom.memory_chunks FINAL" in sql
     assert (
-        "(org, namespace, session_id, chunk_index, content_sha256) IN (\n"
-        "              SELECT DISTINCT org, namespace, session_id, chunk_index, content_sha256 "
+        "(org, namespace, session_id, chunk_index, content_sha256) IN ("
+        "SELECT DISTINCT org, namespace, session_id, chunk_index, content_sha256 "
         "FROM loom.memory_chunks WHERE org = {org:String}"
     ) in sql
     assert "position(content, {id0:String}) > 0" in sql
     assert "multiSearchAnyCaseInsensitive(content, {marks:Array(String)}) > 0" in sql
     assert "ORDER BY cosineDistance(embedding, {qv:Array(Float32)}) ASC" in sql
+
+
+_MATCHED = (
+    "SELECT DISTINCT org, namespace, session_id, chunk_index, content_sha256 "
+    "FROM loom.memory_chunks"
+)
+
+
+def test_a_chunk_read_names_each_chunk_s_trace_and_its_parent_classes() -> None:
+    """The identifier read of chunks selects each chunk's trace and the classes of its
+    parent key's live rows, read in the same statement under the read's namespace
+    condition and keyed by the subquery its FINAL read is keyed by."""
+    ch = _SQLCH()
+    asyncio.run(
+        memory_repo.find_chunks_by_identifier(
+            org="o", namespace="n", identifiers=["117947"], query_embedding=QV, ch=ch
+        )
+    )
+    ((sql, params),) = ch.calls
+    assert "source_url,\n" in sql and "pc.parent_classes AS parent_classes" in sql
+    assert "groupUniqArray(source_class) AS parent_classes" in sql
+    assert "FROM loom.memory_embeddings FINAL" in sql and "tombstoned_at IS NULL" in sql
+    assert ") AS pc ON pc.pc_memory_key = parent_memory_key" in sql
+    # the FINAL read's identities and the parents' keys are one subquery
+    assert sql.count(_MATCHED) == 2
+    assert params["org"] == "o"
+
+
+def test_a_session_date_read_names_each_chunk_s_trace_and_its_parent_classes() -> None:
+    ch = _SQLCH()
+    asyncio.run(
+        memory_repo.find_chunks_by_session_date(
+            org="o", namespace="n", start_date="2024-05-01", end_date="2024-05-03", ch=ch
+        )
+    )
+    ((sql, _params),) = ch.calls
+    assert "c.source_url AS source_url" in sql and "pc.parent_classes AS parent_classes" in sql
+    assert "groupUniqArray(source_class) AS parent_classes" in sql
+    assert ") AS pc ON pc.pc_memory_key = c.parent_memory_key" in sql
+    assert sql.count(_MATCHED + " AS c") == 2
+
+
+def test_memory_ask_names_the_class_of_each_injected_chunk() -> None:
+    """An injected chunk names the copied class of its parent key's rows and its trace,
+    `imported` when its parent has no row the read found; an injected fact is left as
+    its read returned it."""
+    from server.memory.app.ask.identifiers import _injected_hits
+
+    def chunk(key: str, classes: list[str], trace: str = "") -> dict[str, Any]:
+        return {
+            "memory_key": key,
+            "content_excerpt": "t",
+            "parent_classes": classes,
+            "source_url": trace,
+        }
+
+    rows = [
+        {"memory_key": "fact", "content_excerpt": "t", "memory_type": "semantic"},
+        chunk("chunk:s:0", ["asserted"]),
+        chunk("chunk:s:1", ["asserted"], "okf:sessions/s.md"),
+        chunk("chunk:s:2", ["extracted", "external"]),
+        chunk("chunk:s:3", []),
+    ]
+    hits = _injected_hits(rows, [])
+    assert {h.memory_key: h.source_class for h in hits} == {
+        "fact": "",
+        "chunk:s:0": "",
+        "chunk:s:1": "imported",
+        "chunk:s:2": "external",
+        "chunk:s:3": "imported",
+    }
+
+
+def test_memory_ask_names_the_class_of_each_mention_window_chunk(monkeypatch: Any) -> None:
+    from server.memory.api.models_search import MemorySearchInput
+    from server.memory.app.ask import identifiers
+
+    async def find(**_: Any) -> list[dict[str, Any]]:
+        return [
+            {"memory_key": "chunk:s:0", "content_excerpt": "t", "parent_classes": ["asserted"]},
+            {"memory_key": "chunk:s:1", "content_excerpt": "t", "parent_classes": ["imported"]},
+            {
+                "memory_key": "chunk:s:2",
+                "content_excerpt": "t",
+                "parent_classes": ["asserted"],
+                "source_url": "okf:sessions/s.md",
+            },
+            {"memory_key": "chunk:s:3", "content_excerpt": "t", "parent_classes": []},
+        ]
+
+    def no_embedder() -> Any:
+        raise RuntimeError("no embedder")
+
+    monkeypatch.setattr(memory_repo, "find_chunks_by_session_date", find)
+    monkeypatch.setattr(identifiers, "is_mention_time_question", lambda q: True)
+    monkeypatch.setattr("server.embedding.get_embedder", no_embedder)
+    question = "what did I say on 2024-05-02?"
+    inp = MemorySearchInput(
+        org="o", namespace="n", agent="a", query=question, observation_date="2024-05-10"
+    )
+    hits = asyncio.run(identifiers._mention_window_chunks(inp, question, []))
+    assert {h.memory_key: h.source_class for h in hits} == {
+        "chunk:s:0": "",
+        "chunk:s:1": "imported",
+        "chunk:s:2": "imported",
+        "chunk:s:3": "imported",
+    }

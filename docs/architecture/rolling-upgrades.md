@@ -19314,6 +19314,30 @@ in ClickHouse as before.
      `tests/integration/test_past_time_heads_pg.py` check N's side; the mixed-version
      gate does not check this rule.
 
+806. **A chunk or summary hit names the class of the text it repeats** (no migration).
+     N's chunk hits of `memory.search`, the neighbours served beside them and the chunks
+     `memory.ask` injects name the copied class of the memory each chunk was cut from, the
+     strictest of that key's live rows, and of the chunk's own trace (an OKF import's
+     `okf:<file>` reads as `imported`), and `imported` for a chunk no live row of its memory
+     stands behind (`provenance.chunk_class`); N's `memory.get` of a `chunk:` key names the
+     strictest class of the chunks it stitches. N's session digest hits name the strictest
+     class of the memories they repeat, and its entity summary hits name `imported`. N-1
+     names `""` on all of them. So over MCP, in the text block and in `structuredContent`
+     for a client whose model reads it, N fences a copied chunk's excerpt, a copied
+     passage and those summary hits' excerpts, which N-1 serves unfenced, and while both
+     builds serve the same call reads them fenced from N and unfenced from N-1; over HTTP
+     both serve the text as stored. N's reply budget counts the markers, so a reply near
+     its budget can be cut sooner on N than on N-1. N reads the classes in the statements
+     that already read each chunk (`source_url` of `loom.memory_chunks`, and
+     `source_class` of `loom.memory_embeddings` or, under the Postgres authority, of the
+     rows `pg_memory.parent_heads` reads), columns both builds' schema holds, and stores
+     nothing, so a rollback needs no step. `tests/unit/test_untrusted_fence.py`,
+     `tests/unit/test_chunk_leg_pg_heads.py`,
+     `tests/unit/test_chunk_hits_resolve_to_parent.py`,
+     `tests/unit/test_identifier_injection_reads.py`, `tests/unit/test_summary_sources.py`
+     and `tests/unit/test_provenance.py` check N's side; the mixed-version gate does not
+     check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
