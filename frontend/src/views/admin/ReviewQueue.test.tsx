@@ -43,6 +43,7 @@ vi.mock("../../api", async (importOriginal) => {
     listLearnings: vi.fn(),
     reviewLearning: vi.fn(),
     listAutoResolved: vi.fn(),
+    autoResolvedNow: vi.fn(async (_id, rows) => rows),
     listUnsuperseded: vi.fn(),
     restoreMemory: vi.fn(),
     clearMemoryExpiry: vi.fn(),
@@ -186,6 +187,7 @@ import {
   listAllowlist,
   listAuditLog,
   listAutoResolved,
+  autoResolvedNow,
   listConflicts,
   listLearnings,
   listMemoryDuplicates,
@@ -3956,6 +3958,28 @@ describe("ReviewQueue", () => {
     expect(screen.queryByText("Changed since")).toBeNull();
   });
 
+  // Fails when the Undo clears the expiry of the memory that replaced the row under its key.
+  it("restores a replaced row that is past its expiry too", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    vi.mocked(listAutoResolved).mockResolvedValue(
+      page([
+        retired("user_city", {
+          reason: "same_key_newest_wins",
+          current: { status: "superseded", superseded_by: "id-user_city-new", expired: true },
+        }),
+      ]),
+    );
+    vi.mocked(clearMemoryExpiry).mockReset().mockResolvedValue({ touched: true });
+    vi.mocked(restoreMemory).mockReset().mockResolvedValue({ restored: true, from_status: "superseded" });
+    seed("ns-a", "writer");
+    render(<ReviewQueue />);
+    await openBrowse(/Auto-resolved/);
+    await userEvent.click(await screen.findByRole("button", { name: "Undo retirement of user_city" }, WAIT));
+    expect(await screen.findByText("Restored", {}, WAIT)).toBeTruthy();
+    expect(clearMemoryExpiry).not.toHaveBeenCalled();
+    expect(vi.mocked(restoreMemory).mock.calls[0][2]).toMatchObject({ if_superseded_by: "id-user_city-new" });
+  });
+
   it("offers Undo only for a record that names the row it retired behind", async () => {
     vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
     vi.mocked(listAutoResolved).mockResolvedValue(
@@ -3981,8 +4005,9 @@ describe("ReviewQueue", () => {
         ts,
         current,
       });
-    const expired = { status: "active", superseded_by: "", expired: true };
-    const deleted = { status: "deleted", superseded_by: "" };
+    const expired = { status: "active", superseded_by: "", expired: true, as_cleaned_up: true };
+    const deleted = { status: "deleted", superseded_by: "", as_cleaned_up: true };
+    const since = { as_cleaned_up: false };
     const show = async (...rows: AutoResolvedRow[]) => {
       vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
       vi.mocked(listAutoResolved).mockResolvedValue(page(rows));
@@ -4012,6 +4037,28 @@ describe("ReviewQueue", () => {
       expect(screen.getAllByText("Restored")).toHaveLength(1);
       expect(screen.getByText("Can no longer be restored")).toBeTruthy();
       expect(screen.getByText("Changed since")).toBeTruthy();
+    });
+
+    it("offers no Undo of an expiry or a delete that came after one, or that may have", async () => {
+      await show(
+        cleaned("expired_again", { ...expired, ...since }),
+        cleaned("deleted_again", { ...deleted, ...since }),
+        cleaned("unread", { ...expired, as_cleaned_up: undefined }),
+      );
+      expect(screen.getAllByText("Changed since")).toHaveLength(2);
+      expect(screen.queryByRole("button", { name: /Undo retirement/ })).toBeNull();
+    });
+
+    it.each<[string, AutoResolvedRow["current"], string]>([
+      ["expired anew", { ...expired, ...since }, "Changed since"],
+      ["was brought back", { status: "active", superseded_by: "" }, "Restored"],
+    ])("undoes nothing of one that %s after the page was read", async (_, now, said) => {
+      await show(cleaned("waiting", expired));
+      vi.mocked(autoResolvedNow).mockResolvedValueOnce([cleaned("waiting", now)]);
+      await userEvent.click(undo("waiting")!);
+      expect(await screen.findByText(said, {}, WAIT)).toBeTruthy();
+      expect(clearMemoryExpiry).not.toHaveBeenCalled();
+      expect(restoreMemory).not.toHaveBeenCalled();
     });
 
     it("clears the expiry of one the sweep has not deleted", async () => {

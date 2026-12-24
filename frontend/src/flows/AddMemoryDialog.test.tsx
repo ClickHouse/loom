@@ -5,6 +5,7 @@
  */
 import { act, cleanup, render, screen, waitFor } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
+import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../api", async (importOriginal) => ({
@@ -21,9 +22,10 @@ vi.mock("../components/Toast", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../components/Toast")>()),
   toast: vi.fn(),
   toastWithId: vi.fn(),
+  toastErrorLine: vi.fn(),
 }));
 import { getMemory, setMemory, type MemoryDetail } from "../api";
-import { toast, toastWithId } from "../components/Toast";
+import { toast, toastErrorLine, toastWithId } from "../components/Toast";
 import { toastCommitted } from "../lib/errorWords";
 import { ApiError } from "../lib/errors";
 import { useStore } from "../lib/state";
@@ -176,6 +178,77 @@ describe("AddMemoryDialog", () => {
         inspectedMemoryKey: "coffee_pref",
         inspectedScope: { namespace: "team" },
       });
+    });
+  });
+
+  // Fails when the answer of a save whose dialog was closed closes, wipes or marks the next one.
+  describe("closed while a save is under way, and opened again for another memory", () => {
+    const pending = new ApiError({ status: 503, code: "PUBLICATION_PENDING", detail: { committed: true } });
+    const onAdded = vi.fn();
+    function Page() {
+      const [open, setOpen] = useState(false);
+      return (
+        <>
+          <button type="button" onClick={() => setOpen(true)}>
+            New
+          </button>
+          <AddMemoryDialog open={open} onOpenChange={setOpen} identity={identity} onAdded={onAdded} />
+        </>
+      );
+    }
+    /** Saves a private note, cancels, types the key of another, then lets `call` answer. */
+    const late = async <T,>(call: { mockReturnValue(v: Promise<T>): unknown }, answer: Promise<T>) => {
+      let land = () => {};
+      call.mockReturnValue(new Promise<void>((r) => (land = r)).then(() => answer));
+      signedIn(AVAILABLE);
+      render(<Page />);
+      const user = userEvent.setup();
+      const type = async (key: string) => {
+        await user.click(screen.getByRole("button", { name: "New" }));
+        await user.type(screen.getByLabelText("Key (lower_snake_case)"), key);
+        await user.type(screen.getByLabelText("Value"), "oat milk");
+      };
+      await type("coffee_pref");
+      await user.click(screen.getByRole("switch", { name: "Private" }));
+      await user.click(screen.getByRole("button", { name: "Add memory" }));
+      await user.click(screen.getByRole("button", { name: "Cancel" }));
+      await type("tea_pref");
+      await act(async () => land());
+      expect(screen.getByLabelText("Key (lower_snake_case)")).toHaveValue("tea_pref");
+      expect(screen.getByRole("button", { name: "Add memory" })).toBeEnabled();
+      expect(screen.queryByRole("alert")).toBeNull();
+    };
+
+    it("says that the note was saved", async () => {
+      const saved = { version: 1, pinned: false, namespace: "home", private: true, next: "Saved." };
+      await late(vi.mocked(setMemory), Promise.resolve(saved));
+      expect(toastWithId).toHaveBeenCalledWith("Saved.", "ok", null);
+      expect(onAdded).toHaveBeenCalledTimes(1);
+    });
+
+    it("says that the note was not kept private, with the way to it", async () => {
+      vi.mocked(setMemory).mockRejectedValue(pending);
+      await late(vi.mocked(getMemory), Promise.resolve({ found: true, value: "oat milk" } as MemoryDetail));
+      expect(onAdded).toHaveBeenCalledTimes(1);
+      const [line, kind, , opts] = vi.mocked(toastWithId).mock.calls[0];
+      expect([line, kind]).toEqual([
+        expect.stringContaining("This note was not kept private. It is in team,"),
+        "error",
+      ]);
+      act(() => opts?.action?.run());
+      expect(useStore.getState()).toMatchObject({
+        inspectedMemoryKey: "coffee_pref",
+        inspectedScope: { namespace: "team" },
+      });
+    });
+
+    it("says that the note was not saved", async () => {
+      const refused = new ApiError({ status: 409, message: "the key is locked" });
+      const answer = Promise.reject(refused);
+      answer.catch(() => {});
+      await late(vi.mocked(setMemory), answer);
+      expect(toastErrorLine).toHaveBeenCalledWith(expect.stringMatching(/^coffee_pref: .*the key is locked/), refused);
+      expect(onAdded).not.toHaveBeenCalled();
     });
   });
 

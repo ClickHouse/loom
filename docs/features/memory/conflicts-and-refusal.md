@@ -855,14 +855,17 @@ read: a repeat Undo of a restored row answers restored.
 
 A memory the automatic clean-up expired shows its `detail` as the reason and "Nothing
 replaced it" in place of the row it is behind. It offers Undo while `memory.statuses` reads
-it `expired` or `deleted`, reads "Restored" once it is live again, and "Can no longer be
+it `expired` or `deleted` and `memory.history` shows that nothing happened to it since but
+the sweep's delete. A memory that was brought back and then expired or was deleted again
+reads "Changed since". A row reads "Restored" once it is live again, and "Can no longer be
 restored" when it is deleted and its record is 14 days old. It offers nothing while its
 state is not known.
 
 #### Undo
 
-For a memory the clean-up expired, the tab's Undo calls `memory.touch` with `clear_expiry`
-until the expiry sweep deletes it, and `memory.restore` after. For every other row it calls
+For a memory the clean-up expired, the tab's Undo reads its state again, and only while the
+memory stands as the clean-up left it calls `memory.touch` with `clear_expiry` until the
+expiry sweep deletes it, and `memory.restore` after. For every other row it calls
 `memory.restore` with `if_superseded_by`: the row comes back, and
 `memory.unsupersede` is recorded, only while it is still retired behind the memory the
 record names; a row deleted, revived or retired again since shows "Changed since". When

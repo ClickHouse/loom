@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Select } from "@clickhouse/click-ui/Select";
 import { Switch } from "@clickhouse/click-ui/Switch";
@@ -12,7 +12,7 @@ import { ApiError, isPublicationPending } from "../lib/errors";
 import { isOwnPlace } from "../lib/namespace";
 import { privateSwitch } from "../lib/privateNotes";
 import { useStore } from "../lib/state";
-import { toast, toastWithId } from "../components/Toast";
+import { toast, toastErrorLine, toastWithId } from "../components/Toast";
 import { Modal, ModalFooter } from "../components/ui/Modal";
 import { withCode } from "../components/ui/withCode";
 import { Alert, fieldError } from "../components/ui";
@@ -46,6 +46,9 @@ const UNCONFIRMED = `${NOT_CONFIRMED} Open it and check for the Private badge.`;
 const hiddenByTeam = (team: string, key: string) =>
   `${NOT_CONFIRMED} ${team} holds another memory under ${key}: look on the Memories page for yours, with the Private badge. It can take a moment to appear there.`;
 
+const exposedLine = (namespace: string) =>
+  `This note was not kept private. It is in ${namespace}, and everyone who can read ${namespace} can read it. Open it to delete it.`;
+
 /** The line for a failed save. A private note that was refused has the server's own words,
  *  which name what is missing and the step (commands in backticks). */
 function failureLine(e: unknown): string {
@@ -74,6 +77,16 @@ export function AddMemoryDialog({ open, onOpenChange, identity, onAdded, reason 
       .then(setExistingTags)
       .catch(() => setExistingTags([]));
   }, [open, identity.org, identity.namespace]);
+  // Moves whenever the dialog closes, by its own buttons or by the page: the answer of a save
+  // sent before that is said in a toast, and changes nothing in the dialog.
+  const closings = useRef(0);
+  useEffect(
+    () => () => {
+      closings.current += 1;
+      setBusy(false);
+    },
+    [open],
+  );
 
   const reset = () => {
     setMemoryKey("");
@@ -111,10 +124,21 @@ export function AddMemoryDialog({ open, onOpenChange, identity, onAdded, reason 
     // Attribute to `loom-ui`, not the picker (which is "view as", not the
     // writer) — Conflicts/Audit/Spending key off `agent`.
     const writer = { ...identity, agent: DASHBOARD_AGENT };
-    const showExposed = (namespace?: string) => {
-      setExposedIn(namespace || identity.namespace);
-      setBusy(false);
+    const sentAt = closings.current;
+    const closed = () => closings.current !== sentAt;
+    const openIn = (namespace: string) => ({
+      label: "Open",
+      run: () => inspect(key, { agent: DASHBOARD_AGENT, namespace }),
+    });
+    const showExposed = (namespace = "") => {
+      const where = namespace || identity.namespace;
       onAdded();
+      if (closed()) {
+        toastWithId(exposedLine(where), "error", null, { action: openIn(where) });
+        return;
+      }
+      setExposedIn(where);
+      setBusy(false);
     };
     const tags = tagsInput
       .split(",")
@@ -135,6 +159,10 @@ export function AddMemoryDialog({ open, onOpenChange, identity, onAdded, reason 
       // Added, with only lists and search behind: the dialog closes as after a success, so
       // it is not sent again.
       if (!isPublicationPending(e)) {
+        if (closed()) {
+          toastErrorLine(`${key}: ${failureLine(e)}`, e);
+          return;
+        }
         setError(failureLine(e));
         setBusy(false);
         return;
@@ -150,15 +178,11 @@ export function AddMemoryDialog({ open, onOpenChange, identity, onAdded, reason 
         if (ofTeam && same) return showExposed(row.namespace);
         if (same) toastCommitted(e);
         else if (ofTeam) toastCommitted(e, hiddenByTeam(identity.namespace, key));
-        else {
-          const run = () => inspect(key, { agent: DASHBOARD_AGENT, namespace: identity.namespace });
-          toastCommitted(e, UNCONFIRMED, { action: { label: "Open", run } });
-        }
+        else toastCommitted(e, UNCONFIRMED, { action: openIn(identity.namespace) });
       }
     }
     onAdded();
-    reset();
-    onOpenChange(false);
+    if (!closed()) close(false);
   };
 
   if (exposedIn !== null) {
@@ -170,11 +194,7 @@ export function AddMemoryDialog({ open, onOpenChange, identity, onAdded, reason 
         className="w-full max-w-[560px]"
         onPointerDownOutside={(e) => e.preventDefault()}
       >
-        <Alert
-          role="alert"
-          state="danger"
-          text={`This note was not kept private. It is in ${exposedIn}, and everyone who can read ${exposedIn} can read it. Open it to delete it.`}
-        />
+        <Alert role="alert" state="danger" text={exposedLine(exposedIn)} />
         <ModalFooter>
           <Button
             type="primary"

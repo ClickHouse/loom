@@ -17,6 +17,7 @@ import {
   listLearnings,
   reviewLearning,
   listAutoResolved,
+  autoResolvedNow,
   listUnsuperseded,
   auditInstant,
   CLEAN_UP_REASONS,
@@ -2223,21 +2224,24 @@ function LearningsPanel({
 
 // ─── Auto-resolved panel ───────────────────────────────────────────────
 
-/** What became of a row after the Undo: restored, or `memory.restore` found it no longer
- *  retired behind that memory (restored, deleted or retired behind another since). */
-type UndoOutcome = "restored" | "gone";
+/** What became of a row after the Undo: restored, no longer retired as its record says
+ *  (restored, deleted or retired behind another since), or deleted too long ago. */
+type UndoOutcome = "restored" | "gone" | "too_late";
 
 /** How long a deleted memory can be restored. */
 const RESTORE_WINDOW_MS = 14 * 24 * 60 * 60 * 1000;
 
 /** What a memory the automatic clean-up expired shows, by its state now: nothing retired it,
- *  so no Undo record tells. Null when that state is not known, since an Undo of a memory
- *  that is live would clear an expiry someone set since. */
-function cleanUpState(r: AutoResolvedRow): UndoOutcome | "undo" | "too_late" | null {
+ *  so no Undo record tells. "undo" only while it stands as the clean-up left it, since an Undo
+ *  would also clear an expiry, or reverse a delete, of someone since. Null when not known. */
+function cleanUpState(r: AutoResolvedRow): UndoOutcome | "undo" | null {
   if (!r.current) return null;
-  const { status, expired } = r.current;
-  if (expired) return "undo";
-  if (status === "deleted") return Date.now() - auditInstant(r.ts) < RESTORE_WINDOW_MS ? "undo" : "too_late";
+  const { status, expired, as_cleaned_up } = r.current;
+  if (expired || status === "deleted") {
+    if (as_cleaned_up === undefined) return null;
+    if (!as_cleaned_up) return "gone";
+    return expired || Date.now() - auditInstant(r.ts) < RESTORE_WINDOW_MS ? "undo" : "too_late";
+  }
   return status === "active" || status === "conflicted" ? "restored" : "gone";
 }
 
@@ -2380,19 +2384,36 @@ function AutoResolvedPanel() {
       return next;
     });
 
+  // The server holds a replaced row to its record. A cleaned-up one has none to be held to, so
+  // its state is read again first.
+  const runUndo = async (r: AutoResolvedRow): Promise<UndoOutcome> => {
+    const { org, namespace } = identity;
+    let pastExpiry = false;
+    if (CLEAN_UP_REASONS.includes(r.reason)) {
+      const [now] = await autoResolvedNow({ org, namespace }, [r]);
+      const state = cleanUpState(now);
+      if (state === null) throw new Error("Couldn't read whether it changed since.");
+      if (state !== "undo") return state;
+      pastExpiry = !!now.current?.expired;
+    }
+    const { restored } = await bringBack(
+      { org, namespace, agent: r.agent },
+      r.memory_key,
+      { user_id: r.user_id, session_id: r.session_id, if_superseded_by: r.superseded_by || undefined },
+      pastExpiry,
+    );
+    return restored ? "restored" : "gone";
+  };
+
   const undo = async (r: AutoResolvedRow) => {
     const k = entryKey(r);
     if (busy.has(k)) return;
     setBusyFor(k, true);
     try {
-      const { restored } = await bringBack(
-        { org: identity.org, namespace: identity.namespace, agent: r.agent },
-        r.memory_key,
-        { user_id: r.user_id, session_id: r.session_id, if_superseded_by: r.superseded_by || undefined },
-        r.current?.expired,
-      );
+      const became = await runUndo(r);
       if (!mounted.current) return;
-      setOutcome((m) => new Map(m).set(k, restored ? "restored" : "gone"));
+      const restored = became === "restored";
+      setOutcome((m) => new Map(m).set(k, became));
       const said = restored ? `Restored ${r.memory_key}` : `${r.memory_key} changed since; nothing undone`;
       // A screen reader repeats nothing when the text does not change: a trailing non-breaking
       // space makes a second Undo of the same key read again.
