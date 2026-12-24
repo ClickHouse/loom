@@ -422,7 +422,7 @@ class _MemoryTimelineEntry(DecisionTrustOptional):
 
 
 class MemoryTimelineOutput(OmitsEmptyIdentity, AudienceEcho):
-    # Matching private memories in time order, each with a content excerpt.
+    # The namespace's own rows that match, in time order, each with a content excerpt.
     events: list[_MemoryTimelineEntry]
     # Total matches before top_k truncation, so callers can detect "there's more".
     total_matching: int = 0
@@ -440,12 +440,12 @@ class MemoryOutcomeInput(BaseModel):
     """External outcome signal for a memory row.
 
     Each positive outcome bumps `evidence_count`; a negative records a `harm`
-    and a `misled` event — the caller relied on the row and the work ended badly.
+    and a `misled` event — the caller used the row and the work ended badly.
     The fold subtracts the `harm` from the search-side reinforcement at
     LOOM_MEMORY_HARM_REINFORCEMENT_WEIGHT (default 0: counted, not charged),
     floored at the write-time base, so one bad reference takes back earned
     boost but never unlearns the row.
-    `used` says the agent RELIED on the memory in its work — distinct from
+    `used` says the memory went into the agent's work — distinct from
     a recall (the search returned it) and from an outcome (the work ended
     well): it bumps the search-side reinforcement (weighted by
     LOOM_MEMORY_USED_REINFORCEMENT_WEIGHT), not the evidence gate.

@@ -729,8 +729,9 @@ async def _started(args: argparse.Namespace) -> int:
         raise Stop(REFUSED, f"--to: {why}")
     listed = _listed(args.paths_file)
     try:
-        await connect_code_plane(get_client(), args)
+        # Before declaring the org: an unconfigured entry records nothing.
         cfg = _local_entry(_repo_cfg(args))
+        await connect_code_plane(get_client(), args)
     except SystemExit as e:  # an entry not shipped from here; an unread registry is retried
         raise Stop(RETRY if e.code == REGISTRY_UNREAD_MESSAGE else REFUSED, str(e.code)) from None
     git_dir = await mirrors.dir_on_disk(cfg)

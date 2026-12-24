@@ -197,6 +197,95 @@ Check, without a model, whether each quote is in the document revision it cites.
 | `reason_counts` | `dict[str, int]` | How many citations got each reason that occurred; empty when no answer carries one. |
 | `note` | `str` | What the verdicts mean and do not mean; fixed text. |
 
+## `knowledge.composite.approve`
+
+Approve a pending composite read by its digest: it serves to every reader of the namespace and its catalogue card is published.
+
+`POST /v1/knowledge.composite.approve` · not served over MCP · role `admin` · idempotent · audited · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `name` | `str` | required |  |
+| `digest` | `str` | required | The digest knowledge.composite.set answered. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `name` | `str` |  |
+| `digest` | `str` |  |
+| `state` | `Literal['approved']` |  |
+| `changed` | `bool` | False when this digest was already approved. |
+| `superseded` | `str \| None` | The digest that served before; null when none did. |
+
+## `knowledge.composite.list`
+
+List the namespace's approved composite reads with their parameters and parts.
+
+`POST /v1/knowledge.composite.list` · MCP `loom_knowledge_composite_list` · role `viewer` · read · not listed under the MCP `all` toolset · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `name` | `str \| None` | `None` | One composite's versions only. |
+| `include_pending` | `bool` | `False` | Pending versions too, to a namespace admin; another caller is answered approved ones alone, and `applied` names the field. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `coverage` | `Coverage \| None` |  |
+| `applied` | `list[Applied]` | Request options served differently from how they were asked. |
+| `truncated` | `bool` |  |
+| `cut` | `Cut \| None` |  |
+| `ignored_args` | `list[str] \| None` | Request fields this server does not read. |
+| `namespaces_unread_count` | `int \| None` | How many namespaces the request named that the read left out because the caller cannot read them or they do not exist, counted alike and never named. |
+| `set_changed` | `bool \| None` | True when the set a continuation reads changed since its first page. |
+| `composites` | `list[CompositeEntry]` |  |
+
+## `knowledge.composite.remove`
+
+Discard a pending version of a composite read by its digest, which leaves the approved one serving; or, without a digest, retire the name and its card.
+
+`POST /v1/knowledge.composite.remove` · MCP `loom_knowledge_composite_remove` · role `admin` · write · audited · not listed under the MCP `all` toolset · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `name` | `str` | required |  |
+| `digest` | `str \| None` | `None` | A pending version to discard; left out, the name and its card are retired. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `name` | `str` |  |
+| `removed` | `list[str]` | The digests set to removed. |
+
+## `knowledge.composite.set`
+
+Declare a composite read of the namespace, or check one with `dry_run`.
+
+`POST /v1/knowledge.composite.set` · MCP `loom_knowledge_composite_set` · role `admin` · idempotent · audited · not listed under the MCP `all` toolset · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `name` | `str` | required | The composite's name: one path segment, called as `<namespace>/composite/<name>`. |
+| `description` | `str` | required | What it answers, as its catalogue card shows it. |
+| `params` | `list[ParamIn]` | *(computed)* | The parameters a call sends. |
+| `parts` | `list[PartIn]` | required | The reads, in order; at most knowledge_composite_max_parts. |
+| `dry_run` | `bool` | `False` | Check each part and answer its errors, storing nothing; default false. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `name` | `str` |  |
+| `digest` | `str` | The version's digest: its description and declaration, without the name. |
+| `state` | `Literal['pending', 'approved', 'superseded', 'removed'] \| None` | pending or approved for a stored version; null on a dry run. |
+| `stored` | `bool` | Whether this call wrote it: false on a dry run and when the digest was already pending or approved. |
+| `parts` | `list[PartCheck]` | Each part's check against its op's input. |
+| `waves` | `list[list[str]]` | The part ids by dependency depth: a wave runs once the waves before it answered. |
+| `lint` | `list[LintView]` | The card lint's findings on the texts the card shows: the description, and each parameter's description and default; approval refuses a refusing one. |
+
 ## `knowledge.corrections.apply`
 
 Accept a change plan by its hash: each item is published as your own write, under the target row's identity, with the correction as its trace: a memory row through `memory.set`, a definition then…
@@ -1038,6 +1127,47 @@ Add or remove a hold's targets, or change its matter.
 | `changed` | `bool` | False on a dry run and when nothing changed. |
 | `warnings` | `list[str]` | As on a place: one sentence per rolling source the hold names after the change. |
 
+## `knowledge.links.audit`
+
+Audit one extractor version of a source: read its label counts and Wilson interval (status), draw samples of its live links with their source span and both ends (sample), or label one sample (label).
+
+`POST /v1/knowledge.links.audit` · not served over MCP · role `admin` · write · audited · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `action` | `Literal['status', 'sample', 'label']` | `'status'` | status reads the counts; sample also answers samples to label; label labels one sample. |
+| `source` | `str` | required | The source's name. |
+| `extractor` | `str` | required | The extractor's id in the source's profile. |
+| `version` | `int \| None` | `None` | The extractor's version. |
+| `count` | `int` | `20` | Samples to answer (sample). |
+| `sample_id` | `str \| None` | `None` | The sample to label (label). |
+| `label` | `Literal['correct', 'incorrect'] \| None` | `None` | The sample's label (label). |
+| `context_chars` | `int` | `200` | Characters of text shown either side of a span. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
+| `source` | `str` |  |
+| `extractor` | `str` |  |
+| `version` | `int` |  |
+| `origin` | `Literal['default', 'deployment'] \| None` | default: a rule Loom ships; deployment: one the profile holds inline. |
+| `serving` | `Literal['strong', 'lead']` | What its links are read as: strong, or lead wherever links are read. |
+| `verdict` | `Literal['passing', 'undecided', 'below_floor']` |  |
+| `labels` | `int` |  |
+| `correct` | `int` |  |
+| `incorrect` | `int` |  |
+| `unlabelled` | `int` |  |
+| `lower_bound` | `float \| None` | The interval's bounds; null with no label yet. |
+| `upper_bound` | `float \| None` |  |
+| `floor` | `float` |  |
+| `min_labels` | `int` |  |
+| `labels_to_pass` | `int \| None` | More correct labels after which the version's links serve strong: those that pass an inline rule, those that lift a shipped rule's share of correct labels to the floor. |
+| `samples` | `list[LinkAuditSample]` | The samples the caller may read: every owner and end readable. |
+
 ## `knowledge.list`
 
 Paginated listing of the documents of one namespace or several, for curation tools.
@@ -1181,7 +1311,7 @@ Calculate over the live snapshots of ingested datasets with a typed plan: filter
 | `rows` | `list[list[Any]]` | The result's rows; a decimal or an integer JSON cannot hold exactly is its text. |
 | `row_ids` | `list[list[int]]` | With no aggregates, each returned row's row id in each dataset, in the plan's dataset order. |
 | `truncated` | `bool` | True when more rows matched than `limit` returned. |
-| `complete` | `bool` | False when a dataset read is incomplete or rejected rows: the result may not cover the source. |
+| `complete` | `bool` | False when a dataset read is incomplete or rejected rows, or a facets dataset's count set left readable items out: the result may not cover the source. |
 | `incomplete` | `list[str]` | Why the result is not complete, one reason per dataset. |
 | `receipt` | `QueryReceipt` | What was read and how. |
 
@@ -1942,12 +2072,14 @@ A namespace's document sources, each with its sync state and who reads its copie
 | `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The org. |
 | `namespace` | `str` | required | The namespace the sources live in. |
+| `unresolved` | `bool` | `False` | Add each source's unresolved-reference report (`unresolved`): links whose target no document or entity you can read holds, by relation, scheme and container, with sample addresses, and links to schemes the source declares unresolvable… |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `sources` | `list[KnowledgeSourceEntry]` | The namespace's active sources, by name. |
+| `applied` | `list[Applied]` | Request fields this answer did not apply, each with why. |
 | `copy_counts` | `KnowledgeSourceCopyCounts` | How many of the listed assigned sources are silent, how many lost their copies to the age bound this week, and how many have withheld copies; zeros in a namespace with none. |
 | `enabled` | `bool` | Whether this deployment runs the sync worker (LOOM_KNOWLEDGE_SOURCE_SYNC_ENABLED); false: sources are stored and probed, but nothing pulls from them. |
 | `accepts_sources` | `bool` | False where add would refuse the namespace (PERSONAL_NAMESPACE, NAMESPACE_INACTIVE). |
@@ -3029,7 +3161,7 @@ Complete a task over WHOLE documents, not a search slice: every active chunk of 
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `user_id` | `str` | `'-'` | Named user whose synthesis spend is checked; a token's user pin takes precedence. |
 | `source_uris` | `list[str]` | *(computed)* | The documents to read in full (up to 50; this, `datasets` or both); unknown URIs contribute nothing. |
-| `datasets` | `list[QueryDataset]` | *(computed)* | Datasets to calculate over (up to 4, as knowledge.query takes them); one plan is proposed for the task, checked against their schemas and run over every row. |
+| `datasets` | `list[QueryDataset]` | *(computed)* | Source datasets to calculate over (up to 4, as knowledge.query takes them, a facets dataset refused); one plan is proposed for the task, checked against their schemas and run over every row. |
 | `task` | `str` | required | What to do with the documents and datasets: a question to answer or a summary to write. |
 | `window_chars` | `int` | `24000` | Characters of document text per map call; the reduce folds notes into batches of the same size, and a calculation's note is at most half of it. |
 | `max_answer_chars` | `int` | `8000` | Cap on the answer's length in characters; a longer answer is cut and ends with `…`. |

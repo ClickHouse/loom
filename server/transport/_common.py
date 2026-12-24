@@ -485,8 +485,9 @@ def begin_call() -> None:
     every later row, audit row and statement. Each HTTP request runs in its own context.
 
     `mcp._dispatch_batch` calls it as each entry starts, so the entry's screen, rate
-    charge and routing run clean; `mcp._dispatch_request` again for each message it
-    serves, once those steps ran; and a token refusal's row, in a context of its own.
+    charge and routing run clean; `mcp._dispatch_request` for each message it serves,
+    once those steps ran (for a batch entry, a second time); and a token refusal's row, in
+    a context of its own.
     `mcp_call._call_tool` begins a `tools/call` once more because unit tests call it
     directly and its gates read the work bag this binds. Between the dispatch's run and
     that one, only the token, which this leaves bound, and the token's consumer, which

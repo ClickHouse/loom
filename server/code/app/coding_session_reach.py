@@ -8,39 +8,57 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
-from server.auth.authz import readable_among, row_reach
+from server.auth.authz import row_reach
 from server.core.background import bounded_gather
 from server.identity.app.namespace import others_places
 from server.memory.app import session_memory
 from server.observability import degradations
 from server.operations.base import Role
 
-# Admin checks in flight at once: a session can touch hundreds of namespaces.
-_ADMIN_CHECKS = 32
+# Grant checks in flight at once: a session can touch hundreds of namespaces.
+_CHECKS = 32
 
 
 @dataclass(frozen=True, slots=True)
 class SessionReach:
-    """The namespaces a caller sees sessions in, and those where it sees everyone's."""
+    """The namespaces a caller sees sessions in, and those where it sees everyone's; whether
+    a check of the first, or of the second, could not be verified, and counted as a
+    refusal."""
 
     readable: tuple[str, ...]
     admin: tuple[str, ...]
+    viewer_unverified: bool
+    admin_unverified: bool
+
+    @property
+    def unverified(self) -> bool:
+        return self.viewer_unverified or self.admin_unverified
 
 
 async def session_reach(org: str, names: Iterable[str]) -> SessionReach:
     """What the caller may see of sessions in `names`: a namespace it reads that is not
-    another person's own place, which an admin's role does not open either. A check that
-    could not be verified counts as a refusal and is noted."""
-    readable = await readable_among(org, names, unverified="session_reach_unverified")
+    another person's own place, which an admin's role does not open either. `names` are
+    the namespaces asked about: those Loom found a session's rows in (session.receipt),
+    the one a listing names or else the caller's runs' (session.list), those a
+    repository's runs ran in (code.agent_sessions) and those a listed session read
+    memories in (`memories_served`). A check that could not be verified counts as a
+    refusal, is noted, and says so (`viewer_unverified`, `admin_unverified`), so an answer
+    it leaves empty can say the request is the server's."""
+    asked = sorted(set(names))
+    seen = await bounded_gather(_CHECKS, [row_reach(org, ns, Role.VIEWER) for ns in asked])
+    readable = [ns for ns, ok in zip(asked, seen, strict=True) if ok]
     theirs = await others_places(org, readable)
     readable = [ns for ns in readable if ns not in theirs]
-    verdicts = await bounded_gather(
-        _ADMIN_CHECKS, [row_reach(org, ns, Role.ADMIN) for ns in readable]
+    verdicts = await bounded_gather(_CHECKS, [row_reach(org, ns, Role.ADMIN) for ns in readable])
+    reach = SessionReach(
+        readable=tuple(readable),
+        admin=tuple(ns for ns, ok in zip(readable, verdicts, strict=True) if ok),
+        viewer_unverified=None in seen,
+        admin_unverified=None in verdicts,
     )
-    if None in verdicts:
+    if reach.unverified:
         degradations.partial("identity", "session_reach_unverified")
-    admin = tuple(ns for ns, ok in zip(readable, verdicts, strict=True) if ok)
-    return SessionReach(readable=tuple(readable), admin=admin)
+    return reach
 
 
 async def memories_served(

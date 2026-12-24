@@ -18,8 +18,8 @@ async def memory_identity_where(
 ) -> tuple[list[str], dict[str, Any]] | None:
     """(clauses, params) bounding a `loom.memory` read under FINAL to what memory.search
     would read for `search_input`, its namespace condition from `label_scope`; None when
-    the read must not run at all — `loom.memory` holds private rows only, so a
-    shared-scope ask has nothing there it may read. `alias` prefixes the columns
+    the read must not run at all — `loom.memory` holds the namespace's own rows
+    only, so a shared-scope ask has nothing there it may read. `alias` prefixes the columns
     (`m` -> `m.agent`). The params use the names `_build_where` binds, so a statement
     that carries both binds one value for each."""
     if str(getattr(search_input, "scope", "private") or "private") != "private":

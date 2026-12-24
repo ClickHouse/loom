@@ -237,7 +237,7 @@ ITEM_FIELDS: dict[str, dict[str, frozenset[str]]] = {
         "shared_drive": frozenset({"id"}),
         "filter": frozenset({"name_contains", "kinds", "modified_after", "in"}),
     },
-    "github": {"repository": frozenset({"id", "owner", "name", *IGNORE_LISTS})},
+    "github": {"repository": frozenset({"id", "owner", "name", "pulls", *IGNORE_LISTS})},
     "notion": {
         "page": frozenset({"id"}),
         "database": frozenset({"id"}),
@@ -1064,7 +1064,9 @@ def _repository_item(raw: dict[str, Any], where: str) -> dict[str, Any]:
     """A GitHub repository by its owner and name, its `id` the two lower-cased as
     `<owner>/<name>`; an item that names neither takes them from its `id`. A sent `id`
     must name the same repository. Each ignore list is stripped, each entry once whatever
-    its case, and stored lower-cased: GitHub compares labels and logins without case."""
+    its case, and stored lower-cased: GitHub compares labels and logins without case.
+    `pulls` (its change requests become documents too) is stored only when true, so an
+    item sent with it false and one sent without are the same item."""
     owner, name, sent = raw.get("owner"), raw.get("name"), raw.get("id")
     if owner is None and name is None and isinstance(sent, str) and sent.count("/") == 1:
         owner, name = sent.split("/")
@@ -1080,6 +1082,11 @@ def _repository_item(raw: dict[str, Any], where: str) -> dict[str, Any]:
     for listed in IGNORE_LISTS:
         if listed in raw:
             item[listed] = _ignore_list(raw[listed], f"{where}.{listed}")
+    pulls = raw.get("pulls", False)
+    if not isinstance(pulls, bool):
+        raise BadConfigError(f"{where}.pulls: true or false")
+    if pulls:
+        item["pulls"] = True
     return item
 
 
@@ -2074,6 +2081,12 @@ def disabled_record(state: Mapping[str, Any]) -> dict[str, str] | None:
 # a private repository with no attestation, a rename), paused by a rate limit, or left out
 # of the installation (its issues are retired after the second complete list that lacks it).
 REPOSITORY_STATUSES = ("ok", "no_access", "rate_limited", "withdrawn_pending")
+# A repository's `pulls_status` and `ids_status` (`source_sync_github`): one of
+# BACKFILL_STATUSES while the full listing that names its every item again is due or under
+# way, `deferred` once a rate limit cut it short.
+BACKFILL_STATUSES = ("backfilling", "deferred")
+IDS_STATUSES = ("ok", *BACKFILL_STATUSES)
+PULLS_STATUSES = (*IDS_STATUSES, "missing_permission")
 
 
 def repositories_shown(state: Mapping[str, Any]) -> list[dict[str, Any]]:
@@ -2081,8 +2094,9 @@ def repositories_shown(state: Mapping[str, Any]) -> list[dict[str, Any]]:
     status and why, since when a page of its listing has been stuck and at which size
     while that is why it is `no_access` (the `stuck` record names the reason it set), when
     a rate limit lets its reads go on, when its last listing that reached its end started,
-    the stamp its next listing starts from and its stored copies. Ids, times and counts
-    only; [] for any other source."""
+    the stamp its next listing starts from, its stored copies and pull requests among
+    them, and how its pull requests' and its node ids' backfills stand. Ids, times and
+    counts only; [] for any other source."""
     found = state.get("github_repositories")
     if not isinstance(found, Mapping):
         return []
@@ -2105,6 +2119,8 @@ def repositories_shown(state: Mapping[str, Any]) -> list[dict[str, Any]]:
             isinstance(stuck, Mapping) and status == "no_access" and stuck.get("reason") == reason
         ):
             stuck = {}  # none, or one an older build kept past a status it set otherwise
+        pulls, ids = text(entry, "pulls_status"), text(entry, "ids_status")
+        backfilling = pulls in BACKFILL_STATUSES or ids in BACKFILL_STATUSES
         out.append(
             {
                 "repository": name,
@@ -2116,6 +2132,10 @@ def repositories_shown(state: Mapping[str, Any]) -> list[dict[str, Any]]:
                 "last_synced_at": text(entry, "listed_at"),
                 "stamp": text(entry, "stamp"),
                 "documents": count(entry, "documents"),
+                "pulls_status": pulls if pulls in PULLS_STATUSES else "",
+                "pull_documents": count(entry, "pull_documents"),
+                "ids_status": ids if ids in IDS_STATUSES else "",
+                "backfill_stamp": text(entry, "full_since") if backfilling else "",
             }
         )
     return out
@@ -2262,6 +2282,7 @@ __all__ = [
     "ASSIGNED_SOURCE_MIGRATION",
     "BACKFILL_GATED_ABOVE",
     "BACKFILL_KEY_PREFIX",
+    "BACKFILL_STATUSES",
     "BUDGET_UNAVAILABLE",
     "CHAT_KIND",
     "CHECKS_HELD_RECORDED",
@@ -2288,6 +2309,7 @@ __all__ = [
     "GDRIVE_ROLLING_MIGRATION",
     "GDRIVE_MIME_TYPES",
     "GITHUB_SOURCE_MIGRATION",
+    "IDS_STATUSES",
     "IGNORE_LISTS",
     "ITEM_FIELDS",
     "KINDS",
@@ -2329,6 +2351,7 @@ __all__ = [
     "POLICY_SOURCE_PERMISSION_CHECKED",
     "POLICY_UNAVAILABLE",
     "PRIVATE_CHANNEL_ID_RE",
+    "PULLS_STATUSES",
     "READS_AS",
     "READS_AS_MAX_CHARS",
     "READS_AS_MAX_PRINCIPALS",

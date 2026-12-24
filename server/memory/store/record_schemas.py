@@ -8,7 +8,7 @@ rows with it (`server/memory/app/record_schemas_boot.py`)."""
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
@@ -77,19 +77,19 @@ async def register(schema: Mapping[str, Any], field_rows: Sequence[Mapping[str, 
 
 
 async def propose(
-    org: str, namespace: str, name: str, rows: Callable[[], SchemaRows]
+    org: str, namespace: str, name: str, rows: Callable[[], Awaitable[SchemaRows]]
 ) -> SchemaRows | None:
     """`register` the rows `rows()` validates and builds, unless an active schema holds
     the name: the rows written, or None. ClickHouse reads the name first, so a proposal
     over an active schema is refused before `rows()` checks its fields; Postgres decides
     in the write, so a register of the name between the two cannot be replaced."""
     if pg.enabled():
-        built = rows()
+        built = await rows()
         return built if await pg_record_schemas.propose(*built) else None
     existing = await by_name(org, namespace, name)
     if existing is not None and str(existing.get("status") or "") == "active":
         return None
-    schema, field_rows = rows()
+    schema, field_rows = await rows()
     await _insert(schema, field_rows)
     return schema, field_rows
 

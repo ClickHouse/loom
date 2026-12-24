@@ -16,18 +16,16 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Callable
-from dataclasses import dataclass
 from typing import Any
 
-import httpx
 import pytest
 
+from tests.integration._issue_tracker import CHANGE, NO_FIX, Tracker
 from tests.integration._item_links import Link, write_links
-from tests.integration._resources import letters_id, past_rate_limit_sync, unique_org
+from tests.integration._resources import letters_id, unique_org
 
 pytestmark = pytest.mark.usefixtures("ch_target_required")
 
-NO_FIX = {"relations": ["fixes"], "direction": "in"}
 CLOSED = ["state:closed"]
 # Each issue's state, and whether the change fixes it.
 ISSUES = {
@@ -35,55 +33,6 @@ ISSUES = {
     "issues/2.md": ("state:closed", False),
     "issues/3.md": ("state:open", True),
 }
-CHANGE = "changes/7.md"
-
-
-@dataclass
-class Tracker:
-    base: str
-    org: str
-    ns: str
-    token: str
-    word: str
-
-    def post(self, op: str, **body: Any) -> httpx.Response:
-        headers = {"Authorization": f"Bearer {self.token}"}
-        payload = {"org": self.org, "namespace": self.ns, **body}
-        return past_rate_limit_sync(
-            lambda: httpx.post(f"{self.base}/v1/{op}", json=payload, headers=headers, timeout=60)
-        )
-
-    def ok(self, op: str, **body: Any) -> dict[str, Any]:
-        r = self.post(op, **body)
-        assert r.status_code == 200, f"{op}: {r.status_code} {r.text[:400]}"
-        answer = dict(r.json())
-        assert "ignored_args" not in answer, answer["ignored_args"]
-        return answer
-
-    def mcp_search(self, **arguments: Any) -> dict[str, Any]:
-        """The knowledge section of `loom_search` over MCP, which reads the token's
-        namespace."""
-        r = past_rate_limit_sync(
-            lambda: httpx.post(
-                f"{self.base}/mcp",
-                json={
-                    "jsonrpc": "2.0",
-                    "id": 1,
-                    "method": "tools/call",
-                    "params": {"name": "loom_search", "arguments": arguments},
-                },
-                headers={
-                    "Authorization": f"Bearer {self.token}",
-                    "Mcp-Session-Id": uuid.uuid4().hex,
-                    "Accept": "application/json, text/event-stream",
-                },
-                timeout=60,
-            )
-        )
-        assert r.status_code == 200, r.text[:400]
-        result = r.json()["result"]
-        assert result.get("isError") is not True, result
-        return dict(result["structuredContent"]["knowledge"])
 
 
 def _uris(section: dict[str, Any]) -> set[str]:

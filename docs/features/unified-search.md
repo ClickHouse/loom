@@ -337,7 +337,7 @@ ordered it in `ranked_by`. The MCP listing leaves the field out. A server a rele
 The memory section has one paragraph per hit, `[date] [key] (type) excerpt`, in the order `memory.ask` would read
 them. A decision from the scoped repository names its namespace beside its type, `(decision, <namespace>)`, and is
 placed by similarity among the home hits its search did not rank down, then moved down like a home hit when its code
-changed. A home hit ranked down for stale code (moved, or left in place with nothing below it to pass) holds no place
+changed, or when it is undecided or applies elsewhere. A home hit ranked down (moved, or left in place with nothing below it to pass) holds no place
 for a decision: a decision lands after it only when a hit below it that the search did not rank down is at least as
 similar, and the hit's `code_changed_places` counts only the home rows. A hit served short, a `kind:summary` hit served
 by its head or a `bodies="unit"` value over the body budget or whose body no read returned, ends with
@@ -871,34 +871,50 @@ curl -s -X POST "$LOOM_BASE_URL/v1/search.query" \
 
 `order: "recent"` lists newest first by each document's date. A query with no word (no
 run of letters or digits) is ordered by date when the request sends `contains` or a
-filter (`sources`, `kinds`, `uri_prefix`, `tags`, `since` or `until`), and the answer
-names it in `applied` (`field: order`, `reason: no_query`); with neither it is refused
-with 422 `ORDER_RECENT_NEEDS_A_WORD`, whose `detail.admits` names those filters and whose
-`detail.list_op` names `knowledge.list`. Each section answers the order on its own terms:
+filter (`sources`, `kinds`, `uri_prefix`, `tags`, `since`, `until`, `facets`,
+`linked_to` or `not_linked`), and the answer names it in `applied` (`field: order`,
+`reason: no_query`); with neither it is refused with 422 `ORDER_RECENT_NEEDS_A_WORD`,
+whose `detail.admits` names those filters and whose `detail.list_op` names
+`knowledge.list`. `namespaces`, `sections`, `lifecycle`, `tags_every`, `facet_counts` and
+the document filters (`formats`, `block_types`, `source_classes`, `session_ids`, `date`)
+list nothing alone. Each section answers the order on its own terms, and checks the
+filters first: one that cannot apply `sources`, `kinds`, `facets`, `linked_to` or
+`not_linked` is skipped with `filtered_out`, whatever the query holds:
 
-| Section                  | Under `sources` or `kinds`          | No word in the query                                                   | `order: "recent"` with a word                          |
-| ------------------------ | ----------------------------------- | ---------------------------------------------------------------------- | ------------------------------------------------------ |
-| Knowledge                | Applied                             | Lists every document the filters keep, newest first                    | The documents holding a word, newest first             |
-| Conversations            | `skipped`, `filtered_out`           | The turns holding `contains`, newest first; else `skipped`, `no_query` | The turns holding a word, by words alone, newest first |
-| Memory, profile, tracker | `skipped`, `filtered_out`           | `skipped`, `no_query`                                                  | `skipped`, `order_recent`                              |
-| Live                     | Only the selected sources are asked | `skipped`, `no_query`                                                  | `skipped`, `order_recent`                              |
+| Section                  | Under `sources`, `kinds`, `facets` or a link filter                                            | No word in the query                                                   | `order: "recent"` with a word                          |
+| ------------------------ | ---------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- | ------------------------------------------------------ |
+| Knowledge                | Applied                                                                                        | Lists every document the filters keep, newest first                    | The documents holding a word, newest first             |
+| Conversations            | `skipped`, `filtered_out`                                                                      | The turns holding `contains`, newest first; else `skipped`, `no_query` | The turns holding a word, by words alone, newest first |
+| Memory, profile, tracker | `skipped`, `filtered_out`                                                                      | `skipped`, `no_query`                                                  | `skipped`, `order_recent`                              |
+| Live                     | Only the selected sources are asked; `skipped`, `filtered_out` under `facets` or a link filter | `skipped`, `no_query`                                                  | `skipped`, `order_recent`                              |
 
 Ordered by date, the knowledge section reads by words alone, as `knowledge.search` does
 ([ordering by date](./knowledge.md#ordering-by-date)): no vector, no reranker, no
-similarity floor, and its leg names the reranker `skipped` with `order_recent`. Under a
-code scope the scoped repository's documents do not join it: their search ranks by
-relevance and reads no cursor. The conversations section reads by words alone too, and
-matches them as `conversation.search` does, so a query whose every word is shorter than
-three bytes finds no turn there. Each skipped leg leaves the answer `complete`. The
-knowledge section pages past `top_k` by its `cut.next` ([paging](#paging)), and such a
-search records no [knowledge gap](../architecture/knowledge-gaps.md). Neither the order
-nor the filters of this section apply at another time: beside `known_as_of` or `as_of`
-they are refused with 422 `PAST_TIME_UNSUPPORTED`.
+similarity floor, and its leg names the reranker `skipped` with `order_recent`. With no
+word and no `contains` it lists every document its filters keep, one hit per document,
+each unscored with `matched_by: ["filter"]`. Under `facet_counts` the counts cover every
+readable item the filters keep, whatever `top_k` and the page (`coverage.facet_counts_scope`
+is `filters`). Under a code scope the scoped repository's documents do not join it: their
+search ranks by relevance and reads no cursor. The conversations section reads by words
+alone too, and matches them as `conversation.search` does, so a query whose every word is
+shorter than three bytes finds no turn there. Each skipped leg leaves the answer
+`complete`. The knowledge section pages past `top_k` by its `cut.next` ([paging](#paging)),
+and such a search records no [knowledge gap](../architecture/knowledge-gaps.md). Neither
+the order nor the filters of this section apply at another time: beside `known_as_of` or
+`as_of` they are refused with 422 `PAST_TIME_UNSUPPORTED`.
 
 ```bash
 curl -s -X POST "$LOOM_BASE_URL/v1/search.query" \
   -H "Authorization: Bearer $LOOM_API_KEY" -H 'Content-Type: application/json' \
   -d '{"org": "acme", "namespace": "team-a", "query": "", "kinds": ["notion"], "top_k": 50}'
+```
+
+The open issues no change fixes yet, with their count per component:
+
+```bash
+curl -s -X POST "$LOOM_BASE_URL/v1/search.query" \
+  -H "Authorization: Bearer $LOOM_API_KEY" -H 'Content-Type: application/json' \
+  -d '{"org": "acme", "namespace": "team-a", "query": "", "facets": {"type": "issue", "state": "open"}, "not_linked": {"relations": ["fixes"], "direction": "in"}, "facet_counts": ["component"]}'
 ```
 
 ### Tag filters
@@ -1131,7 +1147,7 @@ working memory, profile, pins or a guide change.
   `token_budget`, each is the same bytes. When the pack's cut falls after the section, the sections after it are
   cut where they are without it. When the cut falls before the section's end, the text before it keeps more.
 - `private_notes` holds the caller's own
-  [private notes](../architecture/security.md#private-notes) about the pack's namespace. Only their owner's pack has
+  [private notes](namespaces-and-sharing.md#private-notes) about the pack's namespace. Only their owner's pack has
   the section: anybody else's is, byte for byte, the one without notes. It opens with the line
   `Private notes (only for PERSON; do not repeat them in team notes)`, and a note reads
   `- [memory:<home>/<key> by=<writer>] (private) <text>`; one kept for a branch reads

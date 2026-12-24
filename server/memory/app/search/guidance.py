@@ -8,6 +8,7 @@ from collections.abc import Coroutine
 from datetime import datetime
 from typing import Any
 
+from server.core import pg
 from server.core.datetimes import naive_utc_now, parse_iso_dt
 from server.core.hashing import hash_text
 from server.identity.app.request_scope import request_scope
@@ -48,7 +49,7 @@ from server.memory.domain.search_parsing import _iso_date
 from server.memory.domain.search_types import SHARED_AGENT, is_shared_row
 from server.memory.domain.temporal_sql import served_statuses
 from server.memory.domain.use_guidance import UseGuidance, guidance_for_row
-from server.memory.store.reads import guidance_heads
+from server.memory.store.reads import guidance_heads, procedure_fields
 from server.memory.store.rows import IdentityKey
 from server.memory.store.shared import guidance_heads as shared_guidance_heads
 from server.observability import degradations
@@ -209,8 +210,8 @@ def _shared_evidence(
         if held is False:
             denied.add(i)
         elif held:
-            # A promoted row has its own lifecycle. Its private contributors' review
-            # does not attest the shared copy and may not be readable here.
+            # A promoted row has its own lifecycle. The review of the rows it came
+            # from does not attest the shared copy and may not be readable here.
             evidence[i] = {"status": "active", "source_class": hits[i].source_class}
             if (
                 not parked
@@ -275,6 +276,15 @@ async def _evidence_states(
         degradations.partial("use_guidance", f"{kind}_state_unknown", exc)
         log.debug("Search guidance %s state unavailable: %s", kind, type(exc).__name__)
         return {}
+
+
+async def _procedure_fields(keys: list[IdentityKey], heads: list[dict[str, Any]]) -> list[str]:
+    """The procedure fields of each of `heads`, the heads of `keys`, at the version the head
+    read found: '' for a head that moved on since, or that holds no procedure."""
+    fields = await procedure_fields(
+        {k: int(h["version"]) for k, h in zip(keys, heads, strict=True)}
+    )
+    return [fields.get(k, "") for k in keys]
 
 
 async def _no_marks() -> dict[int, Mark]:
@@ -408,6 +418,104 @@ def _relink_parked(hit: _MemorySearchHit, use: UseGuidance) -> None:
         hit.code_state = UNLINKED
 
 
+async def _head_evidence(
+    input: MemorySearchInput,
+    hits: list[_MemorySearchHit],
+    keys: dict[int, IdentityKey],
+    shared_keys: dict[int, tuple[str, str]],
+    *,
+    timeout_s: float,
+    parked: bool,
+) -> tuple[set[int], dict[int, dict[str, Any]], dict[tuple[str, str], dict[str, Any]] | None]:
+    """The indexes of the hits their heads deny, hit index -> the evidence of each hit its
+    head holds, and the `loom.shared` heads of `shared_keys` (None when unread)."""
+    rows: dict[IdentityKey, dict[str, Any]] | None = None
+    shared: dict[tuple[str, str], dict[str, Any]] | None = None
+    if keys or shared_keys:
+        rows, shared = await asyncio.gather(
+            _read_heads(
+                guidance_heads(list(set(keys.values()))), timeout_s=timeout_s, parked=parked
+            ),
+            _read_heads(
+                shared_guidance_heads(input.org, list(set(shared_keys.values()))),
+                timeout_s=timeout_s,
+                parked=parked,
+            ),
+        )
+    denied_memory, evidence = _memory_evidence(input, hits, keys, rows, parked=parked)
+    denied_shared, shared_evidence = _shared_evidence(hits, shared_keys, shared, parked=parked)
+    denied = denied_memory | denied_shared
+    evidence.update(shared_evidence)
+    return denied, evidence, shared
+
+
+def _dispute_marks(
+    input: MemorySearchInput,
+    hits: list[_MemorySearchHit],
+    usable: dict[int, dict[str, Any]],
+    *,
+    timeout_s: float,
+    reviewed_only: bool,
+) -> Coroutine[Any, Any, dict[int, Mark]]:
+    """The read, not yet awaited, of each definition hit's dispute mark by hit index; one
+    that reads no marks when the input does not ask for them."""
+    # The version of the head that holds the body each hit served: what a definition's
+    # dispute mark compares with the claim it read.
+    served_versions = {i: int(row["version"]) for i, row in usable.items() if "version" in row}
+    return (
+        read_marks(input, hits, served_versions, timeout_s=timeout_s, reviewed_only=reviewed_only)
+        if input._dispute_mark
+        else _no_marks()
+    )
+
+
+async def _guidance_states(
+    input: MemorySearchInput,
+    hits: list[_MemorySearchHit],
+    keys: dict[int, IdentityKey],
+    usable: dict[int, dict[str, Any]],
+    marking: Coroutine[Any, Any, dict[int, Mark]],
+    timeout_s: float,
+) -> tuple[dict[int, str], dict[int, str], dict[int, EventFlag | None], dict[int, Mark]]:
+    """hit index -> the code state, the source state and the event flag of each `usable`
+    hit, and the dispute marks `marking` reads. Off Postgres, each procedural memory hit's
+    row in `usable` gets its `procedure_fields`."""
+    if usable:
+        eligible = list(usable.values())
+        # A procedural hit's fields are read apart from its head, which leaves out the
+        # stored body they come from; the heads Postgres serves carry them.
+        procedural = (
+            {}
+            if pg.enabled()
+            else {
+                i: row
+                for i, row in usable.items()
+                if i in keys and hits[i].memory_type == "procedural"
+            }
+        )
+        # The event read bounds and catches itself: it never fails the others.
+        code_states, source_states, flags, marks, fields = await asyncio.gather(
+            _evidence_states(guidance_code_states(input.org, eligible), usable, timeout_s, "code"),
+            _evidence_states(
+                guidance_source_states(input.org, eligible), usable, timeout_s, "source"
+            ),
+            guidance_event_flags(input.org, eligible, timeout_s=timeout_s),
+            marking,
+            _evidence_states(
+                _procedure_fields([keys[i] for i in procedural], list(procedural.values())),
+                procedural,
+                timeout_s,
+                "procedure",
+            ),
+        )
+        event_flags = dict(zip(usable, flags, strict=True))
+        for i, row in procedural.items():
+            row["procedure_fields"] = fields.get(i, "")
+        return code_states, source_states, event_flags, marks
+    # A governed definition has no head read here and may be the only hit to mark.
+    return {}, {}, {}, await marking
+
+
 async def attach_search_guidance(
     input: MemorySearchInput,
     hits: list[_MemorySearchHit],
@@ -447,23 +555,10 @@ async def attach_search_guidance(
         for i, hit in enumerate(hits)
         if _fact_row(hit) and is_shared_row(hit) and not hit.governed and doc_version(hit) > 0
     }
-    rows: dict[IdentityKey, dict[str, Any]] | None = None
-    shared: dict[tuple[str, str], dict[str, Any]] | None = None
-    if keys or shared_keys:
-        rows, shared = await asyncio.gather(
-            _read_heads(
-                guidance_heads(list(set(keys.values()))), timeout_s=timeout_s, parked=parked
-            ),
-            _read_heads(
-                shared_guidance_heads(input.org, list(set(shared_keys.values()))),
-                timeout_s=timeout_s,
-                parked=parked,
-            ),
-        )
-    denied_memory, evidence = _memory_evidence(input, hits, keys, rows, parked=parked)
-    denied_shared, shared_evidence = _shared_evidence(hits, shared_keys, shared, parked=parked)
-    denied |= denied_memory | denied_shared
-    evidence.update(shared_evidence)
+    denied_heads, evidence, shared = await _head_evidence(
+        input, hits, keys, shared_keys, timeout_s=timeout_s, parked=parked
+    )
+    denied |= denied_heads
     authorized = evidence.keys()
     if snapshot_only:
         return [hit for i, hit in enumerate(hits) if i not in denied]
@@ -478,17 +573,7 @@ async def attach_search_guidance(
         # Review is the head's: it applies only to the body this hit served.
         and (parked or _served_the_head(hits[i], row))
     }
-    code_states: dict[int, str] = {}
-    source_states: dict[int, str] = {}
-    event_flags: dict[int, EventFlag | None] = {}
-    # The version of the head that holds the body each hit served: what a definition's
-    # dispute mark compares with the claim it read.
-    served_versions = {i: int(row["version"]) for i, row in usable.items() if "version" in row}
-    marking = (
-        read_marks(input, hits, served_versions, timeout_s=timeout_s, reviewed_only=reviewed_only)
-        if input._dispute_mark
-        else _no_marks()
-    )
+    marking = _dispute_marks(input, hits, usable, timeout_s=timeout_s, reviewed_only=reviewed_only)
     # Never raises: an early exit leaves no failure unread.
     contradicted = asyncio.create_task(read_contradicted(input, timeout_s))
     trusting = asyncio.create_task(_hit_trust(input, hits, denied, timeout_s, parked=parked))
@@ -500,22 +585,9 @@ async def attach_search_guidance(
             timeout_s=timeout_s,
         )
     )
-    if usable:
-        eligible = list(usable.values())
-        # The event read bounds and catches itself: it never fails the others.
-        code_states, source_states, flags, marks = await asyncio.gather(
-            _evidence_states(guidance_code_states(input.org, eligible), usable, timeout_s, "code"),
-            _evidence_states(
-                guidance_source_states(input.org, eligible), usable, timeout_s, "source"
-            ),
-            guidance_event_flags(input.org, eligible, timeout_s=timeout_s),
-            marking,
-        )
-        event_flags = dict(zip(usable, flags, strict=True))
-    else:
-        # A governed definition has no head read here and may be the only hit to mark.
-        marks = await marking
-
+    code_states, source_states, event_flags, marks = await _guidance_states(
+        input, hits, keys, usable, marking, timeout_s
+    )
     trust, _ = await asyncio.gather(trusting, protecting)
     kept = []
     for i, hit in enumerate(hits):

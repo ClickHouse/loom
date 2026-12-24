@@ -171,7 +171,7 @@ The stage opens one MCP session on `/mcp` under an id of its own and calls each
 operation by name: the `loom_search` tool for the search and `loom_op` for the rest.
 The reader opens a run, is served the published definition, reads the procedure and its
 personal request by key, writes the report on week 2's numbers, and closes the run with
-the keys it relied on. The report must equal the fresh run's. The run is not graded.
+the keys it used. The report must equal the fresh run's. The run is not graded.
 
 The stage then checks three things:
 
@@ -244,7 +244,7 @@ python sdk/python/examples/knowledge_factory.py run --result kf-result.json \
 The example makes every ledger call, every write and every check itself, and the
 reviewer and the grader stay scripted. For each turn it opens a run with `run.begin`,
 starts the command once, and closes the run with `run.complete`, which reports the keys
-the command says it relied on. The curator's turn is the last step of `investigation`,
+the command says it used. The curator's turn is the last step of `investigation`,
 in a run of its own. Its answer is the text of the correction's later attempts and of
 the publication.
 
@@ -340,8 +340,7 @@ stage in an agent run. It is recorded under its stage's `agent_observations` wit
 
 - `run_1_grade_is_fail`, `run_2_grade_is_pass` and
   `control_unaffected_by_the_correction`: the reports the command wrote.
-- `run_N_credit_counts` and `run_N_evidence_read`: the keys the command says it relied
-  on.
+- `run_N_credit_counts` and `run_N_evidence_read`: the keys the command says it used.
 - `run_N_revision_recorded`, `run_N_served_the_published_copy`,
   `run_1_listed_failed_under_the_reported_revision`,
   `reported_revision_names_the_report`,
@@ -507,7 +506,7 @@ explains when a definition is governed and how a query matches its term.
    and account count rest on the procedure row: both runs read the same revision of it
    and both get that part right.
 9. Evidence is three objects per run and none fills in for another: what `run.get`
-   reports Loom returned (`returned`), what the client reported it relied on
+   reports Loom returned (`returned`), what the client reported it used
    (`client_reported`), and the grade with the caller Loom recorded (`graded`). Where
    `run.get` reports the keys the labelled search returned, the check fails unless
    `returned` holds the definition's key.
@@ -772,7 +771,7 @@ the server keeps the search trace log (`LOOM_SEARCH_TRACE_LOG_ENABLED`); it then
 the keys the run's labelled search returned, and the run's evidence check fails when the
 definition's key is not among them once the wait is spent. `recalled: -1` on `run.get`
 means that it holds no count, not zero
-([runs](../features/runs.md#recalled-is-not-relied-on)).
+([runs](../features/runs.md#served-is-not-used)).
 
 ## Coverage
 
@@ -924,7 +923,7 @@ them runs in the agent host. In the example a script plays every part.
 
 | Part                                   | The host                                                                                                                                                          | Loom                                                                                                                                                                                                           |
 | -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| The reporting agent, on a schedule     | Starts each run, labels its reads with it, reports what it relied on                                                                                              | `run.begin`, `run.complete` with `memories_used` ([runs](../features/runs.md))                                                                                                                                 |
+| The reporting agent, on a schedule     | Starts each run, labels its reads with it, reports what it used                                                                                                   | `run.begin`, `run.complete` with `memories_used` ([runs](../features/runs.md))                                                                                                                                 |
 | The report of a problem                | Files it against the revision the agent read, with the run as evidence; maintainers work the queue                                                                | `knowledge.reports.submit`, `knowledge.reports.list`, `knowledge.reports.update` ([knowledge reports](../architecture/knowledge-reports.md))                                                                   |
 | The sweep that finds work              | Lists failed and ungraded runs, and questions no source answered                                                                                                  | `run.list` with `grade`; [`knowledge.gaps.list`](../features/knowledge.md#knowledge-gaps) where it is on                                                                                                       |
 | The sweep of failed grades by revision | For a key with failed runs, reads which revision each graded run was served, and the reports each revision names                                                  | `run.revision_runs` with `kind` and `key`: `runs_listed`, `grades`, and for an administrator `reports` ([what an item's revisions were served to](../features/runs.md#what-an-items-revisions-were-served-to)) |
@@ -1025,7 +1024,7 @@ On each surface:
 - **A run with no receipt fails.** The example needs a deployment that writes read
   receipts: a report that lists no version for the definition ends the run `failed`.
 - **A key's grade counts span its revisions.** Grades are counted against each key a
-  run relied on, so the key's counts hold run 1's failure after the correction
+  run used, so the key's counts hold run 1's failure after the correction
   ([graded runs](../features/runs.md#graded-runs)). Which revision each graded run was
   served is a read of its own, `run.revision_runs`, which the `evidence` stage makes.
   It lists a run under a revision only where the run's labelled read left a receipt.

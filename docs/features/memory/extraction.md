@@ -850,7 +850,7 @@ back as a new fact. A coding capture's fact that a stored memory already states 
 by `loom.verify_durable`, which reinforces that memory.
 See [Claude Code](../integrations/claude-code.md).
 
-A session that saved or read a [private note](../../architecture/security.md#private-notes)
+A session that saved or read a [private note](../namespaces-and-sharing.md#private-notes)
 repeats it too. In any namespace but the person's own, the sentences of `messages`,
 `last_messages` and `session_values` that restate one of the person's notes, and their keys
 in `served_keys`, are cut before the turns are stored as evidence or queued, and a fact that
@@ -871,7 +871,7 @@ observe distiller writes (environment facts and pitfalls from one session), it k
 from the vector legs, the closest: sessions in one place write
 hints that restate each other in other words. Nothing is deleted.
 
-To clean stored rows, `loom demote-activity-narration` demotes (confidence × 0.25) or
+To clean stored rows, `loom demote-activity-narration` lowers their confidence (× 0.25) or
 labels them through `memory.apply`. It is a dry run without `--apply`;
 `--classifier fact_quality` applies every junk class; keys an agent read by name in the
 last `--days` are left alone. It never deletes.

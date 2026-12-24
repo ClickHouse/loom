@@ -108,7 +108,7 @@ Secrets are redacted before anything is sent.
 Two kinds of note stay on your machine unless you name a flag:
 
 - **Personal notes**, Claude Code's `user` notes and Codex's user profile and
-  preferences, go only into a namespace that only you can read
+  preferences, go only into your own namespace, while nobody else holds a grant on it
   (`--include-personal` writes them anyway).
 - **Notes an off-the-record session may have written**: a note that last changed after
   an off-the-record session began, in a session that could reach its folder, is skipped,
@@ -278,7 +278,7 @@ counts off with the session's run.
   `/workspaces/<repo>` in dev containers. Each import then rewrites the other machine's
   notes of the same name as `changed` and lists its other notes as `removed`.
 - A note held only by a memory outside your read scope, such as another person's, is
-  listed `in Loom` and not written, and your sessions do not recall it; the
+  listed `in Loom` and not written, and it is not served to your sessions; the
   `Now served` count leaves it out.
 - A dry run cannot tell that Loom refuses a text because it was deleted. An import lists
   such a note as `new`, and the run with `--apply` lists it as `deleted`; an undo lists a

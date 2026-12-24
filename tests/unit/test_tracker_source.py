@@ -132,6 +132,38 @@ async def test_standard_namespace_reads_public_with_is_private_zero(monkeypatch)
 
 
 @pytest.mark.asyncio
+async def test_a_ref_read_keeps_one_numbers_rows_of_two_repositories_apart(monkeypatch) -> None:
+    """acme/docs holds issue 77 and acme/app pull request 77: the number read answers the
+    first, the issue, and the ref read answers each at its own `repo#number`."""
+    ns = "tracker-acme"
+    monkeypatch.setattr(
+        settings,
+        "tracker_sources_json",
+        tracker_sources_json({"acme/app": ns, "acme/docs": ns}, org=ORG),
+    )
+    src.reset_cache_for_tests()
+    issue = {**_issue_upstream(), "source_id": "acme/docs#77"}
+    pr = {"kind": "pr", "source_id": "acme/app#77", "pr_number": 77, "title": "Change 77"}
+    asked: list[list[str]] = []
+
+    async def upstream(sql, params=None, *, credential="qa", **kw):
+        asked.append(list((params or {}).get("refs") or []))
+        return [pr] if ".github_prs " in sql else [issue]
+
+    monkeypatch.setattr(qi, "query_rows", upstream)
+    source = src.TrackerSource(ORG, ns)
+
+    rows = await source.items_by_ref(ORG, ns, ["acme/docs#77", "acme/app#77", ""])
+    assert {ref: (row["repo"], row["is_pr"]) for ref, row in rows.items()} == {
+        "acme/docs#77": ("acme/docs", 0),
+        "acme/app#77": ("acme/app", 1),
+    }
+    assert asked == [["acme/app#77", "acme/docs#77"]] * 2
+    assert await source.items_by_ref(ORG, ns, []) == {} and len(asked) == 2
+    assert (await source.items_by_number(ORG, ns, [77]))[77]["repo"] == "acme/docs"
+
+
+@pytest.mark.asyncio
 async def test_restricted_namespace_needs_private_credential_and_restricted_row(
     monkeypatch,
 ) -> None:

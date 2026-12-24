@@ -716,7 +716,7 @@ class MemorySearchResult(list[MemorySearchHit]):
       • ``degraded`` — what this read fell back on or left out (a provider, a
         store read or a gate), each ``source: effect (kind)``, such as
         ``rerank: input_order_kept (ReadTimeout)``; empty when nothing was noted.
-      • ``next`` — inside a run, how to report the hits the agent relied on.
+      • ``next`` — inside a run, how to report the hits the agent used.
       • ``coverage`` — what the answer covers, on every search: the ``legs``
         searched, each with its state and reason (the memory leg is partly
         searched when a limit left readable namespaces unread), ``complete``,
@@ -2150,7 +2150,7 @@ class MemoryClient:
         approved_sha256: str | None = None,
         agent_id: str | None = None,
     ) -> MemoryPromoteOutput:
-        """Promote a private memory to this namespace's shared layer.
+        """Copy one of the namespace's own rows into its shared layer.
 
         Reversible within `reversible_for_days` (default 7) via demote.
         After the window, demote still works but requires admin role. A definition

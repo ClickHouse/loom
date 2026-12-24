@@ -15,8 +15,9 @@ setter's name.
 A person is a `human:` actor (`review_actor`, `document_review.is_person`): protection
 holds agents' writes only. The acts only a person may take (changing protection, Agent
 drafts or a collection's document rules, deciding a draft, reading hidden text with
-`include_hidden`, choosing the hidden passages agents read with `hidden_visible`) pass
-one test, `require_person`: the acting actor is a person and the call came over HTTP.
+`include_hidden`, choosing the hidden passages agents read with `hidden_visible`,
+drawing and labelling link-audit samples) pass one test, `require_person`: the acting
+actor is a person and the call came over HTTP.
 """
 
 from __future__ import annotations
@@ -78,7 +79,15 @@ ROLLOUT_RETRY_S = 30  # not a setting: the wait while a replica runs an older bu
 # The acts only a person may take, and the reason and text (a `mark_notes.REFUSALS` key)
 # each act's refusal answers; a `person_only` refusal names its act in `refused_action`.
 PersonAct = Literal[
-    "protection", "prefixes", "include_hidden", "hidden_visible", "policy", "draft", "rules"
+    "protection",
+    "prefixes",
+    "include_hidden",
+    "hidden_visible",
+    "policy",
+    "draft",
+    "rules",
+    "link_audit",
+    "composite",
 ]
 PersonRefusal = Literal["person_only", "include_hidden_person_only"]
 _PERSON_REFUSALS: Mapping[PersonAct, tuple[PersonRefusal, str]] = {
@@ -89,6 +98,8 @@ _PERSON_REFUSALS: Mapping[PersonAct, tuple[PersonRefusal, str]] = {
     "policy": ("person_only", "policy_person_only"),
     "draft": ("person_only", "draft_person_only"),
     "rules": ("person_only", "rules_person_only"),
+    "link_audit": ("person_only", "link_audit_person_only"),
+    "composite": ("person_only", "composite_person_only"),
 }
 
 

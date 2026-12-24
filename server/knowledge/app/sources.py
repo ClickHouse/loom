@@ -82,6 +82,7 @@ from server.core.errors import (
     caller_text,
 )
 from server.core.hashing import sha256_text
+from server.core.read_envelope import Applied
 from server.core.secrets_at_rest import seal, unseal
 from server.identity.app import namespace_classification
 from server.identity.app.request_scope import request_narrowed
@@ -149,6 +150,7 @@ from server.knowledge.app import (
     facet_reads,
     item_links_write,
     legal_holds,
+    link_checks,
     mode_advice,
     screening,
     source_access,
@@ -164,6 +166,7 @@ from server.knowledge.app import (
     sync_health,
 )
 from server.knowledge.app.code_readers import readable_repo
+from server.knowledge.app.removal_audit import audit_requester
 from server.knowledge.app.source_reads_as import (
     READS_AS_PERSON,
     items_named,
@@ -210,7 +213,7 @@ from server.knowledge.domain.mcp_worker_source import (
     decode_worker_source,
     encode_worker_source,
 )
-from server.knowledge.domain.removal_request import audit_requester, requester_of
+from server.knowledge.domain.removal_request import requester_of
 from server.knowledge.domain.slack_archive import ARCHIVE_KINDS
 from server.knowledge.domain.source_links import (
     document_addresses,
@@ -225,6 +228,7 @@ from server.knowledge.store import catalog as catalog_store
 from server.knowledge.store import discussion_turns, pg_source_lock, revocation_queue
 from server.knowledge.store import document_removals as removals_store
 from server.knowledge.store import held_items as held_store
+from server.knowledge.store import link_audits as audit_store
 from server.knowledge.store import source_controls as controls_store
 from server.knowledge.store import source_exclusions as exclusion_store
 from server.knowledge.store import source_governance as gov_store
@@ -1749,19 +1753,7 @@ async def handle_knowledge_source_list(
             )
         )
     rates = await _list_rates(input.org, rated, viewer)
-    # Judged as the org-wide list judges them, from the states read above, for the sources
-    # whose sync block the namespace's readers are shown: one whose rate the caller is shown
-    # also reads paused while that budget's pause runs.
-    pauses = {i: parse_iso_aware(r.paused_until) for i, r in rates.items() if r.paused_until}
-    served = [s for s in found if domain.served(s)]
-    health = sync_health.health_of_details(
-        served, {s.source_id: sync_details[s.name] for s in served}, pauses, now
-    )
-    for s, entry in zip(found, entries, strict=True):
-        entry.rate = rates.get(s.source_id)
-        if (h := health.get(s.source_id)) is not None:
-            entry.sync.health, entry.sync.lag_bound_s = h.state, h.lag_bound_s
-            entry.sync.last_success_age_s = success_age_s(s, sync_details[s.name], h, now)
+    _fill_rates(found, entries, rates, sync_details, now)
     await _count_withheld(input.org, input.namespace, found, entries)
     await _fill_revocations(
         input.org,
@@ -1779,13 +1771,23 @@ async def handle_knowledge_source_list(
     await legal_holds.fill_sources(input.org, input.namespace, entries)
     _fill_governance(found, entries, views)
     await _fill_cascades(input.org, input.namespace, found, entries)
-    await _fill_profiles(input.org, input.namespace, found, entries, states, counted)
+    applied = await _fill_unresolved(input, found, entries)
+    await _fill_profiles(
+        input.org,
+        input.namespace,
+        found,
+        entries,
+        states,
+        counted,
+        admin=lambda: viewer.admin(found[0]),
+    )
     revoked = await _unlisted_revocations(input.org, input.namespace, found, viewer)
     accepts = await place_refusal(input.org, input.namespace) is None
     self_service = bool(settings.knowledge_source_self_service_enabled)
     return KnowledgeSourceListOutput(
         accepts_sources=accepts,
         sources=entries,
+        applied=applied,
         revoked_sources=revoked,
         copy_counts=_copy_counts(found, entries, now),
         enabled=bool(settings.knowledge_source_sync_enabled),
@@ -1798,6 +1800,42 @@ async def handle_knowledge_source_list(
         facet_fields=await _facet_fields(input.org, input.namespace),
         facet_count_fields_max=settings.knowledge_facet_count_max_fields,
     )
+
+
+def _fill_rates(
+    found: Sequence[KnowledgeSource],
+    entries: Sequence[KnowledgeSourceEntry],
+    rates: Mapping[str, KnowledgeSourceRate],
+    sync_details: Mapping[str, dict[str, Any]],
+    now: datetime,
+) -> None:
+    """Each entry's budget (`rates`, by source id) and sync health. Health is judged as the
+    org-wide list judges it, from the sync details read for the list, for the sources whose
+    sync block the namespace's readers are shown: one whose rate the caller is shown also
+    reads paused while that budget's pause runs."""
+    pauses = {i: parse_iso_aware(r.paused_until) for i, r in rates.items() if r.paused_until}
+    served = [s for s in found if domain.served(s)]
+    health = sync_health.health_of_details(
+        served, {s.source_id: sync_details[s.name] for s in served}, pauses, now
+    )
+    for s, entry in zip(found, entries, strict=True):
+        entry.rate = rates.get(s.source_id)
+        if (h := health.get(s.source_id)) is not None:
+            entry.sync.health, entry.sync.lag_bound_s = h.state, h.lag_bound_s
+            entry.sync.last_success_age_s = success_age_s(s, sync_details[s.name], h, now)
+
+
+async def _fill_unresolved(
+    input: KnowledgeSourceListInput,
+    found: Sequence[KnowledgeSource],
+    entries: Sequence[KnowledgeSourceEntry],
+) -> list[Applied]:
+    """With `unresolved`, each source's unresolved-reference report
+    (`link_checks.fill_unresolved`); the answer's `applied` entries."""
+    if not input.unresolved:
+        return []
+    note = await link_checks.fill_unresolved(input.org, input.namespace, found, entries)
+    return [] if note is None else [note]
 
 
 async def _private_channels_offered(input: KnowledgeSourceListInput, adds: bool) -> bool:
@@ -1829,12 +1867,15 @@ async def _fill_profiles(
     entries: Sequence[KnowledgeSourceEntry],
     states: Mapping[str, Mapping[str, str]],
     counted: Set[str],
+    *,
+    admin: Callable[[], Awaitable[bool]],
 ) -> None:
     """Each listed source's reference extractors and re-derivation, from its stored
     profile, read for every source this server syncs in one statement per batch of
     sources (`source_profile.read_profile_rows`). Its extractors: id, version and origin
-    wherever the source is listed, and the counters its sync state holds since each
-    version first ran for the sources in `counted`, zero for the others; its
+    wherever the source is listed, the counters its sync state holds since each
+    version first ran for the sources in `counted`, zero for the others, and each one's
+    audit for a namespace admin (`admin`, `link_audits.fill_serving`); its
     re-derivation from the same profiles (`_fill_derivations`).
     A failed read, or a source's row that does not decode, leaves both empty and is
     noted."""
@@ -1869,6 +1910,11 @@ async def _fill_profiles(
             for spec in profiles.extractor_specs(stored.profile.extractors, shipped)
         ]
     await _fill_derivations(org, found, entries, out, counted)
+    if any(e.extractors for e in entries) and await admin():
+        # Imported here: the audit reads links, whose readers import this module.
+        from server.knowledge.app import link_audits
+
+        await link_audits.fill_serving(org, namespace, entries)
 
 
 async def _fill_derivations(
@@ -2398,9 +2444,10 @@ async def handle_knowledge_source_add(input: KnowledgeSourceAddInput) -> Knowled
     await require_source_admin(input.org, input.namespace, source_profile.ADMIN_REASON)
     if not input.dry_run:
         await source_profile.require_open()
-    await source_profile.validate_all(
-        input.org, input.namespace, profiles.merge(profiles.SourceProfile(), input.profile)
-    )
+    merged = profiles.merge(profiles.SourceProfile(), input.profile)
+    await source_profile.validate_all(input.org, input.namespace, merged)
+    if not input.dry_run:
+        await source_profile.require_schemes_open(merged)
     out = await _add(input)
     if input.dry_run:
         return out
@@ -4572,6 +4619,7 @@ async def handle_knowledge_source_remove(
             await _write_removed(retired, queued)
             await _mark_removed(src, stamp)
             await _drop_exclusions(src)
+            await _drop_audits(src.org, src.namespace, [src])
             await catalog_admin.blank_card(src)
             unsettled = await _drop_governance(src.org, src.namespace, [src])
             if src.kind in ARCHIVE_KINDS:
@@ -4871,6 +4919,14 @@ async def _drop_exclusions(src: KnowledgeSource) -> None:
         stored = (await exclusion_store.read(src.org, src.namespace, [src.name])).get(src.name)
     if stored is not None and stored.detail:
         await exclusion_store.write(src.org, src.namespace, src.name, source_id="", detail="")
+
+
+async def _drop_audits(org: str, namespace: str, srcs: Sequence[KnowledgeSource]) -> None:
+    """The extractor audits of sources that were removed or retired go with them, after
+    their rows went inactive: the samples and labels are keyed by the source's name, so a
+    source added again under it would otherwise take on labels of rules its profile never
+    ran. The caller holds the sources lease."""
+    await audit_store.retire_sources(org, namespace, [s.name for s in srcs])
 
 
 async def _drop_governance(
@@ -5460,7 +5516,8 @@ async def deactivate_namespace_sources(org: str, namespace: str) -> list[str]:
     config and items unchanged and its credentials cleared (and a crawl row's selected
     addresses, approval and registrant); a mirrored one, worker sources included, and one
     assigned to a worker subject have their copies queued for retirement, and a source's
-    exclusion list goes with it. The caller holds `sources_lease`. The names retired."""
+    exclusion list and extractor audits go with it. The caller holds `sources_lease`. The
+    names retired."""
     with sequential_reads():
         found = await store.list_sources(org, namespace)
     from server.knowledge.app.source_push import retire
@@ -5471,6 +5528,7 @@ async def deactivate_namespace_sources(org: str, namespace: str) -> list[str]:
         await retire(src)
         await _write_removed(domain.retired(src, queued is not None or src.pending_delete), queued)
         await _drop_exclusions(src)
+    await _drop_audits(org, namespace, found)
     # Once for every source: the orphan rows' ids are cancelled by governance's next pass.
     await _drop_governance(org, namespace, found)
     return sorted(src.name for src in found)
@@ -5484,6 +5542,7 @@ async def retire_owner_inactive(src: KnowledgeSource) -> None:
 
     await retire(src)
     await _write_removed(domain.retired(src, queued is not None or src.pending_delete), queued)
+    await _drop_audits(src.org, src.namespace, [src])
     await store.write_state(
         src.org,
         src.namespace,
@@ -5847,7 +5906,7 @@ def source_update_audit_subject(input: KnowledgeSourceUpdateInput, response: Any
 
 def source_remove_audit_subject(input: KnowledgeSourceRemoveInput, response: Any) -> dict[str, Any]:
     """Which source was removed and, for a removal with its documents, why, the requester
-    sent (`audit_requester`: a principal, or an email address's person hash), what is left
+    sent (`audit_requester`: a principal, or an email address's keyed hash), what is left
     and the change that records it, which holds the requester in full. A mirrored source's
     count is withheld."""
     subject: dict[str, Any] = {
@@ -5861,7 +5920,7 @@ def source_remove_audit_subject(input: KnowledgeSourceRemoveInput, response: Any
     withheld = bool(response.get("documents_withheld"))
     return subject | {
         "reason": input.reason or "privacy",
-        **audit_requester(input.org, input.requester),
+        **audit_requester(input.org, input.namespace, input.requester),
         "documents_pending": None if withheld else response.get("documents_pending", 0),
         "documents_on_hold": response.get("documents_on_hold", 0),
         "change_id": response.get("change_id", ""),

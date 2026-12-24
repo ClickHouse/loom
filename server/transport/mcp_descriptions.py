@@ -115,8 +115,8 @@ HELP_ONLY_ARGS: dict[str, tuple[str, ...]] = {
 # same for every caller.
 CONTEXT_FIELD_DESCRIPTIONS: dict[tuple[str, str], str] = {
     ("loom_search", "query"): (
-        "Words or a question; empty lists documents newest first and then needs contains or "
-        "a filter."
+        "Words or a question; leave empty to list items matching contains or a filter, newest "
+        "first."
     ),
     ("loom_search", "top_k"): (
         "Most hits per section, default 5; a value past the deployment's maximum is served "
@@ -442,15 +442,15 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "ARGS: memory_key. Server fills identity."
     ),
     "memory.promote": (
-        "Copy a private memory into the namespace's shared layer; memory.demote undoes it. "
+        "Copy one of the namespace's own rows into its shared layer; memory.demote undoes it. "
         "Call on 'share this with the team', not so another agent finds it: loom_search "
-        "already finds a private memory for every agent of the namespace. A definition: "
+        "already finds the row for every agent of the namespace. A definition: "
         "promote its namespace-wide row (agent='-') with approved_sha256 set to the "
         "content_sha256 memory.get served, "
         "and loom_search serves it first when a query names its term."
     ),
     "memory.demote": (
-        "Revert a shared memory back to private. Call on 'unshare X' / 'make X private again'."
+        "Take a shared memory back to the namespace's own rows. Call on 'unshare X'."
     ),
     "memory.link": (
         "Author an explicit edge between two memories (or two entities). "
@@ -1306,7 +1306,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "Close the loop on a decision once reality has answered: record what "
         "actually happened and whether it worked (success). Loom revises the "
         "record and, through the run ledger, credits the memories the deciding "
-        "run relied on — a good outcome reinforces them, a bad one marks them."
+        "run used — a good outcome reinforces them, a bad one marks them."
     ),
     "run.begin": (
         "Open a RUN — one execution of a task — BEFORE you start working on "
@@ -1350,12 +1350,12 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "a reviewer rejected it), usually well after run.complete. Address one "
         "run by run_id or every run of a session by session_id; name the "
         "grader in `source` and what the verdict rests on in `ref`. Each "
-        "memory the graded runs relied on (memories_used) is counted against "
+        "memory the graded runs used (memories_used) is counted against "
         "the grade; a regrade replaces the verdict."
     ),
     "memory.proposals": (
         "List facts on trial (memory.set proposed=true) with the graded runs "
-        "that relied on each — passes, fails — and `ready`: `accept` = enough "
+        "that used each — passes, fails — and `ready`: `accept` = enough "
         "passes for a person to review, `reject` = at the fail limit. "
         "Passes and fails count runs started after the current text was "
         "written (`graded_set_aside` = earlier runs). "
@@ -1427,8 +1427,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "decision is a new version with an audit row."
     ),
     "run.get": (
-        "Replay one run: goal, status, final response, the memories it relied "
-        "on, the memory_keys it wrote, how many memories it recalled and "
+        "Replay one run: goal, status, final response, the memories it "
+        "used, the memory_keys it wrote, how many memories it recalled and "
         "observed, and what its model turns cost. `over_budget` names a budget "
         "the run has gone past. Use it to resume or audit a previous execution "
         "before repeating its work; run.reliance lists what the run read, by revision; "
@@ -3239,6 +3239,14 @@ ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
         "fails with the cap it hit; add a time or key filter. Show the statement its "
         "result returns, comment lines included, else the SQL as sent, in a fenced sql "
         "block: that block is its citation."
+    ),
+    # Cited as insights.query is: the statement the plan ran, matched as written.
+    "knowledge.query": (
+        "Count or summarise documents by their facets with a typed plan, no SQL: "
+        "`datasets` with a facets dataset, then `group_by` and `aggregates`. The result's "
+        "`receipt.sql` is the statement it ran: show it in the answer in a fenced sql "
+        "block, which is its citation. `truncated` true means more groups matched than "
+        "were returned."
     ),
     "namespace.audit": (
         "How a namespace is used, read-only: exact-key reads against searches, hash keys, "
