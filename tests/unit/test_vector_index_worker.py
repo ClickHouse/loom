@@ -28,9 +28,9 @@ recall check compares, chunks of one vector that fail a sound graph, a partition
 after the method is turned off or its namespace has no method row, a row deleted or a
 merge asked for on the index table, a pass that reads more than the state, once an
 hour, the index table's partitions, the later builds' own rows and, once a day, the copy
-back-fill's order when no namespace has an index, and, with the index turned off for the deployment, an index that is still built
-or vouched for, a partition dropped while a search may still read it, and index rows a
-late writer left that stay in the table. The statements run on a real ClickHouse in
+back-fill's order when no namespace has an index, and, with the index turned off for the
+deployment, an index that is still built or vouched for, a partition dropped while a
+search may still read it, and index rows a late writer left that stay in the table. The statements run on a real ClickHouse in
 tests/integration/test_vector_index_build.py.
 """
 
