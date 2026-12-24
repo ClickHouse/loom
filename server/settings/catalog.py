@@ -4005,8 +4005,10 @@ class KnowledgeSettings(BaseModel):
     knowledge_source_retire_documents_per_pass: Annotated[int, LIVE] = Field(default=40, ge=1)
     # The share of the copies of a source assigned to a worker subject that one full turn may
     # retire because its listing no longer names them. A turn that finds more absent retires none
-    # of them until `knowledge.source.sync_now` with `accept_absent` accepts the loss. A source
-    # of fewer than 20 copies is not held; 1 never holds.
+    # of them until `knowledge.source.sync_now` with `accept_absent` accepts the loss. Also the
+    # share of a recording source's copies that its store deletions may remove while it follows
+    # the store: past it, none is removed until following is turned off. A source of fewer than
+    # 20 copies is not held; 1 never holds.
     knowledge_source_absent_share_max: Annotated[float, LIVE] = Field(default=0.10, ge=0.0, le=1.0)
     # Copies the revalidation pass at the end of a sync turn of a kind with a revalidator
     # re-reads at most, oldest-checked first; 0 turns it off. A pass scans 20,000 at most.

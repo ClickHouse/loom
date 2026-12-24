@@ -83,6 +83,9 @@ Choose a task to connect an agent, put shared context to work, or evaluate a wor
 - [Bring a document corpus from another search system](bring-a-document-corpus.md).
   Choose the path for each source, keep each document's link and date, search with the
   filters the other system had, and check the result before cut-over.
+- [Migrate an agent framework to Loom](migrate-agent-framework.md). Replace its read
+  tools with the `context` toolset, import its memory stores, publish its reports, and
+  write under labels, with the surface each step uses.
 - [Read Slack channels into a namespace](slack-channels.md). Create an internal app,
   invite it to named public channels, post the notice Loom writes, and add the source.
 - [Write links from a source's metadata](source-profiles.md). Turn metadata fields and

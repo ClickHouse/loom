@@ -1821,6 +1821,275 @@
        "help": null,
        "metavar": null,
        "subcommands": {
+        "run": {
+         "prog": "loom curator run",
+         "usage": null,
+         "description": null,
+         "epilog": null,
+         "formatter_class": "argparse:HelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {
+          "dry_run": true
+         },
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": []
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "namespace",
+            "weekly",
+            "questions",
+            "post",
+            "json",
+            "choose",
+            "plan",
+            "recover",
+            "dry_run",
+            "dry_run",
+            "org",
+            "server",
+            "profile"
+           ]
+          }
+         ],
+         "mutually_exclusive": [
+          {
+           "required": false,
+           "dests": [
+            "choose",
+            "plan",
+            "recover"
+           ]
+          },
+          {
+           "required": false,
+           "dests": [
+            "dry_run",
+            "dry_run"
+           ]
+          }
+         ],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--namespace"
+           ],
+           "dest": "namespace",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": true,
+           "help": "a shared memory namespace",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--weekly"
+           ],
+           "dest": "weekly",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "also preview this agent's duplicate groups (may call the model)",
+           "metavar": "AGENT"
+          },
+          {
+           "option_strings": [
+            "--questions"
+           ],
+           "dest": "questions",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "include available question text in the local JSON",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--post"
+           ],
+           "dest": "post",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "post counts to LOOM_CURATOR_WEBHOOK_URL, even on a preview",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--json"
+           ],
+           "dest": "json",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "print a review plan or receipt. Keep this file private",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--choose"
+           ],
+           "dest": "choose",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "read the guide and each change in the terminal and choose which to include",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--plan"
+           ],
+           "dest": "plan",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "review the selected changes from a JSON preview",
+           "metavar": "FILE"
+          },
+          {
+           "option_strings": [
+            "--recover"
+           ],
+           "dest": "recover",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "reopen rejections and cancel pending expiries from a receipt",
+           "metavar": "FILE"
+          },
+          {
+           "option_strings": [
+            "--apply"
+           ],
+           "dest": "dry_run",
+           "action": "_StoreFalseAction",
+           "default": true,
+           "const": false,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "apply the selected changes or recovery (default: dry run)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--dry-run"
+           ],
+           "dest": "dry_run",
+           "action": "_StoreTrueAction",
+           "default": true,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show changes without writing to Loom (the default)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--org"
+           ],
+           "dest": "org",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "its org (default: the token's)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--server"
+           ],
+           "dest": "server",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--profile"
+           ],
+           "dest": "profile",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "credentials profile (default: LOOM_PROFILE or 'default')",
+           "metavar": null
+          }
+         ]
+        },
         "status": {
          "prog": "loom curator status",
          "usage": null,
@@ -2544,12 +2813,18 @@
         }
        },
        "aliases_of": {
+        "run": "loom curator run",
         "status": "loom curator status",
         "opinions": "loom curator opinions",
         "mode": "loom curator mode",
         "reminders": "loom curator reminders"
        },
        "choices_help": [
+        {
+         "dest": "run",
+         "help": "preview a team review or apply the changes you selected",
+         "metavar": "run"
+        },
         {
          "dest": "status",
          "help": "the proposal queue, the facts that need a second look and the startup budget",

@@ -9085,6 +9085,102 @@ def test_a_sources_retention_change_is_shown_to_its_namespaces_readers_only(
     assert [c["id"] for c in after.json()["pending_changes"]] == ["pc_1"], after.text[:300]
 
 
+def test_a_recording_sources_held_store_deletions_are_shown_to_its_namespaces_readers_only(
+    control_plane_url, mint_test_token, ch_client
+) -> None:
+    """A recording source that reads people's meetings and follows the store, whose store
+    deletions governance holds over the absent share, beside a done store check: every
+    reader of its namespace is shown the held count, its admins alone the check. A
+    viewer, writer and admin of another namespace of the org and an admin of another org
+    get the gate's refusal for `list` and `inspect` on it, none of the answers names the
+    source, its id, the held count or the check, and an admin naming the source from its
+    own namespace is answered as for a missing source."""
+    org, nonce = unique_org("leak-store-held"), _canary()
+    home, other = f"calls-{nonce[-6:]}", f"other-{nonce[-6:]}"
+    name, source_id = f"s{nonce[-12:]}", str(uuid.uuid4())
+    config = {"provider": "zoom", "scope": "users", "users": ["ada@acme.com"]}
+    from tests.integration._sources import put_source
+
+    put_source(
+        ch_client,
+        {
+            "org": org,
+            "namespace": home,
+            "name": name,
+            "source_id": source_id,
+            "kind": "recording",
+            "config_json": json.dumps(config),
+            "credential_enc": "not-sealed",
+            "created_by": "ana",
+            "active": True,
+            "credential_mode": "shared",
+        },
+    )
+    controls = {"org": org, "namespace": home, "source_name": name, "source_id": source_id}
+    controls |= {"follow_store": 1, "exclude_authors": [], "version": 1}
+    ch_client.insert(
+        "loom.knowledge_source_controls", [list(controls.values())], column_names=list(controls)
+    )
+    held = 8
+    governed = {"v": 1, "counts": {"store_deleted_held": held}, "unsettled": []}
+    done = {"v": 1, "state": "done", "check_id": "sc_1", "checked": 3, "total": 3}
+    done |= {"missing_at_store": 2, "finished_at": datetime.now(UTC).isoformat()}
+    ch_client.insert(
+        "loom.code_index_state",
+        [
+            [org, home, f"knowledge_source_governance:{name}", source_id, json.dumps(governed)],
+            [org, home, f"knowledge_source_store_check:{name}", source_id, json.dumps(done)],
+        ],
+        column_names=["org", "namespace", "state_key", "state_value", "detail"],
+    )
+    human = {"is_service_account": False}
+    admin = mint_test_token(org=org, namespaces=[home], roles=["admin"], subject="ana", **human)
+    reader = mint_test_token(org=org, namespaces=[home], roles=["viewer"], subject="rita", **human)
+    at = {"org": org, "namespace": home}
+    named = {**at, "name": name}
+
+    def answers(token: str) -> list[dict[str, Any]]:
+        listed = _post(control_plane_url, token, "knowledge.source.list", at)
+        assert listed.status_code == 200, listed.text[:300]
+        (entry,) = [s for s in listed.json()["sources"] if s["name"] == name]
+        seen = _post(control_plane_url, token, "knowledge.source.inspect", named)
+        assert seen.status_code == 200, seen.text[:300]
+        return [entry, seen.json()]
+
+    # Positive control: an admin of the namespace is shown the count and the check.
+    for entry in answers(admin):
+        assert (entry["follow_store"], entry["sync"]["store_deleted_held"]) == (True, held)
+        assert entry["store_check"]["state"] == "done", entry
+    # A viewer is shown the count, and not the check.
+    for entry in answers(reader):
+        assert entry["sync"]["store_deleted_held"] == held, entry
+        assert entry.get("store_check") is None
+
+    secrets = (nonce, name, source_id)
+    principals = {
+        f"other_{role}": mint_test_token(
+            org=org, namespaces=[other], roles=[role], subject=f"{role}-b", **human
+        )
+        for role in ("viewer", "writer", "admin")
+    }
+    principals["other_org"] = mint_test_token(
+        org=unique_org("leak-store-held-other"), namespaces=["*"], roles=["admin"], **human
+    )
+    for who, token in principals.items():
+        for op, body in (("knowledge.source.list", at), ("knowledge.source.inspect", named)):
+            r = _post(control_plane_url, token, op, body)
+            assert r.status_code == 403, f"{who} {op}: {r.status_code} {r.text[:200]}"
+            # The body echoes the namespace the caller named; nothing of the row.
+            assert not any(s in r.text.replace(home, "") for s in secrets), f"{who} {op}"
+            assert "store_deleted_held" not in r.text and "store_check" not in r.text
+    # The source named from the admin's own namespace: no source there, so a missing one.
+    mine = {"org": org, "namespace": other, "name": name}
+    r = _post(control_plane_url, principals["other_admin"], "knowledge.source.inspect", mine)
+    assert r.status_code == 404, r.text[:300]
+    assert not any(s in r.text.replace(name, "") for s in (nonce, source_id))
+    assert "store_deleted_held" not in r.text and "store_check" not in r.text
+
+
 def test_a_sources_exclusion_rules_are_shown_to_its_namespaces_admins_only(
     control_plane_url, mint_test_token, ch_client
 ) -> None:

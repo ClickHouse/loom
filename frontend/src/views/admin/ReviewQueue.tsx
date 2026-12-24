@@ -44,8 +44,12 @@ import {
 } from "../../api";
 import { curatorStatus, type CuratorDraft } from "../../api/curator";
 import { settles, type KindCount, type ReviewWork } from "../../api/reviewWork";
-import { countSuggestions, SUGGESTION_KIND } from "../../api/suggestionCount";
-import { countEntitySuggestions, ENTITY_SUGGESTION_KIND } from "../../api/entitySuggestionCount";
+import {
+  countSuggestions,
+  SUGGESTION_KIND,
+  ENTITY_SUGGESTION_KIND,
+  type SuggestionCounts,
+} from "../../api/suggestionCount";
 import { CuratorPanel } from "./Curator";
 import {
   ACCEPTED_AND_RESOLVED,
@@ -121,22 +125,13 @@ function sharedReviewCount(id: { org: string; namespace: string }, fresh = false
   return shared(key, 25_000, () => countReview({ org: id.org, namespace: id.namespace }, { fresh }));
 }
 
-/** The kinds and links Loom suggested (`countSuggestions`), which the page's worklist
- *  read leaves out (`REVIEW_KINDS`), once per 25 s for every asker; null when the worklist
- *  did not count them. Its key starts as the worklist's does, so the decision that forgets
- *  those counts (`invalidateReviewWork`) forgets it too, and the first count after it is
- *  fresh, as theirs is. */
-function sharedSuggestionCount(id: { org: string; namespace: string }): Promise<number | null> {
-  const key = `review_work:suggestions:${id.org}/${id.namespace}`;
-  return shared(key, 25_000, () => readAfterDecision(key, (fresh) => countSuggestions(id, fresh)));
-}
-
-/** The namespace's open entity suggestions (`countEntitySuggestions`), counted for a
- *  namespace admin, the one role the kind is shown to, as the pending suggestions are
- *  (`sharedSuggestionCount`). */
-function sharedEntitySuggestionCount(id: { org: string; namespace: string }): Promise<number | null> {
-  const key = `review_work:entity_suggestions:${id.org}/${id.namespace}`;
-  return shared(key, 25_000, () => readAfterDecision(key, (fresh) => countEntitySuggestions(id, fresh)));
+/** Keep the two permission scopes separate and invalidate both after a decision. */
+function sharedSuggestionCount(
+  id: { org: string; namespace: string },
+  entityAdmin: boolean,
+): Promise<SuggestionCounts> {
+  const key = `review_work:suggestions:${entityAdmin}:${id.org}/${id.namespace}`;
+  return shared(key, 25_000, () => readAfterDecision(key, (fresh) => countSuggestions(id, fresh, entityAdmin)));
 }
 
 const DiscussionReviewTab = lazy(() => import("./DiscussionReview").then((m) => ({ default: m.DiscussionReviewTab })));
@@ -498,40 +493,24 @@ export function ReviewQueue() {
   // knows: it is not asked, nor are the suggestions counted, and every tab shows with no
   // count. The suggestions' panel reads within the token's scope.
   const wholeNamespace = !memoryReadLimits(storedToken(), whoami).readScope;
-  // The kinds and links Loom suggested: the namespace counted, and its count, null when it
-  // could not be read. Read again with each worklist answer (`held`), so the count moves with
-  // the other tabs' on the sidebar's five-minute read as after a decision; the 25 s share
-  // keeps the page load and a decision to one count each.
-  const [suggested, setSuggested] = useState<{ scope: string; n: number | null } | null>(null);
+  // Count with each sidebar refresh and after each decision. Only an admin can see entities.
+  const entityReason = callReason("entity.suggestions", queueRole, whoami, identity.namespace);
+  const entityAdmin = entityReason === null;
+  const [suggested, setSuggested] = useState<(SuggestionCounts & { scope: string; entityAdmin: boolean }) | null>(null);
   useAbortableEffect(
     (_signal, live) => {
       if (!wholeNamespace) return;
       const scope = `${identity.org}/${identity.namespace}`;
-      sharedSuggestionCount(identity).then(
-        (n) => live() && setSuggested({ scope, n }),
-        () => live() && setSuggested({ scope, n: null }),
-      );
-    },
-    [identity.org, identity.namespace, decisions, wholeNamespace, held],
-  );
-  const suggestedHere = suggested?.scope === scopeKey ? suggested.n : undefined;
-  // The open entity suggestions, counted as the pending suggestions are, for a namespace
-  // admin only: to any other role the kind is not shown.
-  const entityReason = callReason("entity.suggestions", queueRole, whoami, identity.namespace);
-  const entityAdmin = entityReason === null;
-  const [entitySuggested, setEntitySuggested] = useState<{ scope: string; n: number | null } | null>(null);
-  useAbortableEffect(
-    (_signal, live) => {
-      if (!wholeNamespace || !entityAdmin) return;
-      const scope = `${identity.org}/${identity.namespace}`;
-      sharedEntitySuggestionCount(identity).then(
-        (n) => live() && setEntitySuggested({ scope, n }),
-        () => live() && setEntitySuggested({ scope, n: null }),
+      sharedSuggestionCount(identity, entityAdmin).then(
+        (counts) => live() && setSuggested({ scope, entityAdmin, ...counts }),
+        () => live() && setSuggested({ scope, entityAdmin, links: null, entities: null }),
       );
     },
     [identity.org, identity.namespace, decisions, wholeNamespace, held, entityAdmin],
   );
-  const entityHere = entitySuggested?.scope === scopeKey ? entitySuggested.n : undefined;
+  const here = suggested?.scope === scopeKey && suggested.entityAdmin === entityAdmin ? suggested : null;
+  const suggestedHere = here?.links;
+  const entityHere = here?.entities;
   const work: Work = useMemo(
     () =>
       wholeNamespace ? withEntitySuggestions(withSuggestions(held, suggestedHere), entityAdmin, entityHere) : "failed",

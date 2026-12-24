@@ -251,6 +251,15 @@ def address_of(kind: str, key: str) -> str:
     return entity_address(kind, key)
 
 
+def record_key(kind: str, key: str) -> str | None:
+    """`key` as a record of `kind` stores it, its address's own form (a person's
+    case-folded); None for one no record can hold."""
+    try:
+        return address_of(kind, key).removeprefix(f"{ENTITY_SCHEME}{kind}/")
+    except ValueError:
+        return None
+
+
 def parse_address(address: str) -> EntityRef | None:
     """The kind and key of an entity address in its canonical form; None for any other
     address, or one no entity address can be."""
@@ -328,11 +337,10 @@ def record_input(
         raise RecordRefused("key_invalid", "key")
     if contains_contact(k):
         raise RecordRefused("contact_in_clear", "key")
-    try:
-        own = address_of(kind, k)
-    except ValueError:
-        raise RecordRefused("key_invalid", "key") from None
-    k = own.removeprefix(f"{ENTITY_SCHEME}{kind}/")  # as its address holds it: a person's folded
+    stored = record_key(kind, k)
+    if stored is None:
+        raise RecordRefused("key_invalid", "key")
+    k, own = stored, f"{ENTITY_SCHEME}{kind}/{stored}"  # as its address holds it
     if _key_matcher(spec.key_pattern).fullmatch(k) is None:
         raise RecordRefused("key_invalid", "key")
     if len(partition) > PARTITION_CHARS_MAX:

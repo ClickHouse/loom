@@ -149,20 +149,29 @@ takes the same roles.
 
 The same token reads the person's connected accounts live, and the live sources that read
 upstream as a person, as that person, through the signed Boolean `live_accounts` claim
-([live broker](live-broker.md#whom-a-leg-runs-as)). The mint sets it unless the body sends
-`live_accounts: false`, and refuses a value that is not a Boolean. Missing means false; a
-non-Boolean claim refuses the token, and a token carries it only with `reads_as_creator`
-(`jwt.mint_token` refuses the pair otherwise). `reader_identity.live_accounts_subject`
-names the creator only for a token with both claims, made from another token, of one org,
-with an issue time and acting for no one. `service_accounts.create` ignores it from a body,
-ordinary delegation never copies it, and the assistant's answer token keeps it only where
-it keeps `reads_as_creator`, from a caller that carries it. The connected account's checks
-run as they run for the person's session (`connected_accounts.reading_subject`): the
-creator's standing, a disconnected or replaced account, and the token's revocation each
-refuse. Connecting an account, and adding, changing the items of, probing and retiring
-its sources, stay with the person's own session, as do their MCP worker sources' live
-reads and copies, and the owner's details of their sources in `knowledge.source.list` and
-`knowledge.source.inspect` (`connected_accounts.own_subject`).
+([live broker](live-broker.md#whom-a-leg-runs-as)). The mint sets it unless the body
+sends `live_accounts: false`, and refuses a value that is not a Boolean. Missing means
+false; a non-Boolean claim refuses the token, and a token carries it only with
+`reads_as_creator` (`jwt.mint_token` refuses the pair otherwise).
+`reader_identity.live_accounts_subject` names the creator only for a token with both
+claims, made from another token, of one org, with an issue time and acting for no one.
+`service_accounts.create` ignores it from a body, ordinary delegation never copies it,
+and the assistant's answer token keeps it only where it keeps `reads_as_creator`, from a
+caller that carries it. The connected account's checks run as they run for the person's
+session (`connected_accounts.reading_subject`): the creator's standing, a disconnected or
+replaced account, and the token's revocation each refuse. Every other act a person takes
+as the owner of an account or a source needs their own sign-in session
+(`connected_accounts.own_subject`): connecting an account; adding a connected source,
+changing its items and probing it; reading their MCP worker sources live and their
+copies; and the owner's details of their sources in `knowledge.source.list` and
+`knowledge.source.inspect`. The controls `connected_sources.require_operator` checks take
+the owner's session or a token that administers the namespace, whoever owns the source:
+an MCP worker source's pause and resume (`_set_paused`) and refresh
+(`_request_worker_refresh`), a connected source's sync (`_require_syncable`) and
+exclusion list (`source_exclusions.py`), and the removal of either (`require_manager`).
+Setting a connected source's `rate_budget` always needs the owner's session
+(`_require_rate_owner`, through `_Caller.owner`), from an owner who also administers the
+namespace.
 
 The same rule names the person behind a credential for raw sessions
 (`server/auth/own_namespace.py`, `person_behind`): a sign-in, a personal token, or a root

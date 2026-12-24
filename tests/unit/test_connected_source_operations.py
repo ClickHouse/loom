@@ -147,7 +147,7 @@ class _World(_AuthorityWorld):
             role = self.roles[subject]
             spellings = [subject, subject + "@example.com"]
             return {
-                "grants": [("shared-space", grant_rank(role.name.lower()))],
+                "grants": [("shared-space", grant_rank(role.name.lower()), [])],
                 "spellings": spellings,
                 "held": spellings,
             }

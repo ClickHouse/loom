@@ -18519,19 +18519,21 @@ in ClickHouse as before.
      person's keys (S10: a Slack map's member ids and the code-host, tracker and wiki user
      ids) and records each as a `preview_identified` row of its record, and N's
      confirmation adds the recorded ids to the stored scope's member ids and upstream ids;
-     N-1 does neither. So a writer of a participant's keys waits until `machines.fleet_at`
-     says every live replica runs migration 395, and N itself writes none: while N-1
-     serves, S10 finds nothing, no row is recorded, and a confirmation N-1 answers for a
-     preview N took loses no id. N-1 inserts the column's default, ignores a participant's
-     `person_keys` key and reads a scope N stored, whose added ids are hashes as the
-     request's are. The index is metadata N-1 never reads, and no row holds a key before
-     the gate opens, so no older part needs it materialized. Once the gate opens, a writer
-     stamps keys linked through an upstream id only on a participant S10 reads by that id,
-     and another participant's keys only from its own email, which it also stores and an
-     erasure by that email matches: a participant holding keys and no id or email an
-     erasure path finds would outlive the person's erasure.
-     `tests/unit/test_schema_baseline.py` ties the mark to the file; the mixed-version gate
-     does not check this rule.
+     N-1 does neither. So N's sync writes and turn backfill stamp a participant's keys
+     only once `machines.fleet_at` says every live replica runs migration 395
+     (`person_identity.identities_open`): while N-1 serves, S10 finds nothing, no row is
+     recorded, and a confirmation N-1 answers for a preview N took loses no id. N-1
+     inserts the column's default, ignores a participant's `person_keys` and
+     `email_verified` keys and reads a scope N stored, whose added ids are hashes as the
+     request's are. A map N-1 writes again loses its keys, which the item's next write by
+     N stamps again; nothing is exposed meanwhile. The index is metadata N-1 never reads,
+     and no row holds a key before the gate opens, so no older part needs it materialized.
+     Once the gate opens, a writer stamps keys linked through an upstream id only on a
+     participant S10 reads by that id, and another participant's keys only from its own
+     email, which it also stores and an erasure by that email matches: a participant
+     holding keys and no id or email an erasure path finds would outlive the person's
+     erasure. `tests/unit/test_schema_baseline.py` ties the mark to the file; the
+     mixed-version gate does not check this rule.
 
 780. **Identity turns and the per-reader group cap** (no migration; `kinds` on
      `knowledge.source.worker.claim` and `turn_kind` in its answer; the op
@@ -18572,31 +18574,39 @@ in ClickHouse as before.
      does not check this rule.
 
 781. **A personal agent token reads its creator's connected accounts live** (no
-     migration; a token claim and a mint field). N's `POST /v1/me/personal_tokens.create`
-     signs the optional Boolean `live_accounts` claim into a personal agent token unless
-     the body sends `live_accounts: false`. N runs `connected` and `obo` legs, fresh reads
-     and permission rechecks of the creator's connected sources for a token that carries
-     the claim beside `reads_as_creator`. N-1 does not read the claim, so it runs none of
-     them for that token and answers it as before (`owner` or `identity` skips,
-     `not_permitted`, and a live search whose live section fails as unavailable, where N
-     searches it): a mixed fleet fails closed. N answers a live search from a token that
-     names no person (a Standard token, or a personal token without the claim)
-     `not_served`, which unified search skips as `not_permitted` while it keeps its
-     service legs; N-1 fails that live section as unavailable. A token N-1 mints carries
-     no claim, and N reads a missing claim as false, so it keeps what it had until the
-     person mints another. N-1 ignores the body's `live_accounts` as an unknown key and answers none:
-     when it was on, the SDKs raise `NotAppliedError` with the minted token, the CLI
-     prints the token and says so, and the dashboard notes that such a token does not
-     search connected accounts live. N also counts a delegated token's flat `admin` in
-     the closed rows of `namespace.browse` and `code.repos` only where its creator holds
-     an admin grant in the org, and caps a delegated token's memory search `top_k` at its
-     creator's grant, where N-1 goes by the token's own role: each replica answers by its
-     own rule, and neither stores anything. The principal digest
-     (`context.principal_of`) counts the claim on N alone, so a page parked for such a
-     token on one build is not served to it by the other, which answers the page as
-     expired. Nothing is stored, so a rollback needs no step: a token keeps the claim and
-     N-1 ignores it. The mixed-version gate does not check it;
-     `tests/unit/test_live_leg_identity.py`,
+     migration; a token claim and a mint field). N's
+     `POST /v1/me/personal_tokens.create` signs the optional Boolean `live_accounts`
+     claim into a personal agent token unless the body sends `live_accounts: false`. N
+     runs `connected` and `obo` legs, fresh reads and permission rechecks of the
+     creator's connected sources for a token that carries the claim beside
+     `reads_as_creator`. N-1 does not read the claim, so it runs none of them for that
+     token and answers it as before (`owner` or `identity` skips, `not_permitted`, and a
+     live search answered as for a token that names no person, below, where N searches
+     it): a mixed fleet fails closed. N answers a live search from a token that names no
+     person (a Standard token, or a personal token without the claim) `not_served`:
+     unified search leaves the connected sources out (the section reads `not_permitted`
+     when no service leg runs), and `knowledge.search` with `live_sources` answers
+     `not_served`. N-1 fails that live section as unavailable only for an unfiltered
+     search from a client that declared session protection. To a source-filtered search
+     from such a client, N-1 answers each named source `unavailable` with reason `""`,
+     so unified search reads the section `searched` with no hits and a
+     `knowledge: live_results_dropped` note, where N leaves the connected sources out.
+     From a client that declared no session protection, N-1 answers `not_declared` where
+     N answers `not_served`, and unified search leaves the connected sources out on
+     both. A token N-1 mints carries no claim, and N reads a missing claim as false, so
+     it keeps what it had until the person mints another. N-1 ignores the body's
+     `live_accounts` as an unknown key and answers none: when it was on, the SDKs raise
+     `NotAppliedError` with the minted token, the CLI prints the token and says so, and
+     the dashboard notes that such a token does not search connected accounts live. N
+     also counts a delegated token's flat `admin` in the closed rows of
+     `namespace.browse` and `code.repos` only where its creator holds an admin grant in
+     the org, and caps a delegated token's memory search `top_k` at its creator's grant,
+     where N-1 goes by the token's own role: each replica answers by its own rule, and
+     neither stores anything. The principal digest (`context.principal_of`) counts the
+     claim on N alone, so a page parked for such a token on one build is not served to
+     it by the other, which answers the page as expired. Nothing is stored, so a
+     rollback needs no step: a token keeps the claim and N-1 ignores it. The
+     mixed-version gate does not check it; `tests/unit/test_live_leg_identity.py`,
      `tests/unit/test_mirror_reader_identity.py` and `tests/unit/test_token_mint.py`
      check N's side.
 782. **A recording source's meeting transcripts and summaries**
@@ -18635,7 +18645,46 @@ in ClickHouse as before.
      and `tests/unit/test_recording_summaries.py` check N's side; the mixed-version gate
      does not check this rule.
 
-783. **The approvals list keeps only the requests the token can decide** (no migration):
+783. **A recording source that reads people's meetings follows the store** (no
+     migration, no statement). N-1 here is a build with rules 620 and 782. N takes
+     `follow_store: true` and `start_store_check` on a recording source whose config
+     reads people's meetings, and an update of such a config on a source that follows
+     the store; N-1 refuses each with `BAD_CONFIG` (`store_check_scope`,
+     `follow_store_on`), and the caller sends it again. Both builds take
+     `follow_store: false`. While both builds serve:
+     - An N-1 store check slice of such a source lists the meeting ids its config names,
+       finds none, and fails the check ("Zoom no longer shows this source's meetings to
+       its credential.") or makes the follow sweep wait an hour; it records nothing. N's
+       slice judges each transcript by the person it was listed for.
+     - N's check and follow sweeps ask about a copy read from a meeting transcript
+       through that meeting transcript, and find it missing when the store answers it
+       deleted or trashed; N-1's ask about cloud transcripts alone and never find such a
+       copy missing.
+     - N's full listing of a source that follows the store reads each person's trash
+       and records the stored copies of the trashed meetings as follow candidates, and
+       N's turn records those of a meeting whose meeting transcript the store answers
+       deleted; N-1 records neither. An N-1 governance pass removes follow candidates
+       with no share guard, so a batch N holds can be removed by an N-1 pass; each is
+       still the store's own word.
+     - N's full listing that reads the trash cancels, at the turn's end, the follow
+       candidates of each meeting it lists live with a transcript file; N-1's reads no
+       trash and cancels none, so a candidate of a meeting restored meanwhile waits for
+       an N listing and may be removed by a pass before it, as without this rule.
+     - An N-1 governance pass writes the governance row's counts whole and drops
+       `store_deleted_held` until an N pass writes it again. N-1's list and inspect
+       answer neither `sync.store_deleted` nor `sync.store_deleted_held`.
+
+     Rolled back to N-1, a source that reads people's meetings keeps following: N-1's
+     check worker fails its checks and makes its sweeps wait, recording nothing, and
+     N-1's governance removes the follow candidates N recorded, held ones included.
+     Before rolling back, turn follow-the-store off on each source whose
+     `sync.store_deleted_held` is above 0 (`knowledge.source.set_retention`), or accept
+     their removal. `tests/unit/test_store_check.py`,
+     `tests/unit/test_source_governance.py`, `tests/unit/test_source_set_retention.py`
+     and `tests/unit/test_recording_store_deleted.py` check N's side; the mixed-version
+     gate does not check this rule.
+
+784. **The approvals list keeps only the requests the token can decide** (no migration):
      N keeps each request `grants.pending_for_me` reads only where the gate admits the
      token as the namespace's admin, the check `grants.approve` makes there, the
      requests in the namespaces the token's subject administers included, and for a token
