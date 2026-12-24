@@ -38,7 +38,6 @@ const done = (id, n, { proposed = 0, titles = titled(...["A", "B", "C"].slice(0,
   keys: keys ?? Array.from({ length: n }, (_, i) => `${id}-k${i + 1}`),
   at: T0 + 100,
 });
-const told = (id, what) => ({ e: "told", id, what, at: T0 + 200 });
 const person = (events, now = T0 + 1000, opts) => dueNotices(events, now, opts).person;
 
 const KEPT_A = "Loom kept 1 memory from your save: A.";

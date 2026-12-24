@@ -817,7 +817,8 @@ def test_the_audit_subject_holds_before_and_after_without_free_text() -> None:
     after = subject["after"]
     assert after["attributes"] == [["sev", "enum", True, 2]] and after["aliases"] == ["closes"]
     assert after["description_chars"] == len("Ours, with a note.")
-    assert len(after["description_sha256"]) == 64 and len(after["attributes_sha256"]) == 64
+    # The description's length, and no hash of it, which would confirm a guess.
+    assert "description_sha256" not in after and len(after["attributes_sha256"]) == 64
     text = repr(subject)
     assert "admin@example.com" not in text and "Ours, with" not in text and "high" not in text
     assert "created_by" not in after and "updated_at" not in after
@@ -2473,7 +2474,7 @@ async def test_the_audit_digests_the_refs_without_naming_them(
     before, after = subject["before"], subject["after"]
     assert before["code_refs_sha256"] == after["code_refs_sha256"]
     assert (after["code_refs_count"], after["usage_notes_chars"]) == (2, len("Notes."))
-    assert before["usage_notes_sha256"] != after["usage_notes_sha256"]
+    assert "usage_notes_sha256" not in before and "usage_notes_sha256" not in after
     text = repr(subject)
     assert "a.py" not in text and "secret" not in text and "Notes." not in text
 

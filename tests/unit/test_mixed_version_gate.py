@@ -3303,6 +3303,56 @@ def test_each_build_applies_a_recheck_or_names_it_in_ignored_args(
     assert sdk == [(op, 3) for op in asked]
 
 
+_CHECKED = {"label_checked": True, "label_unchecked_reason": ""}
+
+
+@pytest.mark.parametrize(
+    ("base_knows", "base_answer", "stored", "failures"),
+    [
+        pytest.param(False, {"ignored_args": ["labels"]}, True, 0, id="names-labels"),
+        pytest.param(False, {}, True, 1, id="drops-labels-silently"),
+        pytest.param(False, {"ignored_args": ["labels"]}, False, 1, id="write-lost"),
+        pytest.param(True, _CHECKED, True, 0, id="base-labels-writes"),
+        pytest.param(True, {"ignored_args": ["labels"]}, True, 1, id="base-ignores-its-field"),
+    ],
+)
+def test_a_labelled_write_is_checked_as_the_base_build_declares_it(
+    tmp_path,
+    base_knows: bool,
+    base_answer: dict[str, object],
+    stored: bool,
+    failures: int,
+) -> None:
+    """Fails when N does not compute the label of a write that declares `labels`, when a
+    base build that does not label writes drops the field without naming it or loses the
+    write, or when one that labels writes does not answer as N does."""
+    if base_knows:
+        models = tmp_path / "server" / "memory" / "api" / "models_labels.py"
+        models.parent.mkdir(parents=True)
+        models.write_text("")
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {"N-1": SimpleNamespace(tree=tmp_path), "N": None}  # type: ignore[dict-item]
+    scenario.org, scenario.failures = "org", []
+    scenario.ident = {"org": "org", "namespace": "mixed", "agent": "gate"}
+    values: dict[object, object] = {}
+
+    def call(build: str, op: str, body: dict[str, object]) -> dict[str, object]:
+        if op == "memory.get":
+            return {"value": values.get(body["memory_key"])}
+        assert op == "memory.set" and body["labels"] == []
+        if build == "N" or stored:
+            values[body["memory_key"]] = body["value"]
+        return _CHECKED if build == "N" else base_answer
+
+    async def not_applied() -> bool:
+        return True
+
+    scenario.call = call  # type: ignore[method-assign]
+    scenario.labels_not_applied = not_applied  # type: ignore[method-assign]
+    scenario.write_labels_across()
+    assert len(scenario.failures) == failures, scenario.failures
+
+
 _ADD_WITH_OUTCOME = "    outcome: Outcome | None = None\n"
 _WHOLE = (True, True, True)
 
@@ -3966,3 +4016,121 @@ def test_n_records_no_run_read_while_a_base_build_without_the_table_serves(
     assert read[3] == {"X-Loom-Run-Id": "r1"}
     begun = next(c for c in calls if c[0] == "N-1")
     assert begun[1] == "run.begin" and begun[2]["parent_run"] == "r1"
+
+
+_FACET_FIELDS = ["facets", "facet_counts", "facet_values"]
+
+
+@pytest.mark.parametrize(
+    ("base_knows", "older", "applied_raised", "failures"),
+    [
+        pytest.param(False, {"results": [], "ignored_args": _FACET_FIELDS}, True, 0, id="older"),
+        pytest.param(True, None, True, 0, id="both-know-the-fields"),
+        pytest.param(False, {"results": []}, True, 1, id="silent"),
+        pytest.param(
+            False,
+            {"results": [], "facet_counts": {}, "ignored_args": _FACET_FIELDS},
+            True,
+            1,
+            id="counts-beside-ignored",
+        ),
+        pytest.param(
+            False, {"results": [], "ignored_args": _FACET_FIELDS}, False, 1, id="sdk-silent"
+        ),
+    ],
+)
+def test_n_refuses_an_undeclared_facet_and_a_base_build_names_the_facet_fields(
+    tmp_path,
+    base_knows: bool,
+    older: dict[str, object] | None,
+    applied_raised: bool,
+    failures: int,
+) -> None:
+    """Fails when N serves a facet no source declares, when a base build that does not
+    know the fields drops one silently or answers counts, or when the Python SDK does not
+    raise for the counts it did not apply."""
+    models = tmp_path / "server" / "knowledge" / "api"
+    models.mkdir(parents=True)
+    known = "    facet_counts: list[str] | None = None\n" if base_knows else "\n"
+    (models / "models_knowledge.py").write_text(known)
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {"N-1": SimpleNamespace(tree=tmp_path), "N": None}  # type: ignore[dict-item]
+    scenario.org, scenario.failures = "org", []
+    scenario.ident = {"org": "org", "namespace": "mixed", "agent": "gate"}
+    refused: list[str] = []
+    served: list[dict[str, object]] = []
+
+    def answer(build: str, op: str, body: dict[str, object]) -> tuple[int, dict[str, object]]:
+        refused.append(build)
+        return 422, {"code": "VALIDATION_FAILED", "reason": "unknown_facet"}
+
+    def call(build: str, op: str, body: dict[str, object]) -> dict[str, object]:
+        served.append(body)
+        return dict(older or {})
+
+    async def not_applied(field: str, _send: object) -> bool:
+        return applied_raised and field == "facet_counts"
+
+    scenario.answer = answer  # type: ignore[method-assign]
+    scenario.call = call  # type: ignore[method-assign]
+    scenario.not_applied = not_applied  # type: ignore[method-assign]
+    scenario.facets_across()
+    assert len(scenario.failures) == failures, scenario.failures
+    assert refused == (["N-1", "N"] if base_knows else ["N"])
+    for body in served:
+        assert body["facets"] == {"component": "A"} and body["facet_counts"] == ["component"]
+
+
+_ROLLING_OUT = (503, {"retry_after_s": 30, "reason": "rollout_incomplete"})
+_UNSUPPORTED = (422, {"reason": "entity_address_unsupported", "field": "entity"})
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "pairs_table", "failures", "asked_n"),
+    [
+        pytest.param(_UNSUPPORTED, _ROLLING_OUT, False, 0, 2, id="refused-until-the-fleet"),
+        pytest.param((404, {}), _ROLLING_OUT, False, 0, 2, id="older-base-printed"),
+        pytest.param(
+            _UNSUPPORTED, (422, {"reason": "kind_unknown"}), False, 2, 2, id="n-reads-first"
+        ),
+        pytest.param(
+            (422, {"reason": "entity_address_unsupported", "retry_after_s": 30}),
+            _ROLLING_OUT,
+            False,
+            1,
+            2,
+            id="base-asks-a-retry",
+        ),
+        pytest.param(_UNSUPPORTED, (200, {}), True, 0, 0, id="base-carries-the-table"),
+    ],
+)
+def test_n_refuses_decisions_on_entity_addresses_while_a_base_without_the_pairs_table_serves(
+    tmp_path,
+    old: tuple[int, dict[str, object]],
+    new: tuple[int, dict[str, object]],
+    pairs_table: bool,
+    failures: int,
+    asked_n: int,
+) -> None:
+    """Fails when N reads before its fleet gate or an N-1 that refuses entity addresses
+    asks for a retry; skips N where N-1 carries the entity pairs migration."""
+    migrations = tmp_path / "schemas" / "migrations"
+    migrations.mkdir(parents=True)
+    if pairs_table:
+        (migrations / "379_entity_pairs.sql").write_text("")
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {"N-1": SimpleNamespace(tree=tmp_path), "N": SimpleNamespace()}  # type: ignore[dict-item]
+    scenario.org, scenario.failures = "org", []
+    scenario.ident = {"org": "org", "namespace": "mixed", "agent": "gate"}
+    asked: list[tuple[str, str, dict[str, object]]] = []
+
+    def answer(build: str, op: str, body: dict[str, object]) -> tuple[int, dict[str, object]]:
+        asked.append((build, op, body))
+        return old if build == "N-1" else new
+
+    scenario.answer = answer  # type: ignore[method-assign,assignment]
+    scenario.entity_address_decisions_wait_for_the_fleet()
+    assert len(scenario.failures) == failures
+    assert {op for _, op, _ in asked} == {"entity.decide"}
+    assert [b["dry_run"] for build, _, b in asked if build == "N"] == [True, False][:asked_n]
+    assert all(b["entity"].startswith("entity:service/") for _, _, b in asked)  # type: ignore[union-attr]

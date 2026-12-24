@@ -82,6 +82,7 @@
         }
       }
     ],
+    "applied": [],
     "copy_counts": {
       "expired_sources_week": 0,
       "silent_sources": 0,

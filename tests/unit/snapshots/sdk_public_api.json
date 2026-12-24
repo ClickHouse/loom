@@ -992,6 +992,10 @@
             "history": [
               "body",
               "options"
+            ],
+            "suggestions": [
+              "body",
+              "options"
             ]
           }
         },
@@ -1378,6 +1382,10 @@
               "options"
             ],
             "legal_hold_update": [
+              "body",
+              "options"
+            ],
+            "links_audit": [
               "body",
               "options"
             ],
@@ -4168,7 +4176,9 @@
           "replaces",
           "change_note",
           "expected_draft_sha256",
-          "decisions"
+          "decisions",
+          "labels",
+          "derived_from_run"
         ],
         "wait_for_ingest": [
           "ingestion_id",
@@ -4481,7 +4491,9 @@
           "dry_run",
           "proposed",
           "citations",
-          "private"
+          "private",
+          "labels",
+          "derived_from_run"
         ],
         "promote": [
           "memory_key",
@@ -4631,7 +4643,9 @@
           "dry_run",
           "proposed",
           "citations",
-          "private"
+          "private",
+          "labels",
+          "derived_from_run"
         ],
         "set_from_messages": [
           "messages",

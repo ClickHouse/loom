@@ -1005,6 +1005,9 @@ const SCOPE_OWN = String.raw`# Loom code index: x\/y @ main; pass namespace "cod
  *  line of a memory session's start where the client applies switches, but
  *  for the recording line and the attention section. */
 const SWITCHES = `\n\n${SWITCHES_LINE.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`;
+/** The line for `only_for` the same way: in Codex at every start, in Claude
+ *  Code after a clear and a compaction. */
+const ONLY_FOR = String.raw`\n\n# Loom: to keep a memory for this session or branch only, pass session_id "s1" with only_for\.`;
 
 /** A checkout whose origin is `slug` (x/y is the indexed one) and a home,
  *  removed after the test; `slug` null leaves a folder outside any checkout.
@@ -1053,8 +1056,9 @@ test("the Claude Code plugin's session in an indexed checkout hears one checkout
       /^Code index scope \(x\/y @ main\): pass namespace: "code-x" on EVERY loom_code_\* call[^\n]*\n\n# Loom code index: this repository is indexed/,
     );
     assert.match(text, /Use Loom first/);
-    // Codex's connection names no session, so its agent hears the run's id.
-    const runLine = other.client === "codex" ? String.raw`\n\n# Loom: this session's run id is cx-s1; [^\n]*` : "";
+    // Codex's connection names no session, so its agent hears the run's id and the session's.
+    const runLine =
+      other.client === "codex" ? String.raw`\n\n# Loom: this session's run id is cx-s1; [^\n]*${ONLY_FOR}` : "";
     assert.match(
       text,
       new RegExp(
@@ -1358,9 +1362,10 @@ test("the plugin's new session on a connection that carries the checkout is told
     noteHeaderScope(receiptKey(endpoint), HIT, { tmp: home });
     assert.equal(await startSession(loom.url, dir, home, started({}, "resume")), switchesOnly);
     // A cleared or compacted session keeps the connection it has: the note is another connection's.
+    const kept = new RegExp(`^${SCOPE_OWN} ${TAG_OWN}${SWITCHES}${ONLY_FOR}\n$`);
     for (const source of ["clear", "compact"]) {
       noteHeaderScope(receiptKey(endpoint), HIT, { tmp: home });
-      assert.match(await startSession(loom.url, dir, home, started({}, source)), told, source);
+      assert.match(await startSession(loom.url, dir, home, started({}, source)), kept, source);
     }
   }
   // Index only: nothing at all.
@@ -2183,7 +2188,11 @@ test("a new session on another branch than its bookmark names hears no bookmark;
   };
   const start = async (source, opts = {}) => {
     const sent = loom.packs.length;
-    const out = noIds(await startSession(loom.url, dir, home, { env: MEMORY, ...opts, source }));
+    // Without the line that only a clear and a compaction add.
+    const out = noIds(await startSession(loom.url, dir, home, { env: MEMORY, ...opts, source })).replace(
+      new RegExp(ONLY_FOR),
+      "",
+    );
     return { out, blocks: loom.packs.slice(sent).map((body) => body.session_block) };
   };
   const kept = await start("compact");
@@ -2918,6 +2927,35 @@ test("session start begins the store-write counts of a new session, a fork its h
     payload: { session_id: "s3", transcript_path: transcript },
   });
   assert.equal(counted("s3"), true);
+});
+
+test("the agent is told the session only_for takes where its MCP connection names another one, or none", async (t) => {
+  const loom = await fakeLoom();
+  t.after(loom.close);
+  const { home, dir } = checkout(t, null);
+  const told = async (opts) => {
+    const out = await startSession(loom.url, dir, home, opts);
+    return [...out.matchAll(/^# Loom: to keep a memory .*$/gm)].map(([line]) => line);
+  };
+  const line = (id) => [
+    `# Loom: to keep a memory for this session or branch only, pass session_id "${id}" with only_for.`,
+  ];
+  for (const source of ["startup", "resume"]) {
+    assert.deepEqual(await told({ env: PLUGIN, source }), [], source);
+    // Without the run ledger too, which only the run's line needs.
+    assert.deepEqual(await told({ client: "codex", source, env: { LOOM_RUN_LEDGER: "off" } }), line("s1"), source);
+  }
+  for (const source of ["clear", "compact"]) assert.deepEqual(await told({ env: PLUGIN, source }), line("s1"), source);
+  // A fork's memories are its parent's, also in a later resume of it.
+  const transcript = path.join(home, "fork.jsonl");
+  fs.writeFileSync(transcript, `${JSON.stringify({ type: "user", sessionId: "s1" })}\n`);
+  const fork = { env: PLUGIN, source: "resume", payload: { session_id: "s3", transcript_path: transcript } };
+  for (let i = 0; i < 2; i++) assert.deepEqual(await told(fork), line("s1"));
+  // A `/resume` typed in a running session: this process published another one, which its
+  // open connection still names. A start of the session it published last adds nothing.
+  assert.deepEqual(await told({ env: PLUGIN, source: "resume" }), line("s1"));
+  assert.deepEqual(await told({ env: PLUGIN, source: "resume" }), []);
+  assert.deepEqual(await told({ client: "codex", env: { LOOM_MODE: "code" } }), []);
 });
 
 // ---- the code hook's notices ----

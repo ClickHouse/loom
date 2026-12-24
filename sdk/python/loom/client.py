@@ -1415,6 +1415,15 @@ class EntityOps:
             "_ops.EntityHistoryOutput", await self._agent.call("entity.history", body, **options)
         )
 
+    async def suggestions(
+        self, body: _ops.EntitySuggestionsBody | None = None, /, **options: Any
+    ) -> _ops.EntitySuggestionsOutput:
+        """`entity.suggestions`."""
+        return cast(
+            "_ops.EntitySuggestionsOutput",
+            await self._agent.call("entity.suggestions", body, **options),
+        )
+
 
 class ErasureOps:
     """The `erasure.*` operations."""
@@ -2227,6 +2236,15 @@ class KnowledgeOps:
         return cast(
             "_ops.KnowledgeLegalHoldUpdateOutput",
             await self._agent.call("knowledge.legal_hold.update", body, **options),
+        )
+
+    async def links_audit(
+        self, body: _ops.KnowledgeLinksAuditBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeLinksAuditOutput:
+        """`knowledge.links.audit`."""
+        return cast(
+            "_ops.KnowledgeLinksAuditOutput",
+            await self._agent.call("knowledge.links.audit", body, **options),
         )
 
     async def list(

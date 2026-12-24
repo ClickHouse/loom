@@ -186,6 +186,8 @@ export const PAGE_OP_MIN_ROLE = {
   // namespace admin records and revokes its decisions.
   "entity.history": "viewer",
   "entity.decide": "admin",
+  // The Review queue's Entity suggestions tab: a namespace admin lists the pairs.
+  "entity.suggestions": "admin",
   "conflicts.resolve": "admin",
   "conflicts.allowlist_remove": "admin",
   "learnings.review": "admin",
@@ -292,6 +294,9 @@ export const PAGE_OP_MIN_ROLE = {
   "live.source.set_spec": "admin",
   "live.source.approve": "admin",
   "live.source.remove": "admin",
+  // The Review queue's Link audits tab reads an extractor's audit on open, and an admin
+  // labels its samples there.
+  "knowledge.links.audit": "admin",
 } as const satisfies Record<string, MinRole>;
 
 /** A namespace-gated op a control can be gated on: canCall.ts's table, or the page's own. */

@@ -743,20 +743,22 @@ def _calls_f(path: str) -> str:
     it."""
     if path.endswith(".py"):
         return "def f():\n    return 1\n" if "rules" in path else "def run():\n    return f()\n"
-    if path == "web/y.ts":
+    if path in ("web/y.ts", "web/app.ts"):
         return "export function f() { return 1; }\n"
     run = "export function run() { return f(); }\n"
     return f'<script lang="ts">\n{run}</script>\n' if path.endswith(".vue") else run
 
 
-# (caller, callee, whether the caller's file is read for the callee): only where `f` has
-# one local name in both files may a definition of the caller share its id
+# (caller, callee, whether the caller's file is read for the callee): it is read where `f`
+# has one local name in both files, whether or not a definition there can share its id
+# (`_definition_called`)
 _READ_FOR_CALLEE = [
     pytest.param("pkg/use.py", "pkg/rules.py", False, id="python"),
     pytest.param("web/x.ts", "web/y.ts", False, id="typescript"),
     pytest.param("web/x.js", "web/y.ts", False, id="javascript"),
     pytest.param("web/Comp.vue", "web/y.ts", False, id="vue"),
     pytest.param("web/y.js", "web/y.ts", True, id="javascript of the module"),
+    pytest.param("web/app/x.ts", "web/app.ts", True, id="directory named like the callee"),
 ]
 
 
@@ -766,10 +768,12 @@ async def test_a_callers_file_is_read_only_where_the_callee_has_its_local_name(
     world, monkeypatch, computed, caller, callee, own
 ):
     """Fails when the pass reads the file of a caller to tell which definition it calls
-    where no definition of that file can share the callee's id: `f` of `web/y.ts` is `y.f`
-    in `web/x.js` and `web/Comp.vue`, as `f` of `pkg/rules.py` is `rules.f` in
-    `pkg/use.py`, and only `web/y.js` names it `f`. Fails too when a link outside C, C++
-    and Go computed whole reads its own file although the index holds an id at its place."""
+    where the callee has another local name there: `f` of `web/y.ts` is `y.f` in
+    `web/x.js` and `web/Comp.vue`, as `f` of `pkg/rules.py` is `rules.f` in `pkg/use.py`,
+    and only `web/y.js` names it `f`. `web/app/x.ts` is read too, though no definition of
+    its own can share the id: its directory names `f` of `web/app.ts` `f`. Fails too when a
+    link outside C, C++ and Go computed whole reads its own file although the index holds
+    an id at its place."""
     base = world.repo.commit({caller: _calls_f(caller), callee: _calls_f(callee)})
     await world.calls(base, (caller, "run"), (callee, "f"))
     await world.follow(base)

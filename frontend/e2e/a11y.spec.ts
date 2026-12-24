@@ -166,6 +166,97 @@ for (const width of [1400, 375]) {
   });
 }
 
+// A sample of an extractor's links to label: the matched text marked in its context, the
+// item, the relation and both ends, and the card's Correct, Incorrect and Skip wrap inside
+// the window rather than past its edge.
+for (const width of [1400, 375]) {
+  test.describe(`${width} px`, () => {
+    test.use({ viewport: { width, height: 900 }, hasTouch: width === 375, isMobile: width === 375 });
+    test(`the review queue's Link audits tab with a sample to label at ${width} px`, async ({ page }) => {
+      const owner = { address: "https://tracker.example.com/acme/41", title: "Deploy fails on boot", state: "live" };
+      await installApi(page, {
+        knowledgeSources: [
+          {
+            ...knowledgeSourcesFixture()[0],
+            extractors: [
+              {
+                id: "error_codes",
+                version: 2,
+                origin: "deployment",
+                matched: 4,
+                linked: 4,
+                dropped: {},
+                serving: "lead",
+                labels: 12,
+                lower_bound: 0.7575,
+                labels_to_pass: 61,
+              },
+            ],
+          },
+        ],
+      });
+      await page.route("**/v1/knowledge.links.audit", (r) =>
+        r.fulfill({
+          json: {
+            source: "design-docs",
+            extractor: "error_codes",
+            version: 2,
+            origin: "deployment",
+            serving: "lead",
+            verdict: "undecided",
+            labels: 12,
+            correct: 12,
+            incorrect: 0,
+            unlabelled: 1,
+            lower_bound: 0.7575,
+            upper_bound: 1,
+            floor: 0.95,
+            min_labels: 50,
+            labels_to_pass: 61,
+            samples: [
+              {
+                sample_id: "00000000000000a1",
+                owner,
+                owner_revision: 3,
+                relation: "mentions",
+                from: owner,
+                to: { address: "entity:error_code/E1042", title: null, state: "unresolved" },
+                span: {
+                  start: 45,
+                  end: 56,
+                  text: "error E1042",
+                  before: "Deploy fails on boot\n\nThe service exits with ",
+                  after: " once the config loads.",
+                },
+                stale: false,
+                label: "unlabelled",
+              },
+            ],
+          },
+        }),
+      );
+      await page.goto("/admin/review_queue?tab=link_audits");
+      const card = page.getByRole("region", { name: "Sample from Deploy fails on boot" });
+      await expect(card.locator("mark").filter({ hasText: "error E1042" })).toBeVisible();
+      await expect(page.getByText("61 more correct labels to promote", { exact: false })).toBeVisible();
+      const buttons = ["Correct", "Incorrect", "Skip"].map((name) => card.getByRole("button", { name, exact: true }));
+      await buttons[2].scrollIntoViewIfNeeded();
+      for (const button of buttons) await expect(button).toBeInViewport({ ratio: 1 });
+      await page.waitForLoadState("networkidle"); // the tabs' late counts
+      expect(await violations(page)).toEqual([]);
+      expect(
+        await page.evaluate(() => {
+          const main = document.getElementById("main");
+          return Math.max(
+            document.documentElement.scrollWidth - window.innerWidth,
+            main ? main.scrollWidth - main.clientWidth : 0,
+          );
+        }),
+      ).toBeLessThanOrEqual(0);
+    });
+  });
+}
+
 test.describe("a health warning on a 375 px touch screen", () => {
   test.use({ viewport: { width: 375, height: 812 }, hasTouch: true, isMobile: true });
 

@@ -68,8 +68,9 @@ preserves what the address holds when it is placed, and the text of a rewrite ma
 the hold is already gone.
 
 Under the Postgres authority a read by address (the refusal of a delete, a move, a retag or
-a retirement, a sync turn's retirements, the attribution opt-out, a person's erasure, its
-preview and its purge of the decisions just mined from a held document,
+a retirement, a sync turn's retirements, a source's thread retention and its rolling
+purges, the attribution opt-out, a person's erasure, its preview and its purge of the
+decisions just mined from a held document,
 `speaker_saga.after_mined`) also counts the
 `source:<name>` tags of the head committed in Postgres at the address, published to
 ClickHouse or not, live or deleted (`legal_holds.held_documents`,
@@ -261,8 +262,8 @@ and its purge stays owed in the governance row for the next visit. One covered b
 rolling sweep's purge counts in `rolling_deferred`, and one covered before a rolling turn's
 purge leaves the turn's queue. A hold placed after a batch's read is seen by the next batch:
 the window is one chunk of at most 50 rewrites, or one purge call. A thread rewritten in a
-chunk's window keeps its earlier versions, since the purge call that follows reads the holds
-again.
+chunk's window is not purged below its new head, since the purge call that follows reads
+the holds again.
 
 When the holds can't be read, the org's namespaces of that batch purge nothing and the
 pass notes a failure. The old-tombstone purge and blob GC read them again at their next
@@ -629,6 +630,14 @@ filter of its block (`doc_filter_sql`). A filter has three modes:
 Under `include` a table that holds no document of its own (rules, decision lineage,
 configuration) is left alone: a page erases its documents, never the namespace's other
 rows, which the `outside` run already erased.
+
+Each `include` page lists its documents from every table that can name one
+(`ADDRESS_TABLES` in `server/erasure/store/steps_held.py`), and reads each table's rows
+of the held namespaces whole: its cursor is a `(namespace, address)` tuple comparison,
+which ClickHouse's key analysis does not use. A run over N erasable documents therefore
+reads those rows about N / 10,000 times. `loom.link_target_checks` is among the tables,
+keyed as the source-asserted links are, so it adds about as many rows to each page as
+the namespaces' `loom.item_links` rows.
 
 The Postgres statements of a user's name rewrite, in the replay after a Postgres restore
 and in `loom erasure-re-verify --completed-since`, and of that replay's two document

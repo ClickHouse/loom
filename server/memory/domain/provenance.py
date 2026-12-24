@@ -262,6 +262,8 @@ PIPELINE_ACTORS: Final = frozenset(
         "process:copy-rule-runs",
         CURATOR_ACTOR,
         "process:embedding-rebuild",
+        # The alias rows an entity address decision owns, and the suggestion rows it settles.
+        "process:entity-decision",
         # The entity suggestion pass's suggestion rows.
         "process:entity-resolution",
         "process:erasure",

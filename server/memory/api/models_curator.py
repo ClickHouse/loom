@@ -711,7 +711,7 @@ class CuratorStatusOutput(AudienceEcho):
     proposals: CuratorProposals | None = None
     # Accepted facts with an open `incorrect` or `outdated` report, most open reports
     # first, then those with a harm report, most reports first, then those that runs
-    # graded `fail` relied on, most failed runs first. A conflicted fact is left to the
+    # graded `fail` used, most failed runs first. A conflicted fact is left to the
     # conflicts list. `reports` counts the namespace's open reports by kind and lists
     # the reported documents.
     flagged: CuratorFlagged | None = None

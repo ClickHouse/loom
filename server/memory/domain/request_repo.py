@@ -18,6 +18,11 @@ serves no row scoped to a session or a branch.
 a fork's memories may carry the upstream's. The automatic surfaces leave out the memories
 tagged only with other repositories (`fact_scope.same_repository`); with no id read,
 nothing is left out.
+
+memory.search and search.query rank the memories of another line or of other repositories
+lower instead of leaving them out (`server.memory.app.search.settled_first`). With no id
+read they take ``X-Loom-Repo``, and with no lineage the search's session, else the
+conversation the client declared.
 """
 
 from __future__ import annotations

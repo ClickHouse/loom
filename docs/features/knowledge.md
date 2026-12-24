@@ -391,6 +391,12 @@ operation.
   and `--no-rate-budget`; `loom call knowledge.source.update`. Its `rate` shows in the
   Library's Rate column, `loom knowledge source inspect` and `knowledge.catalog`
   ([a source's upstream rate](#a-sources-upstream-rate)).
+- A source's unresolvable schemes (`profile.unresolvable_schemes` on
+  `knowledge.source.add` and `update`): in the dashboard, a source's details → Content →
+  Link profile → **Unresolvable schemes**, for a namespace administrator;
+  `loom call knowledge.source.update` with `profile`; over MCP, an update through
+  `loom_op`. Links to those schemes are counted apart and never looked up
+  ([unresolvable schemes](../guides/source-profiles.md#unresolvable-schemes)).
 - A Drive source's rolling window (`kind_options.rolling_days` and `rolling_rederive` on
   `knowledge.source.update`): in the dashboard, a shared Drive source's Edit items, with
   **Rolling window (days)** and **Re-derive copies within the window**;
@@ -413,9 +419,17 @@ operation.
   repository needs `--private-repositories-attested`, a person's statement that the
   namespace's readers are its intended audience, which MCP refuses. It covers the
   private repositories the source holds when it is given, so one added or made private
-  later needs it again. Not in the dashboard's Add a source form yet. The Library lists
-  the source; each repository's state is in the `repositories` sync block of
-  `knowledge.source.list` and `knowledge.source.inspect`, in
+  later needs it again. In the dashboard, Library → Sources → Add a source → GitHub
+  issues takes the App's id, the installation's id and its private key (pasted or read
+  from a file), the repositories, and under Filters the labels and logins to leave out;
+  a repository's description is set afterwards on the source's card (Edit card…).
+  Check answers a checklist (credential, permissions, repositories, private
+  repositories, issues and the source's mode) whose refused line keeps Add off, and a
+  private repository needs the statement ticked before Add. Edit items adds a
+  repository by name, and asks for the statement when the update is refused for a
+  private one. `knowledge.source.check` answers the same checklist in `checks`. The
+  Library lists the source; each repository's state is in the `repositories` sync
+  block of `knowledge.source.list` and `knowledge.source.inspect`, in
   `loom knowledge source inspect` and in the source's details under **Repositories**,
   and `ops.incidents` names the repositories of a failing source that could not be read.
   A listing page that GitHub keeps failing with a server error or no answer, asked again
@@ -490,11 +504,24 @@ operation.
   in the dashboard, the Sources section of the Documents page; `loom knowledge source list`, or
   `loom call knowledge.source.list`; over MCP through `loom_op`. An assigned source's entry
   carries the options its reader reported as `reader_options`
-  ([the reader's report](#the-readers-report)).
+  ([the reader's report](#the-readers-report)). To a namespace admin each extractor
+  carries its audit's `serving`, `labels`, `lower_bound` and `labels_to_pass`. A namespace
+  admin adds each source's report of unresolved references, the links whose target no
+  namespace the admin reads holds, by relation, scheme and container, with
+  `loom call knowledge.source.list unresolved=true`
+  ([unresolved references](../architecture/links.md#coverage-unresolved-references)).
 - `knowledge.source.list_org` ([reference](../reference/operations/knowledge.md#knowledgesourcelist_org)):
   in the dashboard, Health → Sources; `loom call knowledge.source.list_org`. Not served over
   MCP: an agent reads one namespace's sources with `knowledge.source.list`
   ([every source's health](#every-sources-health)).
+- `knowledge.links.audit` ([reference](../reference/operations/knowledge.md#knowledgelinksaudit)):
+  a namespace admin labels samples of a source extractor's links in the dashboard, Review
+  queue → Link audits, opened from an extractor's **Audit links** in a source's details →
+  **Content** or from an `extractor_audit_due` worklist entry;
+  `loom call knowledge.links.audit`. Not served over MCP: a person grades the links an
+  agent reads, so over HTTP `sample` and `label` refuse anyone but a person (403
+  `person_only`), and `status`, which answers counts, the interval and the serving state,
+  no item text, takes any namespace admin's token ([link profiles](#link-profiles)).
 - `knowledge.source.inspect` ([reference](../reference/operations/knowledge.md#knowledgesourceinspect)):
   in the dashboard, a source's row opens its details, and **Edit assignment** reads an
   assigned source; `loom call knowledge.source.inspect`; over MCP through `loom_op`.
@@ -603,9 +630,10 @@ fields in place of a kind and content
 ([a source assigned to a worker subject](#a-source-assigned-to-a-worker-subject)). For
 every kind but `recording`, Select content then takes pasted links or
 ids: a `gdrive` folder or a `notion` page or database may be given as a link. A
-`recording` source takes Zoom meeting ids instead, and a `slack` source its channels'
+`recording` source takes Zoom meeting ids instead, a `slack` source its channels'
 links or ids, one per line, with the notice to post in them
-([a Slack source](#a-slack-source)). With pasted links, Check first shows
+([a Slack source](#a-slack-source)), and a `github` source its repositories by
+`owner/name`, with a checklist of what Check found. With pasted links, Check first shows
 what each one resolves to, then checks access. Edit items adds pasted links to a source
 or removes its items. The form checks the server's rules for those ids before Check is
 offered; Check sends `knowledge.source.add` with `dry_run`, and Add stays off until the
@@ -2836,6 +2864,15 @@ answers each source's `extractors`, with what each matched, linked and dropped s
 version first ran and the items it read in part, and `extractor_defaults`, the rules
 Loom ships.
 
+A namespace admin audits an extractor with `knowledge.links.audit`, on Review queue →
+Link audits: it draws samples of the version's links, each with the text that matched,
+and the admin labels each correct or incorrect. The labels' Wilson lower bound against
+`knowledge_extractor_precision_floor` decides how the version's links are read. A rule
+Loom ships serves strong links until its labels put it below the floor; a rule of your
+own serves leads until its labels pass. A new version starts with no labels
+([extractor audits](../architecture/links.md#extractor-audits),
+[auditing extractors](../guides/source-profiles.md#auditing-extractors)).
+
 `profile` on `knowledge.source.update` is a patch: each key sent replaces that part, a
 key left out keeps what is stored, and `[]` clears a list. It is sent alone, with
 `dry_run` to preview the change on a sample of up to 200 readable stored items with
@@ -2862,9 +2899,21 @@ a value wins it. The derive stores each item's values, up to
 `LOOM_KNOWLEDGE_FACETS_PER_ITEM_MAX` (64), and writes nothing for an unchanged item.
 `knowledge.get` answers them as `facets`, by field, and with `explain: "facets"` names
 each value's rule and input in `facet_explain`, with its span and an excerpt of the
-served text for a value read from the revision served. A dry run lists each sampled item's facet changes and drops; `knowledge.source.list`
+served text for a value read from the revision served. Over MCP a copied document's facet
+values and excerpts are fenced as its text is. A dry run lists each sampled item's facet changes and drops; `knowledge.source.list`
 answers each source's `facets_written`, `facets_dropped` and per-rule counts of its last
 pass ([facets](../guides/source-profiles.md#facets)).
+
+A profile's `blocks` read machine blocks, such as a bot's verdict in a fenced block or
+an HTML comment, as typed keys: the last valid block by an author the rule lists sets
+the facets of kind `block`, and a key's `link` states links that are strong only for a
+listed author a trust entry names. A block the derive ignores (malformed, invalid, or
+by an unlisted author) is listed in the source's `sync.block_issues`
+([machine blocks](../guides/source-profiles.md#machine-blocks)). A profile's
+`boilerplate` rules strip template text, a heading's section or a pattern's matches,
+from each item before the sync stores it: chunks, search snippets, its description and
+`knowledge.get` never hold it, and the stored item names the rules that stripped it
+([boilerplate](../guides/source-profiles.md#boilerplate)).
 
 ### Excluding documents from a source
 
@@ -3480,20 +3529,75 @@ each unchanged window's stored vector, so a page read within 90 seconds of its r
 is written once more with no embedding, once in practice, since the next pass reads it
 past the margin. A turn handles the pages that changed (no stored copy, another revision or
 another address) before such re-reads, so a pass bound spent on them delays no edit. A
-changed page's blocks are read, nested blocks included, at most 300 requests a page, and
+stored copy whose revision has no [turn map](#who-wrote-each-part-of-a-page), written by
+a build that kept none or one whose map's write failed after the copy, is read and
+written again at its unchanged revision like a copy read too soon, until it has one. A
+changed page's blocks are read,
+nested blocks included, at most 300 requests a page, and
 turned into Markdown one to one: headings, paragraphs, bulleted and numbered lists,
 to-dos (`- [x]`), quotes and callouts as `>` quotes, code fenced with its language,
 tables as Markdown tables (the first row as the header row), equations as `$$` blocks,
 dividers as `---`, bookmarks, embeds and link previews as links, toggles, columns and
 synced blocks with their children inline, and a run of images or videos as
-`> [image-only: N pictures, rationale not extracted]` followed by their captions. Left
-out and counted by type in the document's metadata (`skipped_blocks`): a child database,
-a file, a PDF, a link that is not an https address, a synced copy whose original is not
-shared with the integration, and any type the converter does not map. `ingested_format`
-is `blocks`, `read_at` is when the page was read, and `text_sha256` is an exact hash of
-its title, Markdown and left-out blocks. The [mining](#mining-decisions) step keys a
-page by its revision and that hash, so a copy written again with the same text is not
-mined again, and one with other text at the same revision is.
+`> [image-only: N pictures, rationale not extracted]` followed by their captions. A
+meeting block is a `## <meeting title>` heading followed by its summary, notes and
+transcript, each under a `### Summary`, `### Notes` or `### Transcript` heading; the
+block points to each section by id, the turn reads them within the page's 300 requests,
+and a section that holds no text is left out with its heading. Left out and counted by
+type in the document's metadata (`skipped_blocks`): a child database (for a source of page
+and database items), a file, a PDF, a link that is not an https address, a synced copy
+whose original is not shared with the integration, a meeting section the block does not
+point to or the store cannot find (`meeting_notes.summary`, `meeting_notes.notes` or
+`meeting_notes.transcript`), and any type the converter does not map. The source's
+`sync.skipped_blocks` (on `knowledge.source.list` and `inspect`) holds the sum of those
+counts over the pages its last sync pass wrote, replaced by each pass, so the source's
+details show what its last pass left out. `ingested_format` is `blocks`, `read_at` is
+when the page was read, and `text_sha256` is an exact hash of its title, text and
+left-out blocks. The [mining](#mining-decisions) step keys a page by its revision and
+that hash, so a copy written again with the same text is not mined again, and one with
+other text at the same revision is.
+
+A page's properties, a database row's included, become tags and leading lines of its
+copy. Its first status property with a value is its `state:<value>` tag; with none, its
+first select with a value is. Each select value and each multi-select option is a
+`prop-<property>:<value>` tag, the property name as lower-case ASCII letters, digits and
+dashes (at most 26 characters, or `p` and 8 hex digits of its hash for a name with
+none). A value is lower-cased, each run of spaces, commas and control characters is one
+`-` and characters that render as nothing are dropped, cut to 100 characters; a value with
+nothing left is dropped. Each rich-text property with text leads the copy as one
+`<Property>: <text>` line (at most 1,000 characters), before the blocks' Markdown. A
+page keeps at most 20 such tags (its `state:` tag among them) and 20 leading lines; the
+properties are read in name order, so the same ones are kept each time. What a page's
+properties lose is counted in its copy's `dropped` metadata, by reason: the tags past the
+bound (`tags_over_limit`), the lines past it (`lead_over_limit`) and the values with
+nothing left (`value_empty`). A title is the
+copy's title, and any other property type (a number, a date, a person, a relation) gives
+nothing. Only the `state:` and `prop-` prefixes are written, whatever a property is
+named, so no property sets a tag of the namespace's own vocabulary. An edit of a property
+alone is a new revision of the page, so its copy is written again with its new tags.
+
+##### Who wrote each part of a page
+
+Every page's copy is written with a turn map of who wrote it: one turn per run of
+consecutive blocks one person or integration created, at any depth. A block's turn
+holds its own text (a list item's marker and text, a quoted line with its `>`, a table
+row's line), never its children's, which have turns of their own; the leading property
+lines and the meeting section headings are in no turn. The map's participants are the
+page's creator and each block's creator and last editor, once each by their user id; no
+email is read or stored. One who last edited a block someone else created is marked as
+an editor the store credits to the block's creator, since it does not say what the edit
+changed. A page holding a meeting block is a meeting (`source_item_type`
+`meeting_transcript`, dated by the meeting's start): its summary is one turn of the
+platform's assistant, each `<speaker>: <text>` paragraph of its transcript a turn of the
+speaker named (a transcript with no such paragraph gives none, and is counted in the
+copy's `dropped` metadata as `transcript_unlabelled`), and its notes the turns of their
+blocks' creators; a search hit in it names its speakers as a meeting's do. Any other page
+is `other_document`, whose hits name no speaker. The map keys each block's creator by
+their page store user id (`uid:notion:<id>`), and every later write of the page leaves
+out the blocks of a person a keep-out entry on that key names, keeping everyone else's
+whole. The [person erasure](../architecture/speaker-erasure.md)'s preview and erasure take
+no page store id yet, so a `notion` source answers `no_author_ids`. A page's windows are
+cut at its turns' edges, as a meeting's are.
 
 A child page is a document of its own. The child pages a read page holds are kept in the
 source's sync state, at most 200 per source (more are counted in their parent's
@@ -3996,11 +4100,13 @@ A source's `sync` in `list` and `inspect` shows what its last turn did:
 | `too_large`                        | Files given up on for their size: past `LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_FILE_BYTES`, a spreadsheet whose export passes 10 MiB, or a document or spreadsheet whose export the store refuses for size. Each is tried again as any file given up is.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `comments_cut`                     | `gdrive` with `include_comments`: files the turn wrote with only their first 500 comments.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `comments_unread`                  | `gdrive` with `include_comments`: files the turn wrote without their comments, which the store refused or failed to list; each gets them at its next change.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `skipped_blocks`                   | `notion`: blocks the pages the turn wrote left out, summed by block type (`child_database`, `file`, `pdf`, ...); a page's own count is its copy's `skipped_blocks` metadata.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `links_written`                    | Link rows the turn's writes stored: new links, and links whose relation, attributes, validity or authority changed. An unchanged item writes none.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `links_retracted`                  | Links it tombstoned: no longer stated by their item, or their item was deleted or retired.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `links_invalid`                    | Links it did not store because an attribute, an address or the validity was not of its declared type, or their asserter was outside the writer's classes or of no known kind.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `links_capped`                     | Links it did not store because their item already holds `LOOM_KNOWLEDGE_LINKS_PER_ITEM_MAX` links; strong links are kept first.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `links_refused`                    | Links the namespace's [relation registry](../architecture/links.md#relation-registry) refused, by reason: `relation_unknown`, `relation_retired`, `endpoint_type`, `self_link`. `loom knowledge source list` prints a source's link counts on stderr when any is not zero.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `block_issues`                     | Machine blocks the last turn's derives ignored, the last 20: each item's `address`, the `block` rule and the `reason` (`block_malformed`, `block_missing_required`, `block_invalid_enum`, `block_untrusted`). See [machine blocks](../guides/source-profiles.md#machine-blocks).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `rolling_since`, `rederived_total` | `gdrive`: when the source's rolling window began to apply ("" for a source that is not rolling, and until every Loom process keeps the window), and the copies derived again before their window ended since then ([rolling Drive sources](#rolling-drive-sources)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `max_derived_age_s`                | `gdrive`, a shared source in its namespace only: the age in seconds of the oldest copy within its window, as the governance pass last read it; a copy derived before the source began rolling is not counted. 0 with none, for a source that is not rolling, and for every other source.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `purged_unrederived`               | `gdrive`, a shared source in its namespace only, 0 for every other: the live copies the governance pass removed at their window less 24 hours, none derived again, since the source began rolling ([rolling Drive sources](#rolling-drive-sources)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
@@ -4047,7 +4153,7 @@ itself, each key only when the store names it:
 | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `source_created_at` | When the item was created at the store, in UTC: a file's `createdTime` (a Drive Meet export's too, which takes its meeting's start only when the listing names none), a page's `created_time`, a project document's `createdAt`, a GitHub issue's `created_at`, a recorded meeting's start, a Slack thread's parent message (kept or cut by retention) or a channel-day's first message. Never the epoch, and never a time with no offset. |
 | `source_author`     | Who created it, as the store names them: a file's first owner, a project document's creator, a GitHub issue's author by login, a thread's starter (an app's label for a message an app posted). Never an email address: a name holding one is left out. At most 256 characters. A page, a channel-day and a meeting transcript have none: a page listing names its creator by id alone.                                                    |
-| `source_item_type`  | `slack_thread`, `slack_channel_day`, `meeting_transcript` or `issue_thread`; none for a file, a page or a project document.                                                                                                                                                                                                                                                                                                                |
+| `source_item_type`  | `slack_thread`, `slack_channel_day`, `meeting_transcript` or `issue_thread`; for a page, `meeting_transcript` when it holds a meeting block, else `other_document`; none for a file or a project document.                                                                                                                                                                                                                                 |
 
 They are `source_*` keys, so on a synced document they stay the sync's. On a meeting or a
 chat, the author stays only while their turns or their participant entry do: when a
@@ -6705,6 +6811,13 @@ they say. Agents never read a marked passage:
   holds hidden text; a hidden slide or sheet refuses no original.
 - The coding plugins' file hook (`memory.for_file`) prints a covering section's text
   without it.
+- A line of the [frontmatter](#frontmatter-properties) inside it declares nothing: no
+  property, anchor, switch, replaced document or decision, and no repository.
+  `knowledge.get` reads `properties`, `rests_on` and the frontmatter's `replaces` from the
+  frontmatter of the text it serves, and the record a `knowledge.list` row and
+  `property_equals` read is parsed with every such passage blanked. A passage a person
+  shows to agents is served by `knowledge.get`, its properties with it, but stays blanked
+  in the record, which no reader's choice changes.
 - A source profile's dry run (`knowledge.source.update` with `dry_run`) plans the text
   without it: no match, link, key, facet value or count comes from it. A write still
   derives links from it, so the dry run may list fewer links than the write adds, and a
@@ -7186,11 +7299,11 @@ loom docs cat https://docs.example.com/d/plan --fresh
   stored with `fresh_unavailable: "unavailable"`. A copy any reader of the namespace
   reads, whose source's own credential lost access, is served with
   `fresh.state: "no_access"`.
-- **Never stored.** Nothing the source returns is written: not the copy, not a cache, not
-  the request ledger, which counts each outcome alone (`out_fresh`). A document found
-  changed, gone or moved asks its source's sync to run. Each source read leaves one
-  `live.leg` row in the audit log naming the source, its credential mode and, outside
-  private work, the document's address
+- **Never stored.** Nothing the source returns of the document is written: not the copy,
+  not a cache, not the request ledger, which counts each outcome alone (`out_fresh`). A
+  document found changed, gone or moved asks its source's sync to run. Each source read
+  leaves one `live.leg` row in the audit log naming the source, its credential mode and,
+  outside private work, the document's address
   ([live broker](../architecture/live-broker.md#spans-and-audit-rows)); a document with
   no binding leaves none.
 - **Once a document.** Under a reply budget, the first page answers `fresh`; its
@@ -7207,6 +7320,13 @@ loom docs cat https://docs.example.com/d/plan --fresh
 - **Bounded in time.** Each source read stops at `knowledge_live_search_timeout_s`, or
   sooner when the op's latency budget for a read with `fresh` runs out, and then answers
   `fresh_unavailable: "deadline"`.
+- **A GitHub issue** is read by its own lookup through the source's App installation,
+  which answers its state, `#<number> <title>`, link and revision. A deleted issue reads
+  `gone` and one transferred to another repository `moved`; a repository no sync of the
+  source has listed yet, and a private one no person's statement covers, read
+  `no_access` with nothing sent. The installation's token, minted from the App's key, is
+  kept in the server's memory for up to 30 minutes and dropped when GitHub refuses it
+  ([a GitHub source](../architecture/document-sources.md#a-github-source)).
 
 The Python client's `knowledge.get`, `knowledge.get_many` and `knowledge.get_pages` send
 it with `fresh=True`, and `loom docs cat --fresh` prints, after the text, one line per
@@ -7498,6 +7618,159 @@ to a reader of their repository; the `automatic:` and `anchor_rows:` bounds go o
 caller who reads every repository of the scope, in the outline and in a `knowledge.list`
 count alike.
 
+## Facets
+
+A source profile's facet rules ([facets](../architecture/links.md#facets)) give each item
+of the source typed field values, such as a component, a severity or the time it was
+opened. `knowledge.search` and `search.query` filter by them and count their values.
+
+**Filters.** `facets` maps a field to a condition: a value, a list of values (any one
+matches) or a range `{"gte": ..., "lte": ...}` with inclusive bounds, either one alone.
+Every field it names must match. It takes at most 16 fields, and a list at most 100
+values. The sources in scope are the active sources of the namespaces searched, or those
+its `sources` and `kinds` select when it sends them. A value is parsed under each type
+the sources declare for the field and compared in its stored form, so a request need not
+know how a value was written at its source. An enum value matches without regard to
+case, in each spelling a source in scope lists it in, and a value no source lists
+refuses. A range reads a number, a duration in seconds,
+a datetime in ISO 8601 or a version in dotted digits. The filter is a term of every
+leg's statement and of the pass over [mirrored copies](#who-reads-a-sources-copies), so
+a filtered page fills from the items that match.
+
+**Counts.** `facet_counts` names the fields to count, at most
+`LOOM_KNOWLEDGE_FACET_COUNT_MAX_FIELDS` (8). The answer's `facet_counts` holds, for each
+field, its `values` with their `count`s, the most frequent first and ties by value, at
+most `LOOM_KNOWLEDGE_FACET_COUNT_MAX_VALUES` (50) or the request's `facet_values` when
+it asks fewer. It also holds `other_count`, the value counts not listed (an item with
+two unlisted values adds two), `distinct_values`, and `missing`, the items with no value
+for the field. The counts cover the count set: every readable item that passes the
+request's filters and exact-text predicates (`contains`, `match: "all"`), whatever the
+ranking, not only the page returned. An item is counted once, however many of its
+passages pass, and a mirrored item once, however many places hold its copy. The answer's
+`coverage.facet_counts_scope` is `filters` when it holds counts. The counts include the
+archived items `lifecycle: "exclude_archived"` leaves out of the hits, since archiving
+is judged as the hits are served. An item not yet embedded under the deployment's
+embedding model is not counted, as a search does not find it.
+
+A mirrored copy is counted only for a reader whose access plan admits its access list,
+as a search admits its passages. A count checks at most
+`LOOM_KNOWLEDGE_FACET_COUNT_ACCESS_LISTS_MAX` (1,000) distinct access lists, the largest
+first. The items of the lists past it are left out, and `coverage` names leg
+`facet_counts` `partial` with reason `access_lists`. A check whose source states could
+not be read leaves the copies out with reason `sources_unread`, and the hits' copies
+with them. An answer whose mirrored hits lose their access proof serves its other hits,
+and counts that held mirrored copies are withdrawn with leg `facet_counts` `unavailable`
+and reason `sources_unread`. Counts that cannot be read answer leg `facet_counts`
+`unavailable` with the error's code, and the hits are served as without `facet_counts`.
+Under `search.query`, counts still running as the call's latency budget runs out are
+stopped with leg `facet_counts` `cut_off` (`deadline`), and the hits are served; access
+lists not yet checked as it nears are left out with leg `facet_counts` `partial`
+(`deadline`). Under
+the Postgres authority the counts read the copies ClickHouse holds and check one copy of
+each access list against its committed head, so a copy deleted or given another list at
+its head can count until the change reaches ClickHouse; it is always a copy in a
+namespace the reader may search.
+
+**Refusals.** Each is a 422 `VALIDATION_FAILED` with its `reason`, before the search
+runs: `unknown_facet` for a field no active source in scope declares, with `declared`
+(at most 50 names) and `declared_more`; `facet_value_invalid` for a value no declared
+type parses or an enum value no source in scope lists; `facet_range_type` for a range
+over a field of another type; `facet_type_conflict` for a range over a field the sources
+declare as two types (narrowing `sources`, `kinds` or `namespaces` to sources that
+declare it with one type clears it); `limit_exceeded` for more counted fields than the
+setting, naming it; and `facet_past_time` for either field beside `known_as_of` or
+`as_of`. A `live_sources` search refuses `facets`, which a live source cannot apply.
+`search.query` refuses them as `knowledge.search` does, before any section runs.
+
+**On hits.** A search whose `fields` names `facets` (`knowledge.search`, or
+`search.query` for its knowledge hits) serves each document hit's facet values, by field,
+each field's values sorted, as `knowledge.get` serves them: a mirrored hit's from its
+copy, and `{}` for an item with none. Without it, hits carry no `facets` key. Over MCP
+the values are fenced as data, as is the text of an item copied from outside Loom, and so
+are the values of `facet_counts`.
+
+**Document sets.** An `insights.query` [document set](../reference/sql-surface.md#document-sets)
+takes `facets` as a search does, checked against the declared fields of the namespace's
+sources, or those the set's `sources` and `kinds` select, before any document is read. It
+holds the items a search ordered by date with the same filters lists, the items the same
+filters count.
+
+`knowledge.source.list` answers `facet_fields`, each field the namespace's active
+sources declare with its declared `types` (null when they could not be read), and
+`facet_count_fields_max`, the most fields one search counts. The dashboard's **Find a
+passage** panel lists them beside its filters: each counted field's values with their
+counts, a value that filters by itself, "Other" and "No value" counts, and a control by
+type for a field it does not count.
+
+```bash
+loom call knowledge.search query="checkout outage" \
+  facets:='{"severity": ["high", "critical"], "opened": {"gte": "2026-03-01T00:00:00Z"}}' \
+  facet_counts:='["component", "severity"]'
+```
+
+### Facet aggregates
+
+`knowledge.query` reads a facets dataset, `{"kind": "facets", "fields": [...]}`, as a
+table: one row per live readable item of the namespace, and a column per named field
+(at most 32) holding the item's values of that field. `sources` and `kinds` (at most 32
+each) narrow the rows to the items of those live sources, both holding; unset, every
+source is read. A name that is no live source of the namespace, of one of `kinds` when
+it names any, is refused with `unknown_source`. The items are the count set a search
+counts facets over ([counts](#facets)), so a mirrored copy is read for a reader whose
+access plan admits its access list and counts once under its home's item.
+
+A facets dataset is read alone, with `group_by` and `aggregates`: no join, no second
+dataset and no `select`. Each field is read under the one type the selected sources
+declare for it, by its column, its filters and its coverage alike.
+
+| Aggregate           | Fields                     | Answers                                                                                |
+| ------------------- | -------------------------- | -------------------------------------------------------------------------------------- |
+| `count`             | none, or any               | the items, or with a column the items holding a value of the field                     |
+| `count_distinct`    | any                        | the distinct values                                                                    |
+| `sum`               | number, duration           | the sum, or null over no value                                                         |
+| `avg`, `min`, `max` | number, duration, datetime | the value, or null over no value                                                       |
+| `p50`, `p95`        | number, duration, datetime | the exact quantile, interpolated between the two nearest values, or null over no value |
+
+An aggregate reads every value of the items in its group, so an item with two values of
+a measured field adds both. A datetime aggregate answers a UTC instant, measured to the
+millisecond. `p50` and `p95` apply only to a facets dataset.
+
+A group reads a field's values: an item with two values of the field counts once under
+each, and an item with none under no group. A datetime field groups by its instant, or by
+`day`, `month` or `year` (in UTC) with `bucket`, which answers a date.
+
+`where` keeps the items that match every condition: `eq` and `in` compare a value as
+[facet filters](#facets) do, `lt`, `le`, `gt` and `ge` read a number, duration, datetime
+or version as a range does, and `is_null` and `not_null` keep the items without or with a
+value of the field. `order_by` names a result column; rows that tie come back in group
+order. `limit` caps the rows, and `truncated` says more groups matched.
+
+The `receipt` holds the plan, the statement and its parameters, `items`, the items read,
+and `coverage`, the share of them holding each named field, from 0 to 1. Its `snapshots`
+is empty. `complete` is false when the count set left readable items out, and `incomplete`
+says why: more access lists than `LOOM_KNOWLEDGE_FACET_COUNT_ACCESS_LISTS_MAX` to check,
+source states that could not be read, or a call that came near its deadline before every
+access list was checked. A plan that needs more rows, time or memory than one request may
+use fails with `422`, never part of an aggregate.
+
+**Refusals.** Each is a 422 `VALIDATION_FAILED` with its `reason`, before the read:
+`facet_dataset_alone` for a facets dataset beside another dataset, a join or `select`;
+`unknown_source`, with `index` and `nearest` as for a search's `sources`; `unknown_facet`
+for a field no selected source declares, with `declared` and `declared_more`;
+`facet_type_conflict` for a field the selected sources declare as two types, with `types`
+(`sources` names the ones that agree); `facet_filter_op` for a filter other than those
+above; `aggregate_type` for an aggregate over a field of a type it does not take, with
+`field` and `fn`; and `facet_value_invalid` and `facet_range_type` as for a search's facet
+filter.
+
+```bash
+loom call knowledge.query \
+  datasets:='[{"kind": "facets", "fields": ["severity", "time_to_resolve"]}]' \
+  where:='[{"column": {"column": "severity"}, "op": "in", "values": ["high", "critical"]}]' \
+  group_by:='[{"column": {"column": "severity"}}]' \
+  aggregates:='[{"fn": "count", "name": "items"}, {"fn": "p95", "column": {"column": "time_to_resolve"}, "name": "p95"}]'
+```
+
 ## Frontmatter properties
 
 Every top-level key of a document's frontmatter that the
@@ -7543,7 +7816,16 @@ document's tags or other metadata keeps its properties and its place in the filt
 `knowledge.get` reads the properties from the text it returns, a deleted document's
 included. A deleted document's list row and a copy of a source answer `null`, and so does
 a read at a past time answered with passages (`as_recorded: identified`), which returns
-no text.
+no text. A frontmatter line `knowledge.get` leaves out declares no property it serves:
+a passage the original [hid](#hidden-text) in it, or, under
+`machine_authored: "exclude"`, a document a bot or an agent wrote, or a turn one wrote
+that holds it ([text machines wrote](provenance.md#ranking-text-machines-wrote)). The
+record a list row and `property_equals` read is parsed with every passage a default read
+leaves out blanked, so the list and `knowledge.get` serve the same properties unless a
+person shows such a passage to agents, or the read leaves out machine-written text. A
+record an earlier build parsed holds a property a hidden line declares until the
+document's record is parsed again
+([hidden text](../architecture/living-documents.md#hidden-text)).
 
 ## Checking a quote
 
@@ -9091,7 +9373,8 @@ up to four datasets of the namespace (`source_uri`, `dataset_id`, an `alias`), f
 `starts_with`), an inner join of each dataset past the first to an earlier one (`joins`),
 groups (`group_by`, a date or date-time by `day`, `month` or `year`, in UTC) and
 aggregates (`count`, `count_distinct`, `sum`, `avg`, `min`, `max`), or the rows themselves
-(`select`, each with its `row_ids`). Every row of the live snapshots is read, never a
+(`select`, each with its `row_ids`). A facets dataset reads the items' facet values instead
+([facet aggregates](#facet-aggregates)). Every row of the live snapshots is read, never a
 sample; a decimal's sum and average keep every digit a dataset holds (an average rounded
 to nine places; a dataset's number columns past its first 24 number or duration columns
 are doubles), and a sum of no values is null. A plan that needs more rows, time or memory

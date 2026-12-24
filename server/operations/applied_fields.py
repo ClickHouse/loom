@@ -15,6 +15,15 @@ audience sent, and an answer without the echo as not applied. The generators' ta
 (`scripts/codegen/common.py` `applied_fields()`) adds `reply_offset` to every op whose input
 takes `ReplyResume`: a server a release behind serves a continuation from the start."""
 
+# The fields a labelled write declares its derivation with, and the answer field a server
+# that applies them sends.
+_LABEL_FIELDS: dict[str, str] = {
+    "derived_from": "label_checked",
+    "derived_from_complete": "label_checked",
+    "derived_from_run": "label_checked",
+    "labels": "label_checked",
+}
+
 APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A server a release behind answers every row of the namespace, unfiltered, as though
     # each were about the document or the term, and with `mirror_purges` the namespace's
@@ -142,6 +151,10 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "discover_org_wide": "",
         "profile": "",
     },
+    # A server a release behind answers the list without the unresolved-reference reports
+    # and names `unresolved` in `ignored_args`; a current one answers a report on each
+    # source entry to a namespace admin, and names the field in `applied` to anyone else.
+    "knowledge.source.list": {"unresolved": ""},
     # A server a release behind records a plain sync request in place of a qualification,
     # and names `qualify` in `ignored_args`; one that qualifies no revision names
     # `profile_digest` and qualifies the assigned spec.
@@ -279,6 +292,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # One a release behind names `expand` in `ignored_args`, and its hits carry no
     # `linked`, which a hit with no readable link lacks too. One a release behind serves
     # documents without the link filters, and names `linked_to` and `not_linked`.
+    # One a release behind serves hits without the facet filter and counts nothing;
+    # `ignored_args` alone tells, since a current server's answer lacks `facet_counts`
+    # when it could not read them.
     "knowledge.search": {
         "collapse_documents": "",
         "contains_whole": "",
@@ -286,6 +302,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "exclude": "",
         "exclude_tags": "",
         "expand": "",
+        "facet_counts": "",
+        "facet_values": "",
+        "facets": "",
         "include_hidden": "",
         "include_turns": "",
         "kinds": "",
@@ -333,13 +352,18 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "protected": "protected",
     },
     # `change_note`, `decisions` and `expected_draft_sha256` change no answer field of
-    # every answer: `ignored_args` alone tells.
+    # every answer: `ignored_args` alone tells. A server that labels writes answers
+    # `label_checked` for the label fields; one a release behind names them in
+    # `ignored_args` and stores the write unlabelled.
     "knowledge.upsert": {
         "change_note": "",
         "decisions": "",
         "derived_from": "",
+        "derived_from_complete": "label_checked",
+        "derived_from_run": "label_checked",
         "expected_draft_sha256": "",
         "expected_revision": "outcome",
+        "labels": "label_checked",
         "replaces": "",
     },
     # A server a release behind sets the documents method of the whole namespace in place
@@ -373,9 +397,12 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "memory.link": {"reaffirm": "", "successor_key": ""},
     # A server a release behind stores a one-off as a rule that applies everywhere, an
     # open idea as decided and a private note in the team's namespace, and names the fields
-    # in `ignored_args`. Python raises `PrivateNotKept` for the note.
-    "memory.pin": {"only_for": "", "private": "", "stage": ""},
-    "memory.set": {"only_for": "", "private": "", "stage": ""},
+    # in `ignored_args`. Python raises `PrivateNotKept` for the note. A server that labels
+    # writes answers `label_checked` (true, or false with the reason); one a release behind
+    # names the label fields in `ignored_args` and stores the write unlabelled. memory.pin
+    # takes memory.set's fields.
+    "memory.pin": {**_LABEL_FIELDS, "only_for": "", "private": "", "stage": ""},
+    "memory.set": {**_LABEL_FIELDS, "only_for": "", "private": "", "stage": ""},
     # The answer echoes no class: `ignored_args` alone tells.
     "memory.set_from_messages": {"source_class": ""},
     # No answer field proves it was applied: `ignored_args` alone tells.
@@ -403,7 +430,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # documents without `session_ids`, `source_classes`, `formats` or `block_types`; it
     # names each in `ignored_args`. The ranking options change the order, not what is
     # read, so they are not checked. `recheck_permissions`, `expand` and the link filters
-    # as for knowledge.search.
+    # as for knowledge.search, and so are the facet fields.
     "search.query": {
         "block_types": "",
         "collapse_documents": "",
@@ -413,6 +440,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "exclude": "",
         "exclude_tags": "",
         "expand": "",
+        "facet_counts": "",
+        "facet_values": "",
+        "facets": "",
         "formats": "",
         "include_turns": "",
         "kinds": "",

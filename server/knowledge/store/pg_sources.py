@@ -161,6 +161,20 @@ async def in_namespaces(
     return await rows(f"org = $1 AND namespace = ANY($2::text[]){live}", org, names, order=order)
 
 
+async def index_rows(org: str) -> list[dict[str, Any]]:
+    """The org's active rows, by namespace and name, with the columns
+    `sources.index_sources_of` reads."""
+    if not _held(org):
+        return []
+    found = await pg.fetch(
+        "SELECT org, namespace, name, source_id::text AS source_id, kind, source_kind, access, "
+        f"credential_mode, created_at FROM {TABLE} WHERE org = $1 AND active "
+        "ORDER BY namespace, name",
+        org,
+    )
+    return [_row(r) for r in found]
+
+
 # A row's stored options reduced to its pause, as `sources.paused_option` reads them: the
 # options that hold it alone when they set it to true, else ''.
 _PAUSED_OPTIONS = (

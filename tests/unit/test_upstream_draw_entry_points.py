@@ -52,6 +52,7 @@ _SCOPED: dict[str, tuple[str, str]] = {
         _OPENS,
         "member_names: live_scope on the workspace's drawer",
     ),
+    "server.knowledge.app.read_item_github": (_UNDER, "a fresh read's verify leg: the broker's"),
     "server.knowledge.app.read_item_native": (_UNDER, "a fresh read's verify leg: the broker's"),
     "server.knowledge.app.recording_discovery": (_UNDER, "source_sync._sync_turn; probe's scope"),
     "server.knowledge.app.scheduled_probes": (_OPENS, "_run_probe: sync_scope per source"),

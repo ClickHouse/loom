@@ -34,7 +34,7 @@ The coding-agent sessions of a scope the caller may see, latest activity first.
 | `sessions` | `list[SessionRow]` | One page of sessions, latest activity first. |
 | `next_cursor` | `str` | Pass as cursor for the next page; '' at the end. |
 | `visible` | `Literal['all', 'own']` | Whose sessions the list holds: everyone's to a maintainer of every repository in the scope, else the caller's own and everyone's on the namespaces it maintains. |
-| `empty_reason` | `str` | Why page 1 is empty; '' when it is not. |
+| `empty_reason` | `str` | Why page 1 is empty; '' when it is not, or when more pages follow. |
 
 ## `code.agent_use`
 
@@ -221,7 +221,7 @@ Rank PRs that may have introduced a bug; Loom does not test or reproduce it.
 | `symbols` | `list[str]` | *(computed)* | Crashing frames from the stack trace (qualified symbol names, at most 12); the code index resolves them to files, and their specific bare names rank the diffs. |
 | `paths` | `list[str]` | *(computed)* | Repo-relative source paths to scan (at most 20), beside the frames' files. |
 | `patterns` | `list[str]` | *(computed)* | Greppable literals from the report (an error code, an identifier in the message, a setting name); with `issue_number` they are also derived from the issue's text. |
-| `issue_number` | `int` | `0` | A tracker issue number: Loom reads but does not verify its previously recorded triage observations for the release range, its text for patterns, and its `caused_by` / `fixes` edges for the named culprit and fix. 0 = none. |
+| `issue_number` | `int` | `0` | A tracker issue number: Loom reads but does not verify its recorded triage observations for the release range, its text for patterns, its `caused_by` links and edges for culprits and leads, and its `fixes` edges for the fix. 0 = none. |
 | `text` | `str` | `''` | The report's own words (title, body, error) when there is no tracker issue to read them from — they feed the fusion's vector and lexical legs and the suspects the report names. |
 | `rerank` | `bool` | `False` | One LLM call reranks the fused top 20 (+~2 s); a weak fused top reranks without asking |
 | `deadline_ms` | `int \| None` | `None` | Answer within this many milliseconds with the best candidates found so far. |
@@ -233,7 +233,7 @@ Rank PRs that may have introduced a bug; Loom does not test or reproduce it.
 | `good_version` | `str` | `''` | The newest release that the caller or an upstream test observed as clean; Loom does not test it, and the value wins over the issue's `clean_on`. "" = from the issue, or a lookback from `bad_version`. |
 | `widen_to_directories` | `bool` | `True` | widen the candidate set from the frames' files to their directories when frames or patterns can rank within it |
 | `wideners` | `list[str]` | *(computed)* | What may bound the scan when no frame resolves to a file — `patterns` (the window's diffs carrying the issue's rarest identifiers), `component` (the directories the issue's component touches), `fix_candidate` (the fix's own files: the… |
-| `rescan` | `bool` | `False` | Run the scan even when the record already names the culprit (an introducing commit or a `caused_by` edge) — to check a pin; `introduced_commit` / `named_by_graph` still say what the record holds |
+| `rescan` | `bool` | `False` | Run the scan even when the record already names the culprit (an introducing commit or a strong `caused_by` link) — to check a pin; `introduced_commit` still says what the record holds, and a PR a strong link names carries… |
 | `limit` | `int` | `10` | At most this many candidates (1–25). |
 | `marks` | `bool` | `True` | Marks on the candidates (backport, revert, reverted, re-land, whitespace / rename-only, touches_symbol, named); false returns the ranked candidate dicts unmarked |
 | `page` | `str` | `''` | A page an earlier answer's `cut.next` names: the candidates a reply budget left out of it, each read again by its PR number under the caller's access now, with no scan, rerank or model call. |
@@ -246,9 +246,9 @@ Rank PRs that may have introduced a bug; Loom does not test or reproduce it.
 | `candidates_from` | `str` | Where the candidates came from — `tracker` (its PR diff scan), `code_history` (loom's own PR ledger of the repository, when no tracker is linked or it holds no changed files), or `none` |
 | `causes` | `list[str]` | Why the answer is thin or empty: tracker_unbound \| tracker_unavailable \| no_failing_version \| no_resolved_paths \| introduced_commit_known \| caused_by_edge; on a page, page_expired (the page is gone: run the bisect again) \|… |
 | `epistemic` | `str` | always lower_bound: the upstream file list and the diff text are what was searched; an empty answer excludes nothing |
-| `candidates` | `list[dict[str, Any]]` | {pr_number, title, author, merged_at, minor_version, matched_paths, matched_symbols, matched_patterns, added_patterns, kind change\|meta, has_test, url, score, merge_commit_sha, merge_sha_source stored\|mirror\|"", named_by?}; with `marks`… |
+| `candidates` | `list[dict[str, Any]]` | {pr_number, title, author, merged_at, minor_version, matched_paths, matched_symbols, matched_patterns, added_patterns, kind change\|meta, has_test, url, score, merge_commit_sha, merge_sha_source stored\|mirror\|"", named_by?… |
 | `marks` | `dict[str, Any]` | what the marks stage did: {status ok\|skipped\|ledger_failed, git_calls, demoted, promoted, relands} |
-| `named_by_graph` | `list[int]` | PR numbers the tracker graph's `caused_by` edges name for the issue; when set, the candidates are these and no scan ran |
+| `named_by_graph` | `list[int]` | PR numbers a strong `caused_by` link names when no scan ran: the candidates are then these (`named_by: caused_by_edge`). |
 | `fix_blame` | `dict[str, Any]` | What blaming the fix's rewritten lines found — the fix, its parent, the ranges blamed and the PRs they name; absent without a fix |
 | `fusion` | `dict[str, Any]` | What the fusion read — {window_prs, signals: {name: count}, suspects: {named, mentioned}, rerank?}; each fused candidate carries `why` (the signals that ranked it in their top 10); absent when fusion did not run. |
 | `patterns` | `list[str]` | the greppable literals the ranking used (given ∪ derived from the issue) |
@@ -269,7 +269,7 @@ Rank PRs that may have introduced a bug; Loom does not test or reproduce it.
 | `frames` | `list[str]` | The bare frame names the diffs were ranked by: distinct, at least 6 characters, generic names dropped. |
 | `issue` | `dict[str, Any]` | the issue's QA fact, as the tracker serves it, when issue_number was given |
 | `introduced_commit` | `str` | The introducing commit the issue record holds; "" when none. |
-| `fix_candidate` | `dict[str, Any] \| None` | The issue's probable fix from the link pass when no `caused_by` edge and no introducing commit exist (score above the floor) — or the record's own `fixes` edge (`source: record`); `paths_used` on it when its source files became the scan's… |
+| `fix_candidate` | `dict[str, Any] \| None` | The issue's probable fix from the link pass when no strong `caused_by` link and no introducing commit exist (score above the floor) — or the record's own `fixes` edge (`source: record`); `paths_used` on it when its source files became the… |
 | `tracker_namespace` | `str` | The tracker namespace bound to this code namespace that was read; "" when none is bound. |
 | `tracker_unavailable` | `bool` | True when a tracker is bound but its read failed. |
 | `trace_run_id` | `str` | Id of this call's trace row; pass it to `code.outcome`. |

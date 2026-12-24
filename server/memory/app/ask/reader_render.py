@@ -96,9 +96,10 @@ def reader_block(
     upstream-changed hit prints no code note, and an out-of-date one names the writer of a
     row the caller did not write after its type (`by=`, from its event's `writer`, set
     only on a server with sign-in). The text of a hit copied from outside Loom
-    (`UNTRUSTED_CLASSES`), and the body of another claim copied so (`DisputeItem.copied`),
-    is fenced as data under one nonce drawn for the block, its links written as text
-    (`prompt_fence.fence_data`). The block then opens with what was compared
+    (`UNTRUSTED_CLASSES`), with what it names of a replaced decision, and the body of
+    another claim copied so (`DisputeItem.copied`), is fenced as data under one nonce drawn
+    for the block, its links written as text (`prompt_fence.fence_data`). The block then
+    opens with what was compared
     (`code_change.compared`) and the legend of the labels printed (`served_label.legend`).
 
     A definition whose guidance carries a dispute object is followed, inside its
@@ -166,7 +167,8 @@ def reader_block(
         )
         text = excerpt[:READER_EXCERPT_CHARS]
         if _get(h, "source_class") in UNTRUSTED_CLASSES:
-            text, fenced = _fenced(text, rest_mark(h), nonce), True
+            # What it names of a replaced decision quotes text writers chose: fenced too.
+            text, fenced, names_lead = _fenced(names_lead + text, rest_mark(h), nonce), True, ""
         guidance = _get(h, "use_guidance")
         step = _get(guidance, "next_step") if guidance and not lbl else ""
         use = f" [use: {step}]" if step else ""

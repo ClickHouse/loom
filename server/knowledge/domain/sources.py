@@ -25,7 +25,7 @@ import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
-from typing import Any, Literal, NamedTuple
+from typing import Any, Final, Literal, NamedTuple
 
 from server.core import github_values
 from server.core.errors import BadConfigError, ValidationError
@@ -212,7 +212,7 @@ NOTION_WORKSPACE_MIGRATION = 378
 # The migration whose build first runs a page store source's id pass and reads its
 # `unshare_bound_s` option. The option is set only once every live process runs it: an
 # older build runs no pass, so it would never hold the bound the option sets.
-NOTION_UNSHARE_MIGRATION = 380
+NOTION_UNSHARE_MIGRATION = 383
 # A follow item's patterns: a channel name's characters, `*` and `?`, and no class.
 MAX_FOLLOW_GLOBS = 20  # not a setting: the add and update ops' wire contract
 MAX_GLOB_CHARS = 100  # not a setting: the add and update ops' wire contract
@@ -1446,11 +1446,12 @@ def turn_mapped(src: KnowledgeSource) -> bool:
     """Whether `src`'s meeting and chat documents get turn maps, from its sync
     (`discussion_writes.write_item`) or, for the transcripts an older build wrote, from
     the turn backfill: a Zoom recording source's transcripts, a Drive source's Meet
-    exports and a Slack source's threads and channel-days. A recording source of a
-    removed provider keeps transcripts that never get one."""
+    exports, a Slack source's threads and channel-days and a Notion source's meeting
+    pages. A recording source of a removed provider keeps transcripts that never get
+    one."""
     if src.kind == "recording":
         return src.config.get("provider") == "zoom"
-    return src.kind in {"gdrive", "slack"}
+    return src.kind in {"gdrive", "slack", "notion"}
 
 
 # `AccessRule.reader_policy`: who reads the copies a source stores
@@ -1909,6 +1910,8 @@ SYNC_FIELDS: dict[str, type] = {
     "too_large": int,
     "comments_cut": int,
     "comments_unread": int,
+    # A page store's: the blocks the pages the last turn wrote left out, by type.
+    "skipped_blocks": dict,
     # What the secret screen did over the last turn's writes.
     "secrets_masked": int,
     "secrets_held": int,
@@ -1952,6 +1955,9 @@ SYNC_FIELDS: dict[str, type] = {
     # probe while it failed (`source_probe_state`).
     "disabled": dict,
     "probe": dict,
+    # The last machine blocks the last turn's derives ignored, each {address, block,
+    # reason}.
+    "block_issues": list,
 }
 
 
@@ -1971,6 +1977,9 @@ def clear_disabled(detail: dict[str, Any]) -> bool:
     detail.pop("disabled", None)
     detail["status"] = detail["error"] = ""
     return True
+
+
+_BLOCK_ISSUE_KEYS: Final = ("address", "block", "reason")
 
 
 def meeting_id_of(metadata: Mapping[str, Any], title: str) -> str:
@@ -2018,6 +2027,12 @@ def sync_of_state(state: dict[str, Any]) -> dict[str, Any]:
 
     if (traversal := traversal_shown(state)) is not None:
         shown["traversal"] = traversal
+    if isinstance(issues := shown.get("block_issues"), list):
+        shown["block_issues"] = [
+            {k: i[k] for k in _BLOCK_ISSUE_KEYS}
+            for i in issues
+            if isinstance(i, dict) and all(isinstance(i.get(k), str) for k in _BLOCK_ISSUE_KEYS)
+        ]
     # Governed state Loom could not read blocks the source whatever its last turn did:
     # governance can block a source whose sync is off.
     blocked = state.get("blocked")

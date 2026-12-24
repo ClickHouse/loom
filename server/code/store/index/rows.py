@@ -397,6 +397,7 @@ CODE_REGISTRATIONS_COLS: dict[str, Any] = {
     "facts_version": 0,
     "indexed_commit": "",
     "tombstoned_at": None,
+    "created_at": None,
     "version": 0,
 }
 

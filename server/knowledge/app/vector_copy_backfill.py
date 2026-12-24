@@ -94,7 +94,7 @@ from typing import Any, Final, get_args
 
 from server.auth import machines
 from server.core import governance_journal, org_registry
-from server.core.ch import get_client, own_write_reads, set_query_tag
+from server.core.ch import decision_reads, get_client, own_write_reads, set_query_tag
 from server.core.error_summary import error_summary
 from server.core.logging_config import log_value
 from server.core.vectors.index import budget, build, ivf, methods, thresholds
@@ -884,19 +884,29 @@ async def _repair(
     return vi.READY
 
 
-async def trained_namespaces(org: str, namespaces: Collection[str]) -> list[str]:
+# The build state of an org's namespaces, and the rows of their `copy` and `generation` slots.
+ClusterState = tuple[list[IndexState], list[dict[str, Any]]]
+
+
+async def cluster_state(org: str) -> ClusterState:
+    """The org's `ClusterState`, read now for a user erasure, which acts on it."""
+    with own_write_reads(), decision_reads():
+        states = await index_state.org_build_states(DOCUMENT_INDEX, org)
+        rows = await index_state.read_slots(DOCUMENT_INDEX, [COPY_SLOT, GENERATION_SLOT], org=org)
+    return states, rows
+
+
+def trained_namespaces(state: ClusterState, namespaces: Collection[str]) -> list[str]:
     """For a user erasure: the namespaces whose clusters the back-fill trained and no read
     serves yet. Those are, of `namespaces` (the ones the erasure reaches) and of every
-    namespace of the org whose trained walk is under way (its sample may hold vectors of
-    rows it has not copied yet), each whose method is not `ivf`, whose copy's row names a
+    namespace of the org's `state` whose trained walk is under way (its sample may hold
+    vectors of rows it has not copied yet), each whose method is not `ivf`, whose copy's row names a
     generation and whose `generation` row names none: its centroids are means of a sample
     of `loom.chunks`. A namespace whose generation serves is re-centred by the erasure
     (`vector_ivf_maintenance.recentre_and_delete`), and an `ivf` namespace is its build's.
     Until `forget_clusters` the same namespaces are found again, so a saga that stops
     between the centroids' delete and the forget deletes them again."""
-    with own_write_reads():
-        states = await index_state.org_build_states(DOCUMENT_INDEX, org)
-    rows = await index_state.read_slots(DOCUMENT_INDEX, [COPY_SLOT, GENERATION_SLOT], org=org)
+    states, rows = state
     clustered = {s.namespace for s in states if s.method == vi.IVF}
     copies = {str(r["namespace"]): r for r in rows if r["slot"] == COPY_SLOT}
     served = {str(r["namespace"]) for r in rows if r["slot"] == GENERATION_SLOT and r["value"]}

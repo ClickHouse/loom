@@ -7,7 +7,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, PrivateAttr
 
 from server.core.content_tag import CONTENT
 from server.core.naming import NAMESPACE_MAX_LEN
@@ -299,6 +299,8 @@ class ReplacesOut(BaseModel):
     title: str = ""
     # Whether the replaced document is still live (false after a rename deleted it).
     live: bool = False
+    # The replaced document's (namespace, source_uri), readable or not. Not served.
+    _target: tuple[str, str] = PrivateAttr(default=("", ""))
 
 
 class LinkWarningOut(BaseModel):

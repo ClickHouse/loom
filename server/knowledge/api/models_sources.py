@@ -21,7 +21,7 @@ from server.code.domain.index.remote import OptionalRepoReference, RepoReference
 from server.core.content_tag import CONTENT
 from server.core.input_bounds import ClosedModel
 from server.core.principals import READS_AS_MAX_LABELS
-from server.core.read_envelope import AudienceEcho, AudienceInput, SourceState
+from server.core.read_envelope import Applied, AudienceEcho, AudienceInput, SourceState
 from server.knowledge.api.models_archive_import import KnowledgeSourceArchiveImport
 from server.knowledge.api.models_catalog import (
     ArchivedOnField,
@@ -42,6 +42,7 @@ from server.knowledge.api.models_contract import (
     ModesField,
     TermsField,
 )
+from server.knowledge.api.models_facets import FacetFieldDeclared
 from server.knowledge.api.models_inspect import CascadeCounts
 from server.knowledge.api.models_knowledge import DocumentChecksHeld
 from server.knowledge.api.models_legal_holds import HOLD_FIELDS, omit_none
@@ -56,6 +57,7 @@ from server.knowledge.domain.kinds.notion import (
     UNSHARE_BOUND_MAX_S,
     UNSHARE_BOUND_MIN_S,
 )
+from server.knowledge.domain.link_checks import REPORT_GROUPS
 from server.knowledge.domain.mcp_worker_source import WorkerMode
 from server.knowledge.domain.rate_budget import CLASSES_MAX, METHOD_CLASS_RE, RPS_MAX, RPS_MIN
 from server.knowledge.domain.removal_request import MAX_REQUESTER
@@ -90,6 +92,7 @@ from server.knowledge.domain.sources import (
 from server.operations.arguments import PerItemInput
 from server.operations.base import CREDENTIAL, LEDGER_HIDDEN
 from server.operations.reply_shape import ReplyResume
+from server.settings.catalog import UNRESOLVED_SAMPLES_CEILING
 
 # A pasted link is short; anything longer is no link to a folder or a page.
 MAX_LINK_CHARS = 2048  # not a setting: the wire's bound on one link
@@ -353,6 +356,9 @@ _ADMIN_FIELDS = (
     "rate",
     "rate_budget",
 )
+# Left out of a list entry when None: the admin fields, and the unresolved-reference report
+# a list adds only with `unresolved`.
+_ENTRY_ADMIN_FIELDS = (*_ADMIN_FIELDS, "unresolved")
 _RETENTION_UNREADABLE = (
     "True when Loom could not read the source's stored retention: retention_days and "
     "retention_scope then show the defaults, not the stored values, and the source stays "
@@ -403,10 +409,11 @@ class KnowledgeSourceSetRetentionOutput(BaseModel):
 _PROFILE_IN = (
     "Changes to the source's link profile: metadata fields that declare links, URL links "
     "from text, person edges (off by default), reference extractors and the container "
-    "rule bare references resolve in, trusted origins, and facet rules that read typed "
-    "field values of each item. Each key sent replaces that part, a key left out keeps "
-    "it, [] clears a list and container null clears the container rule. Changing it "
-    "needs a namespace admin."
+    "rule bare references resolve in, trusted origins, facet rules that read typed "
+    "field values of each item, machine blocks that set facets and state links, and strip "
+    "rules that remove template text before an item is stored. Each key sent replaces "
+    "that part, a key left out keeps it, [] clears a list and container null clears the "
+    "container rule. Changing it needs a namespace admin."
 )
 
 
@@ -489,6 +496,35 @@ class PreviewFacet(BaseModel):
     change: Literal["added", "removed", "unchanged"]
 
 
+class PreviewStrip(BaseModel):
+    """One passage a profile change's strip rules would remove from a stored item."""
+
+    # The strip rule's id.
+    rule: str
+    # Its characters in the item's stored text: start, end, and how many.
+    start: int
+    end: int
+    chars: int
+    # The first 80 characters of the passage.
+    excerpt: Annotated[str, CONTENT] = ""
+
+
+class PreviewBlock(BaseModel):
+    """One machine block a profile change's block rules would read in a stored item."""
+
+    # The block rule's id.
+    block: str
+    # Who wrote it, case-folded; '' when no author is known.
+    author: Annotated[str, CONTENT] = ""
+    # valid, invalid (a required key missing or a value not allowed) or malformed (it does
+    # not parse).
+    state: Literal["valid", "invalid", "malformed"]
+    # Whether its author is listed in the rule: only such a block sets facets.
+    trusted: bool = False
+    # Why it is ignored: block_missing_required, block_invalid_enum or block_malformed.
+    reason: str | None = None
+
+
 class PreviewItem(BaseModel):
     """One stored item a profile change would change."""
 
@@ -528,6 +564,16 @@ class PreviewItem(BaseModel):
     # The item's facet values under the change, added and removed ones first, at most
     # 50; null when neither the stored profile nor the change has a facet rule.
     facets: list[PreviewFacet] | None = None
+    # What the change's strip rules would remove from the item's stored text, at most 20;
+    # null when the change has no strip rule.
+    stripped: list[PreviewStrip] | None = None
+    # The machine blocks the change's block rules read in the item, in text order, at
+    # most 20; null when the change has no block rule.
+    blocks: list[PreviewBlock] | None = None
+    # True when a strip rule the change removes or alters removed text from the item:
+    # only a fetch from the upstream restores it, which the next sync does. Null when no
+    # rule ever stripped the item.
+    refetch: bool | None = None
 
 
 class PreviewBackfill(BaseModel):
@@ -537,8 +583,8 @@ class PreviewBackfill(BaseModel):
     # class it applies changes, and where the source's other sync counts are not shown,
     # as for a mirrored source.
     items: int = 0
-    # The profile classes whose rules the change alters, sorted: links, extractors, keys,
-    # facets.
+    # The profile classes whose rules the change alters, sorted: blocks, extractors,
+    # facets, keys, links.
     classes: list[str] = Field(default_factory=list)
 
 
@@ -559,13 +605,15 @@ class ProfilePreview(BaseModel):
     # characters, past the item's match limit), key_hidden for the candidates in a
     # hidden passage, counted before the exclusions, validators and repeats are checked,
     # and key_read_in_part for the extractors whose scan stopped short; with a facet rule,
-    # facets_added, facets_removed, facets_unchanged and facets_dropped.
+    # facets_added, facets_removed, facets_unchanged and facets_dropped; with a strip
+    # rule, stripped (the passages it removes) and refetch (the items only a fetch makes
+    # whole); with a block rule, block_untrusted, block_invalid and block_malformed.
     totals: dict[str, int] = Field(default_factory=dict)
     # The rule ids an apply would add, remove and change, by profile key; `settings`
     # names the changed switches.
     rules: dict[str, RuleChanges] = Field(default_factory=dict)
-    # True when an item, a link list, an item's keys or its facet values were cut at
-    # their bound.
+    # True when an item, a link list, an item's keys, facet values, strips or blocks were
+    # cut at their bound.
     truncated: bool = False
     # The items an apply would re-derive and the classes that change; null when the source
     # holds no copy.
@@ -613,6 +661,11 @@ _RuleValue = Annotated[str, Field(max_length=MAX_LINK_CHARS)]
 
 def _reason(default: str) -> Any:
     return Field(None, description=f"Why: privacy, legal, quality or other; default {default}.")
+
+
+# A requester the audit row holds as a keyed hash when it is an email address
+# (`removal_audit.requester_hmac`), so the ledger keeps nothing of it.
+_KeyedRequester = Annotated[str, LEDGER_HIDDEN]
 
 
 def _requester() -> Any:
@@ -768,7 +821,9 @@ class KnowledgeSourceSetRulesInput(PerItemInput, AudienceInput):
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The namespace the source's documents live in.")
     name: str = Field(..., description="The source name.")
-    add: list[RuleInput] = Field(
+    # A document rule's requester address the audit row holds as a keyed hash
+    # (`removal_audit.requester_hmac`): the ledger keeps nothing of the rules.
+    add: Annotated[list[RuleInput], LEDGER_HIDDEN] = Field(
         default_factory=list,
         max_length=MAX_RULE_CHANGES,
         description="Rules to add, at most 20; default none.",
@@ -1076,6 +1131,24 @@ class KnowledgeSourceUnshare(BaseModel):
     missed: int = 0
 
 
+# The longest detail of one checklist line, and the most lines a check answers.
+CHECK_DETAIL_MAX = 300  # not a setting: wire contract
+CHECKS_MAX = 20  # not a setting: wire contract
+
+
+class KnowledgeSourceCheck(BaseModel):
+    """One line of a check's checklist, in the order the check ran its steps."""
+
+    # The step: credential, permissions, repositories, private_repositories, issues or
+    # mode (github).
+    name: str = Field(max_length=40)
+    # passed; refused, which refuses the call; attention: a person has something to do
+    # before the source is saved.
+    outcome: Literal["passed", "refused", "attention"]
+    # What the step found, in plain text: never a key, a token or an issue's text.
+    detail: str = Field("", max_length=CHECK_DETAIL_MAX)
+
+
 class KnowledgeSourceProbe(BaseModel):
     """What a probe that succeeded found; a probe that fails refuses the call."""
 
@@ -1116,6 +1189,9 @@ class KnowledgeSourceProbe(BaseModel):
     # whether it is the installation's (named by the pages of the installation's list
     # the probe read, or private); [] for other kinds.
     repositories: list[KnowledgeSourceRepository] = Field(default_factory=list)
+    # The check's lines, in order; [] for a kind that states none (every kind but github).
+    # A refused call carries the lines it reached in its error's `detail.checks`.
+    checks: list[KnowledgeSourceCheck] = Field(default_factory=list, max_length=CHECKS_MAX)
 
 
 class KnowledgeSourceFollow(BaseModel):
@@ -1320,6 +1396,18 @@ class KnowledgeSourceRevoked(BaseModel):
 
     name: str = Field(description="The source's name.")
     revocation: KnowledgeSourceRevocation
+
+
+class KnowledgeSourceBlockIssue(BaseModel):
+    """A machine block a sync pass's derive ignored."""
+
+    address: str = Field(description="The address of the item that holds the block.")
+    block: str = Field(description="The id of the profile's block rule.")
+    reason: str = Field(
+        description="Why it was ignored: block_malformed (the body did not parse, repeated "
+        "a key, held a nested value or was past 8 KiB), block_missing_required, "
+        "block_invalid_enum, or block_untrusted (its author is not in the rule's list)."
+    )
 
 
 class KnowledgeSourceSync(BaseModel):
@@ -1611,6 +1699,13 @@ class KnowledgeSourceSync(BaseModel):
         "sync pass wrote without their comments, because the store refused or failed to "
         "list them; each gets them at its next change. 0 otherwise.",
     )
+    skipped_blocks: dict[str, int] = Field(
+        default_factory=dict,
+        description="notion only: the blocks the pages the last sync pass wrote left out, "
+        "summed by block type (child_database, file, pdf, audio, ...); a page's own count is "
+        "its copy's `skipped_blocks` metadata. Empty for other kinds and when no page the "
+        "pass wrote left one out.",
+    )
     secrets_masked: int = Field(
         default=0,
         description="The credential-shaped values the last sync pass masked in the "
@@ -1671,6 +1766,11 @@ class KnowledgeSourceSync(BaseModel):
         description="Each facet rule's counts over the last sync pass, by rule id: "
         "`written` (the values it produced), `dropped`, and `unmatched` (the items no "
         "generation of a template rule matched). Empty when no rule ran.",
+    )
+    block_issues: list[KnowledgeSourceBlockIssue] = Field(
+        default_factory=list,
+        description="The last 20 machine blocks the last sync pass's derives ignored, "
+        "oldest first. Empty when none was, and for a source whose copies are in a mirror.",
     )
     # Files not written because a live document at their address is another writer's
     # or another source's.
@@ -2096,6 +2196,16 @@ class SourceExtractor(BaseModel):
     # The items its scan stopped short in since then, at the item's scan budget or reads,
     # so the rest of each went unread.
     read_in_part: int = 0
+    # Its audit, to a namespace admin; null to any other caller and while it cannot be
+    # read. What its links are read as: strong, or lead wherever links are read.
+    serving: Literal["strong", "lead"] | None = None
+    # Its labelled samples.
+    labels: int | None = None
+    # The Wilson lower bound of its precision; null also with no label yet.
+    lower_bound: float | None = None
+    # More correct labels after which its links serve strong (as the audit op answers
+    # it); null when they serve strong already or no number does.
+    labels_to_pass: int | None = None
 
 
 class ExtractorDefault(BaseModel):
@@ -2103,6 +2213,50 @@ class ExtractorDefault(BaseModel):
 
     id: str
     version: int
+
+
+class UnresolvedGroup(BaseModel):
+    """The checked links of one source to one container of one scheme, by relation."""
+
+    relation: str
+    # The target's scheme: `issue`, `entity`, `https://<host>` for a web address, or ''
+    # for an address without one.
+    scheme: str
+    # The target address up to its last `/`.
+    container: str
+    # The links of the group the check worker has checked.
+    links: int = Field(ge=0)
+    # Those whose target no document or entity the caller can read holds.
+    unresolved: int = Field(ge=0)
+    # Those in a scheme the source declares unresolvable, never looked up.
+    unresolvable: int = Field(ge=0)
+    # Distinct target addresses of unresolved links, sorted, up to the setting
+    # knowledge_unresolved_samples_max; each is an address a link of the caller's own
+    # namespace names. A group with more than 200 of them lists some, which can change from
+    # one read to the next.
+    samples: list[str] = Field(default_factory=list, max_length=UNRESOLVED_SAMPLES_CEILING)
+
+
+class KnowledgeSourceUnresolved(BaseModel):
+    """A source's report of the links its items assert whose target the caller cannot read.
+
+    See docs/architecture/links.md#coverage-unresolved-references.
+    """
+
+    links: int = Field(ge=0)
+    unresolved: int = Field(ge=0)
+    unresolvable: int = Field(ge=0)
+    # The groups with the most unresolved links first, REPORT_GROUPS at most.
+    groups: list[UnresolvedGroup] = Field(default_factory=list, max_length=REPORT_GROUPS)
+    # Whether the source has more groups than `groups` lists; the totals count them all.
+    truncated: bool = False
+    # When the check worker last ended a lap of looking up again the namespace's links no
+    # namespace held; the same for every source of the namespace. Null for a source with no
+    # checked link, or before the worker's first recheck lap of the namespace ends.
+    checked_at: AwareDatetime | None = None
+    # False while the check worker's first walk of the namespace's links runs: links not
+    # checked yet are in no count, so an empty report does not mean every link resolves.
+    complete: bool = False
 
 
 _DERIVATION = (
@@ -2313,10 +2467,13 @@ class KnowledgeSourceEntry(BaseModel):
         "the source's other sync counts are not shown, as for a mirrored source.",
     )
     derivation: KnowledgeSourceDerivation | None = Field(default=None, description=_DERIVATION)
+    # The source's unresolved-reference report, on a list with `unresolved` by a namespace
+    # admin; left out otherwise, and for a mirrored source, whose links are not checked.
+    unresolved: KnowledgeSourceUnresolved | None = None
 
     @model_serializer(mode="wrap")
     def _omit_admin_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
-        return omit_none(handler(self), _ADMIN_FIELDS)
+        return omit_none(handler(self), _ENTRY_ADMIN_FIELDS)
 
 
 class KnowledgeSourceListInput(ReplyResume, PerItemInput, AudienceInput):
@@ -2325,6 +2482,14 @@ class KnowledgeSourceListInput(ReplyResume, PerItemInput, AudienceInput):
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The namespace the sources live in.")
+    unresolved: bool = Field(
+        default=False,
+        description="Add each source's unresolved-reference report (`unresolved`): links "
+        "whose target no document or entity you can read holds, by relation, scheme and "
+        "container, with sample addresses, and links to schemes the source declares "
+        "unresolvable counted apart. Namespace admins only; for other callers no entry "
+        "carries it and `applied` names the field.",
+    )
 
 
 class KnowledgeSourceCopyCounts(BaseModel):
@@ -2349,6 +2514,8 @@ class KnowledgeSourceCopyCounts(BaseModel):
 class KnowledgeSourceListOutput(AudienceEcho):
     # The namespace's active sources, by name.
     sources: list[KnowledgeSourceEntry] = Field(default_factory=list)
+    # Request fields this answer did not apply, each with why.
+    applied: list[Applied] = Field(default_factory=list)
     copy_counts: KnowledgeSourceCopyCounts = Field(
         default_factory=KnowledgeSourceCopyCounts,
         description="How many of the listed assigned sources are silent, how many lost "
@@ -2379,6 +2546,14 @@ class KnowledgeSourceListOutput(AudienceEcho):
         None,
         description="The reference extractors Loom ships, by id and version, sorted by id: "
         "a profile names one as {default: id}.",
+    )
+    # The facets the namespace's active sources declare, by field, each with the value
+    # types they declare it as; empty when none does, null when they could not be read.
+    facet_fields: list[FacetFieldDeclared] | None = Field(default_factory=list)
+    facet_count_fields_max: int | None = Field(
+        None,
+        description="The most fields one facet_counts request may count: the setting "
+        "knowledge_facet_count_max_fields.",
     )
 
 
@@ -3207,9 +3382,9 @@ class KnowledgeSourceDocument(BaseModel):
     )
     time_precision: str = Field(
         default="",
-        description="Its turn map's precision: turn, marker or section; '' with no map (as "
-        "for a document that is no meeting or chat) or for a caller not shown the source's "
-        "details.",
+        description="Its turn map's precision: turn, marker or section (a page store's page, "
+        "whose map holds its blocks' authors, is section); '' with no map (as for a document "
+        "that is no meeting, chat or page) or for a caller not shown the source's details.",
     )
 
     @model_serializer(mode="wrap")
@@ -3591,6 +3766,9 @@ class KnowledgeSourceCheckOutput(AudienceEcho):
     # the installation's (named by the pages of the installation's list the probe read,
     # or private); [] for other kinds.
     repositories: list[KnowledgeSourceRepository] = Field(default_factory=list)
+    # The check's lines, in order, those it reached when it failed included; [] for a kind
+    # that states none (every kind but github).
+    checks: list[KnowledgeSourceCheck] = Field(default_factory=list, max_length=CHECKS_MAX)
 
 
 class KnowledgeSourceRotateInput(PerItemInput, AudienceInput):
@@ -3655,7 +3833,7 @@ class KnowledgeSourceRemoveInput(BaseModel):
     )
     # With `delete_documents` alone (`needs_delete_documents` otherwise).
     reason: Reason | None = _reason("privacy, with delete_documents only")
-    requester: str = _requester()
+    requester: _KeyedRequester = _requester()
 
 
 class KnowledgeSourceRemoveOutput(BaseModel):
@@ -3717,7 +3895,7 @@ class KnowledgeSourceExcludeInput(BaseModel):
         "document rule (knowledge.source.set_rules) with its dry run and confirm.",
     )
     reason: Reason | None = _reason("other")
-    requester: str = _requester()
+    requester: _KeyedRequester = _requester()
 
 
 class KnowledgeSourceExcludeOutput(BaseModel):

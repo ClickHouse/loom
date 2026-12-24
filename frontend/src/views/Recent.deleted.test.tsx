@@ -16,12 +16,13 @@ vi.mock("../api", async (importOriginal) => {
     conflictKeys: vi.fn(async (): Promise<string[]> => []),
     listMine: vi.fn(async () => []),
     restoreMemory: vi.fn(async () => ({ restored: true })),
+    clearMemoryExpiry: vi.fn(async () => ({ touched: true })),
     pinMemory: vi.fn(),
     deleteMemory: vi.fn(),
     isAuthDisabled: () => false,
   };
 });
-import { listMemories, restoreMemory, type MyNamespaceEntry } from "../api";
+import { clearMemoryExpiry, listMemories, restoreMemory, type MyNamespaceEntry } from "../api";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
 
 const entry = (key: string, tombstoned = false): MemoryListEntry => ({
@@ -76,7 +77,10 @@ describe("Recently deleted status", () => {
     await userEvent.click(item("deleted") as HTMLElement);
     await screen.findByText("gone/key");
     expect(screen.queryByText("live/key")).toBeNull();
-    expect(vi.mocked(listMemories).mock.calls.at(-1)?.[2]).toMatchObject({ include_tombstoned: true });
+    expect(vi.mocked(listMemories).mock.calls.at(-1)?.[2]).toMatchObject({
+      include_tombstoned: true,
+      deletedOnly: true,
+    });
     const after = within(screen.getByLabelText("Search and filters")).getByRole("button", { name: "Status" });
     expect(after).toBe(status);
     expect(after).toHaveTextContent("Recently deleted");
@@ -150,6 +154,61 @@ describe("Recently deleted status", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("an expired memory whose deletion is not written yet", () => {
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+    useStore.setState({ whoami: null, identity: null });
+  });
+
+  // Fails when it shows among the live memories, reads as deleted, or when Restore leaves
+  // the expiry that is about to delete it.
+  it("is recently deleted, says it expired, and Restore clears its expiry", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-23T12:00:00Z"));
+    const gone: MemoryListEntry = {
+      ...entry("gone/key"),
+      agent: "claude",
+      user_id: "ada",
+      session_id: "s-1",
+      expires_at: "2026-12-23 11:59:00",
+      expired: true,
+    };
+    vi.mocked(listMemories).mockResolvedValue({
+      entries: [entry("live/key"), gone],
+      total: 2,
+      truncated: false,
+      today: 2,
+    });
+    useStore.setState({
+      authed: true,
+      whoami: { authenticated: false },
+      identity: { org: "dev", namespace: "ns-a", agent: "loom-ui" },
+      view: "memories",
+    });
+    render(<Recent />);
+    await screen.findByText("live/key");
+    expect(screen.queryByText("gone/key")).toBeNull();
+    await userEvent.click(screen.getAllByRole("button", { name: "Status" })[0]);
+    await waitFor(() => expect(item("deleted")).not.toBeNull());
+    await userEvent.click(item("deleted") as HTMLElement);
+    const row = (await screen.findByText("gone/key")).closest<HTMLElement>(".list-row") as HTMLElement;
+    expect(screen.queryByText("live/key")).toBeNull();
+    expect(row).toHaveAttribute("data-deleted");
+    expect(within(row).getByText("Expired")).toBeInTheDocument();
+    expect(within(row).getByText("Expired · 14 days left to restore")).toBeInTheDocument();
+    vi.mocked(restoreMemory).mockClear();
+    await userEvent.click(within(row).getByRole("button", { name: "Restore" }));
+    await waitFor(() =>
+      expect(clearMemoryExpiry).toHaveBeenCalledWith({ org: "dev", namespace: "ns-a", agent: "claude" }, "gone/key", {
+        user_id: "ada",
+        session_id: "s-1",
+      }),
+    );
+    expect(restoreMemory).not.toHaveBeenCalled();
   });
 });
 

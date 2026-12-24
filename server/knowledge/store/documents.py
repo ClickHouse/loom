@@ -18,7 +18,14 @@ from typing import Any, Literal, NamedTuple, NotRequired, TypedDict, cast
 from pydantic import BaseModel, ConfigDict, Field
 
 from server.core import ch_params, governance_journal, label_scope
-from server.core.ch import decision_settings, own_write_reads, plain_reads, sequential_reads
+from server.core.ch import (
+    decision_reads,
+    decision_settings,
+    own_write_reads,
+    plain_reads,
+    query_step_tag,
+    sequential_reads,
+)
 from server.core.errors import (
     BackendUnavailableError,
     HoldsUnreadableError,
@@ -473,13 +480,15 @@ async def head_columns(
     columns: Sequence[str],
     *,
     deleted: bool,
+    own_write: bool = False,
     ch: _CHClient | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Each source's newest row as `get_many_by_uris` finds it: its address, version and
     `superseded_at`, then `columns`; a deleted head is left out unless `deleted`. Under the
-    Postgres authority the newer of the head and the ClickHouse row (`_newest`)."""
+    Postgres authority the newer of the head and the ClickHouse row (`_newest`).
+    `own_write` is as in `get_many_by_uris`."""
     selected = tuple(dict.fromkeys(("source_uri", "version", "superseded_at", *columns)))
-    newest = await _newest(org, namespace, source_uris, deleted, ch, selected)
+    newest = await _newest(org, namespace, source_uris, deleted, ch, selected, own_write)
     if deleted:
         return newest
     return {u: r for u, r in newest.items() if r.get("superseded_at") is None}
@@ -596,6 +605,22 @@ async def _by_label(
     newest = await _newest(org, namespace, source_uris, True, ch, columns, own_write)
     kept = _admitted(newest, namespace, scope).keys()
     return set(kept), set(newest.keys() - kept)
+
+
+# What a write's label reads of a document it cites: the head's namespace and label columns.
+_HEAD_REACH = ("namespace", "label_set_id", "input_namespaces", "reach_removed")
+
+
+async def head_reach(
+    org: str, namespace: str, source_uris: list[str], *, ch: _CHClient | None = None
+) -> dict[str, dict[str, Any]]:
+    """Each live source's newest row as `get_many_by_uris` finds it with `own_write`,
+    `_HEAD_REACH` only, no text (`head_columns`). A write's label reads the documents it
+    cites, so each statement is a decision statement."""
+    with query_step_tag("label_heads"), decision_reads():
+        return await head_columns(
+            org, namespace, source_uris, _HEAD_REACH, deleted=False, own_write=True, ch=ch
+        )
 
 
 _SOURCE_METADATA = (
@@ -799,17 +824,26 @@ async def _read(
 
 
 async def live_versions(
-    org: str, namespace: str, source_uris: list[str], *, ch: _CHClient | None = None
+    org: str,
+    namespace: str,
+    source_uris: list[str],
+    *,
+    every_reader: bool = False,
+    ch: _CHClient | None = None,
 ) -> dict[str, int]:
     """Each source's live document version, in one read of each source's version
-    only, not its content; a source with no live document is absent."""
+    only, not its content; a source with no live document is absent. With
+    `every_reader`, so is one whose live document carries a removal entry: what is
+    taken from a document once and served to every reader of the namespace is taken
+    only from one each of them reads."""
     if not source_uris:
         return {}
     ch = ch or _default_client()
+    removed = " AND empty(reach_removed)" if every_reader else ""
     rows = await ch.query_all(
         "SELECT source_uri, version FROM loom.documents FINAL"
         " WHERE org = {org:String} AND namespace = {ns:String}"
-        " AND source_uri IN {uris:Array(String)} AND superseded_at IS NULL"
+        f" AND source_uri IN {{uris:Array(String)}} AND superseded_at IS NULL{removed}"
         " LIMIT {n:UInt32}",
         params={"org": org, "ns": namespace, "uris": source_uris, "n": len(source_uris)},
     )
@@ -2654,8 +2688,9 @@ async def agent_opens(
     distinct agents, last read. Rows from `skip_consumers` and bench traffic are
     left out, and so is a call that continues a cut reply (its `reply_offset`
     recorded past 0: `knowledge.get` continues by no other position), a later page
-    of a read already counted; `source_uris` (when not empty) narrows to those
-    documents. A primary-key range on (org, namespace) and the window."""
+    of a read already counted, and a read whose address an erasure rewrote, so a document
+    stored at the marker itself is not counted; `source_uris` (when not empty) narrows to
+    those documents. A primary-key range on (org, namespace) and the window."""
     ch = ch or _default_client()
     return await ch.query_all(
         """
@@ -2665,7 +2700,7 @@ async def agent_opens(
         WHERE org = {org:String} AND namespace = {ns:String}
           AND ts >= now64(3) - toIntervalDay({days:UInt8})
           AND operation = 'knowledge.get' AND success
-          AND args['source_uri'] != '' AND args['reply_offset'] IN ('', '0')
+          AND args['source_uri'] NOT IN ('', {erased:String}) AND args['reply_offset'] IN ('', '0')
           AND consumer NOT IN {skip:Array(String)} AND traffic_class != 'bench'
           AND (empty({uris:Array(String)}) OR has({uris:Array(String)}, args['source_uri']))
         GROUP BY source_uri
@@ -2678,6 +2713,7 @@ async def agent_opens(
             "days": days,
             "skip": list(skip_consumers),
             "uris": source_uris,
+            "erased": ERASED,
         },
     )
 

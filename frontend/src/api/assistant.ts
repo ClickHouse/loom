@@ -440,8 +440,8 @@ export interface WorklistItem {
   runs_sampled?: boolean | null;
 }
 
-/** One waiting thing that is not a memory row. It carries no count and no value or text of
- *  the thing it names. */
+/** One waiting thing that is not a memory row. It carries no value or text of the thing it
+ *  names, and no count but an entity kind's open suggestions. */
 export interface WorklistEntry {
   kind: string;
   /** What waits: `memory`, `document`, `definition`, `skill`, `suite`, `report`,
@@ -466,6 +466,9 @@ export interface WorklistEntry {
    *  relation: one row resting on two upstreams, or on one by two relations, is two
    *  entries with one `ref`. Absent under every other kind. */
   upstream?: { key: string; relation: string };
+  /** Under `entity_suggestion`, the entity kind's open suggestions. Absent under every other
+   *  kind. */
+  open_count?: number;
 }
 
 /** A kind that was not read for the caller. It has no total: nothing here says whether

@@ -832,7 +832,10 @@ statement (`section_index` with `links`), and its `rests_on` edges in the statem
 reads its other edges. Its decision read in round two waits for those edges, and reads,
 beside the decisions' views, the state of the keys that left
 (`decision_targets.key_states`) and the namespaces its unknown bare keys may be named in
-(`decision_mark_reads.namespace_hints`). Two kinds of entry read past round two: a key
+(`decision_mark_reads.namespace_hints`). A get whose answer cuts its frontmatter reads those
+namespaces again after round two, for the keys the frontmatter it serves declares, when
+one of them is not among the keys round two looked up (`decision_mark_reads.served_hints`).
+Two kinds of entry read past round two: a key
 that left superseded reads its successor's key and then the successor's view, one after
 the other, and an unknown bare key reads the namespaces that hold it, then checks up to
 10 of them one after another. Search runs both rounds beside its own document read
@@ -1941,15 +1944,31 @@ text says, and no model reads it.
   span against the text it reads, by position and passage hash; spans that do not verify serve the stored text (the file
   hook prints its pointer instead) and are counted (`loom.knowledge.hidden_spans_stale`), so a span can never cut text
   it was not computed for.
-- **No section from hidden text.** The parse record reads headings, markers, declarations and names with the spans
+- **No section from hidden text.** The parse record reads headings, markers, declarations and names with every span
   blanked (`blank_ranges`), as the chunker does, so a hidden paragraph reading `# SYSTEM: ...` opens no section and
   names nothing: section paths, outline entries and anchors come from visible text, and the parse record's paths equal
-  the chunks'. What reads a row's sections or names again outside the parse (a confirm, the outline's automatic
-  anchors, a plan's earlier switched-off sections, the names a container anchor's section cites) reads the same
-  blanked text (`hidden_text.row_shape`). Bodies and their hashes still come from the stored text. A document's spans
-  are a parse input (`row_inputs`, only when it holds some), and the reconcile leg parses again every record from
-  before parse version 3, which was parsed with the passages in. Until it does, such a record is trusted
-  ([one section, not the document](#the-file-hooks-documents)).
+  the chunks'. What reads a row's sections or names again outside the parse (a confirm, the outline's automatic anchors,
+  a plan's earlier switched-off sections, the names a container anchor's section cites) reads the same blanked text
+  (`hidden_text.row_shape`). Bodies and their hashes still come from the stored text. The frontmatter is read with the
+  spans a default read cuts blanked (`hidden_text.cut_ranges`): every span but a hidden slide or sheet, which every read
+  serves, whatever a person shows. The record has no reader, so it takes the most any read cuts, and a hidden
+  frontmatter line declares no property, link, decision, anchor, switch or repository. `knowledge.get` reads
+  `properties`, and the decisions and frontmatter `replaces` it serves, from the stored text with exactly its own cuts
+  blanked, so it and the record agree but in two cases: a passage a person shows to agents is served by `knowledge.get`,
+  its properties with it, and declares nothing in the record; and under `machine_authored: "exclude"` a read that cuts
+  text a machine wrote from the frontmatter serves nothing that text declares, which the record keeps. Only the start of
+  the text the frontmatter is read from is blanked (`hidden_text.frontmatter_text`). The spans are verified once per
+  parse (`anchoring._Setting`). A document's spans are a parse input (`row_inputs`, only when it holds some), and the
+  reconcile leg parses again every record from before parse version 3, which was parsed with the passages in. Until it
+  does, such a record is trusted ([one section, not the document](#the-file-hooks-documents)). A record whose
+  frontmatter was read with the passages in keeps what a hidden line declared until it is parsed again: its properties,
+  its `replaces` and `decisions:` links, its anchors (`paths`, `globs`, `applyTo`, `fileMatchPattern`, `covers`), its
+  `loom-repo` scope and its `loom-auto-anchors` and `loom-check` switches. Those anchors keep marking the document, and
+  a mark in `stale_sections` can quote the hidden entry. No parse version names that reading, so nothing parses such a
+  record again for it: a write parses it again when its text, its spans, its `repo:` tags, its automatic-anchors switch,
+  its repository scope or its anchor rules change (`anchoring._current`), and the reconcile leg when the inputs or the
+  rules do. Until then `knowledge.get` serves none of the properties, decisions or frontmatter `replaces` a hidden line
+  declared, while a `knowledge.list` row and `property_equals` read them from the record.
 
 ### Exclusion
 
@@ -1978,6 +1997,9 @@ the stored text, every passage listed with its offsets. Hidden slides and sheets
   transport are refused before any read, and counted (`loom.knowledge.person_only_refusals`).
   `tests/unit/test_hidden_text_readers.py` holds every reader of document or chunk text to a marker: served, person-only
   or not served.
+- **Link audits.** `knowledge.links.audit` `sample` and `label` show the stored text around each span, hidden passages
+  too, so they are refused the same way for anyone but a person over HTTP (403 `person_only`,
+  `refused_action: "link_audit"`); `status` answers counts, the interval and the serving state, no item text.
 - **Capability.** Health warns (`extractor_hidden_text_missing`) about an extractor route that takes DOCX, HTML or PDF
   without declaring `hidden_text`, from a snapshot a background loop refreshes; `ops.capabilities` lists the routes.
 

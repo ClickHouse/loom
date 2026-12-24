@@ -88,7 +88,7 @@ def fake(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> FakeServer:
     empty_home(monkeypatch, tmp_path)
     server = FakeServer()
 
-    def shipped(run: evaluate.Run, *argv: str) -> None:
+    def shipped(run: evaluate.Run, *argv: str, expected: str = "") -> None:
         if argv[0] == "import":
             server.rows[run.copy] = server.rows[run.namespace][-1:]
 
@@ -184,6 +184,28 @@ def test_a_wrong_answer_fails_its_step_and_the_run_goes_on(
     assert (failed["n"], failed["status"]) == (step, "fail")
     assert expected in failed["expected"] and got in failed["got"]
     assert (report["passed"], report["failed"], report["removed"]) == (6, 1, True)
+
+
+def test_a_standard_tokens_refused_import_fails_step_6_naming_a_persons_token(
+    fake: FakeServer, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A Standard token's import is refused 422 label_too_wide with cause unstored. Fails
+    when step 6 says only what the import printed, and not that a person's token passes."""
+    refused = (
+        "422 VALIDATION_FAILED: This write's label would name evaluate-1, and this build "
+        "stores no labelled write; nothing was stored."
+    )
+
+    def shipped(run: evaluate.Run, *argv: str, expected: str = "") -> None:
+        if argv[0] == "import":
+            raise evaluate.Failed(expected, f"exit 1: {refused}")
+
+    monkeypatch.setattr(evaluate, "_shipped", shipped)
+    assert _run() == 1
+    out = capsys.readouterr().out
+    assert "FAIL  6 Exported to Markdown" in out and "6 of 7 passed" in out
+    assert f"expected: {evaluate.IMPORTED}\n        got: exit 1: {refused}" in out
+    assert "My coding agent" in evaluate.IMPORTED and "--user-token" in evaluate.IMPORTED
 
 
 def test_a_write_held_for_review_fails_step_1_and_skips_what_needs_it(
@@ -289,6 +311,25 @@ def test_part_two_outside_the_container_writes_nothing(
     assert _run("--part-two") == 2
     assert "exec loom loom evaluate memory --part-two" in capsys.readouterr().err
     assert not fake.posts
+
+
+@pytest.mark.parametrize("storage", ["chdb", "clickhouse"], ids=["lite-shell", "plain-shell"])
+def test_part_two_under_loom_lite_says_it_does_not_run_there(
+    fake: FakeServer,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    storage: str,
+) -> None:
+    """A server `loom lite` started carries its `lite:<port>` label, which a shell does not,
+    and part two would open the stores the server holds: the line says why, not where a
+    container would run it. A shell with none of Lite's settings knows it by the label."""
+    fake.label = "lite:7777"
+    monkeypatch.setattr(settings, "storage", storage)
+    connects: list[object] = []
+    monkeypatch.setattr(evaluate, "run_control_connected", lambda *a, **_: connects.append(a))
+    assert _run("--part-two") == 2
+    assert capsys.readouterr().err == evaluate.NOT_UNDER_LITE + "\n"
+    assert not fake.posts and not connects
 
 
 @pytest.mark.parametrize(
@@ -477,3 +518,6 @@ def test_a_shipped_command_that_fails_is_shown_with_what_it_printed(
         evaluate._shipped(run, "lint", str(tmp_path / "none"))
     assert failed.value.expected == "loom lint exits 0"
     assert failed.value.got.startswith("exit 2: lint")
+    with pytest.raises(evaluate.Failed) as named:
+        evaluate._shipped(run, "lint", str(tmp_path / "none"), expected="a bundle lint passes")
+    assert named.value.expected == "a bundle lint passes"
