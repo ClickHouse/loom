@@ -118,13 +118,18 @@ async def test_both_version_tables_scrub_every_text_column() -> None:
         assert (params["v"], params["last"]) == (17, 17)
 
 
+# The status of the key's head, which its search rows do not hold (`_recorded_reemits`).
+_HEAD_STATUS = "conflicted"
+
+
 def _recorded_reemits(
-    monkeypatch: pytest.MonkeyPatch, *tags: list[str]
+    monkeypatch: pytest.MonkeyPatch, *tags: list[str], written: bool = True
 ) -> list[tuple[list[list[str]], dict[str, Any]]]:
     """The key's search rows `scrub_beside_value` re-emits, by their tags, and with what:
-    the key's live rows hold each of `tags`, one row each. Each re-emitted row is built
-    as the insert would write it, and holds what the overrides set."""
-    from server.memory.store import embeddings
+    the key's live rows hold each of `tags`, one row each, of the text of the key's head,
+    whose status is another. Each re-emitted row is built as the insert would write it,
+    and holds what the overrides set; without `written`, the insert takes none."""
+    from server.memory.store import embeddings, reads
     from tests.unit.test_embedding_reemit import _LIVE
 
     calls: list[tuple[list[list[str]], dict[str, Any]]] = []
@@ -141,10 +146,16 @@ def _recorded_reemits(
             assert {c: copy[c] for c in overrides} == overrides
             assert copy["content_excerpt"] == row["content_excerpt"]
         calls.append(([r["tags"] for r in rows], overrides))
-        return len(rows)
+        return len(rows) if written else 0
+
+    async def heads(keys: Any, **_: Any) -> dict[Any, Any]:
+        assert list(keys) == [_KEY]
+        head = SimpleNamespace(status=_HEAD_STATUS, content_sha256=_LIVE["content_sha256"])
+        return {_KEY: head}
 
     monkeypatch.setattr(embeddings, "live_embedding_rows_for_key", live)
     monkeypatch.setattr(embeddings, "reemit_rows", reemit)
+    monkeypatch.setattr(reads, "memory_rows_by_identity_keys", heads)
     return calls
 
 
@@ -166,7 +177,9 @@ async def test_the_beside_value_scrub_clears_the_rest_of_what_the_scrub_clears(
     )
     cleared: dict[str, Any] = {"entities": [], "concepts": []} if terms else {}
     noted = cleared | ({"tags": _KEPT} if quotes else {})
-    assert reemits == [([_TAGS], noted)] + ([([_KEPT], cleared)] if terms else [])
+    # With the head's status: the write refuses a search row whose status is another.
+    status = {"status": _HEAD_STATUS}
+    assert reemits == [([_TAGS], noted | status)] + ([([_KEPT], cleared | status)] if terms else [])
     assert [_table(sql) for sql, _ in ch.statements] == ["loom.memory_versions", "loom.memory"]
     for sql, params in ch.statements:
         name = _table(sql).removeprefix("loom.")
@@ -181,6 +194,19 @@ async def test_the_beside_value_scrub_clears_the_rest_of_what_the_scrub_clears(
         assert "memory_id = {mid:UUID} AND version = {v:UInt64}" in sql
         assert (params["v"], params["ns"], params["key"]) == (17, "shop", "customer")
         assert (params["quotes"], params["terms"]) == (quotes, terms)
+
+
+async def test_a_search_row_the_beside_value_scrub_cannot_write_fails_it_first(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A search row of the head's text that the insert does not take keeps what the
+    scrub clears: the call raises before it rewrites a version row, so a run again finds
+    the head holding it and reaches the row."""
+    _recorded_reemits(monkeypatch, _TAGS, written=False)
+    ch = _StubCH()
+    with pytest.raises(RuntimeError, match="was not written without what the redaction"):
+        await redaction.scrub_beside_value(_KEY, _MID, 17, quotes=True, terms=True, ch=ch)
+    assert ch.statements == []
 
 
 class _FailsOnce:

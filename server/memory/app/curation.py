@@ -1390,11 +1390,10 @@ async def _scrub_shared_copies(
     clocks' bound, as `next_version` stamps it), and whatever its version when `kept`
     names it, a copy the store holds unscrubbed: one promoted since the store's redaction,
     which it did not scrub. A copy on a key they name no copy of is judged by its stamp
-    alone. `used`
-    gets the (key, version) of each copy of `carried` it takes either way. With
-    `named_only`, or when `head_now` holds the text, only the copies `carried` names: the
-    head stays, and the store's redaction scrubbed those copies whatever a restored copy's
-    head holds."""
+    alone. `used` gets the (key, version) of each copy of `carried` it takes either way.
+    With `named_only`, or when `head_now` holds the text, only the copies `carried` names:
+    the head stays, and the store's redaction scrubbed those copies whatever a restored
+    copy's head holds."""
     import server.memory.store as memory_repo
     from server.memory.store.redaction import SharedCopy, earliest_next_shared, next_shared_after
 

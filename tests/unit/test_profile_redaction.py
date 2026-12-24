@@ -128,6 +128,7 @@ class _Head:
     lock_until = None
     redacted_at = None
     content_sha256 = "d" * 64
+    status = "active"
     entities: tuple[str, ...] = ()
     concepts: tuple[str, ...] = ()
     tags: tuple[str, ...] = ()

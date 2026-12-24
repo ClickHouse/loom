@@ -742,11 +742,16 @@ async def reemit_head_terms(
 
 async def _reemit_beside(key: IdentityKey, *, quotes: bool, terms: bool, ch: _CHClient) -> None:
     """The key's live search rows, which copy the head's terms and tags, re-emitted without
-    what `scrub_beside_value` clears on the head: with `terms` the terms, every row, and
-    with `quotes` the set-aside note, each row that holds one."""
+    what `scrub_beside_value` clears on the head, and with the head's status, since the
+    write refuses a search row whose status is not its head's: with `terms` the terms,
+    every row, and with `quotes` the set-aside note, each row that holds one. Raises when a
+    row of the head's text is not written, before the version rows are rewritten: a run
+    again finds them holding what is cleared, and reaches the row."""
     from server.memory.store.embeddings import live_embedding_rows_for_key, reemit_rows
+    from server.memory.store.reads import memory_rows_by_identity_keys
 
     org, namespace, agent, user_id, session_id, memory_key = key
+    head = (await memory_rows_by_identity_keys([key], ch=ch, sequential=True)).get(key)
     rows = await live_embedding_rows_for_key(
         ch,
         org=org,
@@ -764,8 +769,19 @@ async def _reemit_beside(key: IdentityKey, *, quotes: bool, terms: bool, ch: _CH
         kept = [t for t in tags if not t.startswith(SET_ASIDE_NOTE)]
         if quotes and len(kept) < len(tags):
             overrides["tags"] = kept
-        if overrides:
-            await reemit_rows(group, overrides, ch=ch)
+        if not overrides:
+            continue
+        if head is not None:
+            overrides["status"] = head.status
+        own = sum(
+            head is not None and str(r.get("content_sha256") or "") == head.content_sha256
+            for r in group
+        )
+        if await reemit_rows(group, overrides, ch=ch) < own:
+            raise RuntimeError(
+                f"a search row of {memory_key} was not written without what the redaction "
+                "cleared: run again"
+            )
 
 
 async def redact_versions(
