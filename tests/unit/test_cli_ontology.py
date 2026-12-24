@@ -1169,11 +1169,20 @@ def test_confirm_at_a_commit_not_read_prints_each_change_not_read(
     )
 
 
+@pytest.mark.parametrize(
+    "refusal",
+    [
+        _refused(404, "UNKNOWN_OP", "unknown operation namespace.confirm_ontology"),
+        # FastAPI's own, from a server that does not answer a missed route itself.
+        httpx.Response(404, json={"detail": "Not Found"}),
+    ],
+    ids=["coded", "uncoded"],
+)
 def test_a_server_without_confirm_is_said_as_such(
-    wired: Callable[..., Server], capsys: pytest.CaptureFixture[str]
+    wired: Callable[..., Server], capsys: pytest.CaptureFixture[str], refusal: httpx.Response
 ) -> None:
     server = wired(_stale_term())
-    server.confirms = [_refused(404, "UNKNOWN_OP", "unknown operation namespace.confirm_ontology")]
+    server.confirms = [refusal]
     code, out, err = _run(capsys, "confirm", "customer", "--seen", AT_SIG[:12])
     assert (code, out) == (1, "")
     assert err == (

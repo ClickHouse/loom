@@ -766,7 +766,7 @@ async def _confirm(args: argparse.Namespace, agent: Any) -> int:
             )
             await asyncio.sleep(wait)
         except NotFound as e:
-            if e.code == "UNKNOWN_OP":  # a server a release behind
+            if cli_output.op_not_served(e):  # a server a release behind
                 raise _Stop(1, _OLDER_SERVER_CONFIRM) from e
             raise
         except PreconditionFailed as e:

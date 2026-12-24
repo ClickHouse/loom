@@ -545,8 +545,8 @@ async def _clickgap_map_lesson_window(
                 "evidence_count": ec,
                 "recall_count": rc,
                 "last_recalled_at": last_recalled,
-                # A recall is a memory shown, which ranks nothing (`usage_score`), in the source
-                # system too. Named here so that a re-run replaces a stored count.
+                # The source system's recalls say a lesson was shown, which ranks nothing here
+                # (`usage_score`). Set explicitly so that a re-run replaces a stored count.
                 "reinforcement_count": 1,
                 "last_reinforced_at": created,
             }

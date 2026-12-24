@@ -328,10 +328,10 @@ def op_not_served(e: LoomError) -> bool:
 def refused_call(
     command: str, op: str, e: LoomError, *, what: str, json_out: bool, lines: Sequence[str] = ()
 ) -> int:
-    """A refused call of `op`, and 1. A server without the op (`op_not_served`, which for
-    the one op the command sends can only be that op) gets the line that says it does not
-    serve it, `what` naming whether the call read or changed. Otherwise standard output gets,
-    with --json, the error's code and the server's detail, else `lines`; then standard
+    """A refused call of `op`, and 1. When the server does not serve it (`op_not_served`;
+    the command sends one op, so the 404 is about that one), standard error gets the line
+    that says so, `what` naming whether the call read or changed. Otherwise standard output
+    gets, with --json, the error's code and the server's detail, else `lines`; then standard
     error gets the server's words and each field the refusal names (`refused_lines`)."""
     if op_not_served(e):
         not_served = CLI_TEXT["cli.not_supported"].format(field=op, what=what)

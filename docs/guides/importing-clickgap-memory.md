@@ -37,6 +37,8 @@ the same.
 A run over a lesson already imported keeps its pin, its review status and its character
 limit, so a rejected lesson stays rejected. The stored rejection reason is kept while the
 export holds the text that was rejected; a lesson imported with other text stores none.
+The run replaces the lesson's text, tags, entities, expiry and confidence with the export's,
+and a lesson deleted in Loom is imported again.
 
 ## 1. Dry-run
 
