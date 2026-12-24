@@ -443,8 +443,8 @@ def test_the_vector_leg_orders_todays_vectors_of_the_set_by_distance() -> None:
         assert live not in where.split(as_of.by_hash())[0], live
 
 
-# The plain filter of namespace `n`, and a scope of `n` that leaves out the rows whose
-# removal `gone` lapsed for the reader and reads label set 7 of the namespace's shadow.
+# A scope of `n` that leaves out the rows whose removal `gone` lapsed for the reader and
+# reads label set 7 of the namespace's shadow.
 _SHADOW = naming.shadow_of("n")
 _SHADOWED = LabelScope(targets=("n",), unheld={"n": ("gone",)}, shadows={_SHADOW: (7,)})
 
