@@ -551,6 +551,13 @@ if [[ "$BASE" != "--full" ]]; then
   # also need shared configs and lockfiles, which can change how an import resolves.
   mkdir -p "$WORK/project-window"
   window_files "$WORK/project-window" "$BASE" "$HEAD_SHA"
+  # The files of an added or deleted file's name select the projects whose file lists
+  # hold them, as a changed file does: one a member lists from outside its directory,
+  # `../shared/view.tsx` once `view.ts` is gone, is in no member's directory, and only
+  # the run of the member listing it emits its document.
+  if [[ -s "$WORK/same-name.txt" ]]; then
+    cat "$WORK/same-name.txt" >>"$WORK/project-window/changed.txt"
+  fi
   filter_args=()
   [[ -s "$WORK/project-window/changed.txt" ]] && filter_args+=(--changed-file-list "$WORK/project-window/changed.txt")
   [[ -s "$WORK/project-window/deleted.txt" ]] && filter_args+=(--deleted-file-list "$WORK/project-window/deleted.txt")

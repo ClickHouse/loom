@@ -1332,9 +1332,11 @@ memory the workers process has. The full index of such a tree takes about an hou
   beside it as changed: a `.ts` file added beside a `.tsx` one of its name takes that one
   out of an `include`, edited or not, whose old rows would read as current, and deleting
   that `.ts` file gives the `.tsx` one back, so a window of such a deletion alone runs the
-  indexer too. Under an umbrella root such a window runs
-  only when it changes a file a member owns, so a changed file no member owns is listed
-  only beside one. A
+  indexer too. The project selection counts those files as changed as well, so the member
+  whose compiler file list holds one rebuilds for it wherever it lies, `app` for a
+  `shared/view.tsx` its `include` reads through `../shared`. Under an umbrella root such
+  a window runs only when it changes a file a member owns, so a changed file no member
+  owns is listed only beside one. A
   change to an umbrella tsconfig the member list is read from, the root's or a
   nested one's (`files: []` with references, which no member owns), or to a link to one
   or on the way to one, rebuilds every member: it can drop a member, or turn one into an

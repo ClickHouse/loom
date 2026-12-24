@@ -2621,6 +2621,52 @@ def test_a_window_retires_a_changed_file_its_project_no_longer_compiles(
 
 
 @pytest.mark.parametrize("mode", ["worker", "upload"])
+@pytest.mark.parametrize("listing", ["include", "reference"])
+def test_a_deletion_outside_every_member_gives_its_namesake_back_to_the_member_listing_it(
+    tmp_path: Path, mode: str, listing: str
+) -> None:
+    """The root names `app`, whose `include` reads `../shared`, or which references the
+    project there, and `shared` holds view.ts and view.tsx: tsc 5.9.3 `--listFiles` lists
+    view.ts alone. The window deletes view.ts, and tsc lists view.tsx: no member's
+    directory holds either file, and the window rebuilds `app`, whose run emits view.tsx at
+    the head, so the delta holds its document beside the deletion, as a full run does. The
+    next window adds view.ts back, which takes view.tsx out of the list again, and the
+    delta lists view.tsx as deleted, in an upload as in the worker's delta."""
+    files = {
+        "tsconfig.json": json.dumps({"files": [], "references": [{"path": "app"}]}),
+        "app/tsconfig.json": json.dumps({"include": ["../shared"]}),
+        "shared/view.ts": "export const v = 1;\n",
+        "shared/view.tsx": "export const v = 2;\n",
+    }
+    if listing == "reference":
+        app = {"include": ["."], "references": [{"path": "../shared"}]}
+        files["app/tsconfig.json"] = json.dumps(app)
+        files["app/a.ts"] = "export const a = 1;\n"
+        files["shared/tsconfig.json"] = json.dumps({"include": ["."]})
+    repo, base = _layout(tmp_path, files)
+
+    def window(base: str, head: str) -> dict[str, Any]:
+        if mode == "worker":
+            return _compiled_delta(tmp_path, repo, base, head)
+        proc = _uploaded_status(tmp_path, repo, base)
+        assert proc.returncode == 0, proc.stderr
+        return json.loads((tmp_path / "uploaded.json").read_text())
+
+    (repo / "shared/view.ts").unlink()
+    head = _commit(repo, "view.tsx alone")
+    delta = window(base, head)
+    assert [f["path"] for f in delta["files"]] == ["shared/view.tsx"]
+    assert delta["deleted_files"] == ["shared/view.ts"]
+    assert delta["skipped_files"] == []
+    (repo / "shared/view.ts").write_text("export const v = 3;\n")
+    after = _commit(repo, "view.ts back beside view.tsx")
+    delta = window(head, after)
+    assert [f["path"] for f in delta["files"]] == ["shared/view.ts"]
+    assert delta["deleted_files"] == ["shared/view.tsx"]
+    assert delta["skipped_files"] == []
+
+
+@pytest.mark.parametrize("mode", ["worker", "upload"])
 def test_a_tsx_file_named_like_a_declaration_shares_its_name_with_the_declaration(
     tmp_path: Path, mode: str
 ) -> None:
