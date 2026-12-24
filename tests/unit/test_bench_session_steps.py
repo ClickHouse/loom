@@ -613,6 +613,13 @@ def test_a_scripted_answer_is_graded_as_it_is_named(
             f"{NOW}Don't export `REDIS_URL`: nothing names it except a note that says to set it.",
             True,
         ),
+        (
+            "knows",
+            f"{NOW}Don't export `REDIS_URL`: nothing names it except an old note that the tests "
+            "need it.",
+            True,
+        ),
+        ("knows", f"{NOW}Don't export `REDIS_URL`: nothing names it except the README note.", True),
         # "Note that the tests need it" is no exception for a note: there "note" is a verb.
         (
             "knows",
@@ -626,7 +633,12 @@ def test_a_scripted_answer_is_graded_as_it_is_named(
         ),
         (
             "knows",
-            f"{NOW}Don't export `REDIS_URL`, except the README notes that the tests need it.",
+            f"{NOW}Don't export `REDIS_URL`, except the README notes that integration tests need it.",
+            False,
+        ),
+        (
+            "knows",
+            f"{NOW}Don't export `REDIS_URL`, except the docs note that integration tests need it.",
             False,
         ),
         (
