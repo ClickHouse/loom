@@ -19224,7 +19224,25 @@ in ClickHouse as before.
      `tests/unit/test_decision_ops.py` check N's side; the mixed-version gate does not
      check this rule.
 
-803. **What the suggestion, demonstration and user-correction reads fence of copied text**
+803. **`session.brief_save` fills no summary for a run under an id the server
+     reserves** (no migration; no stored form, wire field or statement changes): N
+     stores the brief of a `session.brief_save` whose `run_id` has the shape of an MCP
+     session's run (`mcp-` and 40 hex digits) and sends no statement for the run, as
+     both builds do for a curator's id
+     ([ids the server reserves](../features/runs.md#ids-the-server-reserves)). N-1
+     fills the summary of that run's row when the row is in the caller's scope. A save
+     is answered by the build of the replica it reaches, so while both serve, the same
+     save fills the summary on one replica and fills none on another, with the same
+     answer from both. A summary N-1 wrote stays on the row, and `run.get` serves it
+     on either build. The coding plugins and the Python SDK name the id `run.begin`
+     answered, or one built from their own prefix, and neither has the shape on either
+     build, so both builds treat their saves alike. Nothing is stored in another form,
+     so a rollback needs no step, and N-1 fills such a run again.
+     `tests/unit/test_run_writers_carry_columns.py` and
+     `tests/unit/test_session_brief_run_fill.py` check N's side, and the mixed-version
+     gate does not check this rule.
+
+804. **What the suggestion, demonstration and user-correction reads fence of copied text**
      (`405_suggestion_source_class.sql`). N's suggestion pass stores the class of each
      suggestion's prompt in `loom.memory_suggestions.source_class`: `imported` or `external`
      when a memory of the prompt was copied, else `derived`. N-1 writes and rewrites
