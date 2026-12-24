@@ -54,7 +54,7 @@ Run one ClickHouse Loom server on your own machine, Docker host or Kubernetes cl
       "name": "How do I share memory across Claude Code, Codex and Cursor?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "Run one self-hosted ClickHouse Loom server and connect Claude Code, Codex and Cursor to the same Streamable HTTP MCP endpoint using namespace-scoped tokens. Memories saved by any client are stored in ClickHouse, shared across all connected clients, and linked to indexed code symbols so stale notes are flagged after code changes."
+        "text": "Run one self-hosted ClickHouse Loom server and connect Claude Code, Codex and Cursor to the same Streamable HTTP MCP endpoint using namespace-scoped tokens. Memories saved by any client are stored in ClickHouse, shared across all connected clients, and linked to indexed code symbols so notes whose code changed are flagged."
       }
     }
   ]

@@ -95,7 +95,7 @@ session's. Name `run_id` only for a run your `run.begin` returned.
   If it is wrong, send `next` as given with a `reason`, and tell the user. Do not
   use another key. If the answer says a person rejected it, stop.
 - `status: proposed` with `review_required` in `advisories`: the write is not
-  recalled until an admin accepts it; do not write it under another key. In that
+  served until an admin accepts it; do not write it under another key. In that
   namespace an accepted fact you may write is changed by a knowledge correction
   (`knowledge.corrections.open` via `loom_op`), which an admin accepts.
 - A `loom:` line that reaches you with no Loom answer was not applied: never

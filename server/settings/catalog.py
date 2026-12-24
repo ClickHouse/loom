@@ -1884,7 +1884,7 @@ class CodeSettings(BaseModel):
     code_ingest_lanes: int = Field(default=1, ge=1, le=8)
     # Worker processes of a `loom code backfill` index phase that passes no
     # `--workers`. 0 = sized from the host's CPUs and free memory and the run's files.
-    # A LOOM_STORAGE=chdb run always uses one process.
+    # A `LOOM_STORAGE=chdb` run always uses one process.
     code_backfill_workers: int = Field(default=0, ge=0)
     # --- vector table compaction ---
     # A bulk `loom code` pass that wrote at least this many chunk rows ends by
@@ -4531,7 +4531,7 @@ class MemorySettings(BaseModel):
     # adds to a memory's reinforcement count, where a positive memory.outcome
     # adds 1 and being returned adds nothing. 0 = recorded, not reinforcing.
     memory_used_reinforcement_weight: int = 2
-    # What one `harm` event (a relied-on row in a run that ended badly)
+    # What one `harm` event (a used row in a run that ended badly)
     # subtracts. Floored at the write-time base: harm cancels earned
     # reinforcement, never ranks below cosine and never deletes. None = the
     # `used` weight; 0 = counted in memory.health, not charged.

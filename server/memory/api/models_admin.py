@@ -294,7 +294,7 @@ class MemoryHealthTopRow(BaseModel):
     memory_type: str
     recall_count: int
     used_count: int
-    # relied on in runs that ended badly
+    # used in runs that ended badly
     harm_count: int = 0
     last_recalled_at: datetime | None = None
 

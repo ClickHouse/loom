@@ -1131,7 +1131,7 @@ working memory, profile, pins or a guide change.
   `token_budget`, each is the same bytes. When the pack's cut falls after the section, the sections after it are
   cut where they are without it. When the cut falls before the section's end, the text before it keeps more.
 - `private_notes` holds the caller's own
-  [private notes](../architecture/security.md#private-notes) about the pack's namespace. Only their owner's pack has
+  [private notes](namespaces-and-sharing.md#private-notes) about the pack's namespace. Only their owner's pack has
   the section: anybody else's is, byte for byte, the one without notes. It opens with the line
   `Private notes (only for PERSON; do not repeat them in team notes)`, and a note reads
   `- [memory:<home>/<key> by=<writer>] (private) <text>`; one kept for a branch reads

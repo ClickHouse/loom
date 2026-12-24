@@ -4,7 +4,7 @@
 searchable memory row under the same key, and causal edges to what led to it.
 `decision.precedents` is semantic search over past decisions, optionally
 within a category. `decision.outcome` records what actually happened and credits
-the memories the deciding run relied on. `decision.review` is a person's
+the memories the deciding run used. `decision.review` is a person's
 confirmation, correction or mark of a decision, or its withdrawal;
 `decision.review_queue` lists the meeting and chat decisions that wait for one, and
 the decisions marked wrong. Handlers: server/memory/app/decision.py,
@@ -43,7 +43,7 @@ class DecisionRecordInput(PerItemInput, AudienceInput):
     user_id: IdentityName = Field(default=SENTINEL)
     session_id: IdentityName = Field(default=SENTINEL)
     # The run this decision was made in (run.begin). Joins the decision to the
-    # ledger and lets decision.outcome credit the memories the run relied on.
+    # ledger and lets decision.outcome credit the memories the run used.
     run_id: str = Field(default=SENTINEL)
     # category + scenario identify the decision: re-deciding the same scenario
     # supersedes the earlier record (history keeps it).

@@ -209,8 +209,8 @@ def _shared_evidence(
         if held is False:
             denied.add(i)
         elif held:
-            # A promoted row has its own lifecycle. Its private contributors' review
-            # does not attest the shared copy and may not be readable here.
+            # A promoted row has its own lifecycle. The review of the rows it came
+            # from does not attest the shared copy and may not be readable here.
             evidence[i] = {"status": "active", "source_class": hits[i].source_class}
             if (
                 not parked
