@@ -22,7 +22,7 @@ from pydantic import (
 )
 
 from server.core.content_tag import CONTENT
-from server.core.ifc import EvidenceClass
+from server.core.ifc import EvidenceClass, copied_class
 from server.core.naming import SENTINEL, present
 from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage
 from server.identity.domain.ontology_notes import NoteKind, NoteReason
@@ -370,8 +370,8 @@ class MemoryGetOutput(
     evidence_class: str = ""
     # The writer's provenance pointer, e.g. "conversation:<thread_id>"; '' when none.
     # A read-then-write sends it back to keep it on the new version, unless it starts
-    # with a prefix `source_trace` refuses.
-    source_trace: str = ""
+    # with a prefix `source_trace` refuses. Free text its writer sent.
+    source_trace: Annotated[str, CONTENT] = ""
     # The resource the fact was lifted from (memory.provenance cites it); '' when none.
     source_resource_id: str = ""
     # Writer agent of the resolved row. Surfaced so a cross-agent read
@@ -1400,10 +1400,14 @@ class _MemoryListEntry(
         self, handler: SerializerFunctionWrapHandler
     ) -> dict[str, Any]:
         # The verdict, its item fields and the version's provenance only on an entry of
-        # a list at another time: an entry of today's list keeps its shape.
+        # a list at another time: an entry of today's list keeps its shape, but for the
+        # class of a row copied from outside Loom, by which the prompt fence tells its
+        # text (`prompt_fence.fence_untrusted`).
         data: dict[str, Any] = handler(self)
         if self.verdict is None:
-            without_past_time_fields(data, "actor", "source_class", "valid_to")
+            without_past_time_fields(data, "actor", "valid_to")
+            if not copied_class(self.source_class):
+                data.pop("source_class", None)
         # An org that never synced an instruction file pays no tokens for the field.
         if not self.instruction_refs:
             data.pop("instruction_refs", None)
@@ -1428,8 +1432,9 @@ class _MemoryListEntry(
     # The same version as a decimal string, exact for a JavaScript caller; set from
     # `version`.
     version_text: str = ""
-    # Provenance, e.g. "conversation:<thread_id>" for seeder-promoted facts.
-    source_trace: str = ""
+    # Provenance, e.g. "conversation:<thread_id>" for seeder-promoted facts; free text
+    # its writer sent.
+    source_trace: Annotated[str, CONTENT] = ""
     created_at: datetime
     # Last write to this key; distinct from created_at. NULL = never updated.
     updated_at: datetime | None = None
@@ -1484,8 +1489,11 @@ class _MemoryListEntry(
     char_limit: int | None = None
     # Sensitivity tier ('' | low | medium | high); the server withholds a high row's value.
     sensitivity: str = ""
-    # Who wrote the version served and how its content came to be held, and when its
-    # content stops holding; only on an entry of a list at another time.
+    # Who wrote the version served (`actor`) and when its content stops holding
+    # (`valid_to`), only on an entry of a list at another time; how its content came to
+    # be held (`source_class`, `ifc`) there, and on an entry of today's list when the row
+    # was copied from outside Loom (`imported`, `external`), by which the prompt fence
+    # tells its text.
     actor: str = ""
     source_class: str = ""
     valid_to: datetime | None = None

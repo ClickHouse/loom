@@ -370,6 +370,7 @@ async def test_memory_get_alone_names_the_changed_code_the_linked_code_relies_on
     assert await got(fields=["dependencies_note"]) == {
         "found": True,
         "unchanged": False,
+        "source_class": "",
         "dependencies_note": relied["dependencies_note"],
     }
     for entry in others:

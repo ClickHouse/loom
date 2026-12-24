@@ -150,12 +150,14 @@ UNTRUSTED_TEXT_FIELDS: Final = (
     "files",
     "kept_tags",
     # a search hit's explanation, which names the source its writer gave; the source and
-    # the provenance pointer `memory.set` stores as sent, with no format; and the reason
-    # its request gave for the expiry it set
+    # the provenance pointer `memory.set` stores as sent, with no format; the reason its
+    # request gave for the expiry it set; and its type, which a request names freely
+    # (`MemoryType`), so a copied row's type is its writer's text
     "explanation",
     "source_resource_id",
     "source_trace",
     "expire_reason",
+    "memory_type",
     "metadata",
     "properties",
     "change_note",

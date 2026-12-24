@@ -392,13 +392,14 @@ def _excerpt(h: KindHead) -> str:
 
 
 def _node(key: str, rows: Mapping[str, list[KindHead]]) -> chain_text.NodeFacts:
-    """What a sentence names of a node: its newest row's type, state and excerpt; no
-    excerpt for a high or copied row, whose row serves its text."""
+    """What a sentence names of a node: its newest row's type, state and excerpt, with no
+    excerpt for a high row. A copied row serves its text and type on its row, fenced, so
+    its node names a neutral type (`chain_text.COPIED_TYPE`) and no excerpt."""
     h = rows[key][0]
-    said = "" if copied_class(h.source_class) else _excerpt(h)
-    return chain_text.NodeFacts(
-        key, h.memory_type, record_kinds.state_of(h.memory_type, h.tags), said
-    )
+    state = record_kinds.state_of(h.memory_type, h.tags)
+    if copied_class(h.source_class):
+        return chain_text.NodeFacts(key, chain_text.COPIED_TYPE, state, "")
+    return chain_text.NodeFacts(key, h.memory_type, state, _excerpt(h))
 
 
 def _edges(walks: Iterable[Walk], rows: Mapping[str, list[KindHead]]) -> list[ChainEdge]:

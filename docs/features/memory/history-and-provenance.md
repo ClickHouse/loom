@@ -670,9 +670,10 @@ every record of the decision in order: `action`, `via` (`memory.verify`,
 `stewardship.review`, `decision.review` or `upgrade`), `actor`, `at`, `participant`,
 `fields` (the names a correction changed) and, for a correction, `before` and `after`,
 the decision's text at those versions as `memory.history` serves them, `null` when that
-version is gone or the decision reads `high`. A reject's `reason` and a reviewer's
-`note` are served only to writers of the namespace. `loom review show <memory_id>
---history` prints the same list. The field is not listed on MCP tools.
+version is gone or the decision reads `high`, and `source_class`, `imported` or
+`external` when one of those versions was copied from outside Loom. A reject's `reason`
+and a reviewer's `note` are served only to writers of the namespace. `loom review show
+<memory_id> --history` prints the same list. The field is not listed on MCP tools.
 
 ### Reviewing a decision: `decision.review`
 

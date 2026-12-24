@@ -31,6 +31,8 @@ from server.core.errors import ValidationError
 # `searched`, which says where a miss looked.
 # `audience` too: the audience a content read was served for, absent when none was sent.
 # `private`, `private_to` and `namespace` too: only a private note has them.
+# `source_class` too, by which the prompt fence tells the text of a memory copied from
+# outside Loom (`prompt_fence.fence_untrusted`), as `FETCH_ALWAYS` keeps a document's.
 GET_ALWAYS: frozenset[str] = frozenset(
     {
         "found",
@@ -42,6 +44,7 @@ GET_ALWAYS: frozenset[str] = frozenset(
         "private",
         "private_to",
         "namespace",
+        "source_class",
     }
 )
 # An answer for another time (`memory.get` and each `memory.bulk_get` entry) also keeps
@@ -54,9 +57,12 @@ GET_AT_ALWAYS: frozenset[str] = GET_ALWAYS | {"verdict", "coverage", "withheld",
 # still on a build without the field.
 # `said_by` and `stage` come together, so MCP's `lean` drops both on a decided row;
 # `kind_state`, beside `stage`, stays left out of an entry of no kind.
+# `source_class` comes with every entry too, so the prompt fence tells a copied memory's
+# text whatever the projection.
 LIST_ENTRY_ALWAYS: frozenset[str] = frozenset(
     {
         "memory_key",
+        "source_class",
         "sensitivity",
         "said_by",
         "stage",

@@ -451,11 +451,11 @@ superseded in the record plane and does not keep the record.
 rests on and the evidence about it (what caused a decision and the facts it depends on), `impact` what rests on it
 (what the decision caused and the decisions that depend on it), and `both` walks each. It serves each row with its kind
 and status, and answers a decision's record as `seed_decision`. A row copied from outside Loom names its
-`source_class`, and over MCP its excerpt is fenced as data; a link's sentence leaves out the text of a copied row
-([copied text](provenance.md#copied-text-reaching-a-model)). A question's panel and **Edit and confirm** on the
-dashboard, `loom review correct` and `loom memory chain` read it. Read a decision's chain before changing or reviving
-it: `loom memory chain <key> --impact` prints what rests on it, and without the flag why it holds, one sentence per
-link ([a worked example](../use-cases/development-knowledge.md#5-read-why)).
+`source_class`, and over MCP its excerpt and type are fenced as data; a link's sentence leaves out the text of a copied
+row and names one of no kind `memory` ([copied text](provenance.md#copied-text-reaching-a-model)). A question's panel
+and **Edit and confirm** on the dashboard, `loom review correct` and `loom memory chain` read it. Read a decision's
+chain before changing or reviving it: `loom memory chain <key> --impact` prints what rests on it, and without the flag
+why it holds, one sentence per link ([a worked example](../use-cases/development-knowledge.md#5-read-why)).
 
 Pass the `run_id` the decision was made under: `decision.outcome` finds the memories to credit through that run's
 `memories_used` ([runs](runs.md)).

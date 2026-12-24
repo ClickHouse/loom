@@ -145,12 +145,11 @@ class ReviewEntry(BaseModel):
         *,
         writer: bool,
         texts: Mapping[str, str | None],
-        copied: Mapping[str, str] | None = None,
+        copied: Mapping[str, str],
     ) -> ReviewEntry:
         """The served form of a record; `texts` maps a correction's hashes to its texts,
         and `copied` the hash of each version copied from outside Loom to its class."""
         correction = r.action == "correct"
-        classes = copied or {}
         versions = (r.sha256_before, r.sha256_after) if correction else ()
         return cls(
             review_id=r.review_id,
@@ -165,7 +164,7 @@ class ReviewEntry(BaseModel):
             reason=r.reason if writer else "",
             note=r.note if writer else "",
             withdraws=r.withdraws,
-            source_class=next((classes[h] for h in versions if h in classes), ""),
+            source_class=next((copied[h] for h in versions if h in copied), ""),
         )
 
 

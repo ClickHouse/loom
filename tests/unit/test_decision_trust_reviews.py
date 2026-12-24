@@ -274,7 +274,7 @@ def test_a_served_record_holds_no_text_outside_before_and_after() -> None:
     mid = str(uuid.uuid4())
     texts = {BEFORE: "Ship on Monday.", SHA: "Ship on Friday."}
     confirm = ReviewEntry.of(
-        _record(mid, "confirm", sha256_before=BEFORE), writer=True, texts=texts
+        _record(mid, "confirm", sha256_before=BEFORE), writer=True, texts=texts, copied={}
     )
     dumped = confirm.model_dump(mode="json")
     assert "Ship on" not in str(dumped)
