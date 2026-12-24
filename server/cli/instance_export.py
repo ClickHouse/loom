@@ -592,8 +592,9 @@ class _ShadowProbe(NamedTuple):
     """A read of a derived shadow's rows of one kind: those of `table` whose `column` names
     the shadow and that `live` keeps, and under the Postgres authority those of `pg_table`
     that `pg_live` keeps. Every such row refuses, an end user's document and a synced copy
-    included, which the bundle leaves behind from the namespace itself and counts there
-    (`_LEFT_BEHIND`): no count names a shadow's row under the namespace it was written to."""
+    included. The bundle leaves those behind when the namespace itself holds them, and the
+    manifest counts them for it (`_LEFT_BEHIND`); no count names them for the namespace
+    whose shadow holds them."""
 
     kind: str
     column: str
@@ -663,15 +664,13 @@ async def _holds(ch: Any, org: str, namespace: str, probe: _ShadowProbe) -> bool
     """Whether `namespace` holds a live row `probe` reads. The answer decides whether rows
     exist, so the condition cache is off."""
     if pg.enabled():
-        if pg.unstorable((org, namespace)):
-            return False  # no row holds what Postgres cannot store
-        found = await pg.fetchval(
+        found = await pg.fetch_rows(
             f"SELECT 1 FROM {probe.pg_table} WHERE org = $1 AND {probe.column} = $2 "
             f"AND {probe.pg_live} LIMIT 1",
             org,
             namespace,
         )
-        return found is not None
+        return bool(found)
     rows = await ch.query_all(
         f"SELECT 1 FROM {probe.table} WHERE org = {{org:String}} "
         f"AND {probe.column} = {{ns:String}} AND {probe.live} LIMIT 1",

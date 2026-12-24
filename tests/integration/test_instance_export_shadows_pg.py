@@ -61,7 +61,8 @@ async def _refusal(
     conn: Any, namespace: str, scope_kind: str = "identity", *, org: str = "acme"
 ) -> None:
     """A deletion refusal of a row of `namespace`, under its scope `scope_kind` there: a
-    delete's (`identity`) or a namespace erasure's (`namespace`)."""
+    delete's (`identity`), a namespace erasure's (`namespace`) or a user erasure's of
+    another identity's row (`erased_identity`)."""
     await conn.execute(
         "INSERT INTO loom.memory_refusals (org, namespace, scope_kind, scope_value, actor, "
         "kind, units, digest) VALUES ($1, $2, $3, $2, 'user:a', 'exact', 3, $4)",

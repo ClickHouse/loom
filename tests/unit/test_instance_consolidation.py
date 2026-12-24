@@ -1758,14 +1758,10 @@ async def test_the_export_refuses_before_it_writes(
             if r["org"] in orgs:
                 yield r
 
-    async def no_grants(sql: str, *args: Any) -> list[dict[str, Any]]:
-        """Under Postgres the grants are read from their head, which holds none, as the
-        ClickHouse table here holds none."""
+    async def no_rows(sql: str, *args: Any) -> list[dict[str, Any]]:
+        """Under Postgres the grants and the derived shadows' rows are read from Postgres,
+        which holds none, as the ClickHouse tables here hold none."""
         return []
-
-    async def no_shadow_head(sql: str, *args: Any) -> None:
-        """Under Postgres the derived shadows' heads, of which the table here holds none."""
-        return None
 
     monkeypatch.setattr(exp, "stream_rows", stream_rows)
     out = tmp_path / "bundle"
@@ -1779,8 +1775,7 @@ async def test_the_export_refuses_before_it_writes(
         await exp.export(Local(), orgs=["acme"], namespaces=["team", "nope"], out=out)
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_registry, "walk", head)
-    monkeypatch.setattr(pg, "fetch_rows", no_grants)
-    monkeypatch.setattr(pg, "fetchval", no_shadow_head)
+    monkeypatch.setattr(pg, "fetch_rows", no_rows)
     monkeypatch.setattr(pg_documents, "unpublished", unpublished)
     owed = r"document publications have not finished: acme/team \(2 owed, 1 parked\)"
     with pytest.raises(TransferRefused, match=owed):
@@ -1899,7 +1894,8 @@ def _document(
 
 def _refusal(ns: str, scope_kind: str = "identity", *, org: str = "acme") -> str:
     """A deletion refusal of a row of `ns`, under its scope `scope_kind` there: a delete's
-    (`identity`) or a namespace erasure's (`namespace`)."""
+    (`identity`), a namespace erasure's (`namespace`) or a user erasure's of another
+    identity's row (`erased_identity`)."""
     return _insert(
         "memory_refusals",
         {
@@ -2135,6 +2131,33 @@ async def test_a_row_of_the_namespace_that_cites_its_run_refuses_the_export(
     assert list(out.iterdir()) == []
 
 
+async def test_the_probe_reads_where_the_write_path_stores_a_labelled_row() -> None:
+    """A write whose label names a namespace is stored where the export probes; one whose
+    label only removes namespaces or cites a run stays in its target with label columns,
+    which `refuse_labelled` refuses there."""
+    from server.cli import instance_export as exp
+    from server.core import label_scope
+    from server.memory.app import labels
+    from server.memory.domain.labels import LabelSet
+
+    probed: list[str] = []
+
+    class Recording:
+        async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[Any]:
+            probed.append(params["ns"])
+            return []
+
+    await exp.refuse_labelled_shadows(Recording(), {"acme": ["notes"]})
+    named = LabelSet(("finance#0",), (), "bot", "registered_bot")
+    assert set(probed) == {labels.store_namespace("notes", named)}
+    for kept in (
+        LabelSet((), ("finance#0:drop",), "bot", "registered_bot"),
+        LabelSet((), (), "bot", "registered_bot", derived_from_run="run-1"),
+    ):
+        assert labels.store_namespace("notes", kept) == "notes"
+        assert label_scope.is_labelled(labels.label_columns(kept))
+
+
 async def test_under_postgres_the_shadow_probe_reads_the_authoritys_tables(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -2154,16 +2177,16 @@ async def test_under_postgres_the_shadow_probe_reads_the_authoritys_tables(
     def table(sql: str) -> str:
         return sql.split(" FROM ", 1)[1].split()[0]
 
-    async def fetchval(sql: str, *args: Any) -> Any:
+    async def fetch_rows(sql: str, *args: Any) -> list[dict[str, Any]]:
         sent.append((sql, args))
-        return 1 if (table(sql), args[1]) in held else None
+        return [{"?column?": 1}] if (table(sql), args[1]) in held else []
 
     class NoClickHouse:
         async def query_all(self, sql: str, *_: Any, **__: Any) -> Any:
             raise AssertionError(sql)
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
-    monkeypatch.setattr(pg, "fetchval", fetchval)
+    monkeypatch.setattr(pg, "fetch_rows", fetch_rows)
     match = r"does not carry: acme/notes \(document, deletion refusal\), acme/team \(memory\)\. "
     with pytest.raises(TransferRefused, match=match):
         await exp.refuse_labelled_shadows(NoClickHouse(), {"acme": ["notes", "team"]})
