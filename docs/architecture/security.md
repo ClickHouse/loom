@@ -534,7 +534,8 @@ gave it, audited in the org.
   `writer` at most, read under `platform:<subject>` alone, never a restricted namespace or a
   collection. With none it falls through to platform reach
   ([who wields platform_admin](#who-wields-platform_admin)); the gate's grant step reads no
-  `platform:` row (`authz._grant_role`), so none admits the operator past `writer`. What
+  `platform:` row (`authz._grant_role`), so none admits the operator past `writer`. Outside
+  a restricted namespace, which its own gate decides (`authz._check_restricted`), what
   neither admits is refused in the generic words (`authz._denied_message`), with no join
   hint: `namespace.join` refuses a `platform:` subject.
 - **Each use is audited in the org.** Each namespace a platform grant admits is noted in the
