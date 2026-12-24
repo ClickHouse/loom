@@ -5,11 +5,12 @@ each with its version and its label, and keeps the ClickHouse rows. Why it keeps
 which erasures' blocks it leaves out: docs/architecture/storage-layout.md, "How a table
 moves".
 
-A tombstone is not copied: no Postgres reader needs the text it keeps. A block whose key or
-label entries Postgres cannot store is left out: no request under the Postgres authority
-can address the first, and the label-state steps (`label_state_boot`) leave out the set or
-removal entry of the second, so its label could not be judged. A text it cannot store is
-copied with U+FFFD in its place.
+A tombstone is not copied: no Postgres reader needs the text it keeps. A block whose key
+Postgres cannot store is left out, since no request under the Postgres authority can
+address it. So is one whose label entries it cannot store: the label-state steps
+(`label_state_boot`) leave out that set or removal entry, so the block would be served to
+no one, or to readers its removal keeps it from. A text it cannot store is copied with
+U+FFFD in its place.
 """
 
 from __future__ import annotations
@@ -60,9 +61,7 @@ def mode_step(ch: Any, unfinished: Unfinished) -> mode_steps.Step:
             r
             for r in kept
             if not pg_working_memory.unstorable_key(r, r["block_key"])
-            and not pg.unstorable(
-                [*(r.get("input_namespaces") or ()), *(r.get("reach_removed") or ())]
-            )
+            and not pg.unstorable([r.get("input_namespaces"), r.get("reach_removed")])
         ]
         if len(storable) < len(kept):
             log.warning(

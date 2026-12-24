@@ -265,9 +265,9 @@ def _as_copied(held: list[dict[str, Any]]) -> list[dict[str, Any]]:
 async def test_the_boot_copy_stores_each_set_as_clickhouse_holds_it(
     monkeypatch: pytest.MonkeyPatch, held: list[dict[str, Any]]
 ) -> None:
-    """Each set reads back field by field as ClickHouse held it. A run again, as after a
-    Postgres restore to before the step passed, inserts nothing and changes no stored set,
-    though ClickHouse's rows differ now."""
+    """Each set reads back field by field as ClickHouse held it. A second copy of the same
+    keys with other fields, as a run after a Postgres restore to before the step passed
+    sends, inserts nothing and changes no stored set."""
     async with _own_postgres(monkeypatch) as admin:
         assert await _copy(monkeypatch, held) == len(held)
         assert await _stored(admin) == _as_copied(held)
