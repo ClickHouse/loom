@@ -132,7 +132,9 @@ returned exactly when a provisioned profile or such an approval sorts after it.
 sets the approved modes and team access of one profile, or revokes the approval with an
 empty mode list, and names the generation the administrator read. It applies only to
 that generation and answers the new one. When another change landed first it answers
-`stale`, and the caller reads the list again before retrying.
+`stale`, and the caller reads the list again before retrying. The dashboard's **Worker
+profiles** dialog calls both operations for a collection administrator: it sends the
+generation it read as text, asks before each change and adds no check of its own.
 
 Both answer one `status`. `denied` covers every refusal of the caller, an unprovisioned
 mode or team access, and a collection that an unfinished namespace erasure may reach, so

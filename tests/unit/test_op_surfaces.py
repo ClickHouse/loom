@@ -20,6 +20,7 @@ from server.operations.dashboard import (
     AGENT_STEP,
     CODE_QUESTION,
     NOT_IN_DASHBOARD,
+    NOT_YET_IN_DASHBOARD,
     TRACKER_QUESTION,
     _named_once,
 )
@@ -125,6 +126,19 @@ def test_an_op_a_reason_names_is_on_the_dashboard():
         for other in re.findall(r"[a-z_]+(?:\.[a-z_]+)+", reason):
             assert other in OPERATIONS_BY_NAME, (name, other)
             assert "dashboard" in OPERATIONS_BY_NAME[other].reach, (name, other)
+
+
+def test_a_reason_that_says_yet_opens_with_the_interim_constant():
+    """A reason that promises a control is the interim one: it opens with
+    `NOT_YET_IN_DASHBOARD` and then names that control, so the change that adds the call
+    site finds the entry it deletes. Fails for a reason that promises a view in its own
+    words and names no control."""
+    promised = [
+        name
+        for name, reason in NOT_IN_DASHBOARD.items()
+        if re.search(r"\byet\b", reason) and not reason.startswith(f"{NOT_YET_IN_DASHBOARD}:")
+    ]
+    assert promised == []
 
 
 def test_the_assistant_sql_tool_has_no_dashboard_call_site():

@@ -1,10 +1,25 @@
 /**
  * A source worker's status words in the dashboard's sentences: how a registration's last
  * turn ended (`worker.status` on its list entry), what a preview, a registration, the
- * accounts list, a disconnect, a read of what a server supports or a listing of an
- * account's resources answered, and how a connection of the person's own account ended.
+ * accounts list, a disconnect, a read of what a server supports, a listing of an
+ * account's resources, the profile list or an approval answered, and how a connection of
+ * the person's own account ended. With them, the words of the modes a profile is read in.
  * Pure: no I/O, no React.
  */
+
+/** How a sentence names each mode a worker profile is read in. A map, so a mode that
+ *  happens to name an object member has no words. */
+export const WORKER_MODE_WORDS = new Map([
+  ["live", "live reads"],
+  ["snapshot", "snapshots"],
+  ["selected_refresh", "scheduled refreshes"],
+]);
+
+/** A mode's words as a control's label; a mode this dashboard does not know is shown as sent. */
+export function workerModeLabel(mode: string): string {
+  const words = WORKER_MODE_WORDS.get(mode);
+  return words ? words.charAt(0).toUpperCase() + words.slice(1) : mode;
+}
 
 // A map, so a word that happens to name an object member has no sentence.
 const STATUS_WORDS = new Map([
@@ -36,6 +51,25 @@ const ACCOUNT_STATUS_WORDS = new Map([
 /** The sentence for an accounts op's status; any other word as `workerStatusWords` words it. */
 export function workerAccountStatusWords(status: string): string {
   return ACCOUNT_STATUS_WORDS.get(status) ?? workerStatusWords(status);
+}
+
+// What the profile list or an approval answered instead of `ok`. `denied` is Loom's own
+// refusal, of the read or of the change. `unavailable` is about the deployment, which has
+// no routes file, and not about one worker's turn, as `workerStatusWords` reads it.
+const APPROVAL_DENIED = {
+  list: "You cannot approve worker profiles in this collection.",
+  change: "Loom refused the change and stored nothing.",
+};
+const APPROVAL_STATUS_WORDS = new Map([
+  ["stale", "This approval changed since it was shown. Check it and save again."],
+  ["unavailable", "This deployment provisions no source workers."],
+]);
+
+/** The sentence for a status of the profile list (`list`) or of an approval's change
+ *  (`change`); any other word as `workerStatusWords` words it. */
+export function workerApprovalStatusWords(status: string, call: "list" | "change"): string {
+  if (status === "denied") return APPROVAL_DENIED[call];
+  return APPROVAL_STATUS_WORDS.get(status) ?? workerStatusWords(status);
 }
 
 // What a read of what a server supports answered instead of `ok`: a refusal is about the

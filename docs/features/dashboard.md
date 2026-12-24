@@ -596,6 +596,14 @@ dialog names the source, takes how it is read and its resources, typed or picked
 the account's list, and adds it only after a preview
 ([registering a worker source](knowledge.md#registering-a-worker-source)).
 
+A collection administrator also sees **Worker profiles** there: the worker profiles the
+operator provisions for the organization, each by its whole worker id and profile digest,
+with the modes and team reads the operator allows, the field profile the operator states
+under **What leaves the worker**, and what the collection approves. **Save approval** and
+**Revoke approval** each ask first, and a change of an approval and a revoke both say
+that every source already registered on the profile in the collection ends
+([collection approvals](../architecture/mcp-source-worker-boundary.md#collection-approvals)).
+
 Above the rows the section says how many of the place's sources assigned to a worker
 subject were not verified for more than a day, and how many lost their copies to the age
 bound this week; the line is absent when both are zero. A silent source's row says for
@@ -4488,6 +4496,10 @@ routes serve the dashboard; they are not an integration surface.
 - `knowledge.source.worker_resources`: **Pick from a list**, in the dialogs that take a
   worker source's selection, reads it when it is opened, searched or paged, for the
   person's own worker account, and keeps no answer.
+- `knowledge.source.worker_profiles` and `knowledge.source.worker_approve`: the **Worker
+  profiles** dialog reads a page of profiles when it opens, is paged or has sent a
+  change, with the admin role on the collection, and sends one approval for each
+  confirmed press, with the generation it read.
 - `question.answer`: the **Answer a question** dialog of a question's panel on the Tasks
   page sends it, with the writer role on the question's namespace.
 - `decision.precedents`: a question's panel reads the precedents like it when it opens,

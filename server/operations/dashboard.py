@@ -334,7 +334,11 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             f"{NOT_YET_IN_DASHBOARD}: the Library document view's Links section → Confirm"
         ),
         "knowledge.source.live": (
-            "Requires a protected live result view; the dashboard reads stored copies"
+            "an agent or a script reads one selected resource by its exact id inside its "
+            "task and keeps the text itself; Loom stores no copy, so no page has a document "
+            "to show. A person sees the source, how it is read and who reads it in Library → "
+            "Sources, and a registration's preview checks every selected resource through "
+            "the owner's account"
         ),
         "knowledge.source.worker.claim": (
             f"{WORKER_PROTOCOL}: no person opens a turn; the Sources page shows each "
@@ -356,20 +360,17 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             f"{WORKER_PROTOCOL}: it answers ids and hashes for the worker to compare; the "
             "Documents page shows the copies as documents"
         ),
-        "knowledge.source.worker_approve": (
-            "Experimental source worker setup; the dashboard has no worker approval view yet"
-        ),
         "knowledge.source.worker_enroll": (
-            "Experimental source worker setup; the dashboard has no account enrollment view yet"
+            f"{NOT_YET_IN_DASHBOARD}: Library → Sources, Worker accounts, Enroll connection "
+            "on a profile an operator provisions"
         ),
         "knowledge.source.worker_link": (
-            "Experimental source worker setup; the dashboard has no team source view yet"
-        ),
-        "knowledge.source.worker_profiles": (
-            "Experimental source worker setup; the dashboard has no worker approval view yet"
+            f"{NOT_YET_IN_DASHBOARD}: Library → Sources, a team source's row menu, Read with "
+            "my account"
         ),
         "knowledge.source.worker_unlink": (
-            "Experimental source worker setup; the dashboard has no team source view yet"
+            f"{NOT_YET_IN_DASHBOARD}: Library → Sources, a team source's row menu, Stop "
+            "reading with my account and End a reader's link"
         ),
     },
     {"live.query": AGENT_READ},
