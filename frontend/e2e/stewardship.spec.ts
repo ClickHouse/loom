@@ -486,14 +486,53 @@ test("a page without eligible items still leads to the next shared item", async 
   expect(await violations(page)).toEqual([]);
 });
 
+for (const ignores of [false, true]) {
+  test(`a filename fragment finds the right document when the path filter is ${ignores ? "ignored" : "applied"}`, async ({ page }) => {
+    await installApi(page);
+    await page.route("**/v1/stewardship.list", (route) =>
+      route.fulfill({ json: { items: [], counts: { total: 0 }, truncated: false } }),
+    );
+    const uri = "Runbooks/Bücher/Alpha.md";
+    const matched = { source_uri: uri, title: "Book returns" };
+    const ignored = ignores ? { ignored_args: ["uri_contains"] } : {};
+    const other = { source_uri: "Runbooks/unrelated.md" };
+    await page.route("**/v1/knowledge.list", (route) => {
+      const { uri_contains, cursor } = route.request().postDataJSON();
+      if (uri_contains !== "BÜCHER") return route.fulfill({ json: { rows: [] } });
+      return route.fulfill({
+        json: cursor
+          ? { ...ignored, rows: [matched] }
+          : { ...ignored, rows: ignores ? [other] : [{ source_uri: "Bücher/Beta.md" }], next_cursor: "more" },
+      });
+    });
+    await page.route("**/v1/knowledge.search", (route) => route.fulfill({ json: { results: [] } }));
+    await page.goto("/admin/review_queue?tab=stewardship");
+    await page.getByRole("button", { name: "Add for review" }).click();
+    const picker = page.getByRole("dialog", { name: "Add for review" });
+    await picker.getByText("Documents", { exact: true }).click();
+    const field = picker.getByPlaceholder("Search documents by path or text");
+    await field.fill("x".repeat(2049));
+    await expect(picker.getByText(/Use up to 2,048 characters/)).toBeVisible();
+    await field.fill("BÜCHER");
+    const next = picker.getByRole("button", { name: "Load more" });
+    await expect(next).toBeVisible();
+    await expect(picker.getByText(other.source_uri)).toHaveCount(0);
+    if (ignores) await expect(picker.getByText("No eligible items in these results.")).toBeVisible();
+    await next.click();
+    await expect(picker.getByRole("button", { name: uri })).toBeFocused();
+    await expect(picker.getByText("Text match", { exact: true })).toHaveCount(0);
+    await expect(next).toHaveCount(0);
+  });
+}
+
 test("document search keeps successful results and a path cursor when the other search fails", async ({ page }) => {
   await installApi(page);
   await page.route("**/v1/stewardship.list", (route) =>
     route.fulfill({ json: { items: [], counts: { total: 0 }, truncated: false } }),
   );
   await page.route("**/v1/knowledge.list", (route) => {
-    const { cursor, uri_prefix } = route.request().postDataJSON();
-    if (uri_prefix?.[0] === "reverse") return route.fulfill({ status: 503, json: {} });
+    const { cursor, uri_contains } = route.request().postDataJSON();
+    if (uri_contains === "reverse") return route.fulfill({ status: 503, json: {} });
     return route.fulfill({
       json: cursor
         ? { rows: [{ source_uri: "ops/two.md" }] }
@@ -519,6 +558,7 @@ test("document search keeps successful results and a path cursor when the other 
   await search.fill("reverse");
   await expect(picker.getByText(/Path search is unavailable/)).toBeVisible();
   await expect(picker.getByRole("button", { name: "recovery.md" })).toBeVisible();
+  await expect(picker.getByText("Text match", { exact: true })).toBeVisible();
   await expect(picker.getByRole("button", { name: "Load more" })).toHaveCount(0);
 });
 

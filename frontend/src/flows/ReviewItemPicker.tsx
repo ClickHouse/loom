@@ -21,7 +21,7 @@ import { queueReadSignal } from "../views/admin/queueReadSignal";
 import { StewardshipDialog } from "./StewardshipDialog";
 
 type Kind = ItemTarget["kind"];
-type Match = { target: ItemTarget; preview: string };
+type Match = { target: ItemTarget; preview: string; textOnly?: boolean };
 type Position = { offset?: number; cursor?: string };
 type Page = { matches: Match[]; next?: Position; hint?: string };
 type Result = Page | { error: string };
@@ -85,7 +85,7 @@ async function documents(id: Identity, query: string, signal: AbortSignal, { cur
       limit: LIMIT,
       fields: ["namespace", "source_uri", "title"],
       cursor,
-      uriPrefix: query ? [query] : undefined,
+      uriContains: query,
       signal,
     }),
     query && !cursor ? searchKnowledge(id, query, TEXT_LIMIT, { filters: { words: true }, signal }) : null,
@@ -93,13 +93,20 @@ async function documents(id: Identity, query: string, signal: AbortSignal, { cur
   const page = paths.status === "fulfilled" ? paths.value : null;
   const hits = text.status === "fulfilled" ? text.value : null;
   const matches: Match[] = [];
-  for (const row of [...(page?.rows ?? []), ...(hits?.results ?? [])]) {
+  // A replica without the path filter returns an unfiltered page and a cursor.
+  const listed = page?.rows ?? [];
+  const pathRows = page?.ignored_args?.includes("uri_contains")
+    ? listed.filter((row) => row.source_uri?.toUpperCase().includes(query.toUpperCase()))
+    : listed;
+  const byPath = new Set(pathRows.map((row) => row.source_uri));
+  for (const row of [...pathRows, ...(hits?.results ?? [])]) {
     // Both a shared copy and a mirror can name a source. Only the server can tell
     // whether this namespace holds the document when an admin assigns it.
     if (!row.source_uri || (row.namespace && row.namespace !== id.namespace)) continue;
     matches.push({
       target: { kind: "document", uri: row.source_uri },
       preview: row.title || "",
+      textOnly: !byPath.has(row.source_uri),
     });
   }
   const next = page?.next_cursor;
@@ -160,7 +167,7 @@ export function ReviewItemPicker({
   const [retry, setRetry] = useState(0);
   const query = text.trim();
   const isMemory = kind === "memory";
-  const tooLong = isMemory && Array.from(query).length > 200;
+  const tooLong = Array.from(query).length > (isMemory ? 200 : 2048);
   useEffect(() => {
     if (tooLong) return;
     const controller = new AbortController();
@@ -233,10 +240,10 @@ export function ReviewItemPicker({
         <p className="m-0 text-sm text-text-muted">
           {isMemory
             ? "Only shared memories qualify. Check the writing agent when keys repeat."
-            : "Choose a shared document stored here. Synced copies qualify if this namespace stores them. Personal documents and copies stored only in a source mirror don’t."}
+            : "Search by any part of the path or by words in the document. Choose a shared copy stored in this namespace."}
         </p>
         {tooLong ? (
-          <Alert state="danger" role="alert" text="Use up to 200 characters to search for a memory." />
+          <Alert state="danger" role="alert" text={isMemory ? "Use up to 200 characters to search for a memory." : "Use up to 2,048 characters to search for a document."} />
         ) : !result ? (
           <Loading label={isMemory ? "Loading shared memories" : "Loading documents"} />
         ) : "error" in result ? (
@@ -257,7 +264,7 @@ export function ReviewItemPicker({
           </p>
         ) : (
           <ul ref={mountList} className="m-0 flex list-none flex-col gap-2 p-0">
-            {result.matches.map(({ target: item, preview }) => (
+            {result.matches.map(({ target: item, preview, textOnly }) => (
               <li key={keyOf(item)} className="min-w-0">
                 <ListRow>
                   <button
@@ -275,7 +282,11 @@ export function ReviewItemPicker({
                         <AgentBadge agent={item.agent} quiet />
                       ))}
                   </button>
-                  {preview && <div className="line-clamp-2 break-words text-sm text-text-muted">{preview}</div>}
+                  {(textOnly || preview) && (
+                    <div className="line-clamp-2 break-words text-sm text-text-muted">
+                      {textOnly && (preview ? "Text match · " : "Text match")}{preview}
+                    </div>
+                  )}
                 </ListRow>
               </li>
             ))}

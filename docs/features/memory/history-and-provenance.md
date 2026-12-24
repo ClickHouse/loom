@@ -1288,6 +1288,10 @@ are in the item's **Owners & review dates** menu. Saving an interval adds that i
 the queue. Age, use and conflicts never add items automatically. A backup owner covers
 items already on the list when their owner cannot act.
 
+Search by any part of a document's path, in any case, or by words in the document.
+For a memory, check the writer and preview before choosing. A default writer and an
+unnamed writer can hold different memories with the same key.
+
 The first review is due immediately. A signed-in writer or admin selects **Review** to
 read the content and confirm it, request a correction or ask for evidence. Confirmation
 starts the interval. A content change calls for another review. **Review history** shows
