@@ -9,7 +9,10 @@ by kind. The first reads up to the key that ends the page, which a narrow pass f
 so a page's time follows the page; the counts read the whole window, once a read, or
 once a page under a retention window. No
 entry carries a value, a hash or a label, so the op reads no head and probes no
-refusal, and a delete stays listed after the deleted row itself is gone.
+refusal, and a delete stays listed after the deleted row itself is gone. Its one text is
+the `source_trace` each after version's writer sent, which makes it a content read: an
+audience narrows it and its run records the namespace, and it writes no read receipt,
+since it recalls no item (`receipt_census.INSPECT`).
 
 The answer applies the erasure fence read after its content: when the ledger names a
 user, the statements run again without that user's keys and without any key that holds

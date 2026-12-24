@@ -17991,6 +17991,8 @@ export interface MemoryChangeRequestsOutput {
 }
 
 export interface MemoryChangesInput {
+  /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
+  audience?: string | null;
   reply_chars?: number | null;
   reply_offset?: number | null;
   reply_item_offset?: number | null;
@@ -18029,6 +18031,7 @@ export interface MemoryChange {
 }
 
 export interface MemoryChangesOutput {
+  audience?: string | null;
   since: string; // date-time
   until: string; // date-time
   changes: MemoryChange[];
@@ -29764,7 +29767,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "memory.chain", group: "memory", method: "chain", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 500, audit: false, readOnly: true, appliedFields: {"audience": "audience"} },
   { name: "memory.change_request_decide", group: "memory", method: "changeRequestDecide", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "memory.change_requests", group: "memory", method: "changeRequests", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
-  { name: "memory.changes", group: "memory", method: "changes", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
+  { name: "memory.changes", group: "memory", method: "changes", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "memory.clean_up", group: "memory", method: "cleanUp", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "memory.clear", group: "memory", method: "clear", idempotent: true, role: "admin", maturity: "stable", budgetP99Ms: 600, audit: true, readOnly: false },
   { name: "memory.consolidate", group: "memory", method: "consolidate", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 15000, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },

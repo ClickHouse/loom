@@ -143,7 +143,7 @@ the field.
 | Operation               | Role   | Answers                                                                                                                        |
 | ----------------------- | ------ | ------------------------------------------------------------------------------------------------------------------------------ |
 | `memory.history`        | viewer | Every version of a key, newest first, including tombstoned and redacted versions.                                              |
-| `memory.changes`        | viewer | The keys that changed between two record times, with the kind of each change and no text.                                      |
+| `memory.changes`        | viewer | The keys that changed between two record times, with the kind of each change and no memory text.                               |
 | `memory.provenance`     | viewer | Where the live row came from: source trace, writer, source class, the conversation it was extracted from.                      |
 | `memory.evidence`       | viewer | The source turns a fact was extracted from, with the supporting span and how each link was made.                               |
 | `memory.backlinks`      | viewer | What points at a row: versions, digests, typed links in and out, evidence count, entity neighbours.                            |
@@ -336,8 +336,11 @@ before and after with the time each was recorded, `changed_at`, the `actor`,
 `source_class` and `source_trace` of the after version, `text_changed` and
 `versions_in_window`. The `actor` is who wrote the value the after version holds: for a
 `deleted` change it is the writer of the version that was removed, and
-[the audit log names who removed it](#who-removed-a-memory). No entry carries a text:
-read the two versions with `memory.get` and `version`, which applies that read's guards.
+[the audit log names who removed it](#who-removed-a-memory). The `source_trace` is free
+text its writer sent, so the op is a content read: it takes `audience` and answers only
+what the caller and the audience both read, like `memory.history`. No entry carries the
+memory's text: read the two versions with `memory.get` and `version`, which applies that
+read's guards.
 The kind is the first of these that
 holds, where in force means the status is `active` or `conflicted`:
 

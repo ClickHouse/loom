@@ -201,7 +201,7 @@ Make a memory kept for one session, branch or person apply everywhere, as a new 
 | `namespace` | `str` | The namespace that holds the memory; '' when not found. |
 | `scope_before` | `str` | Where the memory applied before the call (`fact_scope`); '' when not found. |
 | `scope_after` | `str` | Where it applies after the call; the same as `scope_before` when nothing was written. |
-| `fact_branch` | `str` | The branch of the branch scope the call removed or restored, or of the one the memory keeps when nothing was written, as memory.get serves it; '' for any other scope and for a tag that is no branch name in a line's form. |
+| `fact_branch` | `str` | The branch of the branch scope the call removed or restored, or of the one the memory keeps when nothing was written, as memory.get serves it; '' for any other scope and when no `branch:` tag is a branch name in a line's form. |
 | `new_version` | `int \| None` | The written version; None when nothing was written. |
 | `content_sha256` | `str` | The SHA-256 of the written version's value; '' when nothing was written. |
 | `conflict_verdict` | `str \| None` | The conflict verdict of the written version, as memory.update_by_id answers it; None when nothing was written. |
@@ -619,6 +619,7 @@ List the keys of a namespace that changed between two record times and how each 
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
 | `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
@@ -637,6 +638,7 @@ List the keys of a namespace that changed between two record times and how each 
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `since` | `datetime` | The two record times used; `until` is the first page's now when it was not sent. |
 | `until` | `datetime` |  |
 | `changes` | `list[MemoryChange]` | One entry a changed key, in key order. |
@@ -1495,7 +1497,7 @@ WHAT: Fetch one memory by exact `memory_key`.
 | `stage` | `Literal['', 'decided', 'undecided']` | decided \| undecided \| "" (memory_stage.stage_of): undecided is an idea put forward and never decided, which automatic recall (session start, prompts, file edits, the stack) leaves out; "" for a row outside coding captures and decisions. |
 | `kept_tags` | `list[str]` | The tags to write in place of `tags` when a person decides this row, which reads undecided by its tags (memory_stage.adopted_tags(tags, ("user",))). [] for any other row. |
 | `fact_scope` | `Literal['everywhere', 'session', 'branch', 'person']` | Where the row applies, from its tags (`fact_scope`): `session`, `branch` or `person` for a row kept for one session, branch or person. |
-| `fact_branch` | `str` | The branch a branch row is kept for, its `branch:` tag as stored when that is a branch name in the form a line names one; left out on any other row and tag, whose label reads `(applies to one branch)` (`fact_scope.wire_of`). |
+| `fact_branch` | `str` | The branch a branch row is kept for: its first `branch:` tag, as stored, that is a branch name in the form a line names one (`fact_scope.wire_of`); left out on any other row and when no tag is in that form. |
 | `fact_scope_label` | `str` | Whose a person row is: `(applies to you)` for the caller's, `(applies to <writer>)` when its last writer is its person, else `(applies to one person)`; left out on any other row. |
 | `lock_mode` | `str` | Lock in force (memory.lock). '' = unlocked or lapsed. |
 | `lock_reason` | `str` | Why the lock was set, as the locker gave it; '' when unlocked. |

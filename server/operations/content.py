@@ -129,10 +129,10 @@ NOT_CONTENT_SUFFIXES: Final[Mapping[str, str]] = {
 }  # fmt: skip
 
 # How each op that answers content serves per-item content (`server.core.per_item_scope`),
-# and each read whose answer names rows without their text (`memory.keys`, `memory.changes`,
-# `task.counts`). A bulk read pages or exports a scope's rows; a recall read is what a client
-# recalls into a session; a rendered block is shown to readers Loom cannot check one by
-# one; every other content op is a read. An op with no class answers no content:
+# and each read whose answer names rows without their text (`memory.keys`, `task.counts`).
+# A bulk read pages or exports a scope's rows; a recall read is what a client recalls into
+# a session; a rendered block is shown to readers Loom cannot check one by one; every
+# other content op is a read. An op with no class answers no content:
 # `tests/unit/test_census_classes.py` refuses a content op that has none.
 _BULK: Final = (
     "memory.bulk_get", "memory.export_evidence", "memory.keys", "memory.list",

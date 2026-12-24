@@ -120,6 +120,35 @@ def test_scope_of_by_precedence() -> None:
         assert fact_scope.wire_of(["scope:branch", tag]) == ("branch", "")
 
 
+@pytest.mark.parametrize(
+    ("first", "second", "served"),
+    [
+        # A tag no line names, then one a line names: the second is served.
+        ("branch:Feat/X", "branch:feat/x", "feat/x"),
+        ("branch:", "branch:feat/x", "feat/x"),
+        # Two a line names: the first is served, and the line it names serves the row.
+        ("branch:feat/x", "branch:feat/y", "feat/x"),
+        ("branch:feat/y", "branch:feat/x", "feat/y"),
+        # Neither: no branch is served.
+        ("branch:Feat/X", "branch:fix/#12", ""),
+    ],
+)
+def test_the_served_branch_is_a_tag_whose_line_serves_the_row(
+    first: str, second: str, served: str
+) -> None:
+    """`wire_of` serves the first `branch:` tag in a line's form, whatever its place among
+    the row's tags, so the branch a read and its label name is always one whose line
+    `in_line` serves the row on."""
+    tags = ["scope:branch", first, second, f"repo:{REPO}"]
+    assert fact_scope.wire_of(tags) == ("branch", served)
+    # The lines a request can name for these tags: each one's branch, normalized.
+    named = {fact_scope.normalize_branch(t.removeprefix("branch:")) for t in (first, second)}
+    serving = {
+        b for b in named - {""} if fact_scope.in_line(tags, "-", ServeLine(repo=REPO, branch=b))
+    }
+    assert (served in serving) if served else not serving
+
+
 def test_kept_tags() -> None:
     tags = ["topic", "scope:session", "lineage:s-abc", *BRANCH_TAGS, "scope:person", "person:ab"]
     assert fact_scope.kept_tags(tags) == ["topic", "lineage:s-abc", "branch:feat/x", f"repo:{REPO}"]

@@ -16483,7 +16483,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"memory.bulk_set":                        {{"audience", "audience"}},
 	"memory.chain":                           {{"audience", "audience"}},
 	"memory.change_requests":                 {{"reply_offset", ""}, {"audience", "audience"}},
-	"memory.changes":                         {{"reply_offset", ""}},
+	"memory.changes":                         {{"reply_offset", ""}, {"audience", "audience"}},
 	"memory.clean_up":                        {{"reply_offset", ""}},
 	"memory.consolidate":                     {{"audience", "audience"}},
 	"memory.copy_rule.list":                  {{"reply_offset", ""}},

@@ -16821,6 +16821,7 @@ type MemoryChangeRequestsOutput = ChangeRequestsOutput
 
 // MemoryChangesInput is the request to memory.changes.
 type MemoryChangesInput struct {
+	Audience        Optional[string] `json:"audience,omitempty"`
 	ReplyChars      Optional[int64]  `json:"reply_chars,omitempty"`
 	ReplyOffset     Optional[int64]  `json:"reply_offset,omitempty"`
 	ReplyItemOffset Optional[int64]  `json:"reply_item_offset,omitempty"`
@@ -16844,6 +16845,7 @@ type MemoryChangesOutput struct {
 	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
 	Mirrored    *bool              `json:"mirrored,omitempty"`
 	Degraded    *[]string          `json:"degraded,omitempty"`
+	Audience    Optional[string]   `json:"audience,omitempty"`
 	Since       string             `json:"since"`
 	Until       string             `json:"until"`
 	Changes     []MemoryChange     `json:"changes"`

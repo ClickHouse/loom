@@ -9180,7 +9180,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "memory.bulk_set": {"audience": "audience"},
     "memory.chain": {"audience": "audience"},
     "memory.change_requests": {"reply_offset": "", "audience": "audience"},
-    "memory.changes": {"reply_offset": ""},
+    "memory.changes": {"reply_offset": "", "audience": "audience"},
     "memory.clean_up": {"reply_offset": ""},
     "memory.consolidate": {"audience": "audience"},
     "memory.copy_rule.list": {"reply_offset": ""},
@@ -33311,6 +33311,7 @@ class ChangeSuggestion(TypedDict, total=False):
 class MemoryChangesInput(TypedDict, total=False):
     "List the keys of a namespace that changed between two record times and how each"
 
+    audience: NotRequired[Optional[str]]
     reply_chars: NotRequired[Optional[int]]
     reply_offset: NotRequired[Optional[int]]
     reply_item_offset: NotRequired[Optional[int]]
@@ -33331,6 +33332,7 @@ class MemoryChangesInput(TypedDict, total=False):
 class MemoryChangesBody(TypedDict, total=False):
     "List the keys of a namespace that changed between two record times and how each"
 
+    audience: NotRequired[Optional[str]]
     reply_chars: NotRequired[Optional[int]]
     reply_offset: NotRequired[Optional[int]]
     reply_item_offset: NotRequired[Optional[int]]
@@ -33349,6 +33351,7 @@ class MemoryChangesBody(TypedDict, total=False):
 
 
 class MemoryChangesOutput(TypedDict, total=False):
+    audience: NotRequired[Optional[str]]
     since: Required[str]  # date-time as ISO-8601 text
     until: Required[str]  # date-time as ISO-8601 text
     changes: Required[list["MemoryChange"]]

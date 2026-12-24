@@ -286,7 +286,7 @@ class MemoryHistoryOutput(AudienceEcho):
 # ============================================================
 
 
-class MemoryChangesInput(ReplyResume, PerItemInput):
+class MemoryChangesInput(ReplyResume, PerItemInput, AudienceInput):
     """List the keys of a namespace that changed between two record times and how each
     changed. Each entry names the writer its newest version stores: for a `deleted`
     change that is the writer of the removed version, and the audit log names who
@@ -346,7 +346,7 @@ class MemoryChange(BaseModel):
     # (`audit.list`) names who removed it.
     actor: str = ""
     source_class: str = ""
-    source_trace: str = ""
+    source_trace: Annotated[str, CONTENT] = ""
     # The texts of the two versions differ; false for a change of state alone.
     text_changed: bool
     # How many versions of the key were recorded inside the window.
@@ -360,7 +360,7 @@ class MemoryChange(BaseModel):
         return self
 
 
-class MemoryChangesOutput(BaseModel):
+class MemoryChangesOutput(AudienceEcho):
     # The two record times used; `until` is the first page's now when it was not sent.
     since: datetime
     until: datetime

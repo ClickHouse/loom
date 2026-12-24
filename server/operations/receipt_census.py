@@ -165,8 +165,8 @@ _INSPECT_OPS: Final = (
     "knowledge.dedup_list", "knowledge.gaps.list", "knowledge.inspect", "knowledge.source.held",
     "learnings.list",
     "memory.auto_retirements", "memory.backlinks", "memory.chain", "memory.change_requests",
-    "memory.definitions.disputes", "memory.lineage", "memory.proposals", "memory.provenance",
-    "memory.search_trace", "memory.search_trace_log", "memory.suggestions",
+    "memory.changes", "memory.definitions.disputes", "memory.lineage", "memory.proposals",
+    "memory.provenance", "memory.search_trace", "memory.search_trace_log", "memory.suggestions",
     "memory.user_corrections.list", "namespace.worklist", "run.reliance", "session.receipt",
 )  # fmt: skip
 

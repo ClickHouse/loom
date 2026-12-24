@@ -18637,6 +18637,25 @@ in ClickHouse as before.
      and `tests/unit/test_recording_summaries.py` check N's side; the mixed-version gate
      does not check this rule.
 
+783. **`memory.changes` is a content read** (no migration; `audience` on the op and its
+     echo in the answer). N classes each entry's `source_trace`, the free text the after
+     version's writer sent, as content, as `memory.get` and `memory.history` class
+     theirs. So on N the op reads for the audience its field, the `X-Loom-Audience`
+     header or the token's `aud_principal` claim names, serves under it only the rows of
+     no one user, and echoes it (rule 660); it records the namespace among its run's
+     reads, refuses a bot that must name an audience and names none (rule 666), and
+     refuses a grants-only bot in the words of a namespace that does not exist. N-1
+     answers as before: it names the field in `ignored_args`, reads neither the header
+     nor the claim, and answers for the caller alone with no echo, which the SDKs and
+     `loom call` read as not applied when they sent an audience; it serves a bot that
+     names no audience, records no run read for the call, and refuses a grants-only bot
+     by the op's name. Each replica answers by its own rule, and neither stores anything
+     N-1 cannot read, so a rollback needs no step.
+     `tests/unit/test_memory_changes.py`,
+     `tests/unit/test_returns_content_audience_models.py` and
+     `tests/unit/test_applied_fields.py` check N's side; the mixed-version gate does not
+     check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

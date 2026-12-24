@@ -154,15 +154,19 @@ def private_to(tags: Iterable[str]) -> str:
 
 
 def wire_of(tags: Iterable[str]) -> tuple[FactScope, str]:
-    """(scope, branch) as a read serves them: the branch of a branch row as stored when it
-    is a branch name in its normalized form (`normalize_branch`), "" for any other row or
-    tag. A write without `only_for` keeps its tags as sent, so a copied row's `branch:` tag
-    is its writer's text: a read, and every label that quotes the branch, serves only a
-    name whose line serves the row (`in_line` compares the stored tag exactly)."""
+    """(scope, branch) as a read serves them: the branch of a branch row is its first
+    `branch:` tag, as stored, that is a branch name in its normalized form
+    (`normalize_branch`), "" for any other row and when no tag is. A write without
+    `only_for` keeps its tags as sent, so a copied row's `branch:` tags are its writer's
+    text: a read, and every label that quotes the branch, serves only a name whose line
+    serves the row (`in_line` compares each stored tag exactly, so a line matches only a
+    tag in that form)."""
     tags = [str(t) for t in tags]
     scope = fact_scope_of(tags)
-    branch = tag_value(tags, BRANCH_PREFIX) if scope == "branch" else ""
-    return scope, branch if normalize_branch(branch) == branch else ""
+    if scope != "branch":
+        return scope, ""
+    named = (t[len(BRANCH_PREFIX) :] for t in tags if t.startswith(BRANCH_PREFIX))
+    return scope, next((b for b in named if b and normalize_branch(b) == b), "")
 
 
 def kept_tags(tags: Sequence[str]) -> list[str]:

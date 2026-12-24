@@ -461,9 +461,12 @@ async def test_a_read_whose_every_reading_meets_a_new_erasure_is_refused(
 
 
 def test_an_entry_and_the_answer_carry_no_value() -> None:
-    """The op returns no text: no field of an entry or of the answer holds a value, a
-    preview, a hash, a tag or an entity."""
+    """The op returns no memory text: no field of an entry or of the answer holds a value,
+    a preview, a hash, a tag or an entity. Its one content is the free text each after
+    version's writer sent as `source_trace`, so the op is a content read: it takes the
+    audience and echoes it."""
     from server.memory.api.models_temporal import MemoryChangesOutput
+    from server.operations.content import content_fields
 
     content = {
         "value",
@@ -486,8 +489,10 @@ def test_an_entry_and_the_answer_carry_no_value() -> None:
         "truncated",
         "next_cursor",
         "coverage",
+        "audience",
     }
     assert MemoryChangesOutput.model_fields["coverage"].is_required()
+    assert content_fields(MemoryChangesOutput) == ["changes[].source_trace"]
 
 
 async def test_an_entry_dates_a_judged_retirement_by_its_own_time(
