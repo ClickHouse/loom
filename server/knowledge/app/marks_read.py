@@ -385,6 +385,9 @@ async def _decisions(
 
 
 async def _hints(org: str, got: Key | None, listed: RestsOnEntries | None) -> Hints | None:
+    """The namespace hints of a get's Rests on entries, by its parse record: a get whose
+    answer cuts the frontmatter takes them by the entries it serves
+    (`decision_mark_reads.served_hints`)."""
     if got is None or listed is None:
         return None
     return await decision_mark_reads.namespace_hints(org, listed.warnings, doc_namespace=got[0])

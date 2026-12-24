@@ -26,10 +26,12 @@ from server.knowledge.app.marks_read import DocumentMarks, PageMarks, SectionInd
 from server.knowledge.domain import hidden_text, provenance, sections
 from server.knowledge.domain.decision_links import split_address
 from server.knowledge.domain.discussion import Turn, TurnMap
+from server.knowledge.domain.document_links import LinkWarning
 from server.knowledge.domain.document_review import NO_RULES
 from server.knowledge.domain.hidden_text import Part, Served, ServedPassage
 from server.knowledge.store import documents
 from server.knowledge.store.documents import DocumentRow
+from server.memory.app import decision_targets
 from server.memory.app.decision_targets import ReaderView
 
 # Stored text: four parts of five characters, each with its separator.
@@ -353,6 +355,40 @@ def test_a_hidden_cut_serves_what_the_rest_of_the_frontmatter_declares() -> None
         output = document_reads._get_output(row, row.source_uri, include_hidden=include)
         document_reads._living(output, row, page, NO_RULES, None)
         assert _rests_and_replaces(output) == (decisions, replaced_uris)
+
+
+async def test_a_hidden_cut_hints_the_keys_the_rest_of_the_frontmatter_declares(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The record names six unknown bare keys, the first in a hidden frontmatter passage,
+    and the marks read looked a hint up for the first five: a default read serves the
+    other five, each with the namespace it may be named in, the last one too."""
+    keys = [f"decision:{c * 16}" for c in "0abcde"]
+    parts = hidden_text.join_parts(
+        [
+            Part("---\ndecisions:"),
+            Part(f"  - {keys[0]}", "vanish"),
+            Part("".join(f"  - {k}\n" for k in keys[1:]) + "---\nrelease notes"),
+        ]
+    )
+    spans = hidden_text.spans_json(parts.spans, checked=True)
+    row = _row(parts.content, "person", {}).model_copy(update={"hidden_json": spans})
+    warnings = [LinkWarning("unknown", "decisions", k) for k in keys]
+    record = {k: ("code-shop",) for k in keys[:5]}
+    page = dataclasses.replace(
+        _declared(row, ()), rests_on=RestsOnRead([], [], warnings), hints=record
+    )
+
+    async def hints(_org: str, wanted: Any, **_: Any) -> dict[str, tuple[str, ...]]:
+        return {k: ("code-shop",) for k in wanted}
+
+    monkeypatch.setattr(decision_targets, "namespace_hints", hints)
+    output = document_reads._get_output(row, row.source_uri)
+    document_reads._living(
+        output, row, await document_reads._cut_hints("acme", output, row, page), NO_RULES, None
+    )
+    assert [e.declared for e in output.rests_on or ()] == keys[1:]
+    assert all(e.message.endswith(f" Write code-shop/{e.declared}.") for e in output.rests_on)
 
 
 def test_a_read_at_a_past_time_refuses_exclude() -> None:
