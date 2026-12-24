@@ -13080,8 +13080,8 @@ in ClickHouse as before.
      both names until every replica runs N. After a rollback N-1 answers the version 3
      lists `page_expired` until they expire. `tests/unit/test_parked_refs.py` checks
      that a version 2 reader answers a version 3 list as missing. The mixed-version
-     gate asks the base build to serve N's document pages for `knowledge.search` and
-     `search.query`. A base build with the reply budget but no version 3 reader answers
+     gate sends N's document pages for `knowledge.search` and `search.query` to the
+     base build. A base build with the reply budget but no version 3 reader answers
      `page_expired` with no hits. A version 3 reader serves the same chunks in N's order.
      In the other direction, the gate checks that N serves the memory page the base
      build's `search.query` names.
