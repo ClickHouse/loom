@@ -19,6 +19,7 @@ import pytest
 from server.core import ch
 from server.core.datetimes import utc_now
 from server.core.errors import OverloadedError, ValidationError
+from server.core.field_classes import EVERY, MASKED, Declaration
 from server.live.api.models import HANDLE_ID_PATTERN, LiveCallIn, LiveQueryInput
 from server.live.app import handles, query
 from server.live.app.handles import (
@@ -35,6 +36,7 @@ from server.settings import settings
 from tests.fixtures.live.clickhouse import ch_operation
 from tests.fixtures.live.handles import MemoryHandles, RowsEngine, serve
 from tests.fixtures.live.registrations import ScriptedReach, reach
+from tests.unit._field_class_world import classed_world
 
 ROOT = Path(__file__).resolve().parents[2]
 _COLUMNS = (("id", "UInt64"), ("pad", "String"))
@@ -270,6 +272,29 @@ async def test_the_caller_that_stored_a_handle_pages_it_in_order(held: MemoryHan
         if not page.more:
             break
     assert got == rows
+
+
+async def test_a_page_read_masks_rows_for_the_classes_the_caller_reads_now(
+    held: MemoryHandles, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a handle stored while its caller read a field class serves the class's
+    values once the class is revoked, or masks a row under another namespace than the one
+    it is filed under."""
+    classed = classed_world(
+        monkeypatch, [Declaration("team", "pad", "customer_id", "facet:events/pad")]
+    )
+    classed.held["team"] = EVERY
+    who = _reach()
+    ref = await _store({"team": [[0, "ACME-7"]], "ops": [[1, "ACME-7"]]}, who=who)
+    assert ref is not None
+    page = await _read(ref.handle_id, who)
+    assert isinstance(page, HandlePageRead) and page.rows == ((0, "ACME-7"), (1, "ACME-7"))
+    del classed.held["team"]
+    page = await _read(ref.handle_id, who)
+    assert isinstance(page, HandlePageRead)
+    assert page.rows == ((0, MASKED), (1, "ACME-7"))
+    assert page.sizes == tuple(len(json.dumps(list(r))) for r in page.rows)
+    assert classed.counted == [("customer_id", "live", 1)]
 
 
 async def test_a_read_loads_the_rows_of_only_the_pages_the_process_grants(

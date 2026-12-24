@@ -6757,6 +6757,8 @@ in ClickHouse as before.
      `table_copied:audit_keys`, which copies every audit key into Postgres and deletes the
      copied rows from ClickHouse (rule 653), `heads_copied:working_memory`, which copies
      the live working-memory blocks and keeps the ClickHouse table (rule 410),
+     `heads_copied:label_sets` and `heads_copied:label_removals`, which copy the label
+     sets and removal entries labelled writes stored and keep the ClickHouse tables,
      `queue_carried:code_scip_batches`, which carries the
      compiler-tier batches still to apply (rule 408), `table_copied:service_accounts` and
      `table_copied:machine_identities`, which copy every service-account token and bot into
@@ -15323,15 +15325,25 @@ in ClickHouse as before.
      path holds one). N
      starts no job for a network remote `code.repo.add` does not take. Among them:
      `host:path` with no login, a `login@host:path` whose login holds a character
-     outside letters, digits, `_`, `.` and `-`, a scheme other than `https` and `ssh`
+     outside letters, digits, `_`, `.` and `-` or starts with `-`, or whose path
+     starts with `//`, a scheme other than `https` and `ssh`
      (`git+ssh://` and `ssh+git://` included), a user name under `https://`, a
      password under `https://` or `ssh://`, a query or a fragment, a
      URL with no repository path, a dot segment in the path, a port that is no
-     number, a host outside ASCII, `git@[address]:path`, a square bracket anywhere
-     but around the address in the host position, written or percent-encoded, an
-     SSH URL whose login holds a percent-encoded `/` or `:`, and a remote that
-     reads as `local/<10 hex>/<name>`, the name of an entry added by path
-     (rule 649). The token goes in
+     number, port 0, a host outside ASCII, `git@[address]:path`, a square bracket
+     anywhere but around the address in the host position, written or
+     percent-encoded, an SSH URL whose login holds a percent-encoded `/` or `:`, and
+     a remote that reads as `local/<10 hex>/<name>`, the name of an entry added by
+     path (rule 649). N's `code.repo.add` and `code.repo.remote_branches` refuse
+     port 0, such a login, such a path and a remote that holds a character that does
+     not print with `BAD_REPO`, N's `code.repo.add_branch` refuses an entry whose
+     remote is one of them with `REMOTE_REFUSED`, and N builds no URL of the
+     Forgejo API and no pull request or issue link of a Forgejo entry whose remote
+     the parser refuses for one of them; the parser, through which `code.repo.add`,
+     `code.repo.remote_branches` and those URLs read a remote, drops the white
+     space at its ends first; N-1 takes a URL sent with port 0, or with a tab
+     inside it, and stores it
+     without the port or the tab, a row both builds read alike. The token goes in
      `github_token`: an operator entry whose URL keeps a user name under `https://`,
      or a password, is not read (rule 731). For an entry added with
      `code.repo.add` or `code.repo.add_branch` whose remote N starts no job for:
@@ -15340,8 +15352,11 @@ in ClickHouse as before.
      none, the operator lists the repository over a path on the server. No fleet
      gate. After a rollback N-1 starts the jobs again and clears the record at its
      next pass.
-     `tests/unit/test_egress_senders.py`, `tests/unit/test_code_git_proxy.py` and
-     `tests/unit/test_code_git_proxy_wire.py` check N's side; the mixed-version gate
+     `tests/unit/test_egress_senders.py`, `tests/unit/test_code_git_proxy.py`,
+     `tests/unit/test_code_git_proxy_wire.py`,
+     `tests/unit/test_code_repo_remote_branches.py`,
+     `tests/unit/test_code_repo_self_service.py` and
+     `tests/unit/test_code_remote_spec.py` check N's side; the mixed-version gate
      does not check this rule.
 
 668. **Org admins list their org's bots, cut to their view** (no migration; wire change):
@@ -18412,7 +18427,69 @@ in ClickHouse as before.
      `tests/unit/test_cli_client_resolution.py` check N's answers, rows and line. The
      mixed-version gate does not check this rule.
 
-776. **A first index an N-1 ingest worker finishes** (`backfill_edges_owed:index` and
+776. **The audit row of a key a request to forget removed** (no migration, no stored
+     form, no statement): on N a request to forget that `memory.set_from_messages` lands
+     writes one `memory.delete` audit row for each key it removed, naming who asked, the
+     key and `via`, with `queued` for a window replayed from the queue and an
+     `unconfirmed` outcome for a key whose delete failed or was cancelled. A delete the
+     server refused wrote no tombstone and leaves no row. N-1 writes none: under the
+     ClickHouse authority a key it removes this way has no audit row. A window is
+     extracted by the build of the replica that takes it, so a removal has its row only
+     where a replica on N extracted the window, which is every window once every replica
+     runs N. The insert fails open, as an op's audit row does: a row whose insert failed
+     is counted (`audit_writes_dropped`), and a process that stops before the insert
+     writes none. The audit rows are ordinary ones: a rollback needs no step. The
+     dashboard of N-1 knows no `outcome` and words an `unconfirmed` row as a memory that
+     was deleted, until the browser loads N's bundle.
+     `tests/unit/test_forget_and_switch.py` checks N's side, and the mixed-version gate
+     does not check this rule.
+
+777. **Field classes are written once every replica masks them**
+     (`393_grant_field_classes.sql` and `pg_migrations/160_grant_field_classes.sql`;
+     `field_classes.FIELD_CLASSES_MIGRATION`). N masks the values of a facet field a
+     source profile declares with a class, and reads the classes a grant lists from the
+     grant's `field_classes` column, which N-1 neither writes nor reads. N-1 would serve
+     a classed value in clear, store a facet rule's `field_class` it then refuses to
+     read, and write a grant row without the column, which a ClickHouse insert fills
+     with `[]`. So N refuses a `grants.create` that lists `field_classes`, and a profile
+     apply or source add whose facet rule gains a class, 503 `OVERLOADED`
+     `rollout_incomplete` with a 30-second retry until `machines.fleet_at` says every
+     live process runs migration 393: no class exists while N-1 serves, so N masks
+     nothing N-1 serves. On ClickHouse, a grant N-1 writes once classes exist lists
+     none, which masks more and never less; N's next write of the grant without the
+     field keeps the classes of its live row. Under the Postgres authority, N-1's upsert
+     sets only the columns it knows, so a grant it writes keeps the classes stored on
+     the row, through a role change and through a revocation and a new grant. A
+     rollback leaves the column and the rules: the earlier build reads a grant row
+     without its classes and serves every value in clear, and refuses a profile whose
+     stored facet rule names a class, as for any rule it cannot read, so it derives
+     nothing for that source. Before a rollback, an admin removes `field_class` from
+     every profile's facet rules, restricts the namespaces whose readers must not see
+     the values, and under the Postgres authority clears every grant's classes
+     (`field_classes: []`), so a grant revoked during the rollback lists none once N
+     serves again ([upgrades](../operations/upgrades.md#field-classes)).
+     `tests/unit/test_field_classes.py`, `tests/unit/test_grant_cache_classes.py` and
+     `tests/unit/test_field_masking.py` check N's side; the mixed-version gate checks that
+     a grant each build writes reads on the other, N's refusal while N-1 serves, N's
+     write of `[]`, N-1's `ignored_args`, N's write of a class once N-1 stops and its
+     role change that keeps it, and that a grant N-1 revokes and writes again lists no
+     class.
+778. **Writes are labelled once every replica stores labelled rows**
+     (`394_write_labels_gate.sql`, no statement; `label_scope.WRITE_LABELS_MIGRATION`): N
+     stores a `memory.set`, `memory.pin` or `knowledge.upsert` whose label names a
+     namespace in the target's derived shadow once every live process runs
+     `373_run_reads.sql` (`label_scope.LABEL_MIGRATION`), which N-1 runs too. N-1 serves no
+     shadow row, so a row N stored labelled stays hidden from it, but it computes no label:
+     it stores the same write unlabelled in the target and names the label fields in
+     `ignored_args`. N-1's conflict resolver skips no shadow, so N flags no shadow row
+     `conflicted` and leaves none owed a judgement: N-1 finds none to judge against another
+     label set's rows. So `ops.capabilities` and `/v1/whoami` answer `write_labels: pending`
+     until `machines.fleet_at` says every live process runs the gate migration, and a
+     client built with `require_write_labels` holds those writes until then
+     ([labels](labels.md#rolling-upgrades)). The mixed-version gate checks that N reports
+     `pending` beside an N-1 without the gate migration (`labelled_rows_across`).
+
+779. **A first index an N-1 ingest worker finishes** (`backfill_edges_owed:index` and
      `backfill_head:index` in `loom.code_index_state`, no migration): once every file is
      indexed, N resolves their edges again in slices before it writes `git_head`. N-1 knows
      neither the pass nor the pinned commit: it takes the cursor at the end as done and
@@ -18648,6 +18725,14 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   `audience_bound` (`consent_audiences_wait_for_the_fleet`, rule 683; skipped where the
   base build has the column or serves no delegation, and the refusal where it reads no
   audience);
+- a grant a base build without the grant column writes lists no field class on this
+  build, the base build lists this build's grants, and while it serves this build
+  refuses a `grants.create` that lists `field_classes` with a 503 `OVERLOADED`
+  `rollout_incomplete` and a 30-second retry, writes one that lists `[]`, and the base
+  build names `field_classes` in `ignored_args`; once the base build stops, this build
+  writes a class and a role change it writes keeps it, and once the base build serves
+  again a grant it revokes and writes again lists no class (`grant_field_classes_across`,
+  rule 777; skipped where the base build has the column);
 - a report filed through this build that cites a schema check's result is served by
   this build with the reference, and this build takes more evidence on it; a base build
   that does not know the reference kind serves the report without the reference and

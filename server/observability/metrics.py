@@ -145,6 +145,7 @@ _question_events: Any = None
 _run_label_refusals: Any = None
 _run_reads_incomplete: Any = None
 _run_reads_recorded: Any = None
+_run_reads_label_fallback: Any = None
 _write_derivation_missing: Any = None
 _write_label_declared_empty: Any = None
 _op_cost: Any = None
@@ -180,6 +181,7 @@ _security_events: Any = None
 _read_audience: Any = None
 _members_in: Any = None
 _code_audience_config: Any = None
+_masked_values: Any = None
 _orgs_signed_up: Any = None
 _jit_orgs_created: Any = None
 _identity_index_skips: Any = None
@@ -306,6 +308,7 @@ def init_domain_metrics(meter: Any) -> None:
         _init_rerank_instruments(meter)
         _init_read_receipt_instruments(meter)
         _init_live_instruments(meter)
+        _init_field_class_instruments(meter)
         _init_upstream_budget_instruments(meter)
         from server.observability import pg_pipeline
 
@@ -1074,7 +1077,7 @@ def _init_run_instruments(meter: Any) -> None:
     global _run_progress_parts, _run_active_rows, _run_intent_overlaps, _run_links_resolved
     global _code_why_verdicts, _question_events
     global _run_label_refusals, _run_reads_incomplete, _run_reads_recorded
-    global _write_derivation_missing, _write_label_declared_empty
+    global _run_reads_label_fallback, _write_derivation_missing, _write_label_declared_empty
     # The parts of each run.progress call (its live state, its checks, its commits and pull
     # request), by whether they were applied: a rising share not applied means clients
     # report on runs that are closed, not theirs or without a repository, or past a run's
@@ -1154,6 +1157,18 @@ def _init_run_instruments(meter: Any) -> None:
     _run_reads_recorded = meter.create_counter(
         name="loom.run.reads_recorded",
         description="Rows written to runs' records of the namespaces they read",
+        unit="1",
+    )
+    # Namespaces a reply's record took without their served rows' label columns, one per
+    # namespace and reply, which it records from what any row of the namespace could
+    # carry, by kind (`shadow`, `target`): a read path that does not select the columns
+    # shows here.
+    _run_reads_label_fallback = meter.create_counter(
+        name="loom.run.reads_label_fallback",
+        description=(
+            "Namespaces a reply's record took from their labels for want of their rows' "
+            "label columns, by kind"
+        ),
         unit="1",
     )
     # Bots' writes stored without a label because they declared no derivation and their
@@ -1636,6 +1651,21 @@ def _init_upstream_budget_instruments(meter: Any) -> None:
     )
 
 
+def _init_field_class_instruments(meter: Any) -> None:
+    """The field-class masking instrument (docs/architecture/sharing.md, Field classes)."""
+    global _masked_values
+    # Its `class` values are the built-in classes and at most 64 custom ones.
+    _masked_values = meter.create_counter(
+        name="loom.read.masked_values",
+        description=(
+            "Values a read served as masked because the caller's access does not include"
+            " their field class, by class and surface: one per hidden cell and one per"
+            " text field whose spellings of a hidden value were replaced"
+        ),
+        unit="1",
+    )
+
+
 def _init_live_instruments(meter: Any) -> None:
     """The live broker's instruments. `kind` is the engine (or a re-read leg's source
     kind), `state` the leg's or breaker's state, `reason` the leg's from a closed set:
@@ -2104,6 +2134,20 @@ def record_security_event(*, outcome: str) -> None:
         return
     try:
         _security_events.add(1, attributes={"outcome": outcome})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_masked_values(*, cls: str, surface: str, n: int) -> None:
+    """`n` on `loom.read.masked_values`; `surface` is `search`, `fetch`, `list`, `grep`,
+    `outline`, `synthesize`, `download`, `live`, `ingest_status`, `dataset`, `covering`,
+    `for_file`, `citations`, `corrections`, `metadata`, `draft` or `aggregate`. Never
+    raises."""
+    if _masked_values is None or n <= 0:
+        return
+    try:
+        _masked_values.add(n, attributes={"class": cls, "surface": surface})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
@@ -3688,6 +3732,18 @@ def count_run_reads_recorded(rows: int) -> None:
         return
     try:
         _run_reads_recorded.add(rows)
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def count_run_reads_label_fallback(kind: str) -> None:
+    """Count one namespace a reply's record took without its rows' label columns, by kind
+    (`shadow`, `target`)."""
+    if _run_reads_label_fallback is None:
+        return
+    try:
+        _run_reads_label_fallback.add(1, attributes={"kind": kind})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

@@ -117,8 +117,13 @@ class _World:
             return out
 
         async def context(*_a: Any, **_k: Any) -> list[Any]:
+            return []  # read before the replay
+
+        distill_extras = ox._distill_extras
+
+        async def extras(*a: Any, **k: Any) -> Any:
             self._at("extras")  # after the replay, before the extras ask for their model
-            return []
+            return await distill_extras(*a, **k)
 
         async def events(session: Any, obs: Any, *, llm: Any, res: Any, **_: Any) -> Any:
             self.noted.append(session["session_id"])
@@ -145,6 +150,7 @@ class _World:
         monkeypatch.setattr(ox, "_load_session_observations", observations)
         monkeypatch.setattr(mx, "handle_memory_set_from_messages", extract)
         monkeypatch.setattr(ox, "_load_session_context", context)
+        monkeypatch.setattr(ox, "_distill_extras", extras)
         monkeypatch.setattr(ox, "get_client_for_context", lambda: None)
         monkeypatch.setattr(tn, "distill_events", events)
         monkeypatch.setattr(tn, "distill_notes", notes)

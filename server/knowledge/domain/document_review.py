@@ -167,6 +167,13 @@ _RETENTION = (
     "sets a source's retention: the governance pass, exempt from review "
     "(internal:retention), deletes the documents past it"
 )
+_LINKS = (
+    "writes a person's labels on sampled links or a person's assertion of a link, and no document"
+)
+_COMPOSITES = (
+    "stores, approves or retires a declared set of reads and its catalogue card, and "
+    "writes no document"
+)
 
 NO_DOCUMENT_CHANGE: Mapping[str, str] = {
     **dict.fromkeys(
@@ -244,6 +251,15 @@ NO_DOCUMENT_CHANGE: Mapping[str, str] = {
             "knowledge.legal_hold.release",
         ),
         _HOLDS,
+    ),
+    **dict.fromkeys(("knowledge.links.audit", "knowledge.links.confirm"), _LINKS),
+    **dict.fromkeys(
+        (
+            "knowledge.composite.set",
+            "knowledge.composite.approve",
+            "knowledge.composite.remove",
+        ),
+        _COMPOSITES,
     ),
     "knowledge.source.set_retention": _RETENTION,
     "knowledge.ingest_retry": "reopens an ingestion job, whose run is reviewed as its first was",

@@ -82,6 +82,7 @@ from server.core.errors import (
     ValidationError,
     caller_text,
 )
+from server.core.field_classes import NO_MASKING
 from server.core.hashing import sha256_text
 from server.core.read_envelope import Applied
 from server.core.secrets_at_rest import seal, unseal
@@ -150,6 +151,7 @@ from server.knowledge.app import (
     document_rules,
     document_state,
     facet_reads,
+    field_masking,
     item_links_write,
     legal_holds,
     link_checks,
@@ -1949,14 +1951,20 @@ async def _private_offered(input: KnowledgeSourceListInput, adds: bool) -> _Priv
 
 
 async def _facet_fields(org: str, namespace: str) -> list[FacetFieldDeclared] | None:
-    """The facets the namespace's active sources declare, by field; None, and noted, when
-    they could not be read, which an empty list would read as none declared."""
+    """The facets the namespace's active sources declare, by field, each `masked` whose
+    class is hidden from the caller there; None, and noted, when they or the masking could
+    not be read, which an empty list would read as none declared."""
     try:
         found = await facet_reads.declared(org, [namespace])
+        masking = await field_masking.masking_for(org, [namespace]) if found else NO_MASKING
     except Exception as e:  # noqa: BLE001 — the declared facets must not fail the source list
         degradations.partial("knowledge.source.list", "facets_unread", e)
         return None
-    return [FacetFieldDeclared(field=f, types=sorted(found[f].types)) for f in sorted(found)]
+    hidden = masking.names(namespace)
+    return [
+        FacetFieldDeclared(field=f, types=sorted(found[f].types), masked=f in hidden)
+        for f in sorted(found)
+    ]
 
 
 async def _fill_profiles(
@@ -2182,7 +2190,7 @@ async def handle_knowledge_source_inspect(
 ) -> KnowledgeSourceInspectOutput:
     from server.knowledge.app import slack_sources, tracker_sources  # they import this module
 
-    plan = await source_access.prepare(input.org, [input.namespace])
+    plan = await _inspect_plan(input)
     with private_work() if plan.marked else contextlib.nullcontext():
         src = await _source_or_404(input.org, input.namespace, input.name)
         caller = _Caller()
@@ -2354,6 +2362,14 @@ async def handle_knowledge_source_inspect(
         _fill_governance([src], [output], views)
         output.archive_imports = await _archive_imports(src, viewer)
         return output
+
+
+async def _inspect_plan(input: KnowledgeSourceInspectInput) -> source_access.ReadPlan:
+    """The read plan of `knowledge.source.inspect`, refused where a field class is hidden
+    from the caller: the source's profile's facet rules spell the values they derive, and
+    its documents' titles are served as stored."""
+    await field_masking.refuse_hidden(input.org, [input.namespace], "knowledge.source.inspect")
+    return await source_access.prepare(input.org, [input.namespace])
 
 
 async def _fill_profile(
@@ -2538,7 +2554,8 @@ async def handle_knowledge_source_add(input: KnowledgeSourceAddInput) -> Knowled
     if input.profile is None:
         return await _add(input)
     # Checked before the source is stored: a refused profile stores no source, so its
-    # retry is no duplicate name. The apply after the store checks again under the lease.
+    # retry is no duplicate name. The apply after the store checks again under the lease,
+    # writes the rules, and then moves the field class watermark if they change a class.
     # A dry run writes no profile row, so it does not wait for the gate.
     await require_source_admin(input.org, input.namespace, source_profile.ADMIN_REASON)
     merged = profiles.merge(profiles.SourceProfile(), input.profile)
@@ -2546,6 +2563,8 @@ async def handle_knowledge_source_add(input: KnowledgeSourceAddInput) -> Knowled
         await source_profile.require_open()
     await source_profile.validate_all(input.org, input.namespace, merged, kind=_kind_of(input))
     if not input.dry_run:
+        name = domain.normalize_name(input.name)
+        await source_profile.check_classes(input.org, input.namespace, name, merged)
         await source_profile.require_backports_open(merged)
         await source_profile.require_schemes_open(merged)
     out = await _add(input)
@@ -3518,13 +3537,17 @@ async def _set_profile(
     """Preview (`dry_run`) or apply a profile change of a source this server syncs. A
     worker source's items are its worker's: it takes no profile. A preview answers the
     text of the items it lists, so it leaves a read receipt of each, at the revision it
-    read, as a read of the items would (`records_receipts`). An apply that changed the
+    read, as a read of the items would (`records_receipts`), and it masks none of it, so
+    it is refused where a field class is hidden from the caller. An apply that changed the
     profile of a source this build re-derives answers the backfill it starts, which runs
     only where its copies live: none for a mirrored source in a namespace with no live
     mirror."""
     _require_native(src)
     registration = await card_update_registration(src)
     if input.dry_run:
+        await field_masking.refuse_hidden(
+            src.org, [src.namespace], "knowledge.source.update's profile preview"
+        )
 
         async def dry_run(_: KnowledgeSourceUpdateInput) -> ProfilePreview:
             return await source_profile.preview(src, sent)

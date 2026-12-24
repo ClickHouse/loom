@@ -62,6 +62,7 @@ from scripts.codegen.common import (  # noqa: E402
     pascal,
     past_time_ops,
     reply_chars_max,
+    stores_content_ops,
     toolset_max_chars,
 )
 
@@ -331,6 +332,8 @@ def build() -> str:
         "  readonly coverageField?: string;",
         '  /** Request fields a client checks were applied, each with the answer field that proves it (`""`: `ignored_args` alone tells); `entries[].<name>` is a field of each entry. */',  # noqa: E501
         "  readonly appliedFields?: Readonly<Record<string, string>>;",
+        "  /** The op stores content under a label the server computes: a client built with `requireWriteLabels` sends it only once the server reports labels enforced. */",  # noqa: E501
+        "  readonly storesContent?: true;",
         "}",
         "",
         "export type OpName =",
@@ -349,6 +352,7 @@ def build() -> str:
     lines += ["}", "", "export const OPS: readonly OpSpec[] = ["]
     past_time = past_time_ops()
     applied = applied_fields()
+    stores = set(stores_content_ops())
     for f, _, _ in rows:
         group, _, method = f.name.partition(".")
         fields = ", ".join(
@@ -374,6 +378,7 @@ def build() -> str:
                     else []
                 ),
                 *([f"appliedFields: {json.dumps(applied[f.name])}"] if f.name in applied else []),
+                *(["storesContent: true"] if f.name in stores else []),
             ]
         )
         lines.append(f"  {{ {fields} }},")

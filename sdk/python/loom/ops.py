@@ -24,6 +24,7 @@ __all__ = [
     "OP_NAMES",
     "PAST_TIME_OPS",
     "REPLY_CHARS_MAX",
+    "STORES_CONTENT",
     "TOOLSET_MAX_CHARS",
     "OpName",
     "OpSpec",
@@ -8680,6 +8681,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "delegation.consent_link": {"audiences": "audiences"},
     "erasure.list": {"person_email": "", "reply_offset": ""},
     "facts.traverse": {"closure": "", "reply_offset": "", "audience": "audience"},
+    "grants.create": {"field_classes": ""},
     "insights.query": {"doc_sets": "doc_sets", "audience": "audience"},
     "namespace.register": {
         "archived_down_rank_factor": "",
@@ -9861,6 +9863,16 @@ REPLY_CHARS_MAX = 1_000_000
 
 # The longest toolset value a token mint takes.
 TOOLSET_MAX_CHARS = 64
+
+# The writes that store content under a label the server computes: a client built
+# with `require_write_labels` sends one only once the server reports labels enforced.
+STORES_CONTENT: frozenset[str] = frozenset(
+    {
+        "knowledge.upsert",
+        "memory.pin",
+        "memory.set",
+    }
+)
 
 
 def spec(name: str) -> Optional[OpSpec]:
@@ -20642,6 +20654,7 @@ class GrantsCreateInput(TypedDict, total=False):
     role: Required[Literal["viewer", "writer", "admin"]]
     granted_by: NotRequired[str]
     replace: NotRequired[bool]
+    field_classes: NotRequired[Optional[list[str]]]
 
 
 class GrantsCreateBody(TypedDict, total=False):
@@ -20651,6 +20664,7 @@ class GrantsCreateBody(TypedDict, total=False):
     role: Required[Literal["viewer", "writer", "admin"]]
     granted_by: NotRequired[str]
     replace: NotRequired[bool]
+    field_classes: NotRequired[Optional[list[str]]]
 
 
 class GrantsCreateOutput(TypedDict, total=False):
@@ -20659,6 +20673,7 @@ class GrantsCreateOutput(TypedDict, total=False):
     subject: Required[str]
     role: Required[Literal["viewer", "writer", "admin"]]
     granted_at: Required[str]  # date-time as ISO-8601 text
+    field_classes: NotRequired[list[str]]
 
 
 class GrantsInviteInput(TypedDict, total=False):
@@ -20718,6 +20733,7 @@ class GrantsListOutput(TypedDict, total=False):
     rows: Required[list["GrantEntry"]]
     next_cursor: NotRequired[Optional[str]]
     truncated: NotRequired[bool]
+    defined_field_classes: NotRequired[list[str]]
 
 
 class GrantEntry(TypedDict, total=False):
@@ -20729,6 +20745,7 @@ class GrantEntry(TypedDict, total=False):
     granted_at: Required[str]  # date-time as ISO-8601 text
     granted_by: Required[str]
     also: NotRequired[list[str]]
+    field_classes: NotRequired[list[str]]
 
 
 class GrantsListInvitesInput(TypedDict, total=False):
@@ -27215,6 +27232,7 @@ class FacetRule(TypedDict, total=False):
             "DictionaryFacet",
         ]
     ]
+    field_class: NotRequired[Optional[str]]
 
 
 class FieldRule(TypedDict, total=False):
@@ -28430,6 +28448,7 @@ class ExtractorDefault(TypedDict, total=False):
 class FacetFieldDeclared(TypedDict, total=False):
     field: Required[str]
     types: Required[list[str]]
+    masked: NotRequired[bool]
 
 
 class KnowledgeSourceListOrgInput(TypedDict, total=False):
@@ -30700,6 +30719,7 @@ class KnowledgeUpsertOutput(TypedDict, total=False):
     last_decision: NotRequired[Optional["LastDecisionOut"]]
     label_checked: NotRequired[Optional[bool]]
     label_unchecked_reason: NotRequired[str]
+    input_namespaces: NotRequired[list[str]]
     doc_id: Required[str]
     chunks_created: Required[int]
     chunks_superseded: Required[int]
@@ -33149,7 +33169,7 @@ class ChangeSuggestion(TypedDict, total=False):
 
 
 class MemoryChangesInput(TypedDict, total=False):
-    "List the keys of a namespace that changed between two record times, how each"
+    "List the keys of a namespace that changed between two record times and how each"
 
     reply_chars: NotRequired[Optional[int]]
     reply_offset: NotRequired[Optional[int]]
@@ -33169,7 +33189,7 @@ class MemoryChangesInput(TypedDict, total=False):
 
 
 class MemoryChangesBody(TypedDict, total=False):
-    "List the keys of a namespace that changed between two record times, how each"
+    "List the keys of a namespace that changed between two record times and how each"
 
     reply_chars: NotRequired[Optional[int]]
     reply_offset: NotRequired[Optional[int]]
@@ -36394,6 +36414,7 @@ class MemorySetOutput(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
     label_checked: NotRequired[Optional[bool]]
     label_unchecked_reason: NotRequired[str]
+    input_namespaces: NotRequired[list[str]]
     version: Required[int]
     pinned: NotRequired[bool]
     memory_id: NotRequired[str]
@@ -40399,6 +40420,7 @@ class SnapshotGrantRow(TypedDict, total=False):
     subject: Required[str]
     role: Required[str]
     granted_by: Required[str]
+    field_classes: NotRequired[list[str]]
 
 
 class SnapshotAuditRow(TypedDict, total=False):

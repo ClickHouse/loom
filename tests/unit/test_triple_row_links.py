@@ -269,7 +269,9 @@ async def test_a_merge_states_its_relations_without_reconciling_the_row(monkeypa
         value="I live in Rome",
         relations=[("user", "live_in", "rome")],
     )
-    w = SimpleNamespace(input=write, retyped_from="", version=1, new_sha="h", memory_id="new")
+    w = SimpleNamespace(
+        input=write, retyped_from="", version=1, new_sha="h", memory_id="new", stored_apart=False
+    )
     result = SimpleNamespace(existing_memory_id="m1", merge_scope="", peers=[], refines=[])
     out = await set_commit._set_merge(w, None, None, result, [])
     assert out.conflict_verdict == "merge"

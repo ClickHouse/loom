@@ -46,7 +46,7 @@ from server.knowledge.api.models_knowledge import (
     KnowledgeDatasetGetInput,
     KnowledgeDatasetGetOutput,
 )
-from server.knowledge.app import copy_freshness, document_rules, source_claims
+from server.knowledge.app import copy_freshness, document_rules, field_masking, source_claims
 from server.knowledge.domain import datasets as ds
 from server.knowledge.domain import hidden_text
 from server.knowledge.domain.extract.artifact import Artifact, Table
@@ -291,6 +291,8 @@ async def handle_knowledge_dataset_get(
         )
         samples = await _samples(rows, input.sample_rows)
     out = [_out(r, samples.get(str(r["dataset_id"]))) for r in rows]
+    stored = (input.namespace, input.source_uri)
+    await field_masking.mask_answers(input.org, [(stored, d) for d in out], "dataset")
     return KnowledgeDatasetGetOutput(found=True, revision=int(doc.revision), datasets=out)
 
 
@@ -318,6 +320,17 @@ async def _table(row: dict[str, Any], fmt: str) -> Table:
 async def handle_knowledge_dataset_approve(
     input: KnowledgeDatasetApproveInput,
 ) -> KnowledgeDatasetApproveOutput:
+    """The approval, its answer's dataset masked for the caller's field classes as
+    `knowledge.dataset_get` masks it, and whole where they cannot be read: the approval
+    is stored (`field_masking.mask_written`)."""
+    out = await _approve(input)
+    if out.dataset is not None:
+        stored = (input.namespace, input.source_uri)
+        await field_masking.mask_written(input.org, [(stored, out.dataset)], "dataset")
+    return out
+
+
+async def _approve(input: KnowledgeDatasetApproveInput) -> KnowledgeDatasetApproveOutput:
     # not served: the revision alone; datasets come from the artifact
     from server.core.ch import own_write_reads
     from server.knowledge.store import documents as documents_repo

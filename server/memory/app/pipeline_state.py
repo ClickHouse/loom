@@ -41,6 +41,9 @@ class WorkflowState:
     # The downgrade the request declared for every extracted fact (`imported`); None
     # stores the class the fact's trace implies, `extracted`.
     source_class: str | None = None
+    # Whether the extraction queue's worker replays the window (`extraction_queue.replay_row`):
+    # it runs after the request that queued it, under no token and no request id.
+    queued: bool = False
     # Per-call fallback for bi-temporal `valid_at`: the first stand-in start for a fact
     # the extractor gave no start, or one on a later day than its end, unless the fact
     # ended on or before it (`_stand_in_start`). None = no call default.

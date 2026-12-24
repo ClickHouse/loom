@@ -718,7 +718,7 @@ async def test_an_unread_registry_exits_75_and_an_entry_not_shipped_from_here_2(
 
     addressed = "" if configured == "none" else "o"
     monkeypatch.setattr(settings, "code_org", addressed)
-    monkeypatch.setattr(settings, "code_namespace", addressed and "code-o")
+    monkeypatch.setattr(settings, "code_namespace", "code-o" if addressed else "")
     entries = [{"namespace": "code-a", "repo": "acme/a"}] if configured == "another" else []
     monkeypatch.setattr(settings, "code_repos_json", json.dumps(entries))
     monkeypatch.setattr(repos, "_config_errors", {})

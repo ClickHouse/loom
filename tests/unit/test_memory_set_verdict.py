@@ -17,7 +17,12 @@ import pytest
 
 import server.memory.app.handlers as mem_handlers
 from server.core import usage_counters
-from server.memory.api.models_common import MemorySetPeer, set_next_hint, set_peer_excerpt
+from server.memory.api.models_common import (
+    UNLINKED_NOT_YOURS,
+    MemorySetPeer,
+    set_next_hint,
+    set_peer_excerpt,
+)
 from server.memory.api.models_crud import MemorySetInput, MemorySetOutput
 from server.memory.app import conflicts as cf
 from server.memory.app import restore as _restore_mod
@@ -569,12 +574,14 @@ def test_next_hint_is_empty_on_the_common_cases() -> None:
     assert "memory.set(memory_key='k', value=..., pinned=true)" in set_next_hint(
         "merge", [peer], repeated_merge=True
     )
-    unlinked = set_next_hint("merge", [peer], relations_unlinked=True)
+    unlinked = set_next_hint("merge", [peer], relations_unlinked=UNLINKED_NOT_YOURS)
     # Restating them would merge again: no call is suggested.
     assert (
         unlinked == "verdict=merge: relations not linked: this merged into a row that is not yours."
     )
-    both = set_next_hint("merge", [peer], repeated_merge=True, relations_unlinked=True)
+    both = set_next_hint(
+        "merge", [peer], repeated_merge=True, relations_unlinked=UNLINKED_NOT_YOURS
+    )
     assert both.startswith(unlinked) and "pinned=true" in both
     assert both.count("verdict=merge") == 1
     elsewhere = set_next_hint("merge", [peer], merged_into_key="k")

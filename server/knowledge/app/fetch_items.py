@@ -17,6 +17,8 @@ With `links`, one graph walks from every item the caller may read, read or defer
 before the items are read, so they are fitted beside the least graph the answer serves,
 and takes what the budget leaves beside them; those past `knowledge_fetch_max_items` are
 deferred under a `cap` cut, and a call that asks for the graph alone reads no document.
+Each item is masked for the caller's field classes as its read masks it, and the graph
+each node by its own item (`field_masking.mask_graph`).
 With `fresh` (`fresh_reads`) and no budget, each item is read once with it. Under a
 budget the items are chosen by their reads without it, each holding the room its read
 with it takes, and only those served are read again with it, each under that room: an
@@ -55,7 +57,7 @@ from server.knowledge.api.models_knowledge import (
     KnowledgeGetOutput,
 )
 from server.knowledge.api.models_links import Graph
-from server.knowledge.app import fresh_reads, item_links_read
+from server.knowledge.app import field_masking, fresh_reads, item_links_read
 from server.knowledge.app.item_links_read import LinkWalk
 from server.knowledge.domain.fetch_page import PAGE_MARGIN_CHARS
 from server.memory.domain import prompt_fence
@@ -164,6 +166,7 @@ async def handle_items(
             out = KnowledgeGetOutput(found=bool(walk.seeds), source_uri="")
             out._projection = keep
             _set_graph(out, input, walk, budget, graph_only=True)
+            await field_masking.mask_graph(input.org, out)
             return out
 
     async def one(item: FetchItem, *, fresh: bool = False) -> Read:
@@ -193,6 +196,7 @@ async def handle_items(
     out = _answer(input, [read.answer for read in served], rest, budget, max_items, capped=capped)
     if walk is not None:
         _set_graph(out, input, walk, budget)
+        await field_masking.mask_graph(input.org, out)
     return out
 
 

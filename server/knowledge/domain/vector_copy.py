@@ -3,10 +3,11 @@ write takes one, what its row holds, and the answer to a write whose copy failed
 
 The copy holds one row per chunk row version that carries a vector, under the chunk's
 key and identity, with the chunk's label columns, its hidden flag and its retention
-stamps. Its vector column has a `Quantized` codec where the server has one, so a scan
-of it reads codes before full vectors. A namespace whose method is `ivf` is read
-through it; a row of a clustered namespace carries its cluster id and the namespace's
-band, and any other row the fresh tier (`cid` 0), which every read probes.
+stamps; a derived shadow's chunks take none (`holds`). Its vector column has a
+`Quantized` codec where the server has one, so a scan of it reads codes before full
+vectors. A namespace whose method is `ivf` is read through it; a row of a clustered
+namespace carries its cluster id and the namespace's band, and any other row the fresh
+tier (`cid` 0), which every read probes.
 
 Pure: no I/O.
 """
@@ -18,7 +19,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any, Final, Literal
 
-from server.core import label_scope
+from server.core import label_scope, naming
 from server.core.vectors.index.ivf import Assigned
 
 # The migration that adds the table (schemas/migrations/361_chunk_ivf.sql). A write
@@ -76,6 +77,13 @@ class CopyRows:
 
     where: str
     params: Mapping[str, Any]
+
+
+def holds(namespace: str) -> bool:
+    """Whether the copy holds a namespace's chunks: every namespace's but a derived
+    shadow's. A shadow keeps no index state, and a search reads it by its scan alone,
+    whatever reads its target, so a copy of it would be read by nothing."""
+    return not naming.is_shadow(namespace)
 
 
 def carries_vector(row: Mapping[str, Any]) -> bool:

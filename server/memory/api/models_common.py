@@ -167,13 +167,20 @@ def set_peer_excerpt(value: str, limit: int = SET_PEER_EXCERPT_CHARS) -> str:
     return text
 
 
+# Why a merge linked none of the write's `relations` (`set_next_hint`).
+UNLINKED_NOT_YOURS = "this merged into a row that is not yours"
+UNLINKED_APART = (
+    "this write is derived from namespaces the readers of the row it merged into may not read"
+)
+
+
 def set_next_hint(
     verdict: str,
     peers: list[MemorySetPeer],
     *,
     blocker_key: str = "",
     repeated_merge: bool = False,
-    relations_unlinked: bool = False,
+    relations_unlinked: str = "",
     merged_into_key: str = "",
     merged_into_user: str = "",
 ) -> str:
@@ -187,12 +194,12 @@ def set_next_hint(
     the answer leaves unnamed.
     A `merge` the store has seen before (the row was already reinforced) names
     `memory.set` with `pinned=true`: the fact keeps arriving, so the agent may want
-    later writes not to replace it. A merge into another writer's row says the write's `relations`
-    were not linked (`relations_unlinked`). A merge into another key names that key
-    (`merged_into_key`), with the user that holds it when that is another than the
-    caller's (`merged_into_user`): the key the call named holds no row, so a read of it
-    misses. A first merge into a row the caller may not read, a duplicate, a clear write:
-    empty.
+    later writes not to replace it. A merge whose write's `relations` were not linked says
+    why (`relations_unlinked`: `UNLINKED_NOT_YOURS`, `UNLINKED_APART`). A merge into
+    another key names that key (`merged_into_key`), with the user that holds it when that
+    is another than the caller's (`merged_into_user`): the key the call named holds no
+    row, so a read of it misses. A first merge into a row the caller may not read, a
+    duplicate, a clear write: empty.
     """
     if verdict == "conflict" and peers:
         p = peers[0]
@@ -208,7 +215,7 @@ def set_next_hint(
         return ""
     hints = []
     if relations_unlinked:
-        hints.append("relations not linked: this merged into a row that is not yours.")
+        hints.append(f"relations not linked: {relations_unlinked}.")
     if merged_into_key:
         user = f", user_id={merged_into_user!r}" if merged_into_user else ""
         hints.append(

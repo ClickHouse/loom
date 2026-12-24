@@ -1122,10 +1122,17 @@ async def _grants(run: _Run) -> None:
                 "status": "active",
                 "pending_role": pending,
                 "pending_since": since,
+                **_exported_classes(g),
             }
         )
         run.count(d, "grants")
     await _write_grants(run, rows)
+
+
+def _exported_classes(g: dict[str, Any]) -> dict[str, list[str]]:
+    """The grant's field classes as exported. An export from an older build names none,
+    and the target row's classes are then kept."""
+    return {"field_classes": list(g["field_classes"] or [])} if "field_classes" in g else {}
 
 
 async def _write_grants(run: _Run, rows: list[dict[str, Any]]) -> None:
@@ -1139,7 +1146,7 @@ async def _write_grants(run: _Run, rows: list[dict[str, Any]]) -> None:
         for org in sorted({r["org"] for r in rows}):
             batch = [r for r in rows if r["org"] == org]
             if pg.enabled():
-                await pg_grants.write_versioned(batch)
+                await pg_grants.write_versioned(await grants_repo.with_classes(batch))
             else:
                 await grants_repo.insert_rows(batch, ch=run.ch)
 

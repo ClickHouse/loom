@@ -22,7 +22,7 @@ import re
 import secrets
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final, Literal, cast
 
@@ -33,6 +33,7 @@ from server.core.datetimes import as_aware_utc, utc_now
 from server.core.diagnostics import codes_only
 from server.core.errors import OverloadedError
 from server.core.logging_config import request_id_var
+from server.knowledge.app import field_masking
 from server.live.api.models import HANDLE_ID_PATTERN
 from server.live.app import registrations
 from server.live.app.reach import LiveReach
@@ -334,13 +335,14 @@ async def read(
     limit: int,
     reserve: Callable[[int], bool],
 ) -> HandlePageRead | HandleMissing | HandleExpired:
-    """The rows `[offset, offset + limit)` of a handle, from Loom's store alone. An id
-    past the expiry it names answers `HandleExpired`, with the call that made it only for
-    the caller that stored it, still admitted. Another principal set, or a page whose
-    namespace or operation audience the caller is now outside, answers `HandleMissing`,
-    exactly as an unknown id; a reach that cannot be verified raises `OverloadedError`.
-    `reserve(n)` asks the process for the `n` bytes of a stored page before its rows are
-    read (`broker.reserve_result_bytes`); the first page it refuses ends the window."""
+    """The rows `[offset, offset + limit)` of a handle, from Loom's store alone, masked
+    for the caller's field classes as they are now (`_masked`). An id past the expiry it
+    names answers `HandleExpired`, with the call that made it only for the caller that
+    stored it, still admitted. Another principal set, or a page whose namespace or
+    operation audience the caller is now outside, answers `HandleMissing`, exactly as an
+    unknown id; a reach that cannot be verified raises `OverloadedError`. `reserve(n)`
+    asks the process for the `n` bytes of a stored page before its rows are read
+    (`broker.reserve_result_bytes`); the first page it refuses ends the window."""
     if (gone := await _unservable(org, handle_id, reach)) is not None:
         return gone
     # One row past the window says whether more are stored.
@@ -365,10 +367,25 @@ async def read(
     if len(texts) != len(held):
         # Expired or erased since its pages were listed.
         return await _unservable(org, handle_id, reach) or HandleMissing()
-    held_rows = [(int(p["first_row"]), text) for p, text in zip(held, texts, strict=True)]
-    return await asyncio.to_thread(
+    held_rows = [
+        (int(p["first_row"]), text, str(p["namespace"]))
+        for p, text in zip(held, texts, strict=True)
+    ]
+    page, filed = await asyncio.to_thread(
         _window, stored[0], held_rows, offset, limit, granted < len(window)
     )
+    return await _masked(org, page, filed)
+
+
+async def _masked(org: str, page: HandlePageRead, filed: Sequence[str]) -> HandlePageRead:
+    """`page` with each row masked for the caller's field classes under the namespace it
+    is filed under, `filed` (`field_masking.mask_handle_rows`): the call that stored the
+    rows masked them for the classes held then, and a class revoked since is honoured. A
+    masking that cannot be read refuses the page, as any masked read does."""
+    rows = await field_masking.mask_handle_rows(org, page.columns, page.rows, filed)
+    if rows is None:
+        return page
+    return replace(page, rows=rows, sizes=tuple(len(row_text(r)) for r in rows))
 
 
 async def _unservable(
@@ -432,21 +449,24 @@ def _audience(stored: str) -> tuple[str, ...]:
 
 def _window(
     head: Mapping[str, Any],
-    pages: Sequence[tuple[int, str]],
+    pages: Sequence[tuple[int, str, str]],
     offset: int,
     limit: int,
     refused: bool,
-) -> HandlePageRead:
-    """The rows from `offset` of `pages`, each its first row and its row JSON, at most
-    `limit`, under the header of page 0, `head`, and whether more follow; `refused`: the
-    pages past these were not read."""
+) -> tuple[HandlePageRead, tuple[str, ...]]:
+    """The rows from `offset` of `pages` (each page's first row, its row JSON and the
+    namespace it is filed under), at most `limit`, under the header of page 0, `head`, and
+    whether more follow, with the namespace each row is filed under; `refused`: the pages
+    past these were not read."""
     end = offset + limit + 1
     rows: list[tuple[JsonValue, ...]] = []
-    for first, text in pages:
-        held = json.loads(text)
-        rows.extend(tuple(r) for r in held[max(0, offset - first) : end - first])
+    filed: list[str] = []
+    for first, text, namespace in pages:
+        taken = json.loads(text)[max(0, offset - first) : end - first]
+        rows.extend(tuple(r) for r in taken)
+        filed.extend([namespace] * len(taken))
     kept = tuple(rows[:limit])
-    return HandlePageRead(
+    page = HandlePageRead(
         columns=tuple((str(name), str(kind)) for name, kind in json.loads(head["page_columns"])),
         rows=kept,
         sizes=tuple(len(row_text(row)) for row in kept),
@@ -458,6 +478,7 @@ def _window(
         op_address=str(head["op_address"]),
         expires_at=head["expires_at"],
     )
+    return page, tuple(filed[:limit])
 
 
 # ---- reductions

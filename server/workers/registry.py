@@ -1551,11 +1551,11 @@ ORG_PICKS: dict[str, OrgPicks] = {
     "security_canary": _picks("server.insights.app.security_canary.takes_org"),
     "knowledge_ingest": _picks(
         ("server.knowledge.store.pg_jobs.due", "server.knowledge.store.ingestions.due"),
-        "server.knowledge.workers.ingest.run_pass",
+        ("server.knowledge.app.ingest_jobs.offered", "server.knowledge.workers.ingest.run_pass"),
     ),
     "knowledge_transcribe": _picks(
         ("server.knowledge.store.pg_jobs.due", "server.knowledge.store.ingestions.due"),
-        "server.knowledge.workers.transcribe._fill",
+        "server.knowledge.app.ingest_jobs.offered",
     ),
     "projection_repair": _picks(
         (

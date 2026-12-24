@@ -412,6 +412,17 @@ conversation. Clones share it: `with_retry`, `with_automatic_capture` and a run
 handle. The blocking client has the same three methods: `session_protection`
 and `declare_session_protection` on its builder, and `with_automatic_capture`.
 
+## Labelled writes
+
+`.require_write_labels(true)` on the builder sends `memory.set`, `memory.pin` and
+`knowledge.upsert` only once `ops.capabilities` reads `write_labels` `enforced`. Until then
+such a call fails with `Error::NotApplied` whose `fields` is `["write_labels"]` and whose
+`stored` is false, and sends nothing. `enforced` is kept for the client's life and its
+clones, `pending` for `WRITE_LABELS_PENDING_FOR` (30 s). `Capabilities::write_labels`
+holds the value a `permissions` call read. Every other write of content (`knowledge.add`,
+`memory.bulk_set`, `memory.update`, `memory.update_by_id`) computes no label and is sent
+and stored unlabelled whatever the option. The blocking builder takes the same option.
+
 ## Blocking client
 
 Enable the optional feature:

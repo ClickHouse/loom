@@ -174,7 +174,7 @@ async def handle_task(a: Agent) -> None:
             run.final_response = "I don't have the user's seat preference."
         else:
             best = hits[0]
-            run.used(best.memory_key)  # used, not only served
+            run.used(best)  # used, not only served
             run.final_response = f"Booked an aisle seat ({best.content_excerpt})"
         await a.memory.set(
             "support/booking/berlin",

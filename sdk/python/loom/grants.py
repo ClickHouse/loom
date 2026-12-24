@@ -36,6 +36,7 @@ class GrantsClient:
         *,
         granted_by: str = "admin",
         replace: bool = False,
+        field_classes: Sequence[str] | None = None,
     ) -> dict[str, Any]:
         """Grant `subject` `role` on this client's bound namespace.
 
@@ -45,19 +46,20 @@ class GrantsClient:
         on (org, namespace, subject), so the default protects an admin from
         being lowered by an onboarding script that meant to add a viewer.
         `granted_by` is honoured only with auth off; under auth the server
-        stamps the caller.
+        stamps the caller. `field_classes` lists the field classes the subject
+        reads unmasked (``[]`` clears them); None keeps those of its live grant.
         """
-        return await self._agent.transport.post(
-            "/v1/grants.create",
-            {
-                "org": self._agent.org,
-                "namespace": self._agent.namespace,
-                "subject": subject,
-                "role": role,
-                "granted_by": granted_by,
-                "replace": replace,
-            },
-        )
+        body: dict[str, Any] = {
+            "org": self._agent.org,
+            "namespace": self._agent.namespace,
+            "subject": subject,
+            "role": role,
+            "granted_by": granted_by,
+            "replace": replace,
+        }
+        if field_classes is not None:
+            body["field_classes"] = list(field_classes)
+        return await self._agent.transport.post("/v1/grants.create", body)
 
     async def list(self, *, limit: int = 100, max_pages: int = 100) -> list[dict[str, Any]]:
         """Read every live grant, one person per row and `limit` people per page.

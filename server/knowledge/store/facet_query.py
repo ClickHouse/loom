@@ -9,8 +9,10 @@ count set with empty arrays. The outer query groups by `arrayJoin` over a group 
 array, so an item with two values counts once under each and one without a value under
 no group, and aggregates each array with an `-OrNullArray` combinator, so a group with no
 value of the field answers null. A datetime is measured in epoch milliseconds and
-returned as a UTC instant. Every value is a typed parameter named `fq0`, `fq1`, ...,
-beside the count set's own.
+returned as a UTC instant. A hidden column's array is [MASKED] for an item holding a
+value of the field and [] otherwise, so a group by it is the one group MASKED, a `count`
+of it counts the items holding one, and every other aggregate of it answers null. Every
+value is a typed parameter named `fq0`, `fq1`, ..., beside the count set's own.
 """
 
 from __future__ import annotations
@@ -19,9 +21,10 @@ from collections.abc import Mapping, Sequence
 from typing import Any, Final
 
 from server.core.ch import decision_settings
+from server.core.field_classes import MASKED
 from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain.facet_counts import item_key_sql
-from server.knowledge.domain.facet_query import FacetOutput, FacetPlan, Pivot
+from server.knowledge.domain.facet_query import FacetColumn, FacetOutput, FacetPlan, Pivot
 from server.knowledge.domain.item_links import FACET_TABLE
 from server.knowledge.store.dataset_query import BUCKET, Params
 
@@ -34,13 +37,15 @@ _PIVOT_SQL: Final[Mapping[Pivot, str]] = {
 # The interpolated exact quantile (as `statistics.quantiles(method="inclusive")`): the
 # same rows give the same value on every run.
 _QUANTILES: Final = {"p50": "0.5", "p95": "0.95"}
+# What every aggregate of a hidden column but `count` answers.
+_HIDDEN_MEASURE: Final = "CAST(NULL AS Nullable(Float64))"
 
 
 def _group(o: FacetOutput) -> str:
     """A group's value: one of its field's values per row, or the start of its period."""
     assert o.column is not None  # groups are built with one
     value = f"arrayJoin(f{o.column.index})"
-    if o.column.pivot != "time":
+    if o.column.hidden or o.column.pivot != "time":
         return value
     instant = f"fromUnixTimestamp64Milli({value}, 'UTC')"
     return BUCKET[o.bucket].format(instant) if o.bucket else instant
@@ -53,6 +58,8 @@ def _aggregate(o: FacetOutput) -> str:
     values = f"f{o.column.index}"
     if o.fn == "count":
         return f"countIf(notEmpty({values}))"
+    if o.column.hidden:
+        return _HIDDEN_MEASURE
     if o.fn == "count_distinct":
         return f"uniqExactArray({values})"
     if o.fn in _QUANTILES:
@@ -64,6 +71,17 @@ def _aggregate(o: FacetOutput) -> str:
     return measured
 
 
+def _array(c: FacetColumn, p: Params) -> str:
+    """An item's values of column `c` under its declared type: [MASKED] or [] for a hidden
+    column."""
+    # An Enum8 compared by its name, as a search's facet predicates compare it.
+    field, value_type = p.add(c.field, "String"), p.add(c.type, "String")
+    held = f"field = {field} AND toString(value_type) = {value_type}"
+    if c.hidden:
+        return f"if(countIf({held}) > 0, ['{MASKED}'], [])"
+    return f"groupUniqArrayIf({_PIVOT_SQL[c.pivot]}, {held})"
+
+
 def compile_facet_plan(
     plan: FacetPlan, where: Sequence[str], params: Mapping[str, Any], *, mirrors: bool
 ) -> tuple[str, dict[str, Any]]:
@@ -73,12 +91,7 @@ def compile_facet_plan(
     p = Params("fq")
     key = item_key_sql(mirrors=mirrors)
     count_set = f"FROM loom.chunks WHERE {' AND '.join(where)}"
-    # An Enum8 compared by its name, as a search's facet predicates compare it.
-    arrays = [
-        f"groupUniqArrayIf({_PIVOT_SQL[c.pivot]}, field = {p.add(c.field, 'String')} "
-        f"AND toString(value_type) = {p.add(c.type, 'String')}) AS f{c.index}"
-        for c in plan.columns
-    ]
+    arrays = [f"{_array(c, p)} AS f{c.index}" for c in plan.columns]
     fields = p.add([c.field for c in plan.columns], "Array(String)")
     rows = (
         f"SELECT {key} AS item, {', '.join(arrays)} FROM {FACET_TABLE} FINAL "

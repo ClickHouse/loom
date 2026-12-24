@@ -26,7 +26,7 @@ from types import MappingProxyType
 from typing import Literal
 
 from server.core import set_ids
-from server.core.label_scope import RemovalRule
+from server.core.label_scope import RemovalRule, entry_namespace
 from server.core.label_scope import is_person_entry as is_person_entry
 from server.core.principals import SERVICE_ACCOUNT
 
@@ -236,16 +236,9 @@ class LabelSet:
 
     @property
     def names(self) -> tuple[str, ...]:
-        """The namespaces of the entries, sorted, as a refusal or an answer names them."""
-        return tuple(sorted({ns_of(e) for e in self.entries}))
-
-
-def ns_of(entry: str) -> str:
-    """The namespace of a label entry ('<ns>' of '<ns>#<inc>'); a person entry whole."""
-    if is_person_entry(entry):
-        return entry
-    head, sep, _ = entry.rpartition("#")
-    return head if sep else entry
+        """The namespaces of the entries, sorted, as a refusal or an answer names them
+        (`input_namespaces`)."""
+        return tuple(sorted({entry_namespace(e) for e in self.entries}))
 
 
 def compute(
@@ -265,18 +258,18 @@ def compute(
     base = (ev.run if ev.run_recorded else ev.token_run) if rule == "bot" else ()
     gathered = {*base, *ev.derived_from, *ev.cited_run, *ev.declared}
     # A mirror's items each have their own readers: never removed, never stored.
-    mirrors = sorted({ns_of(e) for e in gathered if ns_of(e) in t.mirrors})
+    mirrors = sorted({entry_namespace(e) for e in gathered if entry_namespace(e) in t.mirrors})
     if mirrors:
         return Refusal("derived_from_mirror", tuple(mirrors))
     entries, removed = _removals(gathered, t, rule, frozenset(ev.unread))
-    names = sorted({ns_of(e) for e in entries})
+    names = sorted({entry_namespace(e) for e in entries})
     if len(names) > max_namespaces:
         return Refusal("label_too_wide", tuple(names), cause="width")
     declaration: Declaration = ""
     if rule == "bot":
         if ev.labels_given and not ev.declared:
             # `labels: []` declares content from outside Loom: what the run read refuses it.
-            outside = sorted({ns_of(e) for e in (*ev.run, *ev.token_run)} - {t.namespace})
+            outside = sorted({entry_namespace(e) for e in (*ev.run, *ev.token_run)} - {t.namespace})
             if outside:
                 return Refusal("derivation_required", tuple(outside))
             declaration = "external"
@@ -300,7 +293,7 @@ def _removals(
     entries: list[str] = []
     removed: list[str] = []
     for e in sorted(gathered):
-        n = ns_of(e)
+        n = entry_namespace(e)
         if n == t.namespace or (rule == "person" and n == t.personal_collection):
             continue
         if e in unread:

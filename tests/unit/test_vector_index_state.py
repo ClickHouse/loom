@@ -33,7 +33,7 @@ from server.core.vectors.index import state as index_state
 from server.knowledge.domain import vector_index as docs
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import vector_index as repo
-from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, run
+from tests.unit.clickhouse_local import CLICKHOUSE, EMBEDDINGS, KeptCH, ddl, run
 from tests.unit.pg_state_fake import FakePg
 from tests.unit.schema_ddl import column_names, columns
 
@@ -797,6 +797,79 @@ async def test_a_name_postgres_cannot_store_has_no_state_and_sends_nothing(
     # the storable names are reset once each, and an actor Postgres cannot store is blank
     await pg_state.write_reset("o", [bad, "b", "b"], detail='{"reason": "x"}', actor="\ud800")
     assert sent == [(pg_state.WRITE_RESET, ("o", ["b"], {"reason": "x"}, ""))]
+
+
+async def test_a_shadow_keeps_no_build_method_or_slot_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A derived shadow is scanned beside its target, never indexed, clustered or copied:
+    each state writer refuses one before any statement, on either authority. A write that
+    empties a shadow's slot row, keeping and stamping nothing, passes, so a row a build
+    that does not know shadows wrote can be cleared."""
+    sent: list[str] = []
+
+    class _Client:
+        async def execute(self, sql: str, **_: Any) -> None:
+            sent.append(sql)
+
+    async def pg_write(*args: Any, **_: Any) -> None:
+        sent.append("postgres")
+
+    monkeypatch.setattr(index_state, "_default_client", _Client)
+    for name in ("write_build", "write_method", "write_slot"):
+        monkeypatch.setattr(pg_state, name, pg_write)
+    shadow = "docs~derived"
+    for authority in (False, True):
+        monkeypatch.setattr(index_state, "in_postgres", lambda spec, on=authority: on)
+        with pytest.raises(ValueError, match="derived shadow"):
+            await index_state.write_build(
+                DOCUMENT_INDEX, "o", shadow, vi.BUILDING, detail="{}", actor="a"
+            )
+        with pytest.raises(ValueError, match="derived shadow"):
+            await index_state.write_method(DOCUMENT_INDEX, "o", shadow, vi.HNSW, actor="a")
+        with pytest.raises(ValueError, match="derived shadow"):
+            await index_state.write_slot(
+                DOCUMENT_INDEX, "o", shadow, "copy/documents", vi.READY, detail="{}", actor="a"
+            )
+        with pytest.raises(ValueError, match="derived shadow"):
+            await index_state.write_slot(
+                DOCUMENT_INDEX, "o", shadow, "copy/documents", "", detail='{"a": 1}', actor="a"
+            )
+        for kept in ({"keep": ["generation"]}, {"stamp": ["checked_at"]}):
+            with pytest.raises(ValueError, match="derived shadow"):
+                await index_state.write_slot(
+                    DOCUMENT_INDEX,
+                    "o",
+                    shadow,
+                    "copy/documents",
+                    "",
+                    detail="{}",
+                    actor="a",
+                    **kept,
+                )
+    assert sent == []
+    for authority in (False, True):
+        monkeypatch.setattr(index_state, "in_postgres", lambda spec, on=authority: on)
+        await index_state.write_slot(
+            DOCUMENT_INDEX, "o", shadow, "copy/documents", "", detail="{}", actor="a"
+        )
+    assert len(sent) == 2 and sent[1] == "postgres"
+
+
+@needs_clickhouse
+def test_the_copy_backfill_lists_no_shadow() -> None:
+    """`COPY_NAMESPACES`, the back-fill's walk order and the upgrade check's list, names
+    every namespace holding live vectors of the model but a derived shadow, whose chunks
+    the copy never holds."""
+    rows = [("docs", "a", "m"), ("docs", "b", "m"), ("docs~derived", "a", "m"), ("wiki", "a", "x")]
+    insert = (
+        "INSERT INTO loom.chunks (org, namespace, source_uri, chunk_idx, embedding_model, "
+        "embedding_dim, embedding) VALUES "
+        + ", ".join(
+            f"('o', '{ns}', '{uri}', 0, '{model}', 3072, arrayWithConstant(3072, 0.5))"
+            for ns, uri, model in rows
+        )
+    )
+    got = run([EMBEDDINGS[0], ddl("chunks"), insert], vi.COPY_NAMESPACES, {"model": "m"})
+    assert [(r["namespace"], int(r["n"])) for r in got] == [("docs", 2)]
 
 
 async def test_the_document_callers_of_the_org_state_read_its_three_columns(

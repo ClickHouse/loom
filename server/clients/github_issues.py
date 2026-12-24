@@ -257,15 +257,25 @@ class IssueLookup:
 
 
 def _retry_after(headers: httpx.Headers) -> float:
-    """The wait a rate-limit answer names: its Retry-After, else its reset time less now
-    (1 s to the longest pause), else DEFAULT_RETRY_AFTER_S."""
+    """The wait a rate-limit answer names, rounded up to whole seconds, the form the
+    budget is told it in (`_send`): its Retry-After (seconds, or an HTTP date still
+    ahead as `gcra.parse_headers` reads it, against the answer's Date), else its reset
+    time less now (1 s at least), else DEFAULT_RETRY_AFTER_S; never more than the longest
+    pause (`gcra.MAX_PAUSE_S`). Seconds and a reset time count only as ASCII digits, which
+    `float` reads at any length: `str.isdigit` alone passes digits that `float` refuses."""
+    now = time.time()
     after = headers.get("retry-after", "")
-    if after.isdigit():
-        return float(after)
     reset = headers.get("x-ratelimit-reset", "")
-    if reset.isdigit():
-        return min(max(int(reset) - time.time(), 1.0), gcra.MAX_PAUSE_S)
-    return DEFAULT_RETRY_AFTER_S
+    if after.isascii() and after.isdigit():
+        wait = float(after)
+    elif dated := gcra.parse_headers(429, headers, now=now).retry_after_s:
+        # A date that has passed reads as 0 there, and names no wait here.
+        wait = dated
+    elif reset.isascii() and reset.isdigit():
+        wait = max(float(reset) - now, 1.0)
+    else:
+        wait = DEFAULT_RETRY_AFTER_S
+    return float(math.ceil(min(wait, gcra.MAX_PAUSE_S)))
 
 
 def _graphql_limited(status: int, body: bytes | None) -> bool:
@@ -315,10 +325,11 @@ async def _send(
         raise Unreachable(f"{what}: {type(e).__name__}") from None
     limited = rate_limit_answer(status, headers, data or b"") or _graphql_limited(status, data)
     if limited:
-        # The budget learns a pause only from a 429 that names its wait.
+        # The budget is told the caller's wait as the answer's Retry-After, whichever
+        # header of the answer it came from.
         wait = _retry_after(headers)
         seen = httpx.Headers(headers)
-        seen.setdefault("retry-after", str(math.ceil(wait)))
+        seen["retry-after"] = str(int(wait))
         await upstream_draw.observed(429, seen, method_class, documented=documented)
         raise RateLimited(f"{what}: rate_limited", retry_after_s=wait)
     await upstream_draw.observed(status, headers, method_class, documented=documented)
@@ -374,9 +385,16 @@ def _next_url(headers: httpx.Headers, path: re.Pattern[str], what: str) -> str:
     return _inside(url, path, what) if url else ""
 
 
+# The digits of a page number or a page size: a longer run names neither.
+_COUNT_DIGITS = 9
+
+
 def _count(value: str | None) -> int:
-    """A positive whole number of a query parameter; 0 for anything else."""
-    return int(value) if value and value.isascii() and value.isdigit() else 0
+    """A positive whole number of a query parameter; 0 for anything else, a run of more
+    than `_COUNT_DIGITS` digits included: `int` refuses a long one."""
+    if value and value.isascii() and value.isdigit() and len(value) <= _COUNT_DIGITS:
+        return int(value)
+    return 0
 
 
 def _sized(url: str, size: int, path: re.Pattern[str], what: str) -> tuple[str, int]:

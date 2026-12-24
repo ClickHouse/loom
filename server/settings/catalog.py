@@ -822,6 +822,31 @@ class AuthSettings(BaseModel):
     def trusted_callers_set(self) -> set[str]:
         return {s.strip() for s in self.trusted_callers.split(",") if s.strip()}
 
+    # Comma-separated custom field classes, beside the built-in contact, customer_id and
+    # security_posture: lowercase letters, digits and _, starting with a letter, at most 64
+    # characters and 64 names. A facet or grant naming a class defined in neither is refused
+    # (422). Removing a name refuses new uses only: stored ones still mask and unmask.
+    field_classes_custom: Annotated[str, LIVE] = ""
+
+    @field_validator("field_classes_custom")
+    @classmethod
+    def _check_field_classes(cls, value: str) -> str:
+        """The custom names, sorted and without the built-in ones; a bad name fails the boot,
+        so a typo never leaves a class undefined unnoticed."""
+        from server.core.field_classes import BUILTIN, CLASS_RE, CUSTOM_MAX
+
+        names = {s.strip() for s in value.split(",") if s.strip()}
+        if bad := sorted(n for n in names if not CLASS_RE.fullmatch(n)):
+            raise ValueError(
+                f"field_classes_custom: {bad[0]!r} is not a class name (lowercase letters, "
+                "digits and _, starting with a letter, at most 64 characters)"
+            )
+        if len(names) > CUSTOM_MAX:
+            raise ValueError(
+                f"field_classes_custom lists {len(names)} classes, more than {CUSTOM_MAX}"
+            )
+        return ",".join(sorted(names - BUILTIN))
+
     # The services that sign a short-lived token per end user (a chat app in
     # front of Loom): JSON (or base64 JSON) {issuer: {"orgs": [...], "jwks_url":
     # "https://…", "keys": {kid: RS256 public PEM}, "required_claims": {...}}}. `orgs`
@@ -11121,7 +11146,8 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # "past_time": a page at another time, read from the version history (measured by
     # tests/integration/test_past_time_list_scale.py). "code_links": as memory.bulk_get's;
     # a page at another time reads no link. "private": the caller's own private notes were
-    # listed beside the page, cut at 300 ms (`private_notes.READ_S`). Not measured.
+    # listed beside the page, cut at 300 ms (`private_notes.READ_S`); priced as the page and
+    # its link read, which the private read runs beside. Not measured.
     "memory.list": {"past_time": 1500, "code_links": 400, "private": 400},
     # "definition": the namespace's claim around the name check and the writes.
     "memory.promote": {"definition": 150},

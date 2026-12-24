@@ -389,8 +389,8 @@ async def test_under_postgres_the_policy_is_captured_before_the_guard_asks_for_t
         order.append("policy")
         return {}
 
-    async def fetched(*_: Any) -> tuple[None, None, None]:
-        return None, None, None
+    async def fetched(*_: Any) -> tuple[None, None, None, None]:
+        return None, None, None, None
 
     async def guard(*_: Any) -> tuple[bool, None]:
         order.append("guard")

@@ -180,8 +180,8 @@ FILL_URIS: Final = (
 )
 MISSING_COPY: Final = f"SELECT count() AS n FROM (SELECT source_uri {_FILL_PICK})"
 # The rows of an unclustered namespace, copied inside ClickHouse with `cid` and `band`
-# 0 and the chunk's own stamps; `part_key` takes its default. A mirror's or a shadow's
-# fill rows take set 0 too, which their reads hold, until their sets are stamped.
+# 0 and the chunk's own stamps; `part_key` takes its default. A mirror's fill rows take
+# set 0 too, which their reads hold, until their sets are stamped.
 FILL_COPY: Final = (
     f"{_INSERT}SELECT org, namespace, embedding_model, 0, 0, 0, source_uri, chunk_idx, "
     "doc_version, hidden, agent, user_id, session_id, label_set_id, reach_removed, "
@@ -842,8 +842,9 @@ async def candidates(
     `count` x `multiplier` (the deployment's for None), or at full precision for
     `exact`. The label condition of the current request over the namespaces keeps a row
     the reader may not see out of the shortlist; the keyed read of the hits is the
-    authority. Each row holds the namespace, key and distance. The read has `seconds`,
-    in ClickHouse and in this process."""
+    authority. It names no shadow: the copy holds none of a shadow's rows, which the
+    search scans (`search._shadow_scan`). Each row holds the namespace, key and distance.
+    The read has `seconds`, in ClickHouse and in this process."""
     params: dict[str, Any] = {
         "org": org,
         "model": model,
@@ -851,9 +852,10 @@ async def candidates(
         "q": list(vector),
         "c": count,
     }
+    scope = label_scope.without_shadows(await label_scope.scope(org, namespaces))
     where = [
         "org = {org:String}",
-        await label_scope.where(params, org=org, targets=namespaces),
+        label_scope.namespaces_sql(scope, params),
         "embedding_model = {model:String}",
         "set_id = 0",
         "hidden = 0",

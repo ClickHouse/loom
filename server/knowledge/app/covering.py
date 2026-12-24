@@ -18,13 +18,14 @@ them, and the symbols sections describe in the file. The rows' lines and the edi
 fence a copied document's path, title and text on every transport (`text_owner.noted`),
 since the hook prints them as served over HTTP; a mark's lines name the file as the
 request sent it, unfenced. `knowledge.covering` fences them in a reply that fences
-copied text.
+copied text. Both mask a field class hidden from the caller (`field_masking`): the hook
+masks its lines and text before the budget fits them, so what it prints is what it counts.
 """
 
 from __future__ import annotations
 
 import asyncio
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Awaitable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any, NamedTuple, cast
@@ -62,6 +63,7 @@ from server.knowledge.app import (
     check_state,
     code_readers,
     document_rules,
+    field_masking,
     hidden_reads,
     marks_read,
 )
@@ -680,6 +682,9 @@ async def handle_knowledge_covering(input: KnowledgeCoveringInput) -> KnowledgeC
         limit=input.limit,
         client_host=current_request_client(),
     )
+    await field_masking.mask_answers(
+        input.org, [(_item(v), v.out) for v in answer.rows], "covering"
+    )
     return KnowledgeCoveringOutput(
         repo=answer.repo.repo_id if answer.repo is not None else input.repo,
         code_namespace=answer.repo.code_namespace if answer.repo is not None else "",
@@ -720,6 +725,15 @@ def _escaped(lines: Sequence[str]) -> list[str]:
     built and before the budget counts it: whatever a field carries (a heading, a note, a
     writer's name) reaches the agent escaped."""
     return [escape_invisible(line) for line in lines]
+
+
+def _item(v: CoveringRowView) -> Key:
+    """Where the row's document is stored: the item its masking reads."""
+    return (v.out.namespace, v.out.source_uri)
+
+
+def _masked_lines(masking: field_masking.PageMasking, key: Key, h: HookLines) -> HookLines:
+    return HookLines(*(masking.text(key, x) for x in (h.line, h.short_line, h.pointer, h.note)))
 
 
 def _hook_lines(v: CoveringRowView) -> HookLines:
@@ -810,12 +824,19 @@ def _row_checkout(v: CoveringRowView, local_path: str) -> CheckoutLinesOut | Non
     return _checkout(v.out.location, mark, out.note, v.noted)
 
 
-async def _document_marks(org: str, repo: Repository, path: str) -> list[HookMarkRow]:
-    """Every open mark of the repository document at `path` (a Markdown file), in text
-    order; [] for another file and for a document that is not live."""
+def _document_read(repo: Repository, path: str) -> Key | None:
+    """The repository document a read of `path` is, (code namespace, address): a Markdown
+    file's; None for another file."""
     if not repo_documents.is_markdown(path):
+        return None
+    return (repo.code_namespace, repo_documents.address(repo.repo_id, path))
+
+
+async def _document_marks(org: str, repo: Repository, key: Key | None) -> list[HookMarkRow]:
+    """Every open mark of the repository document read (`_document_read`), in text order;
+    [] for no document and for one that is not live."""
+    if key is None:
         return []
-    key = (repo.code_namespace, repo_documents.address(repo.repo_id, path))
     # A mark's lines name the file the request read, as it sent it, and never fence
     # (`_mark_row` reads the document's own owner and title).
     doc = (await _read_page(org, repo, [key], fenced=False)).docs.get(key)
@@ -996,6 +1017,24 @@ class _Rows:
     substituted: str  # the label above it when nearer rows are marked; ''
 
 
+@dataclass(slots=True)
+class _Replaced:
+    """What masking replaced in each part of the hook's answer the budget weighs, by
+    class: each row's lines, the text with its label, and each mark."""
+
+    rows: list[Counter[str]] = field(default_factory=list)
+    text: Counter[str] = field(default_factory=Counter)
+    marks: list[Counter[str]] = field(default_factory=list)
+
+    def left_out(self, part: HookDocuments, text_at: int | None) -> Counter[str]:
+        """What it replaced in the parts `part` leaves out: the rows and marks past those
+        kept, and the text unless the row it shows under is kept with it."""
+        out = sum((*self.rows[len(part.rows) :], *self.marks[len(part.marks) :]), Counter())
+        if text_at is None or text_at >= len(part.rows) or not part.rows[text_at].text:
+            out += self.text
+        return out
+
+
 def _hook_row(
     v: CoveringRowView, h: HookLines, repo: Repository, *, text: str, label: str
 ) -> HookDocumentRow:
@@ -1142,8 +1181,9 @@ async def hook_documents(
     the hook offers, the text of the nearest row whose text holds no section with a
     demoting mark when it fits `token_budget`, the open marks of a repository document
     read, the symbols sections describe in the file and, while the repository's Markdown
-    files are not documents, its notice. An unknown or unreadable repository answers
-    nothing. `client_host` is the coding-agent client asking ('' for an unknown one)."""
+    files are not documents, its notice, each masked under the item it serves. An unknown
+    or unreadable repository answers nothing. `client_host` is the coding-agent client
+    asking ('' for an unknown one)."""
     ans = await covering_rows(
         org=org,
         session_namespace=session_namespace,
@@ -1167,11 +1207,16 @@ async def hook_documents(
         None,
     )
     off = ans.checked is not None and ans.checked.documents_off
-    (anchored, anchored_more), marks, text, repository_documents = await asyncio.gather(
+    read = _document_read(found, path)
+    (anchored, anchored_more), marks, text, repository_documents, masking = await asyncio.gather(
         _anchored_symbols(org, ans, path),
-        _document_marks(org, found, path),
+        _document_marks(org, found, read),
         _section_text(org, views[text_at]) if text_at is not None else _no_text(),
         _repository_documents(org, found) if off else _none(),
+        # Every row's item, as a symbol's sections may name rows the budget leaves out.
+        field_masking.page_masking(
+            org, [(_item(v), v.out) for v in ans.rows], also=[read] if read else []
+        ),
     )
     label = ""
     if text and text_at is not None:
@@ -1180,6 +1225,27 @@ async def hook_documents(
             located = mark_notes.hook_substituted(views[text_at].out.location)
             label = escape_invisible(shown.line(located))
         text = shown.text(text)
+    replaced = _Replaced()
+    if masking is not None:
+        # Masked before the budget fits them, so `rendered` and its tokens are the masked
+        # lines'; what each part replaced is kept apart, as only the parts the budget keeps
+        # are counted.
+        for i, v in enumerate(views):
+            before = masking.counts()
+            lines[i] = _masked_lines(masking, _item(v), lines[i])
+            replaced.rows.append(masking.counts() - before)
+        if text_at is not None:
+            before, key = masking.counts(), _item(views[text_at])
+            text, label = masking.text(key, text), masking.text(key, label)
+            replaced.text = masking.counts() - before
+        if read is not None:
+            for m in marks:
+                before = masking.counts()
+                masking.model(read, m)
+                replaced.marks.append(masking.counts() - before)
+        for symbol in anchored:
+            for s in symbol.sections:
+                masking.model((s.namespace, s.source_uri), s)
     part = _assemble(
         _Rows(views, lines, text_at, text, label),
         marks,
@@ -1188,6 +1254,12 @@ async def hook_documents(
         total=ans.total,
         budget=token_budget,
     )
+    if masking is not None:
+        # The fields the lines leave out, a mark's checkout lines among them. The checkout
+        # path is the row's address, which `source_uri` serves as it stands.
+        for row in part.rows:
+            masking.model((row.namespace, row.source_uri), row, skip=("local_path",))
+        masking.record("for_file", left_out=replaced.left_out(part, text_at))
     return replace(
         part,
         anchored=anchored,

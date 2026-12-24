@@ -15,7 +15,14 @@ import pytest
 
 from server import boot
 from server.core import grant_cache, pg, pg_generations, pg_listen
-from server.core.grant_cache import COLLECTIONS, GRANTS, GROUPS, NAMESPACES, GrantMap
+from server.core.grant_cache import (
+    COLLECTIONS,
+    FIELD_CLASSES,
+    GRANTS,
+    GROUPS,
+    NAMESPACES,
+    GrantMap,
+)
 from server.settings import settings
 
 ORG = "acme"
@@ -128,6 +135,21 @@ async def test_a_change_under_postgres_bumps_its_generation_and_the_policy_then_
     )
     assert "set_config('synchronous_commit', 'off', true)" in sql
     assert store.notices == [f"groups:1:{ORG}"]
+
+
+@pytest.mark.parametrize(("kind", "fenced"), [("labels", True), (FIELD_CLASSES, False)])
+async def test_a_change_under_postgres_moves_the_policy_for_every_kind_but_declarations(
+    store: _PG, monkeypatch: pytest.MonkeyPatch, kind: str, fenced: bool
+) -> None:
+    bumped: list[str] = []
+
+    async def bump_policy_in(_conn: Any, org: str) -> None:
+        bumped.append(org)
+
+    monkeypatch.setattr(pg, "bump_policy_in", bump_policy_in)
+    await grant_cache.changed(ORG, kind=kind)
+    assert _kinds(store, "tx1") == [kind]
+    assert bumped == ([ORG] if fenced else [])
 
 
 async def test_a_change_drops_this_process_s_entries_even_when_its_bump_fails(

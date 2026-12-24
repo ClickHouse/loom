@@ -28,6 +28,7 @@ import contextlib
 import contextvars
 import hashlib
 import logging
+import math
 import os
 import platform
 import re
@@ -55,6 +56,7 @@ from loom._not_applied import (
 from loom._protected_stream import protect_event_stream
 from loom._version import __version__
 from loom.audience import scoped_audience
+from loom.capabilities import write_labels_of
 from loom.credentials import (
     DEFAULT_SERVER,
     StoredLogin,
@@ -78,6 +80,7 @@ from loom.errors import (
     AuthInvalid,
     BackendUnavailable,
     LoomError,
+    NotAppliedError,
     PastTimeNotAnswered,
     RateLimited,
     _set_sdk_class,
@@ -101,6 +104,12 @@ from loom.session_protection import (
 from loom.token import TokenClaims, decode_token_claims
 
 SDK_NAME = "loom-py"
+# How long a client built with `require_write_labels` keeps a `pending` answer before
+# it reads `ops.capabilities` again; `enforced` is kept for the client's life.
+WRITE_LABELS_PENDING_S = 30.0
+WRITE_LABELS_PENDING_TEXT = (
+    "this server stores writes unlabelled until every replica runs the label release"
+)
 #: Sent as `User-Agent` and `X-Loom-SDK` on every request.
 SDK_IDENT = f"{SDK_NAME}/{__version__}"
 
@@ -679,6 +688,10 @@ class Transport:
     Every other route outside the op endpoint is sent none by `request` and `stream`: most
     refuse it, `/v1/whoami` would only report it, and `/v1/health` would answer as to no
     caller. '' sends none.
+    `require_write_labels=True` sends an op that stores content (`loom.ops.STORES_CONTENT`)
+    only once `ops.capabilities` reads `write_labels: enforced`: until then it raises
+    `NotAppliedError` (`fields` `("write_labels",)`, `stored` False) and sends nothing.
+    `enforced` is kept for the client's life and `pending` for `WRITE_LABELS_PENDING_S`.
     """
 
     # Cap a single pre-flight sleep so a long Reset can't stall a caller forever.
@@ -701,6 +714,7 @@ class Transport:
         declare_session_protection: bool = False,
         key_source: str = "api_key",
         audience: str = "",
+        require_write_labels: bool = False,
     ) -> None:
         # Refused when built, not on the first call. `key_source` names where `api_key`
         # came from (`Credential.source`) in a refusal of it.
@@ -736,6 +750,10 @@ class Transport:
         # `auth` (a `loom login` profile) sends and refreshes its own token.
         self._auth = auth
         self.session_protection = session_protection
+        #: Send an op that stores content only once the server labels every write.
+        self.require_write_labels: bool = bool(require_write_labels)
+        # The server's `write_labels` and until when it is kept (monotonic seconds).
+        self._write_labels: tuple[str, float] | None = None
         if auth is not None:
             self._key_hint = f"login:{auth.profile}"
         else:
@@ -1203,7 +1221,9 @@ class Transport:
             ValueError: `op_path` is not a path on this server. Nothing is sent.
             RateLimited: On a 429 past the pacing budget (see `Transport`).
             NotAppliedError: On a 2xx answer that shows a field the payload sent
-                was not applied (`OlderReplicaError` for `expected_revision`).
+                was not applied (`OlderReplicaError` for `expected_revision`), and,
+                from a client built with `require_write_labels`, before an op that
+                stores content is sent while the server labels no write yet.
             LoomError: Any other failure, after the policy's retries. An
                 `idempotency_key` or a header of `extra_headers` that a request
                 cannot carry is refused before the `before_post` hook runs and
@@ -1216,6 +1236,8 @@ class Transport:
         roots = response_roots(self.session_protection)
         automatic = automatic_roots(self.session_protection)
         self._require_path(op_path)
+        if self.require_write_labels and _stores_content(op_path):
+            await self._require_labelled_writes(op_path.rsplit("/", 1)[-1])
         headers: dict[str, str] = dict(extra_headers or {})
         if idempotency_key is None and _replayed(op_path):
             idempotency_key = str(uuid.uuid4())
@@ -1297,6 +1319,17 @@ class Transport:
         for name, value in scope_label(op_path, payload).items():
             headers.setdefault(name, value)
         return headers
+
+    async def _require_labelled_writes(self, op: str) -> None:
+        """Raise `NotAppliedError` for `op` unless the server reports `write_labels:
+        enforced`, read from `ops.capabilities` once its kept answer lapsed."""
+        held = self._write_labels
+        if held is None or time.monotonic() >= held[1]:
+            value = write_labels_of(await self.post("/v1/ops.capabilities", {}))
+            keep = math.inf if value == "enforced" else WRITE_LABELS_PENDING_S
+            held = self._write_labels = (value, time.monotonic() + keep)
+        if held[0] != "enforced":
+            raise NotAppliedError(f"{op}: {WRITE_LABELS_PENDING_TEXT}", fields=("write_labels",))
 
     def _timeout_kwargs(self, op_path: str, timeout_s: float | None) -> dict[str, Any]:
         """The attempt's `timeout` request argument: the caller's, for every phase; else,
@@ -1634,6 +1667,13 @@ def _replayed(op_path: str) -> bool:
 
     s = spec(op_path.rsplit("/", 1)[-1])
     return s is None or not s.read_only
+
+
+def _stores_content(op_path: str) -> bool:
+    """Whether the op behind `/v1/<op>` stores content under a label the server computes."""
+    from loom.ops import STORES_CONTENT  # generated; imported lazily to keep import time low
+
+    return op_path.rsplit("/", 1)[-1] in STORES_CONTENT
 
 
 def _declared_timeout_s(op_path: str) -> float:

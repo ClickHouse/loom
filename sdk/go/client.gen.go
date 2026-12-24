@@ -16167,6 +16167,15 @@ var sessionContentOperations = map[string]bool{
 	"working_memory.set":        true,
 }
 
+// Operations that store content under a label the server computes: a client
+// built with RequireWriteLabels sends one only once the server reports labels
+// enforced.
+var storesContentOperations = map[string]bool{
+	"knowledge.upsert": true,
+	"memory.pin":       true,
+	"memory.set":       true,
+}
+
 // Operations whose answer carries the coverage block: the request fields that ask
 // for another time, and the answer field that holds the block.
 var pastTimeOperations = map[string]pastTimeOperation{
@@ -16209,6 +16218,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"delegation.consent_link":                {{"audiences", "audiences"}},
 	"erasure.list":                           {{"person_email", ""}, {"reply_offset", ""}},
 	"facts.traverse":                         {{"closure", ""}, {"reply_offset", ""}, {"audience", "audience"}},
+	"grants.create":                          {{"field_classes", ""}},
 	"insights.query":                         {{"doc_sets", "doc_sets"}, {"audience", "audience"}},
 	"namespace.register":                     {{"archived_down_rank_factor", ""}, {"archived_on", ""}, {"attribution_opt_out_add", ""}, {"attribution_opt_out_remove", ""}, {"classification", "classification"}, {"clean_up_auto", ""}, {"document_auto_anchors", "document_rules"}, {"document_repo", "document_rules"}, {"document_review", "document_rules"}, {"dry_run", ""}, {"facet_person_grouping", ""}, {"link_suggestions", ""}, {"memory_protection", "memory_protection"}, {"preferred_namespaces", ""}, {"protected_prefixes", "document_rules"}},
 	"namespace.list_mine":                    {{"include_review_counts", ""}, {"reply_offset", ""}, {"audience", "audience"}},

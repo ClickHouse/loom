@@ -612,11 +612,13 @@ _ECHO_SITES: dict[str, str] = {
     "transport/lean_results.py::_with_ignored_args": "a served call passed the check",
     "transport/mcp_outcome.py::_search_answer": "a served call passed the check",
     "knowledge/app/composites.py::_unread": "names a part's keys only when `names_fit` holds",
+    "operations/arguments.py::unread_paths": "names none; its caller is `_unread` above",
 }
 _ECHO_CALLS = frozenset(
     {
         "unknown_args",
         "unread_keys",
+        "unread_paths",
         "_unknown_nested_keys",
         "ignored_block",
         "search_ignored_block",
@@ -627,9 +629,9 @@ _ECHO_CALLS = frozenset(
 
 
 _ECHO_MODULES = ("arg_check", "arg_feedback")
-# What a module that reads a call's unknown keys names: one of the two, or the reader
+# What a module that reads a call's unknown keys names: one of the two, or a reader
 # `server.operations.arguments` holds for the modules that may not import the transport.
-_ECHO_NAMES = (*_ECHO_MODULES, "unread_keys")
+_ECHO_NAMES = (*_ECHO_MODULES, "unread_keys", "unread_paths")
 
 
 def _echo_sites() -> set[str]:

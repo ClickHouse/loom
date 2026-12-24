@@ -59,7 +59,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, NamedTuple
 
-from server.core import instances, pg
+from server.core import instances, naming, pg
 from server.core.ch import own_write_reads
 from server.core.datetimes import as_aware_utc, utc_now
 from server.core.error_summary import error_summary
@@ -517,7 +517,8 @@ async def write_build(
 ) -> None:
     """The namespace's `build` row, newer than the one it holds: `detail`, over the
     times of the held row named in `keep`, with ClickHouse's clock under each key of
-    `stamp`."""
+    `stamp`. A derived shadow keeps no index state (`_refuse_shadow`)."""
+    _refuse_shadow(namespace)
     if in_postgres(spec):
         await pg_state.write_build(
             org, namespace, value, detail=detail, keep=keep, stamp=stamp, actor=actor
@@ -547,7 +548,9 @@ async def write_method(
     actor: str,
     ch: _CHClient | None = None,
 ) -> None:
-    """The namespace's `method` row, newer than the one it holds."""
+    """The namespace's `method` row, newer than the one it holds; none for a derived
+    shadow (`_refuse_shadow`)."""
+    _refuse_shadow(namespace)
     if in_postgres(spec):
         await pg_state.write_method(org, namespace, value, actor=actor)
         return
@@ -629,7 +632,12 @@ async def write_slot(
 ) -> None:
     """The namespace's `slot` row, newer than the one it holds, in the layers of
     `write_build`: an `ivf` build's `generation`, `copy` and `table` rows. A slot of
-    the index's own (`vi.SLOTS`) has its own writer, and is refused here."""
+    the index's own (`vi.SLOTS`) has its own writer, and is refused here, and so is a
+    derived shadow's row (`_refuse_shadow`) unless the write empties it, keeping and
+    stamping nothing, as `clear_slots` does: a build that does not know shadows may have
+    written one."""
+    if value or detail != "{}" or keep or stamp:
+        _refuse_shadow(namespace)
     if in_postgres(spec):
         await pg_state.write_slot(
             org, namespace, slot, value, detail=detail, keep=keep, stamp=stamp, actor=actor
@@ -669,6 +677,14 @@ async def clear_slots(
                 actor=actor,
                 ch=ch,
             )
+
+
+def _refuse_shadow(namespace: str) -> None:
+    """A derived shadow is searched by scan and never indexed, clustered or copied: with no
+    state, no index, cluster or copy holds one of its rows, so none mixes into its
+    target's."""
+    if naming.is_shadow(namespace):
+        raise ValueError(f"no index state for a derived shadow: {namespace}")
 
 
 # --- The cached state of an org ---

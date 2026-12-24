@@ -15651,22 +15651,17 @@ def built_from(control_plane_url: str, mint_test_token) -> _BuiltFrom:
     s.ok(
         source_writer, "knowledge.upsert", {**source, "content": "Bands rise 3 percent."}, secret_ns
     )
-    page = {
-        "source_uri": s.PAGE,
-        "content": "# Team handbook\n\nPay reviews happen each spring.\n",
-        "derived_from": [{"namespace": secret_ns, "source_uri": s.secret_uri, "revision": 1}],
-    }
-    # No labelled write is stored: the upsert of a page built from the source is refused,
-    # naming its namespace, and knowledge.add, which computes no label, stores the page.
-    refused = s.call(both, "knowledge.upsert", page)
-    assert refused.status_code == 422, refused.text[:400]
-    detail = refused.json()["detail"]
-    assert (detail["reason"], detail["cause"], detail["namespaces"]) == (
-        "label_too_wide",
-        "unstored",
-        [secret_ns],
+    # Through knowledge.add, which labels no write: a page knowledge.upsert builds from
+    # the source is stored apart from the reader's namespace (the stored-apart case below).
+    s.ok(
+        both,
+        "knowledge.add",
+        {
+            "source_uri": s.PAGE,
+            "content": "# Team handbook\n\nPay reviews happen each spring.\n",
+            "derived_from": [{"namespace": secret_ns, "source_uri": s.secret_uri, "revision": 1}],
+        },
     )
-    s.ok(both, "knowledge.add", page)
     s.ok(
         source_writer, "knowledge.upsert", {**source, "content": "Bands rise 4 percent."}, secret_ns
     )
@@ -15706,17 +15701,42 @@ def test_unreadable_source_is_unnamed_everywhere(built_from: _BuiltFrom) -> None
     s.unnamed(s.call(s.reader, "knowledge.upsert", {"source_uri": s.PAGE, "content": text}))
 
 
+def test_a_page_built_from_an_unreadable_source_is_stored_apart(built_from: _BuiltFrom) -> None:
+    """A page `knowledge.upsert` builds from a source its reader cannot read is stored
+    apart from the reader's namespace: the writer of both namespaces finds it under the
+    namespace it named, and the reader finds nothing of it. No answer names the stored
+    name."""
+    s = built_from
+    page, text = "kb/pay-notes.md", "Quarterly pay notes for the review board."
+    built = [{"namespace": s.secret_ns, "source_uri": s.secret_uri, "revision": 2}]
+    wrote = s.call(
+        s.both, "knowledge.upsert", {"source_uri": page, "content": text, "derived_from": built}
+    )
+    assert wrote.status_code == 200 and "~derived" not in wrote.text, wrote.text[:400]
+
+    search = {"query": "quarterly pay notes review board", "top_k": 10}
+    # Positive control: the writer reads every namespace the page was built from.
+    mine = s.call(s.both, "knowledge.search", search)
+    assert mine.status_code == 200 and "~derived" not in mine.text, mine.text[:400]
+    assert page in [h["source_uri"] for h in mine.json()["results"]], mine.text[:400]
+
+    theirs = s.call(s.reader, "knowledge.search", search)
+    assert theirs.status_code == 200, theirs.text[:400]
+    s.unnamed(theirs)
+    assert page not in theirs.text, theirs.text[:400]
+
+
 def test_derived_into_lists_readable_dependants_only(built_from: _BuiltFrom) -> None:
     """A source the reader reads, built into one page they read and one in a namespace
     they cannot: `derived_into` lists the first alone, and does not count the other."""
     s = built_from
     source = "kb/policy.md"
-    s.ok(s.both, "knowledge.upsert", {"source_uri": source, "content": "Reviews each spring."})
+    policy = {"source_uri": source, "content": "Reviews each spring.", "labels": []}
+    s.ok(s.both, "knowledge.upsert", policy)  # `labels: []`: content from outside Loom
     built = {"derived_from": [{"namespace": s.page_ns, "source_uri": source, "revision": 1}]}
     s.ok(s.both, "knowledge.upsert", {"source_uri": "kb/open.md", "content": "One.", **built})
+    # Through knowledge.add, which labels no write, so the page stays in the namespace.
     hidden_page = {"source_uri": s.secret_uri, "content": "Two.", **built}
-    # An upsert of it would be labelled with page_ns, which secret_ns's readers may not
-    # read, and refused; knowledge.add computes no label.
     s.ok(s.both, "knowledge.add", hidden_page, s.secret_ns)
 
     # Positive control: the writer of both namespaces is told both pages.
@@ -22081,6 +22101,170 @@ async def test_an_entity_dry_run_counts_only_the_mentions_the_admin_reads(
         (ns_b, uri) for uri in sorted(readable)
     ]
     assert ns_a not in json.dumps(got)
+
+
+async def test_a_classed_value_reaches_no_reader_without_its_class_nor_the_reads_records(
+    control_plane_url: str, ch_client: Any, mint_test_token: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A source profile gives a facet field the class `customer_id`, and an item holds a
+    value of it in its facets and its text. Fails when the value reaches the answer to a
+    viewer of the namespace without the class, to a reader whose grant lists the class in
+    another namespace only, or to a principal of another org, which is refused as for any
+    address of another org; or when it reaches the ledger rows, read receipts or search
+    traces of those reads. The controls: the namespace's admin reads the value, and so
+    does a viewer of another org whose source declares no class for the same field."""
+    from server.auth import field_access
+    from server.auth.context import current_auth_var
+    from server.auth.jwt import AuthInfo
+    from server.core.field_classes import MASKED
+    from server.knowledge.app import (
+        item_links_read,
+        item_links_write,
+        links_expand,
+        source_profile,
+        source_sync,
+    )
+    from server.knowledge.domain.source_profile import SourceProfile
+    from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
+    from server.knowledge.store import sources as sources_store
+    from server.memory.domain.provenance import pipeline_actor
+    from server.operations.base import Role
+    from tests.integration._consolidation import process_stores
+    from tests.integration._sources import NAME, seed_source
+
+    async def opened(*_: Any) -> bool:
+        return True
+
+    async def ready() -> None:
+        return None
+
+    # This process's writes run as on a fleet that runs the link writers and the grant column.
+    for module, name in (
+        (item_links_write, "links_open"),
+        (item_links_write, "may_hold_rows"),
+        (item_links_read, "fleet_at_cached"),
+        (links_expand, "fleet_at_cached"),
+    ):
+        monkeypatch.setattr(module, name, opened)
+    monkeypatch.setattr(field_access, "require_rollout", ready)
+
+    org, plain_org, tag = unique_org("leak-classed"), unique_org("leak-unclassed"), _canary()[-6:]
+    ns, other = f"tickets-{tag}", f"sales-{tag}"
+    value, uri = _canary(), f"https://tracker.example.com/acme/{tag}"
+
+    def profile(classed: bool) -> SourceProfile:
+        rule: dict[str, Any] = {
+            "id": "customer",
+            "field": "customer",
+            "type": "keyword",
+            "rule": {"kind": "label_map", "entries": [{"match": ["cust-acme"], "value": value}]},
+        }
+        if classed:
+            rule["field_class"] = "customer_id"
+        return SourceProfile.model_validate({"facets": [rule]})
+
+    async def stored(at_org: str, *, classed: bool) -> None:
+        seed_source(ch_client, at_org, ns, NAME)
+        src = await sources_store.get_source(at_org, ns, NAME)
+        assert src is not None
+        admin = AuthInfo(
+            subject="ops",
+            org=at_org,
+            namespaces=(ns,),
+            roles=(Role.ADMIN,),
+            is_service_account=False,
+        )
+        bound = current_auth_var.set(admin)
+        try:
+            await source_profile.apply(src, profile(classed))
+        finally:
+            current_auth_var.reset(bound)
+        now = datetime.now(UTC).replace(microsecond=0).isoformat()
+        item = {"id": tag, "name": "Ticket", "modifiedTime": now}
+        with pipeline_actor(SYNC_WORKER_ACTOR):
+            assert await source_sync.write_document(
+                src,
+                item,
+                uri,
+                f"Checkout fails for {value} since the last deploy.\n",
+                ingested_format="",
+                extra_metadata={"labels": ["cust-acme"]},
+            )
+
+    async with process_stores(control_plane_url) as ch:
+        await stored(org, classed=True)
+        await stored(plain_org, classed=False)
+        classes = {"field_classes": ["customer_id"]}
+        await grant_rows(ch, [{**_grant_row(org, other, "reader", "viewer", by="ops"), **classes}])
+
+    def person(at_org: str, namespaces: list[str], role: str, subject: str) -> str:
+        return str(
+            mint_test_token(
+                org=at_org,
+                namespaces=namespaces,
+                roles=[role],
+                subject=subject,
+                is_service_account=False,
+                session_id=str(uuid.uuid4()),
+            )
+        )
+
+    base, at = control_plane_url, {"org": org, "namespace": ns}
+    get = {**at, "source_uri": uri}
+    for token, body in (
+        (person(org, [ns], "admin", "ops"), get),
+        (person(plain_org, [ns], "viewer", "jane"), {**get, "org": plain_org}),
+    ):
+        control = _post(base, token, "knowledge.get", body)
+        assert control.status_code == 200, control.text[:300]
+        assert value in control.json()["content"], control.text[:300]
+
+    viewer = person(org, [ns], "viewer", "jane")
+    reader = person(org, [ns, other], "viewer", "reader")
+    stranger = person(plain_org, ["*"], "admin", "ops")
+    answers = []
+    for token, op, body in (
+        (viewer, "knowledge.get", get),
+        (viewer, "knowledge.search", {**at, "query": "checkout", "search_mode": "lexical"}),
+        (viewer, "knowledge.list", at),
+        (reader, "knowledge.get", get),
+        (stranger, "knowledge.get", get),
+    ):
+        r = _post(base, token, op, body)
+        assert r.status_code in (200, 403, 404), (op, r.text[:300])
+        assert value not in r.text.lower(), (op, r.text[:300])
+        answers.append(r)
+    for masked in (answers[0], answers[3]):
+        assert masked.status_code == 200, masked.text[:300]
+        assert MASKED in masked.json()["content"], masked.text[:300]
+    assert answers[4].status_code in (403, 404), answers[4].text[:300]
+
+    ids = [r.headers["X-Request-Id"] for r in answers]
+
+    def rows(table: str, *, of_the_reads: bool = True) -> list[Any]:
+        """The table's rows of both orgs; of the reads above alone, by request id."""
+        sql = f"SELECT * FROM {table} WHERE org IN {{orgs:Array(String)}}"
+        params: dict[str, Any] = {"orgs": [org, plain_org]}
+        if of_the_reads:
+            sql += " AND request_id IN {ids:Array(String)}"
+            params["ids"] = ids
+        return list(ch_client.query(sql, parameters=params).result_rows)
+
+    served = {r.headers["X-Request-Id"] for r in answers if r.status_code == 200}
+
+    def ledger() -> list[Any] | None:
+        found = rows("loom.agent_events")
+        landed = {v for row in found for v in row if isinstance(v, str)}
+        return found if served <= landed else None
+
+    recorded = {
+        "loom.agent_events": wait_until(ledger, max_wait=30, description="the reads' ledger rows"),
+        "loom.read_receipts": rows("loom.read_receipts"),
+        "loom.read_receipts_private": rows("loom.read_receipts_private"),
+        "loom.search_trace_log": rows("loom.search_trace_log", of_the_reads=False),
+    }
+    for table, kept in recorded.items():
+        assert value not in repr(kept).lower(), table
 
 
 async def test_knowledge_get_links_derived(

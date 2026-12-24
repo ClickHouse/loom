@@ -177,6 +177,9 @@ class Operation:
         audit: if true, success writes one row to audit_log.
         session_content: a hook or client sends session text or derived figures
             without an agent choosing the content, including dual-use operations.
+        stores_content: the op's wire handler computes the label of the content it
+            stores from the caller's reads and declarations
+            (`server.memory.app.labels`), and refuses a write whose label it cannot.
         maturity: ``stable`` | ``experimental`` (MATURITIES).
             Declared per op; the reach census (scripts/codegen/op_reach_census.py,
             tests/unit/test_op_reach_census.py) fails an op that has no
@@ -230,6 +233,7 @@ class Operation:
     # says it for an op whose name is not one.
     destructive: bool = False
     session_content: bool = False
+    stores_content: bool = False
     # Fields that hold session content on an op whose other calls hold none (the edited
     # files of a checkout): a call that fills one is protected as `session_content` is, and
     # one without them is answered as an ordinary read.

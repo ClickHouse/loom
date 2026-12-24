@@ -28,6 +28,7 @@ from scripts.codegen.common import (  # noqa: E402
     pascal,
     past_time_ops,
     session_content_ops,
+    stores_content_ops,
 )
 from scripts.codegen.rust_identity import (  # noqa: E402
     CONVERSATION_TARGETS,
@@ -939,6 +940,12 @@ def build(selected: tuple[str, ...] | None = None) -> str:
         "/// on its own refuses each of them once its session protection store reads protected.\n"
         "pub(crate) const SESSION_CONTENT_OPS: &[&str] = &[\n"
         + "\n".join(f"{rust_string(name)}," for name in session_content_ops())
+        + "\n];\n"
+        + "\n/// The operations that store content under a label the server computes: a client\n"
+        "/// built with `require_write_labels` sends one only once the server reports labels\n"
+        "/// enforced.\n"
+        "pub(crate) const STORES_CONTENT: &[&str] = &[\n"
+        + "\n".join(f"{rust_string(name)}," for name in stores_content_ops())
         + "\n];\n"
         + "\n/// The operations that declare `replays` false: the server keeps no answer of a\n"
         "/// keyed call, so a resend under the same key runs the operation again.\n"

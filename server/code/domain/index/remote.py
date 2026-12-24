@@ -80,9 +80,11 @@ class AmbiguousHost(ValueError):
     """`parse_remote`'s refusal of a remote whose scheme and host it takes, for brackets
     the URL split takes that hold no IPv6 address or have text beside them, or for what
     its login or its path holds: git may read another host or port from it than the one
-    read here. It carries
-    the provider and the host read here, which an operator's entry with such a remote
-    keeps (`RepoConfig.provider`, `forge_host`), so the entry is not read by its name."""
+    read here. Port 0, a `login@host:path` whose login starts with `-` or whose path
+    starts with `//`, and a value that holds a character that does not print are
+    refused the same way. It carries the provider and the host read here, which an
+    operator's entry with such a remote keeps (`RepoConfig.provider`, `forge_host`), so
+    the entry is not read by its name."""
 
     def __init__(self, provider: str, host: str) -> None:
         super().__init__(_NOT_A_REMOTE)
@@ -122,13 +124,17 @@ def parse_remote(value: str) -> RemoteSpec:
     refused, and so is a square bracket anywhere else in a remote, written or
     percent-encoded, and a percent-encoded ``/`` or ``:`` in the login of an SSH URL:
     git reads the host and the port of a remote by those characters, so the host and
-    the port it is handed are the ones the entry names. Where the URL split takes the
-    value, those refusals are an ``AmbiguousHost`` and stand after every other one but
-    the last, so each is raised for a remote whose scheme and host are taken; brackets
-    around a plain name the split refuses itself. The last refusal is of a remote that
-    reads as the name of an entry added by path (``_network_spec``), asked of a remote
-    every other rule takes. Each refusal is a fixed text, which holds no part of the
-    value.
+    the port it is handed are the ones the entry names. A port is a number from 1 to
+    65535, written with leading zeros or without, and a ``:`` with no port is no port:
+    port 0 is refused. So are a ``login@host:path`` whose login starts with ``-`` or
+    whose path starts with ``//``, and a value that holds a character that does not
+    print once the white space at its ends and its trailing ``/`` are dropped. Where
+    the URL split takes the value, those refusals are an ``AmbiguousHost`` and stand
+    after every other one but the last, so each is raised for a remote whose scheme and
+    host are taken; brackets around a plain name the split refuses itself. The last
+    refusal is of a remote that reads as the name of an entry added by path
+    (``_network_spec``), asked of a remote every other rule takes. Each refusal is a
+    fixed text, which holds no part of the value.
     """
     raw = (value or "").strip().rstrip("/")
     if not raw or any(c in raw for c in ("\n", "\r", "\0")):
@@ -145,8 +151,15 @@ def parse_remote(value: str) -> RemoteSpec:
         host = scp.group("host").lower()
         path = _clean_path(scp.group("path"))
         provider = _KNOWN_HOSTS.get(host, "git")
-        # git takes brackets that follow an `@` as the host, in the path too.
-        if _holds(path, "[]"):
+        # git takes brackets that follow an `@` as the host, in the path too. Refused
+        # with them: a value that holds a character that does not print, a login that
+        # starts with `-` and a path that starts with `//`.
+        if (
+            _holds(path, "[]")
+            or not raw.isprintable()
+            or scp.group("user").startswith("-")
+            or scp.group("path").startswith("//")
+        ):
             raise AmbiguousHost(provider, host)
         repo = path if provider == "github" else f"{host}/{path}"
         return _network_spec(repo, raw if raw.endswith(".git") else f"{raw}.git", provider, host)
@@ -185,12 +198,16 @@ def parse_remote(value: str) -> RemoteSpec:
     # they stand, the first `/` ends the host and a `:` starts the port. A login that
     # holds one of those characters once it is decoded, or a path that holds a bracket,
     # is refused, so the host and the port git is handed are the ones read here. An
-    # HTTPS URL has no login, and its path keeps the same rule.
+    # HTTPS URL has no login, and its path keeps the same rule. Refused with them: a
+    # value that holds a character that does not print, and port 0, however many zeros
+    # it is written with.
     hostinfo = parsed.netloc.rpartition("@")[2]
     if (
         ("[" in hostinfo and not _address_in_brackets(hostinfo, parsed.hostname))
         or _holds(parsed.username or "", "/:[]")
         or _holds(path, "[]")
+        or not raw.isprintable()
+        or port == 0
     ):
         raise AmbiguousHost(provider, host)
     repo = path if provider == "github" else f"{host}/{path}"

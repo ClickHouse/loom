@@ -472,10 +472,18 @@ async def count_active_for_doc(
     namespace: str,
     source_uri: str,
     *,
+    label_set_id: int | None = None,
     ch: _CHClient | None = None,
 ) -> int:
-    """Count non-superseded chunks for one document."""
+    """Count non-superseded chunks for one document; with `label_set_id`, only the chunks
+    of that label set (a shadow's address holds the document of whichever set wrote it
+    last)."""
     ch = ch or _default_client()
+    params: dict[str, Any] = {"org": org, "ns": namespace, "uri": source_uri}
+    of_set = ""
+    if label_set_id is not None:
+        of_set = " AND label_set_id = {lsid:UInt64}"
+        params["lsid"] = label_set_id
     row = await ch.query_one(
         """
         SELECT count() AS n
@@ -485,9 +493,10 @@ async def count_active_for_doc(
           AND source_uri = {uri:String}
           AND """
         + _LIVE_SQL
+        + of_set
         + """
         """,
-        params={"org": org, "ns": namespace, "uri": source_uri},
+        params=params,
     )
     return int(row["n"]) if row else 0
 

@@ -2,7 +2,8 @@
 
 A stored label set is named by the id of its entries, so a reader matches it on one
 integer. `set_id` computes it in Python and `set_id_sql` in ClickHouse; both give the same
-id for the same set, whatever the order or repetition of its keys.
+id for the same set, whatever the order or repetition of its keys. Postgres keeps the
+unsigned id in a signed `bigint` (`pg_int64`, read back with `u64`).
 """
 
 from __future__ import annotations
@@ -28,3 +29,17 @@ def set_id_sql(column: str) -> str:
         f"if(empty({column}), toUInt64(0), reinterpretAsUInt64(reverse(substring("
         f"SHA256(arrayStringConcat(arraySort(arrayDistinct({column})), '\\n')), 1, 8))))"
     )
+
+
+_U64 = 2**64
+
+
+def pg_int64(value: int) -> int:
+    """An unsigned 64-bit id as a signed `bigint` stores it: `value - 2**64` at or above
+    2**63."""
+    return value - _U64 if value >= 2**63 else value
+
+
+def u64(value: int) -> int:
+    """The unsigned id a signed `bigint` holds (`pg_int64` reversed)."""
+    return value + _U64 if value < 0 else value

@@ -291,6 +291,7 @@ class SyncAgent:
         auth: StoredLogin | MachineLogin | None = None,
         audience: str | None = None,
         membership_cache_s: float = DEFAULT_MEMBERSHIP_CACHE_S,
+        require_write_labels: bool = False,
     ) -> None:
         self._closed = False
         self._close_lock = threading.Lock()
@@ -325,6 +326,7 @@ class SyncAgent:
                     auth=auth,
                     audience=audience,
                     membership_cache_s=membership_cache_s,
+                    require_write_labels=require_write_labels,
                 )
 
             self._agent: Agent = self._submit(_build()).result(_CLOSE_TIMEOUT_S)

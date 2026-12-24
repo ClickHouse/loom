@@ -3086,6 +3086,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("audience", "audience"),
         ],
     ),
+    ("grants.create", &[("field_classes", "")]),
     (
         "insights.query",
         &[("doc_sets", "doc_sets"), ("audience", "audience")],
@@ -4340,6 +4341,11 @@ pub(crate) const SESSION_CONTENT_OPS: &[&str] = &[
     "working_memory.append",
     "working_memory.set",
 ];
+
+/// The operations that store content under a label the server computes: a client
+/// built with `require_write_labels` sends one only once the server reports labels
+/// enforced.
+pub(crate) const STORES_CONTENT: &[&str] = &["knowledge.upsert", "memory.pin", "memory.set"];
 
 /// The operations that declare `replays` false: the server keeps no answer of a
 /// keyed call, so a resend under the same key runs the operation again.
@@ -14134,6 +14140,8 @@ pub struct MemorySetOutput {
     pub label_checked: Option<bool>,
     #[serde(default = "default_memory_set_output_label_unchecked_reason")]
     pub label_unchecked_reason: String,
+    #[serde(default = "default_memory_set_output_input_namespaces")]
+    pub input_namespaces: Vec<String>,
     pub version: u64,
     #[serde(default = "default_memory_set_output_pinned")]
     pub pinned: bool,
@@ -51708,6 +51716,8 @@ pub struct GrantsCreateOutput {
     pub subject: String,
     pub role: GrantsCreateOutputRole,
     pub granted_at: String,
+    #[serde(default = "default_grants_create_output_field_classes")]
+    pub field_classes: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -51750,6 +51760,12 @@ pub struct GrantsCreateInput {
         deserialize_with = "present_value"
     )]
     pub replace: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub field_classes: Option<Option<Vec<String>>>,
 }
 impl GrantsCreateInput {
     pub fn new(subject: impl Into<String>, role: GrantsCreateInputRole) -> Self {
@@ -51760,6 +51776,7 @@ impl GrantsCreateInput {
             role,
             granted_by: None,
             replace: None,
+            field_classes: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -51776,6 +51793,17 @@ impl GrantsCreateInput {
     }
     pub fn replace(mut self, replace: bool) -> Self {
         self.replace = Some(replace);
+        self
+    }
+    pub fn field_classes(
+        mut self,
+        field_classes: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.field_classes = Some(Some(field_classes.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn field_classes_null(mut self) -> Self {
+        self.field_classes = Some(None);
         self
     }
     pub async fn send(
@@ -51975,6 +52003,12 @@ pub struct GrantEntry {
         deserialize_with = "present_value"
     )]
     pub also: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub field_classes: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -51985,6 +52019,8 @@ pub struct GrantsListOutput {
     pub next_cursor: Option<String>,
     #[serde(default = "default_grants_list_output_truncated")]
     pub truncated: bool,
+    #[serde(default = "default_grants_list_output_defined_field_classes")]
+    pub defined_field_classes: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -71156,6 +71192,12 @@ pub struct FacetRule {
     )]
     pub multi: Option<bool>,
     pub rule: FacetRuleRule,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub field_class: Option<Option<String>>,
 }
 impl FacetRule {
     pub fn new(
@@ -71171,6 +71213,7 @@ impl FacetRule {
             values: None,
             multi: None,
             rule,
+            field_class: None,
         }
     }
     pub fn values(mut self, values: impl IntoIterator<Item = impl Into<String>>) -> Self {
@@ -71183,6 +71226,14 @@ impl FacetRule {
     }
     pub fn multi(mut self, multi: bool) -> Self {
         self.multi = Some(multi);
+        self
+    }
+    pub fn field_class(mut self, field_class: impl Into<String>) -> Self {
+        self.field_class = Some(Some(field_class.into()));
+        self
+    }
+    pub fn field_class_null(mut self) -> Self {
+        self.field_class = Some(None);
         self
     }
 }
@@ -74168,6 +74219,8 @@ pub struct KnowledgeSourceInspectOutputFacetRule {
     #[serde(default = "default_knowledge_source_inspect_output_facet_rule_multi")]
     pub multi: bool,
     pub rule: KnowledgeSourceInspectOutputFacetRuleRule,
+    #[serde(default = "default_knowledge_source_inspect_output_facet_rule_field_class")]
+    pub field_class: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -74883,6 +74936,8 @@ pub struct ExtractorDefault {
 pub struct FacetFieldDeclared {
     pub field: String,
     pub types: Vec<String>,
+    #[serde(default = "default_facet_field_declared_masked")]
+    pub masked: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -83879,6 +83934,8 @@ pub struct KnowledgeUpsertOutput {
     pub label_checked: Option<bool>,
     #[serde(default = "default_knowledge_upsert_output_label_unchecked_reason")]
     pub label_unchecked_reason: String,
+    #[serde(default = "default_knowledge_upsert_output_input_namespaces")]
+    pub input_namespaces: Vec<String>,
     pub doc_id: String,
     pub chunks_created: Integer,
     pub chunks_superseded: Integer,
@@ -121679,6 +121736,12 @@ pub struct SnapshotGrantRow {
     pub subject: String,
     pub role: String,
     pub granted_by: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub field_classes: Option<Vec<String>>,
 }
 impl SnapshotGrantRow {
     pub fn new(
@@ -121690,7 +121753,15 @@ impl SnapshotGrantRow {
             subject: subject.into(),
             role: role.into(),
             granted_by: granted_by.into(),
+            field_classes: None,
         }
+    }
+    pub fn field_classes(
+        mut self,
+        field_classes: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.field_classes = Some(field_classes.into_iter().map(Into::into).collect());
+        self
     }
 }
 
@@ -122261,6 +122332,8 @@ pub struct NamespaceSnapshotOutputSnapshotGrantRow {
     pub subject: String,
     pub role: String,
     pub granted_by: String,
+    #[serde(default = "default_namespace_snapshot_output_snapshot_grant_row_field_classes")]
+    pub field_classes: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -152461,6 +152534,9 @@ fn default_memory_set_output_label_checked() -> Option<bool> {
 fn default_memory_set_output_label_unchecked_reason() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_memory_set_output_input_namespaces() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_memory_set_output_pinned() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
@@ -158769,6 +158845,9 @@ fn default_facts_traverse_output_coverage() -> Option<Coverage> {
 fn default_grants_approve_output_role() -> Option<GrantsApproveOutputRole> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_grants_create_output_field_classes() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_grants_invite_output_subject() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -158792,6 +158871,9 @@ fn default_grants_list_output_next_cursor() -> Option<String> {
 }
 fn default_grants_list_output_truncated() -> bool {
     serde_json::from_str("false").expect("schema default")
+}
+fn default_grants_list_output_defined_field_classes() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_invite_entry_stopped() -> bool {
     serde_json::from_str("false").expect("schema default")
@@ -162575,6 +162657,9 @@ fn default_knowledge_source_inspect_output_stack_signature_facet_frames() -> Int
 fn default_knowledge_source_inspect_output_stack_signature_facet_frame_pattern() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_knowledge_source_inspect_output_facet_rule_field_class() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_source_inspect_output_source_profile_facets(
 ) -> Vec<KnowledgeSourceInspectOutputFacetRule> {
     serde_json::from_str("[]").expect("schema default")
@@ -162941,6 +163026,9 @@ fn default_knowledge_source_list_output_revoked_sources() -> Vec<KnowledgeSource
 }
 fn default_knowledge_source_list_output_extractor_defaults() -> Option<Vec<ExtractorDefault>> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_facet_field_declared_masked() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_knowledge_source_list_output_facet_fields() -> Option<Vec<FacetFieldDeclared>> {
     serde_json::from_str("[]").expect("schema default")
@@ -164035,6 +164123,9 @@ fn default_knowledge_upsert_output_label_checked() -> Option<bool> {
 }
 fn default_knowledge_upsert_output_label_unchecked_reason() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_upsert_output_input_namespaces() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_knowledge_upsert_output_duplicate_of_uri() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -169141,6 +169232,9 @@ fn default_namespace_snapshot_output_snapshot_type_row_hot_quota() -> Integer {
 }
 fn default_namespace_snapshot_output_snapshot_type_row_conflict_policy() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_namespace_snapshot_output_snapshot_grant_row_field_classes() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_namespace_summary_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")

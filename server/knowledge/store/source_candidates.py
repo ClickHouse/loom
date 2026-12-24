@@ -24,11 +24,11 @@ ChunkKey = tuple[str, str, int, int, int]
 _CHUNK_KEY_FIELDS = 5
 # A chunk's key without its revision, as a ranking statement returns it.
 VersionKey = tuple[str, str, int, int]
-# The columns of a hit, beside its key.
+# The columns of a hit, beside its key; the label columns go to the read's record.
 HIT_FIELDS = (
     "content, context, tags, chunk_metadata, ingested_at, agent, session_id, "
     "toString(source_class) AS source_class, toString(author_kind) AS author_kind, "
-    "toString(hidden_reason) AS hidden_reason, hidden"
+    "toString(hidden_reason) AS hidden_reason, hidden, label_set_id, reach_removed"
 )
 
 

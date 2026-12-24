@@ -1178,12 +1178,17 @@ export interface GrantEntry {
   granted_by: string;
   /** The person's other spellings whose rows folded onto this one. */
   also?: string[];
+  /** The field classes the person's grants let them read unmasked; an admin reads every
+   *  class. */
+  field_classes?: string[];
 }
 
 /** One page of a namespace's grants, newest first; `next_cursor` reads the next. */
 export interface GrantsPage {
   rows: GrantEntry[];
   next_cursor?: string | null;
+  /** Every field class the deployment defines, which a grant may list. */
+  defined_field_classes?: string[];
 }
 
 export async function listGrants(

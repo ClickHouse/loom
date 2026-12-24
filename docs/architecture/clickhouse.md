@@ -1862,7 +1862,10 @@ the migrator stores under the `Quantized` codec at the declared width
 ([vector storage](#vector-storage)). It is a second column of the `documents` class,
 rebuildable from `chunks`, and a namespace whose method is `ivf` is read through it
 ([clusters of the coded copy](#clusters-of-the-coded-copy)). The codec refuses a vector
-of another width (code 190), so a chunk stored without a vector has no copy row.
+of another width (code 190), so a chunk stored without a vector has no copy row. A
+derived shadow's chunks have none either: a search scans a shadow beside whatever reads
+its target ([labels](labels.md#storing-a-labelled-write)), and the back-fill walks no
+shadow.
 
 The table sorts by `(org, namespace, embedding_model, set_id, cid, source_uri,
 chunk_idx, doc_version)` in granules of 256 rows, and bloom indexes on `user_id`,

@@ -16,7 +16,7 @@ from server.auth import authz, context, namespace_labels
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo, AuthorizationClaims
 from server.core import ch as ch_module
-from server.core import grant_cache
+from server.core import grant_cache, label_scope
 from server.core.errors import BackendUnavailableError
 from server.core.naming import NOT_RESERVED_PG, shadow_of
 from server.memory.app import copy_rule_standing
@@ -285,11 +285,29 @@ async def test_an_incarnation_is_its_rows_version(monkeypatch: pytest.MonkeyPatc
     assert quorum == [True]
 
 
-async def test_this_build_labels_no_write() -> None:
-    # The change that flips this writes `label_sets` and `label_removals`, whose verified
-    # clear re-inserts their keys: it reclassifies both in test_rmt_write_paths.WRITE_PATHS,
-    # where `insert_once` holds only while no build writes a label.
-    assert await namespace_labels.capability() == "pending"
+@pytest.mark.parametrize(
+    ("fleet", "stores", "said"),
+    [
+        (label_scope.LABEL_MIGRATION - 1, False, "pending"),
+        (label_scope.LABEL_MIGRATION, True, "pending"),
+        (label_scope.WRITE_LABELS_MIGRATION, True, "enforced"),
+    ],
+    ids=["before the run reads", "beside the build before", "every build stores labels"],
+)
+async def test_writes_are_labelled_once_every_build_stores_labels(
+    monkeypatch: pytest.MonkeyPatch, fleet: int, stores: bool, said: str
+) -> None:
+    """This build stores a labelled write once every live build runs the run-reads
+    migration. The build before this one runs it too, yet stores such a write unlabelled,
+    so the capability reads `enforced` only once every live build runs this one's."""
+    from server.auth import machines
+
+    async def fleet_at(migration: int) -> bool:
+        return migration <= fleet
+
+    monkeypatch.setattr(machines, "fleet_at_cached", fleet_at)
+    assert await namespace_labels.label_writes_ready() is stores
+    assert await namespace_labels.capability() == said
 
 
 @pytest.mark.parametrize(

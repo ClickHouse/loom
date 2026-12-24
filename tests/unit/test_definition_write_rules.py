@@ -235,7 +235,9 @@ async def test_a_postgres_verdict_on_a_row_judged_alone_captures_only_the_policy
 
     def w(memory_type: str) -> Any:
         return SimpleNamespace(
-            input=SimpleNamespace(org="o", namespace="n", memory_type=memory_type), policy=policy
+            input=SimpleNamespace(org="o", namespace="n", memory_type=memory_type),
+            policy=policy,
+            stored_in="n",
         )
 
     # A commit to the namespace cannot move the verdict on a row judged alone, so none is

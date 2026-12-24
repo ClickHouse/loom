@@ -4074,7 +4074,15 @@ async def test_a_branch_holds_the_path_as_the_operator_entry_writes_it(
     ((argv, options),) = started
     upload_pack = gitrepo.upload_pack_args(named)
     assert len(upload_pack) == 1 and upload_pack[0].startswith("--upload-pack=")
-    assert argv == ["git", "ls-remote", *upload_pack, "--heads", named, "refs/heads/release/1.2"]
+    assert argv == [
+        "git",
+        "ls-remote",
+        *upload_pack,
+        "--heads",
+        "--",
+        named,
+        "refs/heads/release/1.2",
+    ]
     assert options["readonly"] == [Path(mirror)] and "network" not in options
     assert (out.repo, out.remote, out.provider) == (repo, remote, provider)
     assert (out.namespace, out.remote_head) == ("code-widgets-release-1-2", "b" * 40)
@@ -4212,6 +4220,7 @@ async def test_under_the_git_waiver_a_branch_over_a_path_is_read_by_a_plain_proc
         "ls-remote",
         *gitrepo.upload_pack_args(str(source)),
         "--heads",
+        "--",
         str(source),
         "refs/heads/release/1.2",
     ]
@@ -4258,7 +4267,7 @@ async def test_under_the_git_waiver_a_file_url_with_no_authority_is_read_by_a_pl
         CodeRepoAddBranchInput(org=ORG, namespace="code-widgets", branch="release/1.2")
     )
     ((argv, _job),) = plain
-    assert argv[-3:] == ["--heads", remote, "refs/heads/release/1.2"]
+    assert argv[-4:] == ["--heads", "--", remote, "refs/heads/release/1.2"]
     assert (out.remote, out.remote_head) == (remote, head)
     (row,) = _registered(plane)
     assert (row["git_remote"], row["git_branch"]) == (remote, "release/1.2")
@@ -4340,6 +4349,14 @@ _REMOTES_NO_ROW_HOLDS = {
     "file-url-escaped-user-info": "file://user%3Aghp_operator%40host/srv/mirrors/widgets.git",
     # git decodes the escape and reads a path from it
     "file-url-escaped-slash": "file://%2Fsrv/mirrors/widgets.git",
+    # a port is a number from 1 to 65535
+    "port-0": "https://git.example:0/acme/api.git",
+    # `login@host:path`: its path starts with no `//`, its login with no `-`
+    "path-starts-with-two-slashes": "git@git.example://acme/api.git",
+    "login-starts-with-a-dash": "-git@git.example:acme/api.git",
+    # every character of a remote prints
+    "del-in-the-path": "git@git.example:acme/api\x7f.git",
+    "tab-after-the-scheme": "https:\t//git.example/acme/api.git",
 }
 
 
@@ -4366,6 +4383,49 @@ async def test_a_branch_of_an_operator_entry_whose_remote_the_registry_cannot_ho
     assert ei.value.to_detail()["code"] == "REMOTE_REFUSED"
     assert ei.value.to_detail()["message"] == _CANNOT_HOLD
     assert started == [] and _registered(plane) == []
+
+
+@pytest.mark.asyncio
+async def test_a_branch_of_an_operator_entry_whose_remote_ends_with_a_character_that_does_not_print_is_refused(
+    plane, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `code.repo.add_branch` reads the remote of an entry without its ends,
+    as the parse does: a branch's row copies the text as the entry holds it, so an entry
+    whose remote ends with a character that does not print takes no branch, before any
+    job, in the sentence of a remote the registry cannot hold."""
+    remote = "https://git.example/acme/api.git\u00a0"
+    started = _operator_entry(monkeypatch, plane, remote, "acme/api")
+    with pytest.raises(ValidationError) as ei:
+        await admin.handle_code_repo_add_branch(
+            CodeRepoAddBranchInput(org=ORG, namespace="code-widgets", branch="release/1.2")
+        )
+    assert ei.value.to_detail()["code"] == "REMOTE_REFUSED"
+    assert ei.value.to_detail()["message"] == _CANNOT_HOLD
+    assert started == [] and _registered(plane) == []
+
+
+@pytest.mark.asyncio
+async def test_a_branch_hands_on_the_refusal_of_the_outbound_host_allowlist(
+    plane, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `code.repo.add_branch` answers a validation error, or another code or
+    status than `EGRESS_REFUSED` and 503, where the job of its branch probe is refused
+    by the outbound host allowlist, or when it registers a branch of that entry."""
+    from server.code.domain.index.state import EGRESS_REMOTE_REFUSAL
+    from server.core.errors import EgressRefused
+
+    async def _refused(*a: Any, **kw: Any) -> str:
+        raise EgressRefused(EGRESS_REMOTE_REFUSAL)
+
+    _operator_entry(monkeypatch, plane, "https://git.example/acme/api.git", "acme/api")
+    monkeypatch.setattr(reg, "remote_has_branch", _refused)
+    with pytest.raises(EgressRefused) as ei:
+        await admin.handle_code_repo_add_branch(
+            CodeRepoAddBranchInput(org=ORG, namespace="code-widgets", branch="release/1.2")
+        )
+    assert not isinstance(ei.value, ValidationError | ValueError)
+    assert (ei.value.to_detail()["code"], ei.value.status_code) == ("EGRESS_REFUSED", 503)
+    assert str(ei.value) == EGRESS_REMOTE_REFUSAL and _registered(plane) == []
 
 
 _ROW_CANNOT_HOLD = (
@@ -4831,6 +4891,7 @@ async def test_the_one_user_adds_a_repository_by_its_path(
         "ls-remote",
         *gitrepo.upload_pack_args(str(source)),
         "--heads",
+        "--",
         str(source),
         "refs/heads/main",
     ]

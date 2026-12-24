@@ -30,7 +30,7 @@ from server.knowledge.api.models_query import (
     QueryResultColumn,
     QuerySnapshot,
 )
-from server.knowledge.app import copy_freshness, facet_reads
+from server.knowledge.app import copy_freshness, facet_reads, field_masking
 from server.knowledge.app.datasets import json_value
 from server.knowledge.domain import datasets as ds
 from server.knowledge.domain import query as plan_domain
@@ -167,6 +167,12 @@ async def handle_knowledge_query(input: KnowledgeQueryInput) -> KnowledgeQueryOu
     uris = sorted({dataset_slot(d)[0] for d in input.datasets})
     with own_write_reads():  # a dataset an ingest or approval just published is read
         versions = await _live_versions(input, uris)
+    # A row may join several items, so no one item's values mask it. Refused over the
+    # items the caller reads, before any dataset row: one it cannot read answers as absent.
+    await field_masking.refuse_classed_items(
+        input.org, [(input.namespace, uri) for uri in sorted(versions)], "knowledge.query"
+    )
+    with own_write_reads():
         catalogs = await _catalogs(input, versions)
     try:
         resolved = plan_domain.resolve(plan, catalogs)

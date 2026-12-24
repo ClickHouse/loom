@@ -3,7 +3,8 @@
 A write that stores content (`memory.set`, `memory.pin`, `knowledge.upsert`) may say what
 it came from beyond what its run recorded: a run it derives from (`derived_from_run`) and
 the namespaces of content its run did not record (`labels`, `[]` for content from outside
-Loom). The answer says whether the server computed the write's label (`label_checked`).
+Loom). The answer says whether the server computed the write's label (`label_checked`) and
+the namespaces it names (`input_namespaces`).
 """
 
 from __future__ import annotations
@@ -62,7 +63,7 @@ class LabelFields(BaseModel):
 
 
 class LabelReply(BaseModel):
-    """Whether the server computed the write's label."""
+    """Whether the server computed the write's label, and what the stored label names."""
 
     label_checked: bool | None = Field(
         default=None,
@@ -77,5 +78,12 @@ class LabelReply(BaseModel):
         description=(
             "Why label_checked is false: derivation_required, the write declared no "
             "derivation and its run read nothing."
+        ),
+    )
+    input_namespaces: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Namespaces the label of the stored row names; empty when the write stored it "
+            "in the namespace itself, or stored no row (a merge, a restatement or a dry run)."
         ),
     )

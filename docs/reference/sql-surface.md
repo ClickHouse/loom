@@ -233,6 +233,14 @@ A set has six columns, so `source_uri IN docs_oom` fails: join on
 the namespace's own documents, so count a set's mirrored members from the set's own
 columns.
 
+A set's titles and tags, and those of `loom.documents`, are served as stored. So where
+the namespace has a facet field of a [field class](../architecture/sharing.md#field-classes)
+that the caller's grant does not list, and the caller is no admin of the namespace, a call
+with `doc_sets`, or whose statement holds `documents` anywhere in its text (literals and
+comments included, in any case) or a backslash, answers `AUTH_INSUFFICIENT` with `reason`
+`field_class_not_granted` before anything is read. A statement over the other tables that
+spells neither runs.
+
 A name is a lower-case letter followed by up to 30 lower-case letters, digits or
 underscores. The statement must read every set it names after `FROM` or `JOIN`, and name
 every `docs_<name>` it reads that way; otherwise the call answers `VALIDATION_FAILED` with

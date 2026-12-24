@@ -398,7 +398,9 @@ class SearchInput(ReplyChars, PerItemInput, AudienceInput):
     # time field; unset adds nothing.
     expand: ExpandRequest | None = None
     # Facet conditions, as on knowledge.search: only the knowledge section reads them,
-    # every other section answers `skipped: "filtered_out"`. Refused with a time field.
+    # every other section answers `skipped: "filtered_out"`. Refused with a time field, and
+    # one on a field whose class your access does not include with 403
+    # `field_class_not_granted`, naming it in `field`.
     facets: FacetFilters | None = Field(default=None, description=FACETS_DESCRIPTION)
     # Facet fields to count over every readable knowledge item that passes the filters,
     # answered under the top-level `facet_counts`; as on knowledge.search.
@@ -773,7 +775,8 @@ class SearchOutput(AudienceEcho, HoldsPrivateNotes):
     # memory section abstains and whose other sections are empty says it too.
     searched: str = Field(default="", exclude_if=operator.not_)
     # With `facet_counts`: the knowledge section's counts, as knowledge.search answers
-    # them; absent otherwise, or when the counts could not be read or ran past the section's
+    # them, a field whose class your access does not include counted under `masked`;
+    # absent otherwise, or when the counts could not be read or ran past the section's
     # deadline (coverage says why).
     facet_counts: Annotated[dict[str, FacetFieldCounts] | None, CONTENT] = None
     # Request options served differently from how they were asked, such as a

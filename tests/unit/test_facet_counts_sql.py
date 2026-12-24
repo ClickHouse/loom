@@ -7,8 +7,9 @@ set without the copy-freshness term or the label condition, with or without an a
 mirror's term beside them; a counts, presence or facets dataset statement that reads the
 chunks outside them; mirror groups read outside the label condition; a facet arm and an item
 arm that read different count sets; a mirror copy counted apart from its home's item;
-`other_count` or `missing` derived from the listed values instead of the field's totals; and
-a counted field with no value dropped from the answer."""
+`other_count` or `missing` derived from the listed values instead of the field's totals; a
+counted field with no value dropped from the answer; and a hidden field's values counted
+apart, or a masking parameter bound when nothing is masked."""
 
 from __future__ import annotations
 
@@ -61,6 +62,22 @@ async def test_the_counts_statement_reads_one_count_set_twice() -> None:
     assert "uniqExactMerge(st) OVER (PARTITION BY field)" in st.sql
     assert "LIMIT {values:UInt32} BY field" in st.sql
     assert st.params == {"org": "acme", "nss": ["eng"], "fields": ["component"], "values": 7}
+
+
+async def test_a_masked_field_counts_under_masked_by_where_each_row_is_stored() -> None:
+    ch = RecordingCH().on("FROM loom.document_facets", [])
+    pairs = [("acl-x", "customer"), ("eng", "customer")]
+    for masked in ((), pairs):
+        await document_facets.counts(
+            ["hidden = 0"], {}, fields=["customer"], values=7, mirrors=False, masked=masked, ch=ch
+        )
+    plain, hidden = ch.statements("FROM loom.document_facets")
+    assert "masked" not in plain.sql and "masked" not in plain.params
+    assert (
+        "SELECT field, if((namespace, field) IN {masked:Array(Tuple(String, String))}, "
+        "'masked', value) AS value, uniqExactState("
+    ) in hidden.sql
+    assert hidden.params["masked"] == pairs
 
 
 def test_a_mirror_copy_counts_under_its_homes_address() -> None:

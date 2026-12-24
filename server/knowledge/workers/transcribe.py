@@ -166,11 +166,7 @@ async def _fill(
             probing={ingest_run.route_of(j) for j in running.values()},
         )
         passed.update(offer.passed)
-        jobs = [
-            j
-            for j in offer.jobs
-            if j["ingestion_id"] not in taken and org_registry.takes_work(j["org"], refused)
-        ][:free]
+        jobs = [j for j in offer.jobs if j["ingestion_id"] not in taken][:free]
         if not jobs:
             return 0
         slots = await app_media.take_slots(len(jobs), ttl_s=ingest_run.JOB_LEASE_S)

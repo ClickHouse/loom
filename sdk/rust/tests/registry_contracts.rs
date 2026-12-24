@@ -58,6 +58,11 @@ fn memory_set() {
         "memory.set:label_unchecked_reason"
     );
     assert_eq!(
+        encoded["input_namespaces"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.set:input_namespaces"
+    );
+    assert_eq!(
         encoded["pinned"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "memory.set:pinned"
@@ -185,6 +190,11 @@ fn memory_pin() {
         encoded["label_unchecked_reason"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "memory.pin:label_unchecked_reason"
+    );
+    assert_eq!(
+        encoded["input_namespaces"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.pin:input_namespaces"
     );
     assert_eq!(
         encoded["pinned"],
@@ -4981,6 +4991,11 @@ fn knowledge_upsert() {
         encoded["label_unchecked_reason"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.upsert:label_unchecked_reason"
+    );
+    assert_eq!(
+        encoded["input_namespaces"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.upsert:input_namespaces"
     );
     assert_eq!(
         encoded["duplicate_of_uri"],
@@ -13698,6 +13713,11 @@ fn grants_create() {
     let value: clickhouse_loom::GrantsCreateOutput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"subject\":\"sample\",\"role\":\"viewer\",\"granted_at\":\"sample\"}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["field_classes"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "grants.create:field_classes"
+    );
 }
 #[test]
 fn grants_list() {
@@ -13717,6 +13737,11 @@ fn grants_list() {
         encoded["truncated"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "grants.list:truncated"
+    );
+    assert_eq!(
+        encoded["defined_field_classes"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "grants.list:defined_field_classes"
     );
 }
 #[test]

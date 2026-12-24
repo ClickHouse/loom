@@ -190,8 +190,10 @@ def test_absence_precondition_refuses_a_live_row_without_probing_another_user(
     monkeypatch.setattr(conflicts, "start_write_config", lambda *args: None)
 
     async def checked(input):
-        _, head, _ = await write._set_fetch_existing(input, None)
-        await write._set_check_if_match(SimpleNamespace(input=input, existing=head))
+        read = await write._set_fetch_existing(input, None)
+        await write._set_check_if_match(
+            SimpleNamespace(input=input, existing=read.head, target_head=read.target_head)
+        )
 
     monkeypatch.setattr(write, "_memory_set_phases", checked)
     present = MemorySetInput(

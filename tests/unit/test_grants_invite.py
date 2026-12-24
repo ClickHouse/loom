@@ -43,6 +43,7 @@ from server.identity.api.models_grants import (
 )
 from server.identity.app import invites as mod
 from server.identity.app import mail
+from server.identity.app.grants import Granted
 from server.identity.domain import invites as domain
 from server.identity.domain.grants import GrantState
 from server.identity.store import invites as invites_repo
@@ -146,9 +147,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
             return None
         return next(a for a in w.accounts if a.lower() == subject.lower())
 
-    async def store_grant(
-        input: GrantsCreateInput, *_a: Any, issuer: str | None = None
-    ) -> tuple[None, str]:
+    async def store_grant(input: GrantsCreateInput, *_a: Any, issuer: str | None = None) -> Granted:
         # Written under the handle a verified email ties to, as the real one writes it.
         input = input.model_copy(update={"subject": canonical_of(input.subject)})
         if w.cancel is not None:
@@ -162,7 +161,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
             raise w.grant_error
         if not w.grant_lands:
             w.grants.append((input, issuer))
-        return None, input.subject
+        return Granted(datetime.now(UTC), input.subject, [])
 
     async def subject_grant_role(org: str, namespace: str, subject: str) -> Role | None:
         return w.maker_roles.get(subject)

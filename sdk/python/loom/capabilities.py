@@ -14,11 +14,20 @@ token is not a JWT, or a role name is unknown.
 from __future__ import annotations
 
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
 
 from loom.token import TokenClaims, role_on, role_satisfies
+
+WriteLabels = Literal["pending", "enforced"]
+
+
+def write_labels_of(caps: Mapping[str, Any]) -> WriteLabels:
+    """`write_labels` of an `ops.capabilities` answer: `enforced` once every replica stores
+    a write under the label of what it was derived from, else `pending`, which a server
+    that answers no such key or another value reads as."""
+    return "enforced" if caps.get("write_labels") == "enforced" else "pending"
 
 
 async def read_every_op(
@@ -49,6 +58,8 @@ class Capabilities:
     schema_version: str
     claims: TokenClaims | None
     fetched_at: float = field(default_factory=time.monotonic)
+    # `enforced` once every replica labels the writes it stores (`write_labels_of`).
+    write_labels: WriteLabels = "pending"
 
     def has(self, op: str) -> bool:
         """The deployment serves this op."""
@@ -85,4 +96,5 @@ class Capabilities:
             build_commit=str(caps.get("build_commit") or ""),
             schema_version=str(caps.get("schema_version") or ""),
             claims=claims,
+            write_labels=write_labels_of(caps),
         )

@@ -41,7 +41,7 @@ import time
 from collections import defaultdict
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Hashable, Iterable
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
@@ -64,7 +64,12 @@ NAMESPACES = "namespaces"
 # The repositories' audience grants (`server/code/app/repo_audience.py`): an org value of
 # its own, so a maintainer's change reaches every process within the watermark poll.
 CODE_AUDIENCE = "code_audience"
-# The kinds whose change also moves the org's policy, as `changed` does on every call.
+# The org's field class declarations (`server.knowledge.app.field_masking.org_classes`): no
+# policy, but kept and dropped as an org value is. They govern reads only, so `changed`
+# leaves the policy where it is for them.
+FIELD_CLASSES = "field_classes"
+# The kinds whose change in a batch (`announced`) also moves the org's policy; `changed`
+# moves it for every kind but `FIELD_CLASSES`.
 _POLICY_KINDS = frozenset({GRANTS, GROUPS, COLLECTIONS})
 
 
@@ -76,7 +81,8 @@ class GrantMap:
     itself first, then the handle and email of each active account of it whose
     email is verified, then the verified aliases that tie those accounts' persons,
     less an address that spells another subject (`account_address_refusal`), which
-    still sets the rank.
+    still sets the rank; and the field classes the live grants of the held spellings
+    list, per namespace that lists any.
 
     An alias ties its person as `server.auth.alias_rows.admitted` reads it: a `verified`
     alias (never a `pending` or `removed` one) of the person of a held account, which is
@@ -92,9 +98,13 @@ class GrantMap:
     ranks: dict[str, int]
     spellings: frozenset[str] = frozenset()
     held: tuple[str, ...] = ()
+    classes: dict[str, frozenset[str]] = field(default_factory=dict)
 
     def rank(self, namespace: str) -> int | None:
         return self.ranks.get(namespace)
+
+    def classes_on(self, namespace: str) -> frozenset[str]:
+        return self.classes.get(namespace, frozenset())
 
 
 _Key = tuple[str, str]
@@ -344,7 +354,8 @@ async def changed(org: str, subjects: Iterable[str] | None = None, *, kind: str 
 
 async def _changed_in_postgres(org: str, subjects: Iterable[str] | None, kind: str) -> None:
     """Bump the org's generation of `kind` and the org's policy in one transaction, so a
-    memory write admitted under the old grants starts over. Drop the change here once the
+    memory write admitted under the old grants starts over; a declarations change, which no
+    write's verdict reads, bumps its generation only. Drop the change here once the
     transaction ends, even when it fails (the write it follows may have landed), and notify
     after a commit."""
     from server.core import pg, pg_generations
@@ -352,7 +363,8 @@ async def _changed_in_postgres(org: str, subjects: Iterable[str] | None, kind: s
     try:
         async with pg.transaction() as conn:
             notices = await pg_generations.bump(conn, org, [kind])
-            await pg.bump_policy_in(conn, org)
+            if kind != FIELD_CLASSES:
+                await pg.bump_policy_in(conn, org)
     finally:
         invalidate(org, subjects, kind=kind)
     await pg_generations.notify(notices)
@@ -693,10 +705,12 @@ async def _read(org: str, subject: str) -> GrantMap:
             },
         )
     row = row or {}
+    grants = row.get("grants") or []
     return GrantMap(
-        ranks={str(ns): int(rank) for ns, rank in row.get("grants") or []},
+        ranks={str(ns): int(rank) for ns, rank, _ in grants},
         spellings=frozenset(str(s) for s in row.get("spellings") or [subject]),
         held=_held([str(s) for s in row.get("held") or [subject]]),
+        classes={str(ns): frozenset(map(str, c)) for ns, _, c in grants if c},
     )
 
 
@@ -718,10 +732,16 @@ async def _read_in_postgres(org: str, subject: str, human: bool) -> GrantMap:
     if not rows:
         return GrantMap(ranks={}, spellings=frozenset([subject]), held=(subject,))
     row = rows[0]
+    namespaces = row["namespaces"] or []
     return GrantMap(
-        ranks=dict(zip(row["namespaces"] or [], row["ranks"] or [], strict=True)),
+        ranks=dict(zip(namespaces, row["ranks"] or [], strict=True)),
         spellings=frozenset([*row["held"], *row["capping"]]),
         held=_held(row["held"]),
+        classes={
+            ns: frozenset(c.split(","))
+            for ns, c in zip(namespaces, row["classes"] or [], strict=True)
+            if c
+        },
     )
 
 
@@ -733,10 +753,11 @@ def _pg_read_sql() -> str:
     them (`GrantMap`: at most `$5`, read on the aliases' primary key; the org's registry
     rows are read once for the accounts that hold one of their addresses, `holders`, and
     only when there is one), and the grants of those spellings, one
-    `namespace_grants_by_subject` descent each. `released_aliases <> '{}'`
-    is the predicate of the index that holds the released spellings' keys; `$4` is the
-    public principal, whose tied row ranks 0 for any other subject. The helpers are
-    imported here: their modules import this one."""
+    `namespace_grants_by_subject` descent each, with the field classes their live rows of
+    held spellings list, joined by commas. `released_aliases <> '{}'` is the predicate of
+    the index that holds the released spellings' keys; `$4` is the public principal, whose
+    tied row ranks 0 for any other subject. The helpers are imported here: their modules
+    import this one."""
     from server.core import pg_grants
     from server.core.pg_registry import equals, folded, index_key, index_keys
 
@@ -745,6 +766,7 @@ def _pg_read_sql() -> str:
     as_owner = folded("replace(n.owner_email, U&'\\212A', 'k')")
     as_contact = folded("replace(n.contact_email, U&'\\212A', 'k')")
 
+    held = f"{LIVE_GRANT} AND lower(subject) = ANY(t.held) AND (lower(subject) <> $4 OR $2 = $4)"
     return f"""WITH ties AS (
     SELECT {owner} AS owner, {contact} AS contact, n.released_aliases,
         n.contact_email <> '' AND $2 IN ({owner}, {contact}) AS own,
@@ -784,14 +806,15 @@ def _pg_read_sql() -> str:
                                  WHEN holds THEN '{{}}'
                                  ELSE ARRAY[owner, contact] END) FROM ties) AS capping
 )
-SELECT t.held, t.capping, g.namespaces, g.ranks
+SELECT t.held, t.capping, g.namespaces, g.ranks, g.classes
 FROM tied AS t, LATERAL (
-    SELECT array_agg(namespace) AS namespaces, array_agg(rank) AS ranks
+    SELECT array_agg(namespace) AS namespaces, array_agg(rank) AS ranks,
+        array_agg(classes) AS classes
     FROM (
         SELECT namespace,
-            max(CASE WHEN {LIVE_GRANT} AND lower(subject) = ANY(t.held)
-                    AND (lower(subject) <> $4 OR $2 = $4)
-                THEN {pg_grants.RANK} ELSE 0 END) AS rank
+            max(CASE WHEN {held} THEN {pg_grants.RANK} ELSE 0 END) AS rank,
+            coalesce(string_agg(array_to_string(field_classes, ','), ',')
+                FILTER (WHERE {held} AND cardinality(field_classes) > 0), '') AS classes
         FROM loom.namespace_grants
         WHERE org = $1 AND lower(subject) = ANY(t.held || t.capping)
         GROUP BY namespace
@@ -859,18 +882,22 @@ _TIES = """
 _TIES_AND_RANKS = (
     (
         _TIES
-        + """            SELECT groupArray((namespace, rank)) AS grants,
+        + """            SELECT groupArray((namespace, rank, classes)) AS grants,
                    arrayConcat(held, capping) AS spellings,
                    held
             FROM (
                 SELECT namespace,
-                       max(if({live} AND has(held, lower(subject))
-                                  AND (lower(subject) != {public:String}
-                                       OR {sub:String} = {public:String}),
-                              {rank}, 0)) AS rank
-                FROM loom.namespace_grants FINAL
-                WHERE org = {org:String}
-                  AND (has(held, lower(subject)) OR has(capping, lower(subject)))
+                       max(if(admits, {rank}, 0)) AS rank,
+                       arraySort(groupUniqArrayArrayIf(field_classes, admits)) AS classes
+                FROM (
+                    SELECT namespace, role, field_classes,
+                           {live} AND has(held, lower(subject))
+                               AND (lower(subject) != {public:String}
+                                    OR {sub:String} = {public:String}) AS admits
+                    FROM loom.namespace_grants FINAL
+                    WHERE org = {org:String}
+                      AND (has(held, lower(subject)) OR has(capping, lower(subject)))
+                )
                 GROUP BY namespace
             )
             """

@@ -208,8 +208,8 @@ class MemoryRow(BaseModel):
     # "<scoped idempotency key>.<body hash>" on the version a keyed update wrote; the
     # builder never carries it to the next version.
     client_op_id: str = ""
-    # The row's label (docs/architecture/labels.md, `label_scope.HEAD_COLUMNS`): carried
-    # from the version a write replaces; this build writes no other value.
+    # The row's label (docs/architecture/labels.md, `label_scope.HEAD_COLUMNS`): the one
+    # memory.set or memory.pin computed, else carried from the version a write replaces.
     input_namespaces: list[str] = Field(default_factory=list)
     label_set_id: int = 0
     reach_removed: list[str] = Field(default_factory=list)

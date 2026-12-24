@@ -88,8 +88,9 @@ async def page_states(
     one statement for them all, and none when no row names an indexed repository. Raises
     `LinksUnread` when the links cannot be read. With a bound (`within_s`; None: none) the
     request's shape is noted as `SHAPE` first, so an op prices that shape and calls this
-    after its other notes; the read then starts only with a free pool slot and is cut after
-    `within_s`."""
+    after its other notes, except memory.list's `private`, noted after it: that shape prices
+    the page and its link read, which the private read runs beside. The read then starts
+    only with a free pool slot and is cut after `within_s`."""
     try:
         with derived_once():  # each repository is asked for its trunk, and the gate for each link's
             linkable = _linkable(org, rows) if code.code_namespaces() else []

@@ -695,6 +695,34 @@ async def test_a_cancelled_run_cancels_its_legs_and_audits_each(
     ]
 
 
+async def test_a_cancel_while_the_rows_are_masked_still_audits_every_leg(
+    engine: ScriptedEngine, rows: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The legs that ran queried their upstreams: a caller's cancel that lands while
+    their field-class masking reads leaves an audit row for each."""
+    from server.knowledge.app import field_masking
+
+    masking = asyncio.Event()
+
+    async def slow(found: Any) -> Any:
+        masking.set()
+        await asyncio.sleep(30)
+        return [r for _, r in found]
+
+    monkeypatch.setattr(field_masking, "mask_live_results", slow)
+    legs = [leg(registration(name), engine) for name in ("a", "b")]
+    task = asyncio.create_task(broker.run(legs, time.monotonic() + 5, reach()))
+    await asyncio.wait_for(masking.wait(), 5)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await _drain()
+    assert [(r["subject"]["source_name"], r["subject"]["state"]) for r in rows] == [
+        ("a", "searched"),
+        ("b", "searched"),
+    ]
+
+
 async def test_a_cancel_during_the_audit_insert_still_writes_every_row(
     engine: ScriptedEngine, monkeypatch: pytest.MonkeyPatch
 ) -> None:

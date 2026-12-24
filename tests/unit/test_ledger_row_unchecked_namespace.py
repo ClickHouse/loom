@@ -603,6 +603,8 @@ def test_every_identifier_key_is_kept_or_left_out_of_a_row_no_check_placed() -> 
         # The answer fields a read keeps: free words on some ops whose namespace the gate
         # does not decide, which drop or refuse a name they do not serve.
         "fields",
+        # The facet fields a search counted: names a namespace's source profiles declare.
+        "facet_counts",
         # The dates a stored row states.
         "observation_date",
         "valid_at",

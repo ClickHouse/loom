@@ -34,7 +34,7 @@ from server.core.ch_errors import TIMEOUT_EXCEEDED_CODE, TOO_MANY_BYTES_CODE, er
 from server.core.cursors import decode_bound_key, encode_bound_key, not_issued
 from server.core.slots import LoopSemaphores, loop_semaphore, org_shared_slot
 from server.knowledge.api.models_grep import GrepLine, KnowledgeGrepInput, KnowledgeGrepOutput
-from server.knowledge.app import copy_freshness, document_rules, hidden_reads
+from server.knowledge.app import copy_freshness, document_rules, field_masking, hidden_reads
 from server.knowledge.app.copy_freshness import Withheld
 from server.knowledge.app.readable import readable_namespaces
 from server.knowledge.domain import grep_match
@@ -196,8 +196,10 @@ async def run_grep(req: GrepRequest) -> KnowledgeGrepOutput:
                 ("stopped_by", stopped_by),
             ):
                 span.set_attribute(name, value)
+    served = [_grep_line(f) for f in lines]
+    await field_masking.mask_grep_lines(req.org, served)
     return KnowledgeGrepOutput(
-        lines=[_grep_line(f) for f in lines],
+        lines=served,
         truncated=stop is not None,
         scanned_documents=page.scanned,
         next_cursor=None if stop is None else _cursor(req.scope, stop),

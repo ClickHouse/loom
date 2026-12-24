@@ -213,14 +213,16 @@ async def _granted(
     has no inviter to count them against, and emails nobody."""
     # The answer names the subject the row is stored under: an email-shaped handle another
     # account verified moves onto that account's handle.
-    _, stored = await store_grant(
+    granted = await store_grant(
         GrantsCreateInput(
             org=input.org, namespace=input.namespace, subject=subject, role=input.role
         )
     )
     maker = mail_maker()
     emailed = bool(notify and maker) and await _notify(input, maker, notify.lower())
-    return GrantsInviteOutput(outcome="granted", role=input.role, subject=stored, emailed=emailed)
+    return GrantsInviteOutput(
+        outcome="granted", role=input.role, subject=granted.subject, emailed=emailed
+    )
 
 
 async def _notify(input: GrantsInviteInput, maker: str, to: str) -> bool:

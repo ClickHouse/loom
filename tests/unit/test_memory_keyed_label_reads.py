@@ -551,8 +551,9 @@ async def test_a_peer_pairs_only_with_the_row_of_its_own_namespace(
     monkeypatch: pytest.MonkeyPatch, from_heads: bool
 ) -> None:
     """Fails when the conflict check pairs a candidate with its row by agent, user, session
-    and key alone: once the scope admits a readable shadow beside the target, the shadow's
-    row of the same identity would stand for the target's, or the other way round."""
+    and key alone: once the scope admits a readable shadow beside the target, as for a write
+    of the shadow's label set, the shadow's row of the same identity would stand for the
+    target's, or the other way round."""
     from server.memory.domain.fact_scope import EVERYWHERE_KEY
 
     async def load(_org: str, targets: tuple[str, ...] | None) -> LabelScope:
@@ -570,7 +571,7 @@ async def test_a_peer_pairs_only_with_the_row_of_its_own_namespace(
     params = {"org": ORG, "ns": NS, "mt": "semantic", "self_key": "me"}
     params |= {"emb": [0.1, 0.2], "max_dist": 0.3, "dim": 2}
     rows = await conflicts.nearest_peer_rows(
-        _PeerCH(), params, write_scope=EVERYWHERE_KEY, from_heads=from_heads
+        _PeerCH(), params, write_scope=EVERYWHERE_KEY, from_heads=from_heads, label_set_id=7
     )
     assert [(r["namespace"], r["value"], r["dist"]) for r in rows] == [
         (NS, f"v {NS}", 0.1),
@@ -744,7 +745,7 @@ async def _set_reads(
             lambda sql, _p: [] if "hasAny(reach_removed" in sql else [head],
         )
         monkeypatch.setattr(memory_reads, "_default_client", lambda: ch)
-    _config, read, _holder = await write._set_fetch_existing(_set_input(), None)
+    read = (await write._set_fetch_existing(_set_input(), None)).head
     (sql,) = sent or [statement.sql for statement in ch.calls]
     return read, sql
 

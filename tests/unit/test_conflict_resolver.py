@@ -566,6 +566,43 @@ def test_a_judged_conflicted_event_is_read_again_once_and_a_judged_claim_is_not(
     assert sorted(r["memory_key"] for r in rows) == ["event:1", "older"]
 
 
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_neither_queue_arm_reads_a_row_of_a_derived_shadow() -> None:
+    # A shadow holds rows of several label sets: a row a labelled write left owed, or
+    # flagged with no judgement, is read by neither arm, while its target's twin is.
+    values = ", ".join(
+        f"('o', '{ns}', '{k}', 2, {mark}, '{status}')"
+        for ns in ("ns", "ns~derived")
+        for k, mark, status in (
+            ("owed", "toDateTime(1, 'UTC')", "active"),
+            ("flagged", "NULL", "conflicted"),
+        )
+    )
+    table = (
+        "CREATE TABLE loom.memory_embeddings (org String, namespace String, memory_key String,"
+        " embedding_dim UInt16, conflict_checked_at Nullable(DateTime('UTC')), status String,"
+        " tags Array(String) DEFAULT [], source_class String DEFAULT '',"
+        " tombstoned_at Nullable(DateTime), scope String DEFAULT 'private',"
+        " created_at DateTime DEFAULT now()) ENGINE = Memory"
+    )
+    insert = (
+        "INSERT INTO loom.memory_embeddings (org, namespace, memory_key, embedding_dim,"
+        f" conflict_checked_at, status) VALUES {values}"
+    )
+    setup = [
+        "CREATE DATABASE IF NOT EXISTS loom",
+        table,
+        clickhouse_local.ddl("namespaces"),
+        clickhouse_local.ddl("erasure_requests"),
+        insert,
+    ]
+    params = {"capped": [], "max_age": 30}
+    for arm, key in ((queue._OWED, "owed"), (queue._UNJUDGED, "flagged")):
+        sql = f"SELECT namespace, memory_key FROM loom.memory_embeddings WHERE {arm}"
+        rows = clickhouse_local.run(setup, sql, params)
+        assert [(r["namespace"], r["memory_key"]) for r in rows] == [("ns", key)]
+
+
 # --- one row --------------------------------------------------------------------------------
 
 

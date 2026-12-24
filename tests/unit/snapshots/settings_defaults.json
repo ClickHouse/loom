@@ -657,6 +657,7 @@
  "extraction_queue_prompt_cache_ttl": "1h",
  "facts_traverse_hub_share": 0.01,
  "facts_traverse_rank_by": "cosine",
+ "field_classes_custom": "",
  "git_history": "local",
  "governance_journal_failure_domain": "",
  "governance_journal_object_lock_days": 400,

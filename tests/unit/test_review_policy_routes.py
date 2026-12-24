@@ -64,7 +64,11 @@ def test_no_op_is_classified_twice_and_every_entry_is_a_registered_op() -> None:
     assert all(route.says for route in rp.ROUTES)
     reasons = {rp.OTHER_RECORD, rp.OWN_REVIEW, rp.NOT_SERVED, rp.READS}
     assert set(rp.NO_SHARED_CONTENT.values()) == reasons
-    assert rp.route_ops(rp.PERSON_ONLY) == ("knowledge.corrections.apply", "memory.proposal_decide")
+    assert rp.route_ops(rp.PERSON_ONLY) == (
+        "knowledge.corrections.apply",
+        "memory.change_request_decide",
+        "memory.proposal_decide",
+    )
 
 
 def test_the_rules_refusal_is_told_from_any_other_403() -> None:
@@ -90,7 +94,8 @@ def test_the_unread_rule_is_told_from_any_other_503() -> None:
 
 
 class _Namespaces:
-    """A counting stand-in for the read of `loom.namespaces`."""
+    """A counting stand-in for the read of `loom.namespaces`, which answers the review rule
+    and the memory protection (off here) of the namespace."""
 
     def __init__(self, rule: str | None = "", fails: bool = False) -> None:
         self.rule, self.fails = rule, fails
@@ -102,7 +107,13 @@ class _Namespaces:
             raise RuntimeError("the namespaces table is away")
         if self.rule is None:
             return []
-        return [{"namespace": params["namespaces"][0], "review_policy": self.rule}]
+        return [
+            {
+                "namespace": params["namespaces"][0],
+                "review_policy": self.rule,
+                "memory_protection": "",
+            }
+        ]
 
 
 def _calling_as(monkeypatch: pytest.MonkeyPatch, auth: Any, ch: _Namespaces) -> None:

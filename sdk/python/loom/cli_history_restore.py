@@ -232,13 +232,16 @@ def _shown(value: Any) -> str:
 
 def _would(args: argparse.Namespace, head: Mapping[str, Any], version: Mapping[str, Any]) -> str:
     """What a dry run prints above its closing lines: the version and the current row,
-    the hash of the current text, the files that carry it, and both texts."""
+    each with the writer it stores after `written by`, the hash of the current text, the
+    files that carry it, and both texts. Neither is the record of a delete, which stores
+    the writer of the version it removed: `_check` refuses one before this is printed."""
     lines = [
         f"would restore version {args.version} of {_line(args.key)} in {_line(args.namespace)}",
         f"  version {args.version}  recorded {_line(version.get('recorded_at') or '')}"
-        f"  by {_line(version.get('actor') or '-')}",
+        f"  written by {_line(version.get('actor') or '-')}",
         f"  current version {_line(head.get('version'))}"
-        f"  written {_line(head.get('updated_at') or '')}  by {_line(head.get('actor') or '-')}",
+        f"  updated {_line(head.get('updated_at') or '')}"
+        f"  written by {_line(head.get('actor') or '-')}",
         f"  current sha256: {_line(head.get('content_sha256') or '')}",
     ]
     for ref in head.get("instruction_refs") or []:

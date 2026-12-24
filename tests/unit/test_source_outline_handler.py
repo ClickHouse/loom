@@ -34,7 +34,12 @@ def world(monkeypatch):
     }
     checked = source_documents.CheckedDocument(
         Admitted("team", dict(metadata), dict(metadata)),
-        SimpleNamespace(title="Checked title", source_class="external"),
+        SimpleNamespace(
+            title="Checked title",
+            source_class="external",
+            namespace=metadata["namespace"],
+            source_uri=input.source_uri,
+        ),
     )
     chunk = Hydrated(
         Admitted("team", {**metadata, "chunk_idx": 1, "doc_version": 1}, dict(metadata)),
@@ -110,7 +115,10 @@ async def test_ordinary_outline_wins_as_a_complete_copy(world, monkeypatch):
     input, _plan, phases = world
     documents.get_one.side_effect = None
     documents.get_one.return_value = SimpleNamespace(
-        namespace="team", title="Ordinary title", source_class="asserted"
+        namespace="team",
+        source_uri=input.source_uri,
+        title="Ordinary title",
+        source_class="asserted",
     )
     row = SimpleNamespace(
         chunk_idx=0, content="Ordinary section.", chunk_metadata="{}", hidden=0, hidden_reason=""

@@ -168,6 +168,15 @@ def session_content_ops() -> list[str]:
     return sorted(op.name for op in ALL_OPERATIONS if op.session_content)
 
 
+def stores_content_ops() -> list[str]:
+    """The names of the served ops the registry marks `stores_content`, sorted: the
+    writes a client built to require labelled writes sends only once the server reports
+    them enforced."""
+    from server.operations.registry import ALL_OPERATIONS
+
+    return sorted(op.name for op in ALL_OPERATIONS if op.stores_content)
+
+
 # How `APPLIED_FIELDS` writes a field of each item of a request's `entries` list.
 _EACH_ENTRY = "entries[]."
 

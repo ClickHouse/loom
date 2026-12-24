@@ -283,6 +283,29 @@ async def test_a_clustered_namespaces_rows_take_their_cluster_off_the_event_loop
     assert asked == [("o", "docs", MODEL), ("o", "other", MODEL)]
 
 
+async def test_a_shadows_chunks_take_no_copy_row(install: Any, gate: Any) -> None:
+    """A search scans a derived shadow beside whatever reads its target, so a copy of its
+    chunks would be read by nothing: a batch, a move and a tag rewrite into a shadow write
+    none, and a shadow's write asks neither the gate nor a copy slot, so a closed gate
+    refuses none of them."""
+    asked, read = gate(False, {"docs~derived": vi.READY})
+    ch = install(_CH())
+    move = chunks_repo.RevisionMove("doc://a", revision=3, upto_version=9, to_version=11, tags=[])
+
+    await chunk_writes.insert_chunks([_chunk("docs~derived")])  # type: ignore[list-item]
+    shadow = {**MOVE, "to_namespace": "docs~derived"}
+    assert await chunk_writes.copy_revision("o", "docs~derived", "doc://a", **shadow)  # type: ignore[arg-type]
+    assert await chunk_writes.copy_revisions("o", "docs~derived", [move])
+
+    assert COPY not in ch.writes() and "loom.chunks" in ch.writes()
+    assert asked == [] and read == []
+
+    # beside a target's chunk in one batch, only the target's takes its row
+    gate(True)
+    await chunk_writes.insert_chunks([_chunk(), _chunk("docs~derived", idx=1)])  # type: ignore[list-item]
+    assert [(r["namespace"], r["chunk_idx"]) for r in ch.rows[COPY]] == [("docs", 0)]
+
+
 async def test_a_failed_copy_insert_fails_the_write_before_anything_else(
     install: Any, gate: Any
 ) -> None:

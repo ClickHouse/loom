@@ -540,6 +540,25 @@ once every live replica runs migration 241: until then the call answers 503
 `rollout_incomplete`. A revision an older replica writes keeps the previous revision's
 change note until the next write by the newer build.
 
+## Field classes
+
+Migration 393 adds the field classes a grant lists, and Postgres migration 160 adds them
+to the Postgres grants ([field classes](../architecture/sharing.md#field-classes)). A
+build without them serves a classed value in clear and drops the classes of a grant it
+writes, so a `grants.create` that lists `field_classes`, and a source profile whose facet
+rule gains a `field_class`, answer 503 `rollout_incomplete` with `retry_after_s: 30`
+until every live replica runs migration 393. Finish the rollout, then declare classes.
+
+Before a rollback below migration 393, remove `field_class` from every source profile's
+facet rules (`knowledge.source.update`): the older build refuses a profile whose stored
+rule names one, so it derives nothing for that source. The older build also masks
+nothing, so first restrict each namespace whose readers must not see the values. The
+grant column stays, and the older build ignores it. Under the Postgres authority, also
+clear each grant's classes (`grants.create` with `field_classes: []`; `grants.list`
+names them): the older build's write of a grant keeps the classes stored on it, so a
+grant it revokes and writes again would list them once this build serves again. Grant
+the classes again after the upgrade.
+
 ## Access lists on a worker's uploads
 
 Migration 306 marks the first release that stores the access list a source worker sends
@@ -1046,8 +1065,8 @@ previous build, move what each holds to a namespace of another name, erase it
 Migration 350 adds the label columns to the head and dependent tables and creates the
 label state tables, and Postgres migration 151 adds their Postgres twins and the
 working-memory columns. While a replica of the previous build serves, it writes version
-rows without the columns; no build writes a label yet, so nothing is lost.
-`ops.capabilities` reports `write_labels: pending`. An op that is not read-only refuses an
+rows without the columns; no labelled row is written before every replica carries them, so
+nothing is lost. An op that is not read-only refuses an
 unknown `dry_run` or `preview_sha256` argument with 422 `UNKNOWN_ARGUMENT` and changes
 nothing, so a dry run sent to a replica that does not know it is never run for real.
 
@@ -1132,6 +1151,27 @@ refuses the reads of every bot that can write, and every `run.begin` whose run i
 recorded, a person's too, since its begin row is that insert; `loom doctor` and
 `/v1/health` say so (`run_reads_durability`). Configure the Postgres authority, or add a
 third replica.
+
+## Labelled writes
+
+`memory.set`, `memory.pin` and `knowledge.upsert` store a write whose label names a
+namespace in the target's derived shadow
+([storing a labelled write](../architecture/labels.md#storing-a-labelled-write)), only
+once every live replica runs migration 373. Until then such a write answers 503
+`OVERLOADED`, reason `rollout_incomplete`, `retry_after_s` 30, and stores nothing; a write
+whose label only removes namespaces waits for migration 350 the same way. The previous
+build runs migration 373 too, so labelled rows are stored while its replicas still serve.
+A replica of the previous build serves no shadow row to any read, so a labelled row stays
+hidden from it, but it computes no label: it stores the same write unlabelled in the
+target, where every reader of the target reads it, and names the label fields in
+`ignored_args`. `ops.capabilities` and `GET /v1/whoami` report `write_labels: pending`
+until every live replica runs migration 394, which the previous build does not carry,
+and `enforced` after. A bot whose labelled writes must wait builds its client with
+`require_write_labels`, which holds those three ops until it reads `enforced`; every other
+write of content, such as `knowledge.add` or `memory.bulk_set`, is stored unlabelled
+whatever the option ([headless bots](../guides/headless-bots.md#reads-that-label-writes)).
+Do not roll back below migration 350 once a labelled row is stored: a build before it
+reads a shadow as an ordinary namespace.
 
 ## The speaker erasure request
 

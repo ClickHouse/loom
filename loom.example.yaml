@@ -1250,6 +1250,13 @@ settings:
   # header. [restart]
   # trusted_callers: ""
 
+  # Comma-separated custom field classes, beside the built-in contact, customer_id and
+  # security_posture: lowercase letters, digits and _, starting with a letter, at most
+  # 64 characters and 64 names. A facet or grant naming a class defined in neither is
+  # refused (422). Removing a name refuses new uses only: stored ones still mask and
+  # unmask. [live]
+  # field_classes_custom: ""
+
   # The services that sign a short-lived token per end user (a chat app in front of
   # Loom): JSON (or base64 JSON) {issuer: {"orgs": [...], "jwks_url": "https://…",
   # "keys": {kid: RS256 public PEM}, "required_claims": {...}}}. `orgs` lists the orgs

@@ -111,6 +111,42 @@ def test_a_statement_reads_the_sets_named_after_from_or_join(sql: str, names: se
     assert domain.referenced_sets(sql) == names
 
 
+@pytest.mark.parametrize(
+    ("sql", "may"),
+    [
+        # the table, however it is named
+        ("SELECT title FROM documents", True),
+        ("SELECT title FROM loom.documents", True),
+        ("SELECT title FROM `documents`", True),
+        ('SELECT title FROM "Documents"', True),
+        ("SELECT count() FROM memory, documents", True),
+        ("SELECT 1 FROM memory WHERE source_uri IN documents", True),
+        # an alias or a column
+        ("SELECT count() AS documents FROM memory", True),
+        # an escape, which can spell any name
+        ("SELECT title FROM `\\x64ocuments`", True),
+        ("SELECT count() FROM memory WHERE key = 'a\\d'", True),
+        # forms ClickHouse lexes otherwise than a scan of quotes and comments would: Unicode
+        # quotes, which open a literal or a name, and `$` inside a bare word
+        ("SELECT \u2018--\u2019 AS x, title FROM documents", True),
+        ("SELECT 1 AS \u201ca'\u201d, title FROM documents WHERE 'b' = 'b'", True),
+        ("SELECT 1 AS a$t$, title FROM documents WHERE a$t$ = 1", True),
+        # a literal, a comment or a longer name, which a statement may hold in vain
+        ("SELECT count() FROM memory WHERE namespace = 'documents'", True),
+        ("SELECT count() FROM memory -- documents\n", True),
+        ("SELECT count() AS documents_seen FROM docs_documents", True),
+        # no spelling of the name
+        ("SELECT count() FROM memory", False),
+        ("SELECT title FROM docs_a JOIN analysis_agent_events USING (namespace)", False),
+        ("SELECT 'docu' || 'ments' AS name FROM memory", False),
+    ],
+)
+def test_a_statement_may_read_the_documents_table_when_its_text_names_it(
+    sql: str, may: bool
+) -> None:
+    assert domain.may_read_documents(sql) is may
+
+
 # Statements of about 20,000 characters, the most `sql` takes, that open a literal,
 # a comment or a quoted name again and again and never close one.
 _UNCLOSED = {

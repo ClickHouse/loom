@@ -400,6 +400,8 @@ class _Bound:
     namespaces: asyncio.Future[frozenset[str]] | None = None
     withheld: set[str] = field(default_factory=set)
     unlisted: bool = False
+    # The audience cut rows no read counts (`note_uncounted`).
+    uncounted: bool = False
     served: bool = False
     # The login handle of each spelling the request asked for (`login_handle`).
     login_handles: dict[str, asyncio.Future[str]] = field(default_factory=dict)
@@ -612,6 +614,20 @@ def note_unlisted() -> None:
         held.unlisted = True
 
 
+def note_uncounted() -> None:
+    """Note that the audience cut rows no read counts: the labelled rows of a label set
+    that names a namespace the caller reads and the audience does not."""
+    held = _BOUND.get()
+    if held is not None:
+        held.uncounted = True
+
+
+def audience_uncounted() -> bool:
+    """Whether the bound request's audience cut rows no read counts (`note_uncounted`)."""
+    held = _BOUND.get()
+    return held is not None and held.uncounted
+
+
 def withheld_namespaces() -> frozenset[str]:
     """The namespaces the bound request's audience cut, each one the caller reads."""
     held = _BOUND.get()
@@ -645,6 +661,7 @@ __all__ = [
     "audience_cut",
     "audience_namespaces",
     "audience_role",
+    "audience_uncounted",
     "bound",
     "caller_only",
     "coverage_delegation",
@@ -654,6 +671,7 @@ __all__ = [
     "login_handle",
     "narrowed",
     "note_served",
+    "note_uncounted",
     "note_unlisted",
     "note_withheld",
     "parse_audience",

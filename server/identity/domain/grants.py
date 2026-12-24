@@ -29,6 +29,8 @@ class GrantState:
     status: str
     pending_role: GrantRole | None
     pending_since: datetime | None
+    # The field classes the row lists.
+    field_classes: tuple[str, ...] = ()
 
     @classmethod
     def from_row(cls, row: Mapping[str, Any]) -> GrantState:
@@ -38,12 +40,14 @@ class GrantState:
             status=str(row.get("status") or ""),
             pending_role=row.get("pending_role") or None,
             pending_since=row.get("pending_since"),
+            field_classes=tuple(str(c) for c in row.get("field_classes") or ()),
         )
 
 
 @dataclass(frozen=True, slots=True)
 class GrantPerson:
-    """One person's newest grant, highest active role, and outstanding request."""
+    """One person's newest grant, highest active role, outstanding request, and the field
+    classes their active grants list."""
 
     subject: str
     role: GrantRole
@@ -53,6 +57,7 @@ class GrantPerson:
     granted_at: datetime
     granted_by: str
     also: tuple[str, ...]
+    field_classes: tuple[str, ...] = ()
 
     @classmethod
     def from_row(cls, row: Mapping[str, Any]) -> GrantPerson:
@@ -66,6 +71,7 @@ class GrantPerson:
             granted_at=row["granted_at"],
             granted_by=str(row.get("granted_by") or ""),
             also=tuple(str(s) for s in row.get("also") or ()),
+            field_classes=tuple(str(c) for c in row.get("field_classes") or ()),
         )
 
 

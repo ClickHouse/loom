@@ -14,6 +14,7 @@ LOOM_CH_HOST.
 
 from __future__ import annotations
 
+import json
 import time
 from collections.abc import Awaitable, Callable, Iterator
 from datetime import UTC, datetime
@@ -544,6 +545,25 @@ def test_forget_request_over_a_protected_row_keeps_the_capture(
     assert _in_process.run(lambda: pipeline._retire_forgotten(state, {KEY, PLAIN})) == 1
     assert state.skipped_protected == [KEY]
     assert (_gone(team, pinned), _gone(team, plain)) == (False, True)
+
+    # The delete that landed leaves the org's one `memory.delete` audit row, and the
+    # protected key, which stayed, leaves none. No principal stands behind this call, made
+    # in this process outside a request: the row names Loom's own process.
+    def audited() -> list[tuple[str, dict[str, Any]]]:
+        rows = team.call("ann", "audit.list", event_type="memory.delete")["rows"]
+        return [(row["actor"], json.loads(row["subject"])) for row in rows]
+
+    removed = {
+        **team.base,
+        "agent": "*",
+        "user_id": "-",
+        "session_id": "-",
+        "run_id": "-",
+        "memory_key": PLAIN,
+        "via": "memory.set_from_messages",
+    }
+    rows = wait_until(audited, max_wait=30, description="the audit row of the forgotten key")
+    assert rows == [("process:loom", removed)]
 
 
 def test_consolidation_keeps_a_protected_member(team: _Team) -> None:

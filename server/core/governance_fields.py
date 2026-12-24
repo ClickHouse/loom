@@ -27,6 +27,7 @@ from decimal import Decimal
 from typing import Any, Final, Literal
 
 from server.core.datetimes import as_aware_utc, iso_utc_ms
+from server.core.field_classes import FIELD_CLASSES_MIGRATION
 from server.core.ifc import HOLD_COLUMNS_MIGRATION
 from server.core.label_scope import LABEL_MIGRATION
 
@@ -176,6 +177,11 @@ GOVERNED_FIELDS: Final[Mapping[tuple[str, str], FieldRule]] = {
     ("loom.namespace_grants", "revoked_at"): FieldRule("presence", "namespace", "grants.create"),
     ("loom.namespace_grants", "role"): FieldRule(
         "rank", "namespace", "grants.create", order=_GRANT_ROLES, default="", live_when=_LIVE_GRANT
+    ),
+    # A class listed lets the subject read the values of the fields declaring it; a
+    # revocation lists none, so it reads as each class removed.
+    ("loom.namespace_grants", "field_classes"): FieldRule(
+        "set_diff", "namespace", "grants.create", since=FIELD_CLASSES_MIGRATION
     ),
     # -- namespaces
     ("loom.namespaces", "visibility"): FieldRule(

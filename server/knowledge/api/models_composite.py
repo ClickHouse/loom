@@ -129,7 +129,9 @@ class FieldError(BaseModel):
     # repeat, such as an empty one.
     loc: str
     # Why, in the input model's words; never the value sent. It ends with " (at a key
-    # whose name is not shown)" when `loc` stops at such a key's parent.
+    # whose name is not shown)" when `loc` stops at such a key's parent. Keys the op has
+    # no field for that cannot all be listed are one error at `request`, whose `msg` says
+    # their names are not shown.
     msg: str
 
 

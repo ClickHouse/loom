@@ -609,8 +609,8 @@ async def test_a_record_restamp_writes_its_field_rows_with_the_records_label(
     }
     inserted: dict[str, list[dict[str, Any]]] = {}
 
-    async def schema(*_a: Any) -> tuple[str, list[dict[str, Any]], dict[str, Any]]:
-        return "sid", fields, {str(f["field_name"]): f for f in fields}
+    async def schema(*_a: Any) -> tuple[str, list[dict[str, Any]], dict[str, Any], str]:
+        return "sid", fields, {str(f["field_name"]): f for f in fields}, ""
 
     async def stored(*_a: Any, **_k: Any) -> Any:
         held = record_rewrites.StoredRecord("active", 2, stored_row)

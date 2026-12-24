@@ -22,7 +22,11 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "sdk" / "python"))
 sys.path.insert(0, str(ROOT))
 
-from tests.integration._eventually import eventually, overrides_adopted_sync  # noqa: E402
+from tests.integration._eventually import (  # noqa: E402
+    eventually,
+    overrides_adopted_sync,
+    wait_until,
+)
 from tests.integration._resources import minted_identity  # noqa: E402
 
 # No flaky marker (fake-provider mode): set_from_messages writes to loom.memory
@@ -377,7 +381,8 @@ def _forget_retires_only_its_own_sessions_row(url: str, me: dict) -> None:
     same key that another session of the import's agent, and another agent, stored: what
     the user said there may postdate the request. Those rows carry the same declared
     class, so only the read under the request's exact identity keeps them live. Every
-    row is read back by its id."""
+    row is read back by its id. The delete leaves one `memory.delete` audit row, which
+    names the caller and the key under the identity it was deleted under."""
     who = {"org": me["org"], "namespace": me["namespace"], "user_id": "-"}
     window = {**who, "agent": "ingest-cli", "session_id": "s1", "source_class": "imported"}
     stated = "My dog Bowie is seven years old."
@@ -420,6 +425,29 @@ def _forget_retires_only_its_own_sessions_row(url: str, me: dict) -> None:
         row = read(memory_id)
         got = (row["found"], row["memory_key"], row["value"], row["source_class"])
         assert got == (True, key, stated, "imported"), row
+
+    # The tombstone stores the writer of the version it removed, and the op itself is not
+    # audited: the delete's own `memory.delete` row is what names who asked and the key.
+    def audited() -> list[tuple[str, dict]]:
+        body = {"org": me["org"], "namespace": me["namespace"], "event_type": "memory.delete"}
+        r = _post(url, "/v1/audit.list", body, me["token"])
+        assert r.status_code == 200, r.text
+        return [(row["actor"], json.loads(row["subject"])) for row in r.json()["rows"]]
+
+    rows = wait_until(audited, max_wait=30, description="the audit row of the forgotten key")
+    assert rows == [
+        (
+            me["subject"],
+            {
+                **who,
+                "agent": "ingest-cli",
+                "session_id": "s1",
+                "run_id": "-",
+                "memory_key": key,
+                "via": "memory.set_from_messages",
+            },
+        )
+    ]
 
 
 def _refused_once_recording_is_off(url: str, mint_test_token, me: dict) -> None:

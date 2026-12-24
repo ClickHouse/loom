@@ -14,7 +14,7 @@ from typing import Any
 
 import pytest
 
-from server.knowledge.app import catalog_leg, hold_release, revocation_purge
+from server.knowledge.app import catalog_leg, hold_release, mode_advice, revocation_purge
 from server.knowledge.workers import source_governance as shim
 from server.workers import pass_context, supervisor
 from server.workers.registry import worker_spec
@@ -51,18 +51,27 @@ def w(monkeypatch: pytest.MonkeyPatch) -> GovWorld:
     async def none_overdue() -> int:
         return 0
 
-    # The revocation, release and catalogue legs find nothing to do: the passes measure
-    # retention.
+    async def none_below_floor(*, stop_at: float) -> int:
+        return 0
+
+    async def no_advice(_reads: object, *, stop_at: float) -> mode_advice.Tally:
+        return mode_advice.Tally()
+
+    # The revocation, release, catalogue, floor and advice legs find nothing to do: the
+    # passes measure retention.
     monkeypatch.setattr(shim.revocation_purge, "run_leg", no_revocation)
     monkeypatch.setattr(shim.revocation_queue, "overdue", none_overdue)
     monkeypatch.setattr(shim.hold_release, "run_pass", no_release)
     monkeypatch.setattr(shim.catalog_leg, "run_once", no_catalog)
+    monkeypatch.setattr(shim.link_audits, "below_floor_count", none_below_floor)
+    monkeypatch.setattr(shim.mode_advice, "run_pass", no_advice)
     monkeypatch.setattr(shim, "record_pass", record_pass)
     return world
 
 
-def _governance_pass(w: GovWorld) -> tuple[dict[str, int], float]:
-    """One worker pass: its counts and the wait the supervisor holds before the next."""
+def _governance_pass(w: GovWorld) -> tuple[dict[str, int], float, list[str]]:
+    """One worker pass: its counts, the wait the supervisor holds before the next and the
+    legs its noted failures name, so a leg that reads an unstubbed store shows here."""
     ctx = pass_context.begin(shim.WORKER)
     try:
         counts = asyncio.run(shim.run_pass())
@@ -71,17 +80,18 @@ def _governance_pass(w: GovWorld) -> tuple[dict[str, int], float]:
     wait = supervisor.next_interval_seconds(
         worker_spec(shim.WORKER), ctx, partial=bool(ctx.failures)
     )
-    return counts, wait
+    return counts, wait, [leg for leg, *_ in ctx.failures]
 
 
 def test_twenty_backlogged_sources_drain_in_two_passes_thirty_seconds_apart(
     w: GovWorld,
 ) -> None:
-    first, wait = _governance_pass(w)
-    assert (first["removed"], first["sources"], wait) == (20_000, SOURCES, 30)
+    first, wait, failed = _governance_pass(w)
+    assert (first["removed"], first["sources"], wait, failed) == (20_000, SOURCES, 30, [])
     w.now += timedelta(seconds=wait)
-    second, wait = _governance_pass(w)
+    second, wait, failed = _governance_pass(w)
     assert second["removed"] == 10_000 and wait == worker_spec(shim.WORKER).interval_seconds
+    assert failed == []
     assert all(w.live(src) == [] for src in w.sources)
 
 
@@ -90,11 +100,12 @@ def test_a_source_failing_every_pass_keeps_the_behind_wait(w: GovWorld) -> None:
     w.retention(broken, 30)
     w.docs_of(broken, 10, days_old=40)
     w.failing.add("broken")
-    first, wait = _governance_pass(w)
-    assert first["removed"] == 20_000 and wait == 30
+    first, wait, failed = _governance_pass(w)
+    assert first["removed"] == 20_000 and wait == 30 and failed == ["source governance"]
     w.now += timedelta(seconds=wait)
-    second, _ = _governance_pass(w)
+    second, _, failed = _governance_pass(w)
     assert second["removed"] == 10_000 and len(w.live(broken)) == 10
+    assert failed == ["source governance"]
 
 
 async def test_the_purge_deletes_what_retention_removed_in_two_passes(
