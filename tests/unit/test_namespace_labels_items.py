@@ -1,13 +1,14 @@
 """Which label sets that carry items a request reads (`namespace_labels._with_shadows`,
 `item_sets`, `items_admitted`): a set whose entries the request holds is read when its
 item set loads whole and every item's list admits the request; the check runs once per
-distinct item per request, also by tasks that build scopes at once, and never for a set
-the entries refuse, a set a purge retired or under a `none` ceiling; an unverified answer
-(marked the server's), a failed check, no check and a set past the request's item bound
-admit nothing, and a set past the bound is not loaded. The bound counts the item rows a
-request loaded, once a load succeeds, and a set that does not fit refuses itself alone; a
-shadow lets in at most `SHADOW_IDS_BOUND_MAX` sets that carry items, and the item sets load
-in parts that each fit a form field, or as bigints from Postgres."""
+distinct item per request, also by tasks that build scopes at once, a read with no request
+memo keeps none past itself, and the check never runs for a set the entries refuse, a set
+a purge retired or under a `none` ceiling; an unverified answer (marked the server's), a
+failed check, no check and a set past the request's item bound admit nothing, and a set
+past the bound is not loaded. The bound counts the item rows a request loaded, once a load
+succeeds, and a set that does not fit refuses itself alone; a shadow lets in at most
+`SHADOW_IDS_BOUND_MAX` sets that carry items, and the item sets load in parts that each
+fit a form field, or as bigints from Postgres."""
 
 from __future__ import annotations
 
@@ -105,7 +106,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setattr(
         namespace_labels.metrics, "count_label_per_item_check_capped", w.capped.append
     )
-    namespace_labels.items_memo.set(None)
+    # The request's memo, as binding its principal sets it.
+    namespace_labels.items_memo.set(namespace_labels.ItemMemo())
     return w
 
 
@@ -131,9 +133,20 @@ async def test_a_request_checks_and_loads_an_item_once(world: Any) -> None:
     assert scope.shadows == {SHADOW: (21, 22, 24)}
     assert world.check.asked == [[A, B, C]] and world.loads == [[101, 102]]
     # A new request checks again.
-    namespace_labels.items_memo.set(None)
+    namespace_labels.items_memo.set(namespace_labels.ItemMemo())
     await _read()
     assert len(world.check.asked) == 2
+
+
+async def test_a_read_with_no_request_memo_keeps_nothing_past_itself(world: Any) -> None:
+    """A principal bound without `set_current_auth` (a probe that runs as a viewer) has no
+    request memo: each read loads and checks again, and leaves no memo behind."""
+    namespace_labels.items_memo.set(None)
+    await _read()
+    await _read()
+    assert namespace_labels.items_memo.get() is None
+    assert world.loads == [[101, 102], [101, 102]]
+    assert world.check.asked == [[A, B, C], [A, B, C]]
 
 
 async def test_the_tasks_of_one_request_share_its_memo(world: Any) -> None:
@@ -195,7 +208,7 @@ async def test_an_answer_no_check_verified_admits_no_item(
 async def test_past_the_item_bound_the_remaining_sets_are_refused_and_counted(
     world: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(label_scope, "LABEL_ITEMS_CHECKED_MAX", 2)
+    monkeypatch.setattr(label_scope, "LABEL_ITEM_ROWS_LOADED_MAX", 2)
     scope = await _read()
     assert scope.shadows == {SHADOW: (21, 24)} and scope.per_item == {SHADOW: frozenset({21})}
     assert world.check.asked == [[A, B]] and world.capped == [1]
@@ -206,7 +219,7 @@ async def test_past_the_item_bound_the_remaining_sets_are_refused_and_counted(
 async def test_a_set_loaded_earlier_in_the_request_costs_nothing_more(
     world: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(label_scope, "LABEL_ITEMS_CHECKED_MAX", 4)
+    monkeypatch.setattr(label_scope, "LABEL_ITEM_ROWS_LOADED_MAX", 4)
     await _read()
     # Four item rows loaded leave no room: both sets, already loaded and checked, fit.
     scope = await _read()
@@ -219,7 +232,7 @@ async def test_the_bound_counts_the_item_rows_a_request_loaded(
 ) -> None:
     """Two sets of four item rows hold three distinct items: a later set of one item does
     not fit the bound of four, though the request checked only three items."""
-    monkeypatch.setattr(label_scope, "LABEL_ITEMS_CHECKED_MAX", 4)
+    monkeypatch.setattr(label_scope, "LABEL_ITEM_ROWS_LOADED_MAX", 4)
     await _read()
     world.items[104] = (D,)
     later = [ShadowSet(25, ("r1#0",), 104, 1), ShadowSet(26, ("r3#0",), 104, 1)]
@@ -235,7 +248,7 @@ async def test_a_set_that_does_not_fit_refuses_itself_alone(
     """With two of four item rows loaded, a set of three does not fit and is refused, and
     the sets after it are still read: one the request loaded costs nothing more, and one
     of a single item fits what is left."""
-    monkeypatch.setattr(label_scope, "LABEL_ITEMS_CHECKED_MAX", 4)
+    monkeypatch.setattr(label_scope, "LABEL_ITEM_ROWS_LOADED_MAX", 4)
     first = ShadowSet(21, ("r1#0",), 101, 2)
     assert await namespace_labels._readable_item_sets(ORG, [first]) == frozenset({101})
     world.items[104] = (A, C, D)
@@ -251,7 +264,7 @@ async def test_a_load_that_fails_charges_nothing_to_the_bound(
 ) -> None:
     """A failed load refuses its sets and leaves the bound as it was, so a later scope of
     the request loads them within it."""
-    monkeypatch.setattr(label_scope, "LABEL_ITEMS_CHECKED_MAX", 4)
+    monkeypatch.setattr(label_scope, "LABEL_ITEM_ROWS_LOADED_MAX", 4)
     read_item_sets = namespace_labels._read_item_sets
 
     async def down(org: str, ids: list[int]) -> list[tuple[int, str, str]]:

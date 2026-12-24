@@ -952,7 +952,7 @@ copy, the reader who derived it among them. A read narrowed to an audience gets 
 admits no item. A set is readable when every item is admitted: it joins the shadow's
 readable sets, and `LabelScope.per_item` names it. An answer that could not be verified, a
 check that fails and a process with no check installed admit nothing, and an unverified
-answer marks the reply the server's. A request loads at most `LABEL_ITEMS_CHECKED_MAX`
+answer marks the reply the server's. A request loads at most `LABEL_ITEM_ROWS_LOADED_MAX`
 (20,000) item rows, and checks only the items it loaded: in order, a set it has not loaded
 counts its `item_count` once its load succeeds and one it loaded counts nothing, and a set
 that does not fit is refused and `loom.labels.per_item_check_capped` counts its label sets;

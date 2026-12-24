@@ -33,6 +33,7 @@ from server.auth import (
 )
 from server.auth.alias_rows import AliasClaim
 from server.auth.reader_identity import ReaderIdentity
+from server.cli import instance_export
 from server.core import ch, control_state, grant_cache, idempotency
 from server.core.ch_params import chunks
 from server.core.label_scope import ItemRef
@@ -632,6 +633,10 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         document_purge._ITEM_SCOPE,
         {"org": "acme", "ns": "docs", "full": ["doc://a"]},
         c,  # type: ignore[arg-type]
+    ),
+    # The shadow's label sets that carry no items: an export leaves every other row behind.
+    "export plain label sets": lambda c: instance_export._plain_label_sets(
+        c, "acme", "docs~derived"
     ),
 }
 

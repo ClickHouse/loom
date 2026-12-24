@@ -661,7 +661,7 @@ def item_check() -> ItemCheck | None:
 # `item_count` once. Past it the request's remaining per-item label sets are refused, and
 # no reply says so.
 # not a setting: a bound on the work one request does, far above what a reader holds
-LABEL_ITEMS_CHECKED_MAX: Final = 20_000
+LABEL_ITEM_ROWS_LOADED_MAX: Final = 20_000
 # The most per-item rows the reads of a block let in (`per_item_ceiling`).
 _ceiling: ContextVar[PerItemMode] = ContextVar("loom_per_item_ceiling", default="admitted")
 

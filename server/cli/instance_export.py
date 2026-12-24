@@ -22,7 +22,7 @@ from server.auth import pg_machines, pg_revocation, pg_scim, pg_service_accounts
 from server.auth.revocation import SCIM_PREFIX
 from server.cli.instance_bundle import BundleWriter, TransferRefused
 from server.core import pg, pg_code_repos, pg_grants, pg_namespace_types, pg_registry
-from server.core.ch import sequential_reads
+from server.core.ch import decision_settings, sequential_reads
 from server.core.ch_stream import stream_rows
 from server.core.grant_sql import LIVE_GRANT
 from server.core.shielded import in_thread
@@ -556,8 +556,9 @@ async def _memories(
 
 async def _plain_label_sets(ch: Any, org: str, shadow: str) -> frozenset[int]:
     """The ids of the label sets of `shadow` that carry no items, read where the label sets
-    live, with sequential consistency. A label set is stored before any row that carries
-    it, so a row whose set is not among them carries items, or a set stored since."""
+    live, as a decision with sequential consistency. A label set is stored before any row
+    that carries it, so a row whose set is not among them carries items, or a set stored
+    since."""
     from server.core.set_ids import u64
 
     if pg.enabled():
@@ -575,6 +576,7 @@ async def _plain_label_sets(ch: Any, org: str, shadow: str) -> frozenset[int]:
             "SELECT label_set_id FROM loom.label_sets FINAL "
             "WHERE org = {org:String} AND namespace = {ns:String} AND item_set_id = 0",
             params={"org": org, "ns": shadow},
+            settings=decision_settings(),
         )
     return frozenset(int(r["label_set_id"]) for r in rows)
 

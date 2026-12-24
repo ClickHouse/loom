@@ -750,9 +750,9 @@ async def _per_item_sets(
 class ItemMemo:
     """What the current request loaded of item sets, by (org, item set id), and learned of
     items, by org: whether each item's list admits it. `loaded` counts the item rows the
-    request charged to `LABEL_ITEMS_CHECKED_MAX`. `lock` is held across one scope's bound,
-    load and check, so tasks of the request that build scopes at once load and check each
-    item once, within one bound."""
+    request charged to `LABEL_ITEM_ROWS_LOADED_MAX`. `lock` is held across one scope's
+    bound, load and check, so tasks of the request that build scopes at once load and check
+    each item once, within one bound."""
 
     sets: dict[tuple[str, int], tuple[ItemRef, ...]] = field(default_factory=dict)
     items: dict[str, dict[ItemRef, bool]] = field(default_factory=dict)
@@ -777,21 +777,20 @@ WHERE org = $1 AND item_set_id = ANY($2::bigint[])
 
 
 def _memo() -> ItemMemo:
+    # A principal bound without `set_current_auth` (a probe that runs as a viewer) has no
+    # request memo: each call gets a new one, kept nowhere, so nothing outlives the call.
     memo = items_memo.get()
-    if memo is None:  # no principal bound: a worker or a test
-        memo = ItemMemo()
-        items_memo.set(memo)
-    return memo
+    return ItemMemo() if memo is None else memo
 
 
 async def _readable_item_sets(org: str, sets: Sequence[ShadowSet]) -> frozenset[int]:
     """The item sets of `sets` the request reads: one that loads whole, as many items as
     its label set counts, whose every item's list admits the request. In the order given,
     a set the request has not loaded is taken when its `item_count` fits the item rows the
-    request has left of `LABEL_ITEMS_CHECKED_MAX`, which a load charges once it succeeds,
-    and one it loaded costs nothing more; only the items of loaded sets are checked. A set
-    that does not fit is refused and its label sets counted, and no reply says so. An item
-    set that cannot be read refuses every set."""
+    request has left of `LABEL_ITEM_ROWS_LOADED_MAX`, which a load charges once it
+    succeeds, and one it loaded costs nothing more; only the items of loaded sets are
+    checked. A set that does not fit is refused and its label sets counted, and no reply
+    says so. An item set that cannot be read refuses every set."""
     counts = {s.item_set_id: s.item_count for s in sets if s.item_count > 0}
     if not counts:
         return frozenset()
@@ -803,7 +802,7 @@ async def _readable_item_sets(org: str, sets: Sequence[ShadowSet]) -> frozenset[
         for set_id, count in counts.items():
             if (org, set_id) in memo.sets:
                 taken[set_id] = count
-            elif memo.loaded + charge + count <= label_scope.LABEL_ITEMS_CHECKED_MAX:
+            elif memo.loaded + charge + count <= label_scope.LABEL_ITEM_ROWS_LOADED_MAX:
                 charge += count
                 taken[set_id] = count
             else:

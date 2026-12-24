@@ -175,7 +175,9 @@ async def test_an_export_leaves_a_row_whose_label_carries_items_behind(
             yield r
 
     class _CH:
-        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        async def query_all(
+            self, sql: str, params: dict[str, Any], settings: dict[str, Any]
+        ) -> list[dict[str, Any]]:
             asked.append((sql, params))
             return [{"label_set_id": 7}]
 
