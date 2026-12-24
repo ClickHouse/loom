@@ -2402,6 +2402,10 @@
               "body",
               "options"
             ],
+            "platform_grants": [
+              "body",
+              "options"
+            ],
             "retention": [
               "body",
               "options"

@@ -44,6 +44,7 @@ from server.core.errors import (
     OverloadedError,
     ValidationError,
 )
+from server.core.principals import HUMAN_PREFIX
 from server.knowledge.api.models_anchors import DocumentRulesOut, ProtectedPrefixOut
 from server.knowledge.app import link_targets
 from server.knowledge.app.code_readers import CodeReaders, readable_repo, repo_display_names
@@ -631,7 +632,7 @@ async def rules_note(org: str, namespace: str, rules: DocumentRulesOut) -> str:
     if not held and not await documents.holds_protected(org, namespace):
         return ""
     return mark_notes.refusal_text(
-        "person_token_rules", subject=actor.removeprefix(trust.HUMAN_PREFIX), ns=namespace
+        "person_token_rules", subject=actor.removeprefix(HUMAN_PREFIX), ns=namespace
     )
 
 

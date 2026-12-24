@@ -2061,6 +2061,24 @@ def test_the_end_users_only_deletion_refusals_name_are_decided(tmp_path: Path) -
     assert users == [("user:u1", "keep"), ("user:u2", "keep")]
 
 
+def test_the_plan_asks_no_decision_about_an_operator_of_the_source(tmp_path: Path) -> None:
+    """A platform grant names an operator of the source deployment, which the import leaves
+    out (`_grants`): the plan asks no one to map or drop it."""
+    from server.cli import instance_import as imp
+
+    w = BundleWriter(tmp_path / "b")
+    with w.section("namespaces") as sink:
+        sink.write(_ns("acme", "team", "x"))
+    with w.section("grants") as sink:
+        for subject in ("platform:sa:operator", "x"):
+            sink.write({"org": "acme", "namespace": "team", "subject": subject, "role": "viewer"})
+    _finish(w, {"source": {"deployment_id": SOURCE}, "namespaces": {"acme": ["team"]}})
+    rules = parse_map({"subjects": {"acme/x": "drop"}})
+    p = imp.build_plan(Bundle.open(tmp_path / "b"), rules, {"acme": EMPTY}, {})
+    assert p.problems == [] and p.proposals == {}
+    assert [s.subject for s in p.subjects] == ["x"]
+
+
 def test_who_verified_locked_or_wrote_settings_is_decided(tmp_path: Path) -> None:
     """A created namespace's rows name their verifier and locker, and its policies and
     guide revisions their writer, under the subject the plan maps (`_actor`): each is
@@ -4212,4 +4230,62 @@ async def test_a_grant_the_target_would_store_under_public_is_left_out(
     )
     await imp._grants(run)
     assert counted == {"grants": 1, "grants_public_reserved": 1}
+    assert [(r["subject"], r["namespace"]) for r in written] == [("bob", "team")]
+
+
+async def test_an_import_leaves_out_a_platform_grant_of_the_source(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an import writes a grant to `platform:<subject>`, which names an operator
+    of the source deployment, no one on the target, or does not count it; or asks the
+    plan to decide that subject."""
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    from server.auth import aliases
+    from server.cli import instance_import as imp
+    from server.identity.store import grants as grants_repo
+
+    written: list[dict[str, Any]] = []
+
+    async def insert_rows(rows: list[dict[str, Any]], *, ch: Any) -> None:
+        written.extend(rows)
+
+    async def query_all(sql: str, params: Any) -> list[dict[str, Any]]:
+        return []
+
+    async def same(org: str, subject: str) -> str:
+        return subject
+
+    async def alone(org: str, subject: str) -> list[str]:
+        return [subject]
+
+    monkeypatch.setattr(aliases, "canonical_subject", same)
+    monkeypatch.setattr(aliases, "verified_spellings", alone)
+    monkeypatch.setattr(aliases, "spellings", alone)
+    monkeypatch.setattr(grants_repo, "insert_rows", insert_rows)
+    monkeypatch.setattr(imp, "_identity", nullcontext)
+    grants = [
+        {"org": "s", "namespace": "n", "subject": s, "role": "viewer"}
+        for s in ("platform:sa:operator", "bob")
+    ]
+    counted: Counter[str] = Counter()
+
+    def subject(org: str, s: str) -> str:
+        assert not s.startswith("platform:"), "the plan was asked to map an operator"
+        return s
+
+    run: Any = SimpleNamespace(
+        ch=SimpleNamespace(query_all=query_all),
+        bundle=SimpleNamespace(arecords=lambda section: _aiter(grants)),
+        by_source={("s", "n"): NsDecision("s", "n", "t", "team", "create")},
+        subject=subject,
+        revoked=set(),
+        now=datetime(2026, 2, 1),
+        actor="process:cli:instance",
+        next_version=lambda: 7,
+        count=lambda _d, name, n=1: counted.update({name: n}),
+    )
+    await imp._grants(run)
+    assert counted == {"grants": 1, "grants_platform_dropped": 1}
     assert [(r["subject"], r["namespace"]) for r in written] == [("bob", "team")]

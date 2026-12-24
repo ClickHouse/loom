@@ -119,12 +119,15 @@ def test_the_mcp_screen_refuses_another_orgs_token(wired: None) -> None:
 
 
 def _org_wide() -> AuthInfo:
+    """A trusted caller's `*` token acting for bob: it acts in any org, on bob's grants
+    alone there (`authz._spans_orgs`)."""
     return AuthInfo(
         subject="bob",
         org="*",
         namespaces=("personal-bob",),
         roles=(Role.WRITER,),
         is_service_account=False,
+        impersonated_by="sa:gateway",
     )
 
 

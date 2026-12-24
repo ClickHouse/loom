@@ -675,13 +675,15 @@ async def test_a_single_user_servers_new_name_of_another_alphabet_is_refused(
 
 
 @pytest.mark.asyncio
-async def test_a_writer_of_another_org_owns_nothing_and_an_org_wide_one_may(
+async def test_a_writer_of_another_org_or_of_every_org_owns_nothing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """A token's claim names namespaces of its own org only, so a token of `*` owns no
+    first write in an org, as one of another org does not (`claims_org`)."""
     other = await _first_write(monkeypatch, _principal("ann", "a"))
     ar.forget_all()
-    org_wide = await _first_write(monkeypatch, _principal("ops", "*"))
-    assert (other["owner_email"], org_wide["owner_email"]) == ("", "ops")
+    every_org = await _first_write(monkeypatch, _principal("ops", "*"))
+    assert (other["owner_email"], every_org["owner_email"]) == ("", "")
 
 
 def test_both_transports_call_the_hook_after_authorization() -> None:

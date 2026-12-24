@@ -14,7 +14,7 @@ from server.core import grant_cache, org_quota, pg, pg_namespace_types, pg_regis
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now_seconds, to_naive_utc, to_naive_utc_second
 from server.core.grant_sql import LIVE_GRANT
-from server.core.principals import is_public
+from server.core.principals import is_platform, is_public
 from server.erasure.domain.failure_reason import caller_audit_subject
 from server.identity.api.models import (
     NamespaceRestoreInput,
@@ -373,14 +373,18 @@ async def handle_namespace_restore(
 
     await _restore_types(ch, input, now)
 
-    # Grants. granted_by = caller so the restore is traceable; the
-    # original granted_by stays in the snapshot payload. None is restored under the
-    # reserved subject `public` (a snapshot an older build took may hold one). Each keeps
-    # its expiry, and one past it is not restored.
+    # Grants. granted_by = caller so the restore is traceable; the original granted_by stays
+    # in the snapshot payload. None is restored under the reserved subject `public` (a
+    # snapshot an older build took may hold one), and no platform grant: the org's admins
+    # give an operator access again themselves. Each keeps its expiry, and one past it is
+    # not restored.
+    platform = sum(1 for g in payload.grants if is_platform(g.subject))
     grants = [
         g
         for g in payload.grants
-        if not is_public(g.subject) and (g.expires_at is None or to_naive_utc(g.expires_at) > now)
+        if not is_public(g.subject)
+        and not is_platform(g.subject)
+        and (g.expires_at is None or to_naive_utc(g.expires_at) > now)
     ]
     if grants:
         await grants_repo.insert_rows(
@@ -409,8 +413,10 @@ async def handle_namespace_restore(
     }
     if protected := protected + late:
         counts["skipped_protected"] = protected
-    if reserved := len(payload.grants) - len(grants):
+    if reserved := len(payload.grants) - len(grants) - platform:
         counts["grants_public_reserved"] = reserved
+    if platform:
+        counts["grants_platform_dropped"] = platform
 
     # The replay check reads this row: written strictly, so a restore that fails here is
     # retried, not taken for done.

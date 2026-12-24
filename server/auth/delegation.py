@@ -326,8 +326,9 @@ def _flat_role(
 
 
 def _child_org(parent: AuthInfo, org: str) -> str:
-    """A child lives in its parent's org; an org-wide (`*`) parent names one."""
-    if parent.org not in ("*", org):
+    """A child lives in its parent's own org: a `*` parent claims no org's namespaces
+    (`claims_org`), so it mints no child."""
+    if not parent.claims_org(org):
         raise _refuse(
             f"cannot mint a token for org {quoted_name(org)} from org {quoted_name(parent.org)}"
         )

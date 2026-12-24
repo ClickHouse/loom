@@ -19,6 +19,7 @@ from typing import Literal, NamedTuple
 
 from pydantic import BaseModel, Field
 
+from server.core.principals import HUMAN_PREFIX, PROCESS_PREFIX
 from server.erasure.domain.scopes import ERASED
 from server.knowledge.domain.removals import PRIVACY_CAUSES
 from server.memory.domain import trust
@@ -184,7 +185,7 @@ class Projection(NamedTuple):
     @property
     def persons_own(self) -> bool:
         """A person stands behind it by their own call."""
-        return self.actor.startswith(trust.HUMAN_PREFIX) and not self.via
+        return self.actor.startswith(HUMAN_PREFIX) and not self.via
 
 
 def _order(r: ReviewRecord) -> tuple[datetime, str]:
@@ -271,7 +272,7 @@ def live_reviews(records: Sequence[ReviewRecord]) -> list[ReviewRecord]:
 def kind_of(actor: str) -> tuple[str, ...]:
     """The standing actions that confirm for `actor`: a process's check, a person's
     confirm or correct."""
-    return ("process_checked",) if actor.startswith(trust.PROCESS_PREFIX) else PERSON_ACTIONS
+    return ("process_checked",) if actor.startswith(PROCESS_PREFIX) else PERSON_ACTIONS
 
 
 def upgrade_review_id(
@@ -311,7 +312,7 @@ def adopted(records: Sequence[ReviewRecord], row: RowFacts) -> list[ReviewRecord
             return ordered
         if _standing(ordered, recorded, kind_of(actor), row.current_sha256):
             return ordered
-    process = actor.startswith(trust.PROCESS_PREFIX)
+    process = actor.startswith(PROCESS_PREFIX)
     record = ReviewRecord(
         review_id=upgrade_review_id(row.memory_id, row.verified_sha256, actor, verified_at),
         memory_id=row.memory_id,
@@ -421,7 +422,7 @@ def kept_by_another(row: RowFacts, records: Sequence[ReviewRecord], caller: str)
     its current version, or it is pinned (`pinned_by` names no person, so any pin counts)."""
     if row.pinned:
         return True
-    if row.head_actor.startswith(trust.HUMAN_PREFIX) and row.head_actor != caller:
+    if row.head_actor.startswith(HUMAN_PREFIX) and row.head_actor != caller:
         return True
     return any(
         r.actor != caller and r.action in PERSON_ACTIONS and r.sha256_after == row.current_sha256
@@ -494,7 +495,7 @@ def _named(actor: str, process: bool) -> str:
     """An actor as `verified_by` holds it: an erased one keeps its kind."""
     if actor != ERASED:
         return actor
-    return (trust.PROCESS_PREFIX if process else trust.HUMAN_PREFIX) + ERASED
+    return (PROCESS_PREFIX if process else HUMAN_PREFIX) + ERASED
 
 
 _ERASED_NAMES = frozenset(_named(ERASED, process) for process in (False, True))
@@ -621,7 +622,7 @@ def allowed_actions(
         return [], {}
     if not caller:
         return [], dict.fromkeys(REVIEW_ACTIONS, PERSON_REQUIRED)
-    person = caller.startswith(trust.HUMAN_PREFIX)
+    person = caller.startswith(HUMAN_PREFIX)
     actions: list[str] = []
     refused: dict[str, str] = {}
     if row.status == "rejected":

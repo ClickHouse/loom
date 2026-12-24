@@ -423,6 +423,7 @@ GRANT_SITES = {
     "server/identity/store/grants.py::_granted_subjects": "pg: the head",
     "server/identity/store/grants.py::_pg_people": "pg: the head",
     "server/identity/store/grants.py::_pg_state": "pg: the head",
+    "server/identity/store/grants.py::live_platform_grants": "pg: the head",
     "server/identity/store/grants.py::active_on": "ch_only: the head under Postgres",
     "server/identity/store/grants.py::active_admin_subjects": "ch_only: the head under Postgres",
     "server/identity/store/grants.py::count_active_admins": "ch_only: the head under Postgres",

@@ -39,6 +39,7 @@ from server.core.errors import (
 )
 from server.core.naming import SENTINEL, WILDCARD_REFUSED
 from server.core.pg_lease import PublicationPending
+from server.core.principals import HUMAN_PREFIX
 from server.identity.app.request_scope import request_narrowed
 from server.memory.api.models_decision import (
     DecisionPrecedentsInput,
@@ -56,7 +57,6 @@ from server.memory.app.decision_trust import apply_trust
 from server.memory.app.decisions import decision_key, fields_without_key_text
 from server.memory.app.provenance import label_actor
 from server.memory.domain.decision_provenance import DecisionProvenance
-from server.memory.domain.trust import HUMAN_PREFIX
 from server.memory.domain.worklist import Caller, Entry
 from server.observability import degradations, invocation
 from server.observability.budget_shape import current_budget_shape, note_budget_shape

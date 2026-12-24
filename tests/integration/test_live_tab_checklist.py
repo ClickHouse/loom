@@ -29,13 +29,13 @@ import httpx
 import pytest
 import pytest_asyncio
 
+from server.core.principals import actor_for
 from server.live.api.models_sources import (
     LiveSourceListOutput,
     LiveSourceRow,
     LiveSourceSetSpecOutput,
 )
 from server.live.domain.checks import CHECK_ITEMS, sent_settings_for
-from server.memory.domain.trust import actor_for
 from tests.integration import _live_targets
 from tests.integration._live_targets import (  # noqa: F401 — fixture reuse
     LiveTargets,

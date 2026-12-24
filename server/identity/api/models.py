@@ -1073,8 +1073,9 @@ class NamespaceRestoreOutput(BaseModel):
     # how many of its memories an erasure had removed from the target (always 0 under
     # ClickHouse), and when there were any, `skipped_protected`, its memories left out
     # because only a person may change the one the target holds (`memory_protection`), and
-    # `grants_public_reserved`, its grants to the reserved subject `public` left out; on a
-    # replay, the counts its first restore recorded.
+    # `grants_public_reserved`, its grants to the reserved subject `public` left out, and
+    # `grants_platform_dropped`, its platform grants left out; on a replay, the counts its
+    # first restore recorded.
     counts: dict[str, int]
 
 

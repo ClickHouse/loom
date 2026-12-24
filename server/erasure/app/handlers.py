@@ -873,12 +873,12 @@ async def _authorize_status_read(row: RequestStatusRow) -> bool:
             note_answered_unverified()
             return False
     if scope_type == "user_id":
-        return auth.org in ("*", row_org) and authz.org_wide_admin(auth, row_org)
+        return auth.claims_org(row_org) and authz.org_wide_admin(auth, row_org)
     # A namespace list spans namespaces, and a scoped token's authority is its
     # namespaces — org membership is a flat token's gate, never a scoped one's. One that
     # names a namespace an org-wide read hides from the caller is not its to read, as the
     # list leaves it out: its scope would name the namespace.
-    if auth.org not in ("*", row_org) or auth.has_ns_roles():
+    if not auth.claims_org(row_org) or auth.has_ns_roles():
         return False
     try:
         named = parse_namespace_list(str(row["scope_value"]))

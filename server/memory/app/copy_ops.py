@@ -327,7 +327,7 @@ async def handle_memory_cross_promote(
     if input.to_namespace == "*":
         raise ValidationError(WILDCARD_REFUSED)
     ch = _get_client()
-    caller = _resolve_subject_local()
+    caller = _resolve_subject_local(input.from_org)
 
     # ADMIN on both ends, by the canonical check: a scoped token's ns_roles
     # entry is its ceiling there, whatever its flat roles say.
@@ -449,7 +449,7 @@ async def handle_memory_copy_to(
     if input.to_namespace == "*":
         raise ValidationError(WILDCARD_REFUSED)
     ch = _get_client()
-    caller = _resolve_subject_local()
+    caller = _resolve_subject_local(input.from_org)
 
     # READ on the source, WRITE on the target (the guard that keeps a user
     # from injecting into a namespace they can't write), by the canonical
@@ -546,12 +546,12 @@ async def handle_memory_copy_to(
     )
 
 
-def _resolve_subject_local() -> str:
-    """The caller's subject (`acting_subject`: the token's, or the single user of a
-    single-user server only this machine reaches); refuses a caller with none."""
+def _resolve_subject_local(org: str) -> str:
+    """The caller's subject in `org` (`acting_subject`: the token's, or the single user of
+    a single-user server only this machine reaches); refuses a caller with none."""
     from server.auth.single_user import acting_subject
 
-    subject = acting_subject()
+    subject = acting_subject(org)
     if subject:
         return subject
     raise ValidationError(

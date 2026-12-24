@@ -499,7 +499,7 @@ async def handle_copy_rule_run(input: MemoryCopyRuleRunInput) -> MemoryCopyRuleR
             dry_run=input.dry_run,
             scope=request_scope(),
             actor=acting_actor(),
-            audit_actor=acting_subject(),
+            audit_actor=acting_subject(input.org),
             trigger="manual",
             now=now,
             ch=get_client(),

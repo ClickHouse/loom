@@ -29,7 +29,10 @@ class GrantsCreateInput(BaseModel):
     org: str
     namespace: str
     # A login handle, an email (it admits an account once that email is verified: an SSO
-    # account's or a linked one's), or a service-account `sub` claim.
+    # account's or a linked one's), a service-account `sub` claim, or `platform:<subject>`
+    # for an operator of the deployment: a platform grant, which an org admin gives on its
+    # own token, at viewer or writer, on a namespace that is neither restricted nor a
+    # collection, with `expires_at` at most 30 days out and a `reason`.
     subject: str
     # `viewer`, `writer` or `admin`; a code namespace takes only `viewer` (reader) and
     # `admin` (maintainer).

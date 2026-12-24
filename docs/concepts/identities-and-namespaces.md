@@ -132,9 +132,9 @@ sign-in, holds a role there that reaches the operation's role, and the token's o
 holds a live direct grant.
 A token that wields `platform_admin`
 ([who wields platform_admin](../architecture/security.md#who-wields-platform_admin)) can
-also read registered repositories, including restricted ones, subject to deployment
-tenancy and the restricted serving kill switch. This does not extend to writes or
-restricted namespaces that are not repositories
+also read registered repositories, including restricted ones, subject to deployment tenancy
+and the restricted serving kill switch. This does not extend to writes or restricted
+namespaces that are not repositories
 ([repository read authority](../architecture/security.md#restricted-namespaces)). No
 org-readable rule, public visibility, wildcard, inherited service-account grant or
 `org_admin` opens it to a read. An org admin's own token administers access there, as on

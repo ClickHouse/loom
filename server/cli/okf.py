@@ -78,6 +78,7 @@ from server.core.datetimes import to_naive_utc
 from server.core.hashing import sha256_value
 from server.core.http_redirects import drop_location
 from server.core.naming import SENTINEL, fits_rule
+from server.core.principals import actor_for
 from server.memory.domain import okf_bundle as okf
 from server.memory.domain import okf_evidence as okf_ev
 from server.memory.domain import okf_lint
@@ -89,7 +90,6 @@ from server.memory.domain.procedural_contract import retype_for
 from server.memory.domain.provenance import class_from_trace
 from server.memory.domain.record_kinds import is_reserved
 from server.memory.domain.sensitivity import ATTRIBUTE_TAG_PREFIX, SENSITIVITY_TAG_PREFIX, is_high
-from server.memory.domain.trust import actor_for
 
 _PAGE = 1000
 _BULK = 500

@@ -9,9 +9,9 @@ for, decided by the server from the transport, the consumer and the run's person
 from __future__ import annotations
 
 from server.core.naming import named
+from server.core.principals import HUMAN_PREFIX
 from server.memory.app.provenance import label_actor, writer_actor
 from server.memory.domain.decision_provenance import DecisionProvenance
-from server.memory.domain.trust import HUMAN_PREFIX
 from server.observability import invocation
 from server.observability.consumer import (
     CLI_AGENT_CONSUMER,

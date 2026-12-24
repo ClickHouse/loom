@@ -25,16 +25,16 @@ from collections.abc import Mapping
 from typing import Any, Literal
 
 from server.core.hashing import hash_text, sha256_value_json
+from server.core.principals import HUMAN_PREFIX, PLATFORM, PROCESS_PREFIX
 from server.memory.domain.provenance import is_pipeline_actor
 
 VerificationState = Literal["human", "process", "stale", "none"]
 # The states in which an attestation binds the row's current content.
 CONFIRMED_STATES: frozenset[VerificationState] = frozenset({"human", "process"})
 
-HUMAN_PREFIX = "human:"
-PROCESS_PREFIX = "process:"
-
-_ACTOR_RE = re.compile(r"^(human|process):\S+$")
+# An operator in an org other than its own is `platform:<subject>` there
+# (`principals.actor_in`).
+_ACTOR_RE = re.compile(r"^(human|process|platform):\S+$")
 
 # A row with no content hash carries the column DEFAULT.
 _UNSET_HASHES = frozenset({"", "0"})
@@ -42,11 +42,6 @@ _UNSET_HASHES = frozenset({"", "0"})
 
 def is_valid_actor(actor: str) -> bool:
     return bool(_ACTOR_RE.match(actor or ""))
-
-
-def actor_for(subject: str, *, is_service_account: bool) -> str:
-    """Actor string for a verifying caller: kind from the token, never the body."""
-    return f"{PROCESS_PREFIX if is_service_account else HUMAN_PREFIX}{subject}"
 
 
 def fold_principal(actor: str) -> str:
@@ -61,15 +56,23 @@ def fold_principal(actor: str) -> str:
 
 
 def subject_of(actor: str) -> str:
-    """The principal an actor string (`actor_for`) names: its subject; '' for one of
-    neither kind, and for a pipeline's own actor (`provenance.is_pipeline_actor`),
-    which no principal stands behind."""
+    """The principal an actor string (`principals.actor_for`) names: its subject; '' for an
+    actor of neither kind, an operator's (`platform:<subject>`, which names no member of the
+    org) included, and for a pipeline's own actor (`provenance.is_pipeline_actor`), which no
+    principal stands behind."""
     if is_pipeline_actor(actor):
         return ""
     for prefix in (HUMAN_PREFIX, PROCESS_PREFIX):
         if actor.startswith(prefix):
             return actor[len(prefix) :]
     return ""
+
+
+def author_of(actor: str) -> str:
+    """The principal behind `actor` as a reviewer or a read receipt names it: its subject
+    (`subject_of`), or an operator's actor whole, which is the operator's own spelling in
+    another org (`principals.subject_in`)."""
+    return actor if actor.startswith(PLATFORM) else subject_of(actor)
 
 
 def hash_is_set(sha: str | None) -> bool:

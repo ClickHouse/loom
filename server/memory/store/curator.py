@@ -27,10 +27,10 @@ from server.core import label_scope, org_registry, pg, pg_registry
 from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now
 from server.core.hashing import hash_text
+from server.core.principals import HUMAN_PREFIX
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.knowledge.domain.citation_pointer import MAX_STORED_BYTES
 from server.memory.domain.curator import MODE_OFF
-from server.memory.domain.trust import HUMAN_PREFIX
 
 # not a setting: bounds one read; a section whose read reaches it answers `too_large`
 SCAN_CAP = 2000

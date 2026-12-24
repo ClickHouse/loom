@@ -23,11 +23,20 @@ ROOT = Path(__file__).resolve().parents[2]
 CLI = ROOT / "dev" / "onboard_tenant.py"
 
 
-def _auth_headers() -> dict[str, str]:
-    """Attach LOOM_API_KEY for raw httpx hits under
-    LOOM_AUTH_REQUIRED=true (the production default)."""
-    tok = os.environ.get("LOOM_API_KEY")
-    return {"Authorization": f"Bearer {tok}"} if tok else {}
+def _writer_headers(org: str, namespace: str) -> dict[str, str]:
+    """A writer of the onboarded namespace, for raw httpx hits under
+    LOOM_AUTH_REQUIRED=true (the production default): a token's claim names namespaces
+    of its own org only."""
+    from server.auth.jwt import mint_token
+
+    token = mint_token(
+        subject="onboard-writer",
+        org=org,
+        namespaces=[namespace],
+        roles=["writer"],
+        ttl_seconds=600,
+    )
+    return {"Authorization": f"Bearer {token}"}
 
 
 def _admin_token() -> str:
@@ -120,7 +129,7 @@ async def test_onboard_rate_limits_are_raised(
     }
     statuses: list[int] = []
     async with httpx.AsyncClient(
-        base_url=control_plane_url, timeout=5.0, headers=_auth_headers()
+        base_url=control_plane_url, timeout=5.0, headers=_writer_headers("dev", ns)
     ) as c:
         for i in range(20):
             r = await c.post("/v1/knowledge.add", json={**body, "source_uri": f"s{i}"})

@@ -208,7 +208,7 @@ async def _creator_grants(org: str) -> GrantMap | None:
     if auth is None:
         return None
     try:
-        creator = auth.creator or await inheriting_creator(org, auth.subject)
+        creator = auth.creator or await inheriting_creator(org, acting_subject(org))
         return await grant_cache.grant_map(org, creator) if creator else None
     except Exception as e:  # noqa: BLE001 — the listing must not fail on the creator's grants
         degradations.partial("tracker", "inherited_roles_unread", e)
@@ -596,7 +596,7 @@ async def handle_tracker_source_list(input: TrackerSourceListInput) -> TrackerSo
         await _read_again_past_an_unopened(
             ep.key for ep in sources.endpoints_for(input.org).values()
         )
-    subject = acting_subject()
+    subject = acting_subject(input.org)
     by_key = {ep.key: ep for ep in sources.endpoints_for(input.org).values()}
     entries = sources.namespace_entries_for(input.org)
     names = sorted(entries)
@@ -1066,7 +1066,7 @@ async def handle_tracker_source_add(input: TrackerSourceAddInput) -> TrackerSour
         refuse_contract=not dry_run,
         mapping=mp,
     )
-    subject = acting_subject()
+    subject = acting_subject(input.org)
     if dry_run:
         # Every gate ran, nothing was written; a failing schema
         # comes back with the views that would meet the contract

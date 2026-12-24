@@ -178,10 +178,12 @@ def test_an_empty_value_and_every_org_are_refused(
     for empty in ("", "  "):
         err = _refused(capsys, [*_LIST, "--saves-to", empty])
         assert "--saves-to needs a namespace name" in err
+    # A tenant role is refused for `*` before `--saves-to` is read (`_star_org_refusal`).
     every_org = ["mint-token", "--subject", "sa:bot", "--org", "*"]
     argv = [*every_org, "--namespaces", "bot,team", "--roles", "writer", "--saves-to", "team"]
-    err = _refused(capsys, argv)
-    assert "--saves-to needs one org: no namespace directory can be read for '*'" in err
+    assert cli.main(argv) == 2
+    out, err = capsys.readouterr()
+    assert out == "" and "--org '*' mints only --platform-admin" in err
     assert directory.reads == []  # nothing is checked against the directory of `*`
 
 

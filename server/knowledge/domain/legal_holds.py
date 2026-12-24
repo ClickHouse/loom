@@ -26,8 +26,8 @@ from server.code.domain.index.repo_documents import ADDRESS_ROOT, address_prefix
 from server.core.errors import ValidationError
 from server.core.listed_names import quoted_name
 from server.core.naming import is_mirror_name
+from server.core.principals import HUMAN_PREFIX, PROCESS_PREFIX
 from server.knowledge.domain.sources import normalize_name, source_tag
-from server.memory.domain import trust
 
 # The number of the migration that creates loom.legal_holds;
 # tests/unit/test_legal_holds_migration.py ties it to the file.
@@ -178,7 +178,7 @@ def source_name_of(doc_tags: Sequence[str]) -> str | None:
 def placer_name(actor: str) -> str:
     """How a message names a person: "human:ana@acme.com" -> "ana@acme.com". The wire
     fields keep the actor as stored."""
-    return actor.removeprefix(trust.HUMAN_PREFIX).removeprefix(trust.PROCESS_PREFIX)
+    return actor.removeprefix(HUMAN_PREFIX).removeprefix(PROCESS_PREFIX)
 
 
 def would_run_sha256(

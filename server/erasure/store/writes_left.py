@@ -21,10 +21,10 @@ from typing import Any
 
 from server.core import pg
 from server.core.pg_registry import folded_or_wide
+from server.core.principals import PROCESS_PREFIX
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.store.exports import Shown
 from server.erasure.store.predicates import PRINCIPAL_KINDS, names_user
-from server.memory.domain.trust import PROCESS_PREFIX
 
 # The `process:` actor of every token in the org made by one of the spellings, directly or
 # below a token of theirs (`service_accounts._MADE_BY`, lower-cased).

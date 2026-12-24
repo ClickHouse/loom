@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Any
 
 from server.auth.fail_closed import marks_unverified
 from server.core.listed_names import quoted_scope
+from server.core.principals import is_platform, subject_in
 from server.memory.domain.decision_schema import SCHEMA_NAME, is_decision
 
 if TYPE_CHECKING:
@@ -52,7 +53,9 @@ async def is_member(auth: AuthInfo, org: str, namespace: str) -> bool:
     ordinary read gate passes on the namespace itself (a restricted namespace also needs a
     token that names it or the person's own sign-in; a read the branch's trunk admits does
     not count).
-    Any other namespace kind or a missing identity is False. No widening for reads:
+    Any other namespace kind or a missing identity is False, and so is an operator in
+    another org (`platform:<subject>`): a platform grant on a repository reads it, and
+    writes no team rule every member's agent reads. No widening for reads:
     `authorize_op` asks it only after the ordinary gate refused one of the member's
     writes, and a member writes only where the token's own write ceiling
     (`delegation.write_ceiling`) reaches too."""
@@ -62,7 +65,10 @@ async def is_member(auth: AuthInfo, org: str, namespace: str) -> bool:
 
     if not _is_code_namespace(org, namespace):
         return False
-    if not auth.subject or await _lookup_grant(org, namespace, auth.subject) is None:
+    subject = subject_in(auth, org)
+    if not auth.subject or is_platform(subject):
+        return False
+    if await _lookup_grant(org, namespace, subject) is None:
         return False
     try:
         # The read is the member's own: a platform admin's repository read is not

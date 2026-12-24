@@ -604,7 +604,11 @@ async def _capacity_observation(
     optional diagnostic observes at most one scope."""
     from server.auth import authz, tenancy
     from server.auth.context import set_current_auth
-    from server.identity.app.restricted_access import note_restricted_access
+    from server.core import request_work
+    from server.identity.app.restricted_access import (
+        note_platform_access,
+        note_restricted_access,
+    )
     from server.identity.domain.read_scope import resolve_read_filters
     from server.memory.app import capacity
     from server.operations.base import Role
@@ -624,12 +628,14 @@ async def _capacity_observation(
         # never places or records an org, even while the cell is recording.
         if not await tenancy.is_held(org):
             raise PermissionError("scope unavailable")
+        request_work.ensure()  # where the gate keeps a platform grant's admission
         await authz.check_authorized(auth, Role.VIEWER, org, namespace)
         scope = resolve_read_filters(requested=None, user_id=None, session_id=None, auth=auth)
         # The row the op gate writes for an admitted restricted namespace.
         await note_restricted_access(
             auth, op="health.capacity", org=org, namespace=namespace, transport="http"
         )
+        await note_platform_access(auth, op="health.capacity", transport="http")
         return scope
 
     return await capacity.observe(org, namespace, authorize=authorized_scope)

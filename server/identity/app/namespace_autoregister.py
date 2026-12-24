@@ -226,7 +226,7 @@ def row_owner(org: str, auth: AuthInfo) -> str:
     grant puts the name in use."""
     from server.auth.own_namespace import person_behind
 
-    if auth.org not in ("*", org) or auth.subject.lower().startswith("sa:"):
+    if not auth.claims_org(org) or auth.subject.lower().startswith("sa:"):
         return ""
     if auth.impersonated_by:
         return str(auth.subject)

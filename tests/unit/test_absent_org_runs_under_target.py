@@ -419,7 +419,7 @@ def test_a_filled_org_that_fails_validation_is_a_422(
 
 def test_an_mcp_dash_org_takes_the_callers_default_org(monkeypatch: pytest.MonkeyPatch) -> None:
     """Over MCP a "-" org is filled from the caller's defaults, as an empty one
-    is: an org-wide token's call runs in its default org either way."""
+    is: the call runs in the caller's default org either way."""
     import server.transport.mcp_call as mcp_call
 
     calls: list[str] = []
@@ -438,10 +438,9 @@ def test_an_mcp_dash_org_takes_the_callers_default_org(monkeypatch: pytest.Monke
         dataclasses.replace(mcp_call.TOOLS_BY_NAME[tool], handler=_handler),
     )
     monkeypatch.setattr(mcp_call, "_caller_defaults", _defaults)
-    monkeypatch.setattr(settings, "self_signup_org", "acme")  # the org-wide token's default
     RecordingCH(strict=False).install(monkeypatch)
     auth = verify_token(
-        mint_token(subject="ops", org="*", namespaces=["*"], roles=["admin"], ttl_seconds=300)
+        mint_token(subject="ops", org="acme", namespaces=["*"], roles=["admin"], ttl_seconds=300)
     )
     for org in ("", "-"):
         args = {"org": org, "agent": "a", "memory_key": "k"}
@@ -482,12 +481,14 @@ def test_an_org_wide_token_that_leaves_out_org_is_refused_for_it(
     assert seen == []
 
 
-def test_on_an_org_host_an_org_wide_token_that_leaves_out_org_runs_in_the_hosts_org(
+def test_on_an_org_host_an_org_wide_token_that_leaves_out_org_acts_nowhere(
     seen: list[tuple[str, str, str]],
 ) -> None:
+    """The call is addressed to the host's org, where a `*` token's claim names no
+    namespace: refused, and no handler runs."""
     body = {"namespace": "ns1", "agent": "a", "memory_key": "k"}
-    _post("memory.get", body, token=_org_wide(), host="acme")
-    assert seen == [("MemoryGetInput", "acme", "ns1")]
+    assert _post("memory.get", body, token=_org_wide(), host="acme").status_code == 403
+    assert seen == []
 
 
 def test_on_an_org_host_a_call_naming_another_org_is_told_the_hosts_org(

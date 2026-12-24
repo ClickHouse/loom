@@ -31,11 +31,11 @@ from server.code.domain.run_links import SUBJECT_CHARS, CommitRef, RunRef, commi
 from server.core.ch import get_client, own_write_reads
 from server.core.datetimes import iso_utc_ms, naive_utc_now_ms, to_naive_utc
 from server.core.errors import RunChecksLimitError
+from server.core.principals import HUMAN_PREFIX
 from server.memory.api.models_decision import DecisionRow
 from server.memory.app.decision import decisions_for_runs
 from server.memory.app.provenance import label_actor
 from server.memory.domain.provenance import source_class_for
-from server.memory.domain.trust import HUMAN_PREFIX
 from server.observability import degradations, metrics
 from server.observability.run_context import clean_run_id
 from server.settings import settings

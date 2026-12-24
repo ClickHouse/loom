@@ -766,7 +766,7 @@ async def _assert_can_read_namespace(org: str, namespace: str) -> str:
     from server.auth.single_user import acting_subject
     from server.operations.base import Role
 
-    subject = acting_subject()
+    subject = acting_subject(org)
     if not subject:
         raise ValidationError(
             "procedure.fork requires an authenticated caller; enable LOOM_AUTH_REQUIRED=true"

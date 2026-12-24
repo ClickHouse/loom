@@ -293,7 +293,7 @@ async def _move(
                 event_type=OP,
                 org=org,
                 namespace=team,
-                actor=acting_subject(),
+                actor=acting_subject(org),
                 subject={"memory_key": row["memory_key"], "memory_type": row["memory_type"]},
                 request_id=row["memory_id"],
             )

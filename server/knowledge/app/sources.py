@@ -2484,7 +2484,7 @@ async def _add_shared(
         kind_options=_options_probed(input, kind, options, probe),
         rate_budget=budget,
         discover_org_wide=bool(input.discover_org_wide),
-        created_by=acting_subject(),
+        created_by=acting_subject(input.org),
         # Member access keeps each copy in the namespace's mirror, for the channel's
         # current members.
         access=domain.MIRRORED_ACCESS if private == "members" else domain.NAMESPACE_ACCESS,

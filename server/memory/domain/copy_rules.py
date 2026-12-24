@@ -17,6 +17,7 @@ from pydantic import Field, ValidationError, model_validator
 
 from server.core.datetimes import to_naive_utc_second
 from server.core.input_bounds import ClosedModel
+from server.core.principals import HUMAN_PREFIX
 from server.memory.domain import trust
 from server.memory.domain.temporal_sql import SERVED_STATUSES
 
@@ -314,11 +315,11 @@ def served_to_enough(conditions: CopyRuleConditions, row: Any, readers: frozense
     """Whether `readers`, the readers the receipts name for the current content of
     `row` in lower case, meet the rule's `served_to`: enough of them besides the row's
     writer. A row's actor carries a kind and a receipt's reader does not, so the writer
-    is compared by subject; a pipeline's row has no writer to leave out. True for a rule
-    without the condition."""
+    is compared by subject, an operator's by its actor whole (`trust.author_of`); a
+    pipeline's row has no writer to leave out. True for a rule without the condition."""
     if conditions.served_to is None:
         return True
-    writer = trust.subject_of(row.actor or "").lower()
+    writer = trust.author_of(row.actor or "").lower()
     others = readers - {writer} if writer else readers
     return len(others) >= conditions.served_to.readers
 
@@ -331,7 +332,7 @@ def verified_by_another(row: Any) -> bool:
     by = row.verified_by or ""
     return (
         trust.attests(by, row.verified_sha256, row.content_sha256)
-        and by.startswith(trust.HUMAN_PREFIX)
+        and by.startswith(HUMAN_PREFIX)
         and trust.fold_principal(by) != trust.fold_principal(row.actor or "")
     )
 

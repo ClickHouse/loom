@@ -268,7 +268,7 @@ async def add(
             credential_mode="crawl",
             crawl_options=_options(input.crawl_options.model_dump()),
             discover_org_wide=bool(input.discover_org_wide),
-            created_by=acting_subject(),
+            created_by=acting_subject(input.org),
         )
         if not input.dry_run:
             # A shape an older build cannot list waits for the fleet, before the proof.

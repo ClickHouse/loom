@@ -118,6 +118,10 @@ class RequestWork:
     # The (org, namespace) the rows the call leaves are filed in, whatever namespace it
     # names (`file_in`); None for every call that names no private note.
     filed_in: tuple[str, str] | None = None
+    # Each (org, namespace) a platform grant admitted the caller on during the call
+    # (`note_platform_access`), until the transport writes their audit rows
+    # (`take_platform_access`).
+    platform_access: set[tuple[str, str]] = field(default_factory=set)
     # The checks that admitted the calling principal on a namespace while the call's
     # handler ran (`note_handler_check`): (org, namespace) to the name and rank of the
     # highest role admitted. None until a handler starts; `noting_handler_checks` only
@@ -286,6 +290,14 @@ def begin() -> RequestWork:
     bag = RequestWork()
     _current.set(bag)
     return bag
+
+
+def ensure() -> RequestWork:
+    """The bag bound to this context, else a fresh one bound now: a route outside the op
+    registry that asks the gate binds one first, so what the gate keeps for the call
+    (`note_platform_access`) has a place."""
+    bag = _current.get()
+    return bag if bag is not None else begin()
 
 
 @contextmanager
@@ -476,6 +488,27 @@ def row_namespace() -> tuple[str, str] | None:
     noted one, when `drop_row_namespace` dropped it, or outside a request."""
     bag = _current.get()
     return bag.row_namespace if bag is not None else None
+
+
+def note_platform_access(org: str, namespace: str) -> None:
+    """Keep that a platform grant admitted the caller on (org, namespace)
+    (`authz._platform_grant_admits`): the call leaves one `namespace.platform_access` audit
+    row per pair, however many checks admitted it. Kept also while diagnostics hide the
+    bag; nothing outside a request."""
+    bag = _current.get()
+    if bag is not None:
+        bag.platform_access.add((org, namespace))
+
+
+def take_platform_access() -> list[tuple[str, str]]:
+    """The pairs `note_platform_access` kept since the last take, sorted, and forget them:
+    each audit row is written once."""
+    bag = _current.get()
+    if bag is None:
+        return []
+    taken = sorted(bag.platform_access)
+    bag.platform_access.clear()
+    return taken
 
 
 def file_in(org: str, namespace: str) -> None:
@@ -950,6 +983,7 @@ __all__ = [
     "current",
     "drop_policy_call",
     "drop_row_namespace",
+    "ensure",
     "exposed_agent",
     "file_in",
     "filed_in",
@@ -966,6 +1000,7 @@ __all__ = [
     "note_lowered_hit",
     "note_pg_statement",
     "note_pg_wait",
+    "note_platform_access",
     "note_row_namespace",
     "note_schema_skipped",
     "note_served_hits",
@@ -974,4 +1009,5 @@ __all__ = [
     "policy_call",
     "row_namespace",
     "summary_int",
+    "take_platform_access",
 ]

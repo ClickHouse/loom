@@ -22,11 +22,11 @@ import pytest
 
 from server.core import pg
 from server.core.ch import get_client
+from server.core.principals import actor_for
 from server.memory.api.models_bulk import MemorySetFromMessagesInput, MemorySetFromMessagesOutput
 from server.memory.app import extraction_queue
 from server.memory.app.extract.handler import handle_memory_set_from_messages
 from server.memory.domain.provenance import pipeline_actor
-from server.memory.domain.trust import actor_for
 from server.memory.store import usage
 from tests.integration._eventually import wait_until
 from tests.integration._extraction_claims import claim_org

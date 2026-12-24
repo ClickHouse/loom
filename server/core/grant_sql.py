@@ -11,11 +11,11 @@ store a platform one, so the fragments live here, once.
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from server.core.datetimes import as_aware_utc
-from server.core.principals import EVERYONE, ONE_SPELLING
+from server.core.principals import EVERYONE, ONE_SPELLING, is_platform
 
 # A grant has not ended while unrevoked and before its expiry. Plain SQL in both stores.
 # Nothing sweeps an expired row: every read that decides or lists liveness takes this
@@ -48,6 +48,31 @@ def refuse_undecided(rows: Iterable[Mapping[str, Any]]) -> None:
         missing = [c for c in DECIDED_COLUMNS if c not in row]
         if missing:
             raise ValueError(f"a loom.namespace_grants row leaves out {', '.join(missing)}")
+
+
+# not a setting: the longest a platform grant runs, the bound an org is promised; renewing
+# is a new grant
+PLATFORM_GRANT_DAYS = 30
+# The roles a platform grant gives: never admin, which would let the operator grant others.
+PLATFORM_GRANT_ROLES = ("viewer", "writer")
+
+
+def platform_row_refusal(row: Mapping[str, Any]) -> str | None:
+    """Why a grant row to an operator (`platform:<subject>`) may not be written, or None:
+    one that ends nothing (no `revoked_at`) must give viewer or writer, carry a reason,
+    and expire at most PLATFORM_GRANT_DAYS after it was granted. None for any other row."""
+    if not is_platform(str(row.get("subject") or "")) or row.get("revoked_at") is not None:
+        return None
+    if row.get("role") not in PLATFORM_GRANT_ROLES:
+        return "a platform grant gives viewer or writer"
+    if not str(row.get("reason") or "").strip():
+        return "a platform grant carries a reason"
+    expires, granted = row.get("expires_at"), row.get("granted_at")
+    if expires is None or granted is None:
+        return "a platform grant carries an expiry"
+    if as_aware_utc(expires) > as_aware_utc(granted) + timedelta(days=PLATFORM_GRANT_DAYS):
+        return f"a platform grant expires at most {PLATFORM_GRANT_DAYS} days after it is given"
+    return None
 
 
 def grant_rank_sql(column: str) -> str:

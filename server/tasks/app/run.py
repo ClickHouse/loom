@@ -1779,8 +1779,9 @@ async def _caller_actors(org: str) -> list[str]:
     that fails refuses with a 503: read as the token's spelling alone, the retraction
     would leave the labels under the person's other spelling credited and answer 200."""
     from server.auth.aliases import verified_spellings
+    from server.core.principals import PROCESS_PREFIX, actor_for
     from server.memory.app.provenance import label_actor, writer_actor
-    from server.memory.domain.trust import PROCESS_PREFIX, actor_for, fold_principal, subject_of
+    from server.memory.domain.trust import fold_principal, subject_of
 
     actor = writer_actor()
     subject = subject_of(actor)

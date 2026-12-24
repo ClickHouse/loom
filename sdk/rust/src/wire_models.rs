@@ -1765,6 +1765,7 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
     ("org.model_calls", true, false, &["org"], &[]),
     ("org.set_retention", true, false, &["org"], &[]),
     ("org.retention", true, false, &["org"], &[]),
+    ("org.platform_grants", true, false, &["org"], &[]),
     ("org.scim.issue", false, false, &["org"], &[]),
     ("org.scim.revoke", true, false, &["org"], &[]),
     ("org.sso.set", true, false, &["org"], &[]),
@@ -120930,6 +120931,86 @@ impl OrgModelCallsInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum PlatformGrantEntryRole {
+    #[serde(rename = "viewer")]
+    Viewer,
+    #[serde(rename = "writer")]
+    Writer,
+    #[serde(rename = "admin")]
+    Admin,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct PlatformGrantEntry {
+    pub namespace: String,
+    pub subject: String,
+    pub role: PlatformGrantEntryRole,
+    pub granted_by: String,
+    pub granted_at: String,
+    #[serde(default = "default_platform_grant_entry_expires_at")]
+    pub expires_at: Option<String>,
+    #[serde(default = "default_platform_grant_entry_reason")]
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgPlatformGrantsOutput {
+    pub org: String,
+    #[serde(default = "default_org_platform_grants_output_grants")]
+    pub grants: Vec<PlatformGrantEntry>,
+    #[serde(default = "default_org_platform_grants_output_truncated")]
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgPlatformGrantsInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub limit: Option<Integer>,
+}
+impl Default for OrgPlatformGrantsInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl OrgPlatformGrantsInput {
+    pub fn new() -> Self {
+        Self {
+            org: None,
+            limit: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
+        self.limit = Some(limit.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<OrgPlatformGrantsOutput>, crate::CallFailure> {
+        client.call("org.platform_grants", &self, options).await
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct OrgRetentionOutput {
@@ -162873,6 +162954,18 @@ fn default_org_model_calls_output_locked() -> bool {
 }
 fn default_org_model_calls_output_locked_by() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_platform_grant_entry_expires_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_platform_grant_entry_reason() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_org_platform_grants_output_grants() -> Vec<PlatformGrantEntry> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_org_platform_grants_output_truncated() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_org_retention_output_retention_days() -> Integer {
     serde_json::from_str("0").expect("schema default")

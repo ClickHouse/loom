@@ -31,8 +31,9 @@ from tests.unit.nesting_transports import probe
 from tests.unit.test_mcp_credential_ops_hidden import _never_run, _on_mcp
 
 # The org's admins, its sign-in connection and SCIM token, its token issuers, its mail
-# domains, a person's email aliases, the org's default retention, extraction rules and
-# model-call switch, its accounts, and its repair queue of failed projections.
+# domains, a person's email aliases, its platform grants, the org's default retention,
+# extraction rules and model-call switch, its accounts, and its repair queue of failed
+# projections.
 ORG_ADMINISTRATION: tuple[str, ...] = (
     "admin.users",
     "extraction_policy.clear",
@@ -49,6 +50,7 @@ ORG_ADMINISTRATION: tuple[str, ...] = (
     "org.issuers.delete",
     "org.issuers.get",
     "org.issuers.set",
+    "org.platform_grants",
     "org.scim.issue",
     "org.scim.revoke",
     "org.set_model_calls",

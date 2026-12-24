@@ -306,10 +306,10 @@ def test_a_copys_source_is_kept_only_for_a_reader_of_it_and_a_blank_lineage_rest
     assert not restored["cross_promoted_from_memory_id"]
 
 
-def test_a_restore_leaves_out_a_grant_to_the_reserved_subject_public(monkeypatch) -> None:
+def test_a_restore_leaves_out_a_grant_to_public_or_to_an_operator(monkeypatch) -> None:
     """Fails when a snapshot an older build took restores a grant under `public`, a row a
-    later build would read as the public principal, or when the restore does not say it
-    left one out."""
+    later build would read as the public principal, or a platform grant, which the org's
+    admins give again themselves, or when the restore does not say it left each out."""
     import asyncio
     from contextlib import asynccontextmanager
     from datetime import datetime
@@ -356,6 +356,7 @@ def test_a_restore_leaves_out_a_grant_to_the_reserved_subject_public(monkeypatch
     grants = [
         {"subject": "Public", "role": "writer", "granted_by": "op"},
         {"subject": "x@example.com", "role": "viewer", "granted_by": "op"},
+        {"subject": "platform:sa:operator", "role": "viewer", "granted_by": "op"},
     ]
     payload = NamespaceSnapshotOutput(
         snapshot_id=str(uuid.uuid4()),
@@ -364,7 +365,7 @@ def test_a_restore_leaves_out_a_grant_to_the_reserved_subject_public(monkeypatch
         created_at=datetime(2026, 1, 1),
         memory_count=0,
         type_count=0,
-        grant_count=2,
+        grant_count=3,
         audit_tail_count=0,
         include_embeddings=False,
         memories=[],
@@ -378,5 +379,6 @@ def test_a_restore_leaves_out_a_grant_to_the_reserved_subject_public(monkeypatch
         )
     )
     assert [(r["subject"], r["role"]) for r in inserted] == [("x@example.com", "viewer")]
-    assert out.counts["grants_public_reserved"] == 1 and out.counts["grants"] == 2
+    assert out.counts["grants_public_reserved"] == 1 and out.counts["grants"] == 3
+    assert out.counts["grants_platform_dropped"] == 1
     assert recorded == [out.counts]

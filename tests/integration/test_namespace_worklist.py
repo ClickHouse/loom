@@ -41,6 +41,7 @@ import httpx
 import pytest
 
 from server.core import pg
+from server.core.principals import actor_for
 from server.knowledge.domain import citation_pointer
 from server.knowledge.domain import suites as suite_rules
 from server.knowledge.domain.reports import FINAL_STATES, OPEN_STATES
@@ -3475,9 +3476,9 @@ def test_a_writer_sees_only_the_corrections_they_opened(tenant: _Tenant) -> None
     """Fails when a writer is listed or counted a correction another principal opened,
     when an admin is not listed the namespace's, or when an entry names its opener."""
     ann, ben = tenant.token_for("writer", "sa:ann"), tenant.token_for("writer", "sa:ben")
-    as_ann = trust.actor_for("sa:ann", is_service_account=True)
+    as_ann = actor_for("sa:ann", is_service_account=True)
     hers = tenant.corrections(2, opened_by=as_ann)
-    his = tenant.corrections(1, opened_by=trust.actor_for("sa:ben", is_service_account=True))
+    his = tenant.corrections(1, opened_by=actor_for("sa:ben", is_service_account=True))
     hosts = tenant.corrections(1)
     for token, own in ((ann, hers), (ben, his)):
         out = _waiting_corrections(tenant, token)
@@ -3531,7 +3532,7 @@ def test_the_worklist_and_the_correction_list_agree_on_what_waits(tenant: _Tenan
     when the two reads disagree on a state, an idle limit or an opener."""
     ann = tenant.token_for("writer", "sa:ann")
     closed = {"state": "closed", "max_idle_s": 3600}
-    for opener in (trust.actor_for("sa:ann", is_service_account=True), "process:sa:host"):
+    for opener in (actor_for("sa:ann", is_service_account=True), "process:sa:host"):
         by = {"opened_by": opener}
         tenant.corrections(2, **by)
         # Open and written a second ago; idle for an hour under a day's limit.

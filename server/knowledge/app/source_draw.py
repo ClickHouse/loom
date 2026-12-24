@@ -249,7 +249,7 @@ def _live(
         "live",
         credential_id=credential,
         upstream=upstream,
-        principal=principal or acting_subject() or ANONYMOUS,
+        principal=principal or acting_subject(org) or ANONYMOUS,
         declared=declared,
         deadline=deadline,
         max_wait_s=upstream_draw.LIVE_WAIT_S,

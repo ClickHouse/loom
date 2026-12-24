@@ -69,14 +69,19 @@ def transport(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, list[tuple[str, str
     return TestClient(app, raise_server_exceptions=False), seen
 
 
-def token(org: str = "acme", namespaces: list[str] | None = None) -> str:
+def token(org: str = "acme", namespaces: list[str] | None = None, role: str = "viewer") -> str:
     return mint_token(
         subject="reader",
         org=org,
         namespaces=namespaces or ["code-repo"],
-        roles=["viewer"],
+        roles=[role],
         ttl_seconds=300,
     )
+
+
+def operator() -> str:
+    """A token that may act in every org: a platform admin's of its own org `ops`."""
+    return token(org="ops", namespaces=["*"], role="platform_admin")
 
 
 def call(transport: Any, kind: str, op: str, body: dict[str, Any], credential: str | None) -> Any:
@@ -114,7 +119,7 @@ def test_a_code_request_keeps_the_deployment_org_precedence(
         kind,
         "code.symbol",
         {"namespace": "code-repo", "name": "Parser.parse"},
-        token(org="*", namespaces=["*"]),
+        operator(),
     )
     assert seen == [("code.symbol", "deployment-org", "code-repo")], response
 
@@ -130,7 +135,7 @@ def test_an_explicit_authorized_org_wins_over_the_deployment_default(
         kind,
         "code.symbol",
         {"org": "chosen-org", "namespace": "code-repo", "name": "Parser.parse"},
-        token(org="*", namespaces=["*"]),
+        operator(),
     )
     assert seen == [("code.symbol", "chosen-org", "code-repo")], response
 

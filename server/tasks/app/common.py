@@ -234,7 +234,8 @@ def _actor(fallback: str) -> str:
 
 
 def _caller_is_human() -> bool:
-    from server.auth.context import current_auth, process_caller
+    from server.auth.context import current_auth
+    from server.core.principals import process_caller
 
     auth = current_auth()
     if auth is None:
@@ -665,7 +666,7 @@ def owner_subject(inbox: InboxRow) -> str:
     """The subject that registered the inbox, read from ``created_by``
     (``human:<subject>`` / ``process:<subject>``, stamped from the token).
     "" for a row of neither kind: an unattributed one, or a default question inbox."""
-    from server.memory.domain.trust import HUMAN_PREFIX, PROCESS_PREFIX
+    from server.core.principals import HUMAN_PREFIX, PROCESS_PREFIX
 
     created_by = str(inbox.get("created_by") or "")
     for prefix in (HUMAN_PREFIX, PROCESS_PREFIX):

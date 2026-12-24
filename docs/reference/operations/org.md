@@ -293,6 +293,23 @@ The org's current setting; enabled and unlocked when it was never set.
 | `locked` | `bool` | Whether a platform admin locked the setting: its admins cannot switch it on. |
 | `locked_by` | `str` | The platform admin who set the lock; "" when unlocked. |
 
+## `org.platform_grants`
+
+List the org's live platform grants.
+
+`POST /v1/org.platform_grants` · not served over MCP · role `org_admin` · idempotent · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The org whose platform grants are listed: the caller's own. |
+| `limit` | `int` | `100` | The most grants answered, soonest expiry first; 1 to 500. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `org` | `str` | The org. |
+| `grants` | `list[PlatformGrantEntry]` | The live platform grants; `grants.revoke` ends one at once. |
+| `truncated` | `bool` | Whether more live grants exist than `limit` answered. |
+
 ## `org.retention`
 
 The org's default retention; 0 when it was never set.

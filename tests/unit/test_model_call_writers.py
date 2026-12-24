@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 
+from server.core.principals import PROCESS_PREFIX, actor_for
 from server.llm import customer
 from server.memory.app import model_attribution
 from server.memory.domain import provenance, trust
@@ -64,7 +65,7 @@ def test_a_question_stamp_leaves_a_service_account_of_its_name_its_writer() -> N
     for stamp in (QUESTION_INBOX_CREATOR, ANSWER_ACTOR):
         assert trust.subject_of(stamp) == ""
         name = stamp.partition(":")[2]
-        actor = trust.actor_for(name, is_service_account=True)
+        actor = actor_for(name, is_service_account=True)
         row = {"org": "acme", "namespace": NS_8, "actor": actor}
         assert model_attribution.attribution_for(row, {}).subject == name
 
@@ -75,7 +76,7 @@ def test_every_process_actor_the_server_writes_is_a_registered_pipeline() -> Non
     for path in root.rglob("*.py"):
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             if isinstance(node, ast.Constant) and isinstance(node.value, str):
-                if node.value.startswith("process:") and node.value != trust.PROCESS_PREFIX:
+                if node.value.startswith("process:") and node.value != PROCESS_PREFIX:
                     found.add(node.value)
     assert found, "the scan found no pipeline actor"
     assert {a for a in found if not provenance.is_pipeline_actor(a)} == set()

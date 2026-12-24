@@ -4,7 +4,7 @@ Two columns on `loom.memory`, stamped by the server on every
 write and never taken from the request body:
 
 * `actor` — `human:<subject>` or `process:<subject>`, the kind decided by the
-  token (`memory.domain.trust.actor_for`), exactly as memory.verify already does.
+  token (`core.principals.actor_for`), exactly as memory.verify already does.
   A worker whose rows a read must tell from any caller's writes as its own kind
   (`worker:structured-profile`). Empty only when no auth context exists (dev mode,
   internal workers that pass no fallback).

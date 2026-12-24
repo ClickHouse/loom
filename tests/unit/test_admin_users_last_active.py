@@ -1,6 +1,6 @@
 """admin.users reads each account's last activity from the audit log under either form its
 actor takes: the bare subject some events write, and the `human:` or `process:` actor a
-memory write records (`trust.actor_for`)."""
+memory write records (`principals.actor_for`)."""
 
 from __future__ import annotations
 

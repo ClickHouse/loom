@@ -26,7 +26,7 @@ from server.auth.reader_identity import (
     ReaderIdentity,
     bot_reader,
     persons_among,
-    reader_subject,
+    reader_in,
     resolve_reader,
 )
 from server.core import per_item_scope, pg, request_work
@@ -1024,7 +1024,7 @@ async def prepare(
                     return plan
                 plan.marked = True
             with private_work():
-                plan._reader_subject = reader_subject(auth)
+                plan._reader_subject = reader_in(auth, org)
                 await _prepare(plan, sources, plan._reader_subject)
                 if not serves:
                     plan.left_out_sources, plan.sources = plan.sources, {}

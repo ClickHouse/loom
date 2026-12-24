@@ -87,25 +87,22 @@ async def test_an_op_naming_no_namespace_admits_an_org_admin_of_its_org(
 
 async def test_an_op_naming_no_namespace_admits_no_org_admin_of_every_org(org):
     """An org admin administers its own org, and only a platform admin spans orgs: a token
-    of `*` that holds org_admin passes none of an org's ops that name no namespace, whatever
-    its claim, though a role below org_admin still admits it as any token of `*`."""
+    of `*` that holds org_admin acts in no org, whatever its claim, so it passes none of an
+    org's ops, at any role."""
     for namespaces in (("personal",), ("*",)):
         wide = _org_admin(org="*", namespaces=namespaces)
-        with pytest.raises(PermissionError, match="an org admin of org 'example' required"):
-            await authz.check_authorized(wide, Role.ORG_ADMIN, ORG)
-        await authz.check_authorized(wide, Role.ADMIN, ORG)
+        for role in (Role.ORG_ADMIN, Role.ADMIN):
+            with pytest.raises(PermissionError, match="token is for another org"):
+                await authz.check_authorized(wide, role, ORG)
 
 
 async def test_the_refusal_of_a_token_of_every_org_says_it_administers_none(org):
-    """The refusal names the token's org as the reason, not the role it holds, and says
-    which org's token would pass."""
+    """The refusal names the token's org as the reason, not the role it holds: in an org
+    it names, the org check's; with no org, that a token of `*` administers none."""
     wide = _org_admin(org="*", namespaces=("*",))
     with pytest.raises(PermissionError) as named:
         await authz.check_authorized(wide, Role.ORG_ADMIN, ORG)
-    assert str(named.value).startswith(
-        "an org admin of org 'example' required; a token of org '*' administers no org: "
-        "use a token of org 'example'"
-    )
+    assert str(named.value).startswith("token is for another org: the token's org is '*'")
     with pytest.raises(PermissionError) as unnamed:
         await authz.check_authorized(wide, Role.ORG_ADMIN, None)
     assert str(unnamed.value).startswith(

@@ -48,7 +48,7 @@ from server.core.errors import (
     PreconditionFailedError,
     ValidationError,
 )
-from server.core.principals import GROUP
+from server.core.principals import GROUP, actor_for
 from server.identity.app import scim_groups
 from server.identity.app.direct_roles import direct_roles
 from server.identity.app.reviewers import person
@@ -504,9 +504,9 @@ def is_mine(item: StewardshipItem, spellings: frozenset[str]) -> bool:
 
 
 async def caller_spellings(org: str) -> frozenset[str]:
-    """The caller's subject (`acting_subject`) and its other spellings, lower-cased;
+    """The caller's subject in `org` (`acting_subject`) and its other spellings, lower-cased;
     empty for a caller with none."""
-    subject = acting_subject()
+    subject = acting_subject(org)
     if not subject:
         return frozenset()
     return frozenset(aliases.lowered(await aliases.subject_aliases(org, subject)))
@@ -798,7 +798,7 @@ def _reviewer_actor() -> str:
     if person() is not None:
         return label_actor()
     if you := single_user_person():
-        return trust.fold_principal(trust.actor_for(you, is_service_account=False))
+        return trust.fold_principal(actor_for(you, is_service_account=False))
     raise AuthInsufficientError("A review needs an authenticated person.")
 
 

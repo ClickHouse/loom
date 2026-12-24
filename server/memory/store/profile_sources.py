@@ -87,7 +87,7 @@ _PROFILE_HEAD = """
 """
 
 # The actor the structured profile worker writes as. Its kind is neither `human` nor
-# `process`, the only kinds a token maps to (`trust.actor_for`), so no request can
+# `process`, the only kinds a token maps to (`principals.actor_for`), so no request can
 # write as it, whatever its token's subject.
 WORKER_ACTOR = "worker:structured-profile"
 

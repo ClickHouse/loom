@@ -368,13 +368,19 @@ class AuthorizationClaims:
         (a "scoped" token). False for flat/wildcard tokens."""
         return bool(self.ns_roles)
 
+    def claims_org(self, org: str) -> bool:
+        """Whether the token's namespace claims (`namespaces`, `ns_write`, `ns_roles`) name
+        namespaces of `org`: only of its own org. A token of `*` claims no org's, `*`
+        included: a namespace of another org only shares a claimed name."""
+        return self.org == org != "*"
+
     def effective_role(self, org: str, namespace: str) -> Role | None:
         """Per-namespace role from the `ns_roles` claim, or None when the token
         carries no map for this namespace. Authoritative when present — the
         token's role on `namespace`, already capped to the minter's grant. An
         entry naming anything but a grant role (org_admin, platform_admin, a
         typo) confers nothing: a per-namespace role is at most admin."""
-        if self.org != "*" and self.org != org:
+        if not self.claims_org(org):
             return None
         for ns, role_name in self.ns_roles:
             if ns == namespace:
@@ -393,8 +399,8 @@ class AuthorizationClaims:
         return best
 
     def can_access(self, org: str, namespace: str) -> bool:
-        # `org="*"` / `namespaces=["*"]` are opt-in cross-org wildcards.
-        if self.org != "*" and self.org != org:
+        # `namespaces=["*"]` covers every namespace of the token's own org.
+        if not self.claims_org(org):
             return False
         return namespace in self.namespaces or "*" in self.namespaces
 
@@ -406,7 +412,7 @@ class AuthorizationClaims:
         """
         if not self.write_namespaces:
             return self.can_access(org, namespace)
-        if self.org != "*" and self.org != org:
+        if not self.claims_org(org):
             return False
         return namespace in self.write_namespaces or "*" in self.write_namespaces
 

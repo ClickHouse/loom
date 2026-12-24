@@ -685,7 +685,9 @@ async def test_ensure_held_refuses_a_suspended_org_it_holds(held_cell: _Orgs) ->
     held_cell.write("new", "provisioning")  # a state this build does not know
     assert await cell.refresh()
     await tenancy.ensure_held("acme", _auth("acme"))
-    for auth in (_auth("off"), None, _auth("*"), _auth("home", Role.PLATFORM_ADMIN)):
+    # A `*` token acts in an org only as a platform admin (`authz.may_act_in_org`).
+    star = _auth("*", Role.PLATFORM_ADMIN)
+    for auth in (_auth("off"), None, star, _auth("home", Role.PLATFORM_ADMIN)):
         with pytest.raises(OrgSuspendedError) as refused:
             await tenancy.ensure_held("off", auth)
         assert (refused.value.code, refused.value.status_code) == ("ORG_SUSPENDED", 403)
@@ -817,7 +819,7 @@ async def test_another_cells_org_answers_wrong_cell_under_the_required_registry(
     with pytest.raises(WrongCellError):  # a principal that places none: `_refuse_unscoped`
         await tenancy.ensure_held("far", _auth("home", Role.PLATFORM_ADMIN))
     with pytest.raises(WrongCellError):
-        await tenancy.ensure_held("far", _auth("*"))
+        await tenancy.ensure_held("far", _auth("*", Role.PLATFORM_ADMIN))
     assert router.calls == []
     router.placed["far"] = "eu-2"
     for _ in range(2):  # the token's own org: the placement read's cell, read once

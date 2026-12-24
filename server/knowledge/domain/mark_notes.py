@@ -23,6 +23,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
 
 from server.core.invisible_chars import json_literal
+from server.core.principals import HUMAN_PREFIX, PROCESS_PREFIX
 from server.erasure.domain.scopes import ERASED
 from server.knowledge.domain import marks as marks_domain
 from server.knowledge.domain.decision_links import DECISIONS_MAX, ChangeKind, parse_ref
@@ -30,7 +31,7 @@ from server.knowledge.domain.document_links import UNVERIFIED
 from server.knowledge.domain.frontmatter import MULTILINE, PROPERTY
 from server.knowledge.domain.sections import ALT_SEPARATOR
 from server.knowledge.domain.sources import SOURCE_METADATA_OWNERS
-from server.memory.domain import code_change, review_policy, trust
+from server.memory.domain import code_change, review_policy
 from server.memory.domain.decision_schema import Stage
 
 if TYPE_CHECKING:
@@ -970,8 +971,8 @@ def actor_label(actor: str) -> str:
     if actor.startswith(_WORKER_PREFIX):
         return TEMPLATES["actor.worker"].format(name=actor.removeprefix(_WORKER_PREFIX))
     if review_policy.is_person(actor):
-        return TEMPLATES["actor.person"].format(name=actor.removeprefix(trust.HUMAN_PREFIX))
-    return TEMPLATES["actor.agent"].format(name=actor.removeprefix(trust.PROCESS_PREFIX))
+        return TEMPLATES["actor.person"].format(name=actor.removeprefix(HUMAN_PREFIX))
+    return TEMPLATES["actor.agent"].format(name=actor.removeprefix(PROCESS_PREFIX))
 
 
 def written_when(at: datetime | None) -> str:
