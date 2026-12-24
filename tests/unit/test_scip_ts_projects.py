@@ -3752,22 +3752,22 @@ def test_a_package_is_linked_by_any_node_modules_entry_on_the_way_up(
     ]
     dots = _MOD._DotWalks(root, _MOD._rewrite(), [])  # no dot-directory here
     (app / "node_modules/@x").mkdir(parents=True)
-    assert _MOD._Links(root, [app], packages, dots).up(str(app)) == frozenset()
+    assert _MOD._Links(root, [app], packages, dots, []).up(str(app)) == frozenset()
     (root / "node_modules/@x").mkdir(parents=True)
     (root / "node_modules/@x/lib").symlink_to("../../packages/lib")
     (app / "node_modules/@x/lib").symlink_to("../../missing")
     listed: list[str] = []
     listdir = os.listdir
     monkeypatch.setattr(os, "listdir", lambda path: listed.append(path) or listdir(path))
-    links = _MOD._Links(root, [root, app], packages, dots)
+    links = _MOD._Links(root, [root, app], packages, dots, [])
     assert links.up(str(app)) == {lib}
     assert links.up(str(root / "packages/web")) == {lib}
     assert listed and len(listed) == len(set(listed))
     (app / "node_modules/@x/lib").unlink()
     _write(app, "node_modules/@x/lib/package.json", json.dumps({"name": "@x/lib"}))
-    assert _MOD._Links(root, [root, app], packages, dots).up(str(app)) == {lib}
+    assert _MOD._Links(root, [root, app], packages, dots, []).up(str(app)) == {lib}
     (root / "node_modules/@x/lib").unlink()
-    assert _MOD._Links(root, [root, app], packages, dots).up(str(app)) == frozenset()
+    assert _MOD._Links(root, [root, app], packages, dots, []).up(str(app)) == frozenset()
 
 
 @pytest.mark.parametrize("rewrite", [False, True], ids=["linked", "rewrite"])
@@ -7238,14 +7238,23 @@ def test_an_import_moves_by_the_manifest_of_a_package_in_a_dot_directory(tmp_pat
         ),
         ("vendor/lib", {"types": "../../../../shared/lib.d.ts"}, "apps/shared/lib.d.ts", True),
         ("libs/lib", {"types": "../shared/lib.d.ts"}, "vendor/shared/lib.d.ts", True),
+        ("apps/node_modules/@x/lib", {"types": "../../../../lib.d.ts"}, "lib.d.ts", True),
         ("vendor/lib", {"types": "../../shared/lib.d.ts"}, "shared/lib.d.ts", False),
+        (
+            "apps/node_modules/@x/lib",
+            {"types": "../../../../shared/lib.d.ts"},
+            "shared/other.d.ts",
+            False,
+        ),
     ],
     ids=[
         "tracked-copy",
         "tracked-copy-types-versions",
         "copy-behind-a-scope-link",
         "package-behind-an-entry-link",
+        "tracked-copy-to-the-root",
         "elsewhere-behind-a-scope-link",
+        "beside-the-target",
     ],
 )
 def test_an_import_moves_by_a_file_a_copy_s_manifest_names_outside_it(
@@ -7268,7 +7277,9 @@ def test_an_import_moves_by_a_file_a_copy_s_manifest_names_outside_it(
     window adds or deletes, at one end and the copy's `index.d.ts`, or the package's
     `index.ts`, at the other (tsc 5.9.3), which moves the import; through
     `apps/web/node_modules/@x/lib`, `vendor/lib`'s `../../shared/lib.d.ts` names
-    `apps/web/node_modules/shared/lib.d.ts`, so `shared/lib.d.ts` moves nothing."""
+    `apps/web/node_modules/shared/lib.d.ts`, so `shared/lib.d.ts` moves nothing, and
+    neither does `shared/other.d.ts` beside the `shared/lib.d.ts` a target names; a target
+    at the checkout's root, `lib.d.ts`, counts as one in any directory does."""
     tracked = copy.startswith("apps/node_modules")
     _write(tmp_path, ".gitignore", "/node_modules/\n" if tracked else "node_modules\n")
     (tmp_path / "node_modules").mkdir()
@@ -7320,17 +7331,28 @@ def test_an_import_moves_by_a_file_a_copy_s_manifest_names_outside_it(
 
 
 @pytest.mark.parametrize("deletes", [False, True], ids=["added", "deleted"])
+@pytest.mark.parametrize(
+    ("source", "importer"),
+    [
+        ("shared/appsrc", "shared/appsrc"),
+        (".shared/appsrc", ".shared/appsrc"),
+        ("shared/appsrc", "other/inner"),
+    ],
+    ids=["plain", "in-a-dot-directory", "through-a-link-in-the-target"],
+)
 def test_an_import_moves_by_a_copy_behind_a_node_modules_link_below_a_linked_source_directory(
-    tmp_path: Path, deletes: bool
+    tmp_path: Path, source: str, importer: str, deletes: bool
 ) -> None:
     """`@x/lib` lies in `packages/lib` and holds `index.ts`, and the root's
-    `node_modules/@x` is a link to `packages`. `app`'s `src` is a link to `shared/appsrc`,
-    whose `use.ts` imports `@x/lib` under Node10 and whose `node_modules/@x`, which git
-    ignores, is a link to `vendor`. The window adds or deletes `vendor/lib/index.ts`: the
-    compiler reads `src/use.ts` by the link's path and finds the nearer link there, so it
-    takes `vendor/lib/index.ts` at one end and `packages/lib/index.ts` at the other (tsc
-    5.9.3), which moves the import, though the walk of the package scopes, which follows
-    no link, finds that `node_modules` in `shared/appsrc` alone."""
+    `node_modules/@x` is a link to `packages`. `app`'s `src` is a link to `source`,
+    `shared/appsrc` or `.shared/appsrc` in a dot-directory, or `shared/appsrc` whose
+    `inner` is a link to `other/inner` in turn. The `use.ts` in `importer` imports `@x/lib`
+    under Node10, and the `node_modules/@x` there, which git ignores, is a link to
+    `vendor`. The window adds or deletes `vendor/lib/index.ts`: the compiler reads
+    `use.ts` by the links' path and finds the nearer link there, so it takes
+    `vendor/lib/index.ts` at one end and `packages/lib/index.ts` at the other (tsc 5.9.3),
+    which moves the import, though the walk of the package scopes, which follows no link,
+    finds that `node_modules` in `importer` alone."""
     _write(tmp_path, ".gitignore", "node_modules\n")
     (tmp_path / "node_modules").mkdir()
     (tmp_path / "node_modules/@x").symlink_to("../packages")
@@ -7340,10 +7362,13 @@ def test_an_import_moves_by_a_copy_behind_a_node_modules_link_below_a_linked_sou
     options = {"module": "CommonJS", "moduleResolution": "Node10"}
     config = {"compilerOptions": options, "include": ["src"]}
     _write(tmp_path, "packages/app/tsconfig.json", json.dumps(config))
-    _write(tmp_path, "shared/appsrc/use.ts", 'import { f } from "@x/lib";\nexport { f };\n')
-    (tmp_path / "packages/app/src").symlink_to("../../shared/appsrc")
-    (tmp_path / "shared/appsrc/node_modules").mkdir()
-    (tmp_path / "shared/appsrc/node_modules/@x").symlink_to("../../../vendor")
+    _write(tmp_path, f"{importer}/use.ts", 'import { f } from "@x/lib";\nexport { f };\n')
+    _write(tmp_path, f"{source}/index.ts", "export const z = 1;\n")
+    (tmp_path / "packages/app/src").symlink_to(f"../../{source}")
+    if importer != source:
+        (tmp_path / source / "inner").symlink_to(f"../../{importer}")
+    (tmp_path / importer / "node_modules").mkdir()
+    (tmp_path / importer / "node_modules/@x").symlink_to("../../../vendor")
     _write(tmp_path, "vendor/notes.txt", "notes\n")
     copy = "vendor/lib/index.ts"
     if deletes:
@@ -7360,6 +7385,143 @@ def test_an_import_moves_by_a_copy_behind_a_node_modules_link_below_a_linked_sou
     assert moved == (True, frozenset())
     listed_as = "--deleted-file-list" if deletes else "--changed-file-list"
     out = _run("has-config", tmp_path, copy, "--base", base, "packages/app", listed_as=listed_as)
+    assert out.returncode == 0, out.stderr
+
+
+@pytest.mark.parametrize("deletes", [False, True], ids=["added", "deleted"])
+def test_a_copy_below_a_linked_source_directory_joins_its_fields_to_the_link_s_path(
+    tmp_path: Path, deletes: bool
+) -> None:
+    """`@x/lib` lies in `packages/lib`, and `app`'s `src` is a link to `shared/appsrc`,
+    whose `use.ts` imports `@x/lib` under Node10; `.gitignore` names the root's
+    `/node_modules/` alone, so git tracks the copy `shared/appsrc/node_modules/@x/lib`,
+    whose `types` is `../../../../../t/lib.d.ts`, beside its `index.d.ts`. The compiler
+    reads the copy at `packages/app/src/node_modules/@x/lib`, by the link's path, and
+    joins the field to that, so it takes `packages/t/lib.d.ts`, which the window adds or
+    deletes, at one end and the copy's `index.d.ts` at the other (tsc 5.9.3), which moves
+    the import; joined to the copy's real path the field would name `t/lib.d.ts`."""
+    _write(tmp_path, ".gitignore", "/node_modules/\n")
+    (tmp_path / "node_modules").mkdir()
+    (tmp_path / "node_modules/@x").symlink_to("../packages")
+    _write(tmp_path, "packages/lib/package.json", json.dumps({"name": "@x/lib"}))
+    _write(tmp_path, "packages/lib/index.ts", "export const f = 1;\n")
+    _write(tmp_path, "packages/app/package.json", json.dumps({"name": "@x/app"}))
+    options = {"module": "CommonJS", "moduleResolution": "Node10"}
+    config = {"compilerOptions": options, "include": ["src"]}
+    _write(tmp_path, "packages/app/tsconfig.json", json.dumps(config))
+    _write(tmp_path, "shared/appsrc/use.ts", 'import * as lib from "@x/lib";\nexport { lib };\n')
+    (tmp_path / "packages/app/src").symlink_to("../../shared/appsrc")
+    manifest = json.dumps({"types": "../../../../../t/lib.d.ts"})
+    _write(tmp_path, "shared/appsrc/node_modules/@x/lib/package.json", manifest)
+    _write(tmp_path, "shared/appsrc/node_modules/@x/lib/index.d.ts", "export declare const a: 1;\n")
+    for keep in ("packages/t", "t"):
+        _write(tmp_path, f"{keep}/notes.txt", "notes\n")
+    target = "packages/t/lib.d.ts"
+    if deletes:
+        _write(tmp_path, target, "export declare const b: 2;\n")
+    base = _commit(tmp_path, "base")
+    if deletes:
+        (tmp_path / target).unlink()
+    else:
+        _write(tmp_path, target, "export declare const b: 2;\n")
+    _commit(tmp_path, "head")
+    added, deleted = ([], [target]) if deletes else ([target], [])
+    moved = _MOD.sources_moved_for(tmp_path, base, added, deleted, ["packages/app"], paths=False)
+    assert moved.aliased is True
+
+
+def _climbing_scope_links(root: Path, count: int) -> None:
+    """`count` packages `@x/p<i>` in `packages/p<i>`, each a member whose `types` climbs
+    out of it to `../../dist/p<i>/index.d.ts`, and whose `node_modules/@x` is a link to
+    `packages`, as is the root's."""
+    _write(root, ".gitignore", "node_modules\n")
+    (root / "node_modules").mkdir()
+    (root / "node_modules/@x").symlink_to("../packages")
+    options = {"module": "CommonJS", "moduleResolution": "Node10"}
+    for i in range(count):
+        manifest = {"name": f"@x/p{i}", "types": f"../../dist/p{i}/index.d.ts"}
+        _write(root, f"packages/p{i}/package.json", json.dumps(manifest))
+        _write(root, f"packages/p{i}/tsconfig.json", json.dumps({"compilerOptions": options}))
+        _write(root, f"packages/p{i}/src/index.ts", "export const v = 1;\n")
+        (root / f"packages/p{i}/node_modules").mkdir()
+        (root / f"packages/p{i}/node_modules/@x").symlink_to("../../../packages")
+
+
+def test_the_copy_check_reads_each_climbing_target_once_a_window_not_once_an_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each of 20 members' `node_modules/@x` leads to all 20 packages, and each package's
+    `types` climbs out of it: the 400 entries read that target through 400 paths, which
+    all stay in a `node_modules`, so the check reads the real paths of the 20 packages'
+    targets and of the 20 `node_modules`, not one for each entry, and a window of 300
+    added files asks of each scope directory those 20 links share once a path."""
+    count = 20
+    _climbing_scope_links(tmp_path, count)
+    base = _commit(tmp_path, "base")
+    added = [f"packages/p0/src/f{i}.ts" for i in range(300)]
+    for path in added:
+        _write(tmp_path, path, "export const w = 1;\n")
+    _commit(tmp_path, "head")
+    calls = {"realpath": 0, "unread": 0}
+    realpath, led_on = os.path.realpath, _MOD._Links._led_on
+    behind_a_link, unread = _MOD._Links._behind_a_link, _MOD._Links._unread
+    reading: list[str] = []
+
+    def counted_realpath(path: Any, **kwargs: Any) -> str:
+        calls["realpath"] += "led_on" in reading
+        return realpath(path, **kwargs)
+
+    def counted_led_on(self: Any, *args: Any) -> bool:
+        reading.append("led_on")
+        try:
+            return led_on(self, *args)
+        finally:
+            reading.pop()
+
+    def counted_behind_a_link(self: Any, *args: Any) -> bool:
+        reading.append("behind_a_link")
+        try:
+            return behind_a_link(self, *args)
+        finally:
+            reading.pop()
+
+    def counted_unread(self: Any, *args: Any) -> bool:
+        calls["unread"] += "behind_a_link" in reading
+        return unread(self, *args)
+
+    monkeypatch.setattr(os.path, "realpath", counted_realpath)
+    monkeypatch.setattr(_MOD._Links, "_led_on", counted_led_on)
+    monkeypatch.setattr(_MOD._Links, "_behind_a_link", counted_behind_a_link)
+    monkeypatch.setattr(_MOD._Links, "_unread", counted_unread)
+    members = [f"packages/p{i}" for i in range(count)]
+    moved = _MOD.sources_moved_for(tmp_path, base, added, [], members, paths=False)
+    assert moved == (False, frozenset())
+    assert calls["realpath"] <= 3 * count
+    assert calls["unread"] <= 2 * len(added)
+
+
+def test_a_manifest_target_that_holds_a_nul_fails_no_window(tmp_path: Path) -> None:
+    """`@x/lib`'s `types` is `../\\u0000/x.d.ts`, which names no file the system can hold:
+    a window that adds a source of `app`, which `node_modules/@x` linked to `packages`
+    leads `@x/lib` to, reads the field and moves nothing by it."""
+    _write(tmp_path, ".gitignore", "node_modules\n")
+    (tmp_path / "node_modules").mkdir()
+    (tmp_path / "node_modules/@x").symlink_to("../packages")
+    manifest = {"name": "@x/lib", "types": "../\u0000/x.d.ts"}
+    _write(tmp_path, "packages/lib/package.json", json.dumps(manifest))
+    _write(tmp_path, "packages/lib/index.ts", "export const f = 1;\n")
+    _write(tmp_path, "packages/app/package.json", json.dumps({"name": "@x/app"}))
+    options = {"module": "CommonJS", "moduleResolution": "Node10"}
+    config = {"compilerOptions": options, "include": ["src"]}
+    _write(tmp_path, "packages/app/tsconfig.json", json.dumps(config))
+    _write(tmp_path, "packages/app/src/use.ts", 'import { f } from "@x/lib";\nexport { f };\n')
+    base = _commit(tmp_path, "base")
+    added = "packages/app/src/new.ts"
+    _write(tmp_path, added, "export const g = 1;\n")
+    _commit(tmp_path, "head")
+    moved = _MOD.sources_moved_for(tmp_path, base, [added], [], ["packages/app"], paths=False)
+    assert moved == (False, frozenset())
+    out = _run("filter", tmp_path, added, "--base", base, "--", "packages/app")
     assert out.returncode == 0, out.stderr
 
 

@@ -1252,10 +1252,10 @@ memory the workers process has. The full index of such a tree takes about an hou
   `package.json` beside it or not, and each package's, the whole workspace. Without the
   rewrite only a package a `node_modules/<name>` leads to counts, in or above a member's
   directory or a directory its `include` or `files` reach outside it, or below one of
-  those or below what a link to a directory there leads to, whose files the compiler
-  reads by the link's path (though not past a link below that target), as pnpm links a
-  package into the `node_modules` of each package that depends on it, since the compiler
-  resolves a file's import from the file's own directory up; each
+  those or below what a link to a directory there leads to, in a dot-directory too, or a
+  link in that target leads to in turn, whose files the compiler reads by the links' path,
+  as pnpm links a package into the `node_modules` of each package that depends on it,
+  since the compiler resolves a file's import from the file's own directory up; each
   `node_modules` is read once for every config. The compiler resolves such a package by
   the importing file's conditions, so the window moves its imports where it adds or
   deletes a file the compiler can take for one of the package's entries, or changes a link
@@ -1314,22 +1314,23 @@ memory the workers process has. The full index of such a tree takes about an hou
   `node_modules/@types` is one to `vendor/types`, as for a nearer `node_modules` linked to
   `vendor/nm`, one that leads nowhere at the head among them, or a `node_modules/@x/lib`
   linked to `vendor/lib`. A link in such a copy counts by what it leads to, `shared/x.ts`
-  for a copy's `index.ts` linked to it, and so does the directory a `types`, `typings`,
-  `main` or `typesVersions` target of its `package.json` climbs out to, joined to the path
-  the copy is read at, as the compiler joins it, not to its real path:
-  `../../../../shared/lib.d.ts` of `vendor/lib` read at `packages/app/node_modules/@x/lib`
-  counts any path in `packages/shared/`; and so does such a target of a package an entry
-  leads to, where that join names another directory than the package's own path does. A
-  `package.json` the window changes in a dot-directory counts, by any field, where a
-  `node_modules/<name>` a member reads leads into it, and one no entry leads to, as in
-  `.github/actions/`, counts for nothing. The check does not read a subpath import no
-  entry of `exports` names, which the compiler resolves by path: under Node10, which reads
-  no `exports`, under `bundler` with `resolvePackageJsonExports: false`, and for a package
-  with no `exports` under any resolution. A window that adds, deletes or renames a module
-  below such a package, or changes a link below it, can move what such an import takes
-  without counting: one that adds `other.ts` beside the `other.d.ts` an import of
-  `@x/lib/other` takes, or turns `src/util.ts` into `src/util/index.ts`. Reading such
-  imports takes the import specifiers
+  for a copy's `index.ts` linked to it, and so does a `types`, `typings`, `main` or
+  `typesVersions` target of its `package.json` that climbs out of it, joined to the path
+  the copy is read at, as the compiler joins it, not to its real path: any path that
+  begins as that join does less its extension counts, `packages/shared/lib.d.ts` and
+  `packages/shared/lib-old.d.ts` for `../../../../shared/lib.d.ts` of `vendor/lib` read at
+  `packages/app/node_modules/@x/lib`, `lib.d.ts` at the checkout's root; and so does such
+  a target of a package an entry leads to, where that join names another place than the
+  package's own path does. A `package.json` the window changes in a dot-directory counts,
+  by any field, where a `node_modules/<name>` a member reads leads into it, and one no
+  entry leads to, as in `.github/actions/`, counts for nothing. The check does not read a
+  subpath import no entry of `exports` names, which the compiler resolves by path: under
+  Node10, which reads no `exports`, under `bundler` with `resolvePackageJsonExports:
+  false`, and for a package with no `exports` under any resolution. A window that adds,
+  deletes or renames a module below such a package, or changes a link below it, can move
+  what such an import takes without counting: one that adds `other.ts` beside the
+  `other.d.ts` an import of `@x/lib/other` takes, or turns `src/util.ts` into
+  `src/util/index.ts`. Reading such imports takes the import specifiers
   the members' sources hold. A subpath import a pattern entry takes counts by the entry's
   target alone, not by the package's own path. The rewrite leaves a config whose `extends`
   chain it cannot follow as it is, and patches no project a config references unless it

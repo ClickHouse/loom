@@ -3240,7 +3240,8 @@ def _resolution_moved(
 def _climbing(data: dict[str, Any]) -> list[str]:
     """The targets of a manifest's `types`, `typings`, `main` and `typesVersions` entries
     that climb out of its directory, or name a rooted path: those a link to the package,
-    or to a copy of it, can lead the compiler past it by (`_Links._led_on`)."""
+    or to a copy of it, can lead the compiler past it by (`_Links._led_on`). One that holds
+    a NUL names no file."""
     targets: list[object] = [data.get(field) for field in ("types", "typings", "main")]
     versions = data.get("typesVersions")
     for paths in versions.values() if isinstance(versions, dict) else ():
@@ -3250,20 +3251,12 @@ def _climbing(data: dict[str, Any]) -> list[str]:
         target.replace("\\", "/")
         for target in targets
         if isinstance(target, str)
+        and "\0" not in target
         and (
             os.path.isabs(target)
             or os.path.normpath(target.replace("\\", "/")).split("/")[0] == ".."
         )
     ]
-
-
-def _target_directory(directory: str, head: str) -> str:
-    """The real path of the directory a target names joined to `directory`, by its part
-    before any `*` (`head`): the directory that holds the file it names, or the one a
-    pattern's entries lie in, `types/` for `types/*`. The join is read as text first, as
-    the compiler reads it, then through the links on the way."""
-    joined = os.path.normpath(os.path.join(directory, head))
-    return os.path.realpath(joined if head.endswith("/") else os.path.dirname(joined))
 
 
 def _linked_below(root: Path, tops: Iterable[Path]) -> set[str]:
@@ -3300,15 +3293,42 @@ class _Behind(NamedTuple):
       among them, at a name the compiler can take for a package's own path, or its
       types', that no entry of the package's there reads (`_Links._unread`);
     - `places`: the real path of each such `node_modules`, and of each scope directory
-      there that is a link, with the path it is read at and its scope, `""` for the
-      `node_modules`;
+      there that is a link, with each scope it holds, `""` for the `node_modules`, and one
+      path it is read at: every one of a real path lists the same entries, which lead to
+      the same places, so many links to one `packages/` cost one read of each path a
+      window adds there;
     - `copies`: of those entries, each at a package's whole name, or its types', by the
       path it is read at, with its real path: a copy, a link below which, or a field of
       whose manifest, can lead the compiler on (`_Links._led_on`)."""
 
     ends: set[str]
-    places: dict[str, list[tuple[str, str]]]
+    places: dict[str, dict[str, str]]
     copies: dict[str, str]
+
+
+class _EmptyAt(dict[tuple[str, str], bool]):
+    """For the directory that holds a `node_modules` and a name in it, whether its listing
+    (`_listed`) lacks the name and no path of the window (`touched`) lies below its real
+    path, read once a window (`_Links._landing`)."""
+
+    def __init__(self, links: _Links, touched: frozenset[str]) -> None:
+        super().__init__()
+        self.links, self.touched = links, touched
+        self.ancestors: set[str] | None = None
+
+    def __missing__(self, key: tuple[str, str]) -> bool:
+        parent, name = key
+        modules = f"{parent}{os.sep}node_modules"
+        if (listed := _listed(modules, self.links.held)) is None or name in listed:
+            self[key] = False
+            return False
+        if self.ancestors is None:
+            root = self.links.root
+            self.ancestors = {
+                os.path.join(root, d) for p in self.touched for d in _directories([p])
+            }
+        found = self[key] = self.links._directory(modules) not in self.ancestors
+        return found
 
 
 class _Links:
@@ -3336,7 +3356,7 @@ class _Links:
         linking: Iterable[Path],
         packages: list[tuple[str, Path, dict[str, Any]]],
         dots: _DotWalks,
-        directory_links: Iterable[Path] = (),
+        directory_links: Iterable[Path],
     ) -> None:
         self.root = str(root)
         self.linking = sorted(map(str, linking))
@@ -3345,11 +3365,11 @@ class _Links:
         # each name, with the package directory it names by the directory it resolves to,
         # and the targets of each package's manifest that climb out of it (`_climbing`)
         self.named: dict[str, dict[Path, Path]] = {}
-        self.climbing: dict[str, list[str]] = {}
+        self.climbing: dict[str, tuple[str, list[str]]] = {}
         for name, pkg_dir, data in packages:
             self.named.setdefault(name, {})[pkg_dir.resolve()] = pkg_dir
             if climbing := _climbing(data):
-                self.climbing[str(pkg_dir.resolve())] = climbing
+                self.climbing[str(pkg_dir.resolve())] = (name, climbing)
         # each name by the directory below a `node_modules` that lists it, `@x` for `@x/lib`,
         # with its last part there; and those no plain path spells, resolved as they stand
         self.groups: dict[str, dict[str, str]] = {}
@@ -3382,6 +3402,13 @@ class _Links:
         self.real: dict[str, str] = {}
         self.led: set[str] = set()
         self.directories: dict[str, str] = {}
+        # each directory a climbing target joins to, by its real path, None outside the
+        # checkout, and those of them where nothing lies (`_real_dir`)
+        self.reals: dict[str, str | None] = {self.root: self.root}
+        self.absent: set[str] = set()
+        # each climbing target's count of `..`, -1 for a rooted one, and the name it names
+        # after them (`_landing`)
+        self.climbs: dict[str, tuple[int, str]] = {}
 
     def at(self, directory: str) -> frozenset[Path]:
         """The packages the `node_modules` in `directory` leads to by their names."""
@@ -3431,25 +3458,34 @@ class _Links:
                 out |= self.at(linking)
         return frozenset(out)
 
-    def _below(self, directory: Path) -> list[str]:
+    def _below(self, directory: Path, seen: set[str] | None = None) -> list[str]:
         """The directories in or below `directory` that hold a `node_modules`, by its
         real path where it names a dot-directory, as `_DotWalks` reads it: a link on the
         way to it can lead elsewhere in the checkout, whose walk holds what lies there. So
-        can a link to a directory below it, which that walk passes over
-        (`directory_links`): the compiler reads a file below it by the link's path, so a
-        `node_modules` below its target counts too, as `packages/app/src` linked to
-        `shared/appsrc` reads `shared/appsrc/node_modules`, but where the target lies in
-        `directory` or holds the link, which leads back, and below a link in the target,
-        which is not followed."""
+        can a link to a directory below it, which that walk passes over, a dot-directory's
+        among them (`directory_links`): the compiler reads a file below it by the link's
+        path, so each `node_modules` below its target counts too, by that path,
+        `packages/app/src/node_modules` where `packages/app/src` is a link to
+        `shared/appsrc`, and below a link in that target in turn, each target once (`seen`),
+        but where it lies in `directory` or holds the link, which leads back."""
         text = str(directory)
         if f"{os.sep}." in text:
             text = os.path.realpath(directory)
-        dotted = sorted(str(d) for tree in self.dots.trees(directory) for d in tree.linking)
+        trees = self.dots.trees(directory)
+        dotted = sorted(str(d) for tree in trees for d in tree.linking)
         found = [*_in_or_below(self.linking, text), *_in_or_below(dotted, text)]
-        for link in _in_or_below(self.directory_links, text):
+        links = self.directory_links
+        if trees:
+            links = sorted({*links, *(str(d) for tree in trees for d in tree.directory_links)})
+        seen = set() if seen is None else seen
+        for link in _in_or_below(links, text):
             real = self._directory(link)
-            if _under(self.root, real) and not (_under(text, real) or _under(real, link)):
-                found += _in_or_below(self.linking, real)
+            if real in seen or not _under(self.root, real) or _under(text, real):
+                continue
+            if _under(real, link):  # a link back up
+                continue
+            seen.add(real)
+            found += [link + below[len(real) :] for below in self._below(Path(real), seen)]
         return found
 
     def reaching(self, config: Path, elsewhere: Iterable[Path]) -> frozenset[Path]:
@@ -3593,7 +3629,7 @@ class _Links:
             if at in behind.ends:
                 return True
             name = at[len(parent) + 1 :]
-            for read_at, group in behind.places.get(parent, ()):
+            for group, read_at in behind.places.get(parent, {}).items():
                 scope, leaf = read_at, name
                 if not group and name.startswith("@"):
                     group, scope, leaf = name, os.path.join(read_at, name), below
@@ -3603,42 +3639,116 @@ class _Links:
         return False
 
     def _led_on(self, touched: frozenset[str], copies: dict[str, str]) -> bool:
-        """Whether a path of `touched` lies at or below a name the compiler reaches past a
-        copy at a package's name, or its types' (`_behind`), that the other checks do not
-        read:
+        """Whether a path of `touched` lies where the compiler reaches past a copy at a
+        package's name, or its types' (`_behind`), as the other checks do not read:
 
-        - a name a link below the copy leads through (`_linked_below`), as a copy's
-          `index.ts` linked to `shared/x.ts` leads `@x/lib` on;
-        - the directory a target of the copy's `package.json` climbs out to
-          (`_climbing`), joined to the path the entry is read at, as the compiler joins it,
-          not to its real path: `types` `../../../../shared/lib.d.ts` of `vendor/lib` read
-          at `packages/app/node_modules/@x/lib` names `packages/shared/lib.d.ts`; and so for
-          a package an entry leads to, where that names another directory than the one
-          `_resolution_moved` reads its targets in, joined to the package's own.
+        - at or below a name a link below the copy leads through (`_linked_below`), as a
+          copy's `index.ts` linked to `shared/x.ts` leads `@x/lib` on;
+        - at a name that begins as every one the compiler tries for a target of the
+          copy's `package.json` that climbs out of it does (`_climbing`, `_start`): the
+          target joined to the path the entry is read at, as the compiler joins it, not
+          to its real path, `packages/shared/lib` for `types` `../../../../shared/lib.d.ts`
+          of `vendor/lib` read at `packages/app/node_modules/@x/lib`, `lib` for one at the
+          checkout's root; and so for a package an entry leads to, where that join begins
+          otherwise than its join to the package's own path, which `_resolution_moved`
+          reads.
 
-        Any path in such a directory counts, which rebuilds more than the compiler
-        needs."""
-        # each copy read once, by its real path, however many entries lead to it
+        A name that begins so counts too, `packages/shared/lib-old.d.ts` among them, which
+        rebuilds more than the compiler needs. Each copy is read once, by its real path,
+        each package's own join once, and an entry's join not where it lands in the
+        entry's own `node_modules` where nothing lies (`_landing`), as most do."""
         reals = set(copies.values())
         names = _linked_below(Path(self.root), map(Path, reals)) if reals else set()
         climbing = {real: found for real in reals if (found := _climbing(_manifest(Path(real))))}
-        entries = [(at, real, climbing[real]) for at, real in copies.items() if real in climbing]
-        if self.climbing:
-            entries += [
-                (at, real, self.climbing[real])
-                for at, real in self.real.items()
-                if real in self.climbing and at in self.led
-            ]
-        for at, real, targets in entries:
-            for head in (target.split("*", 1)[0] for target in targets):
-                end = _target_directory(at, head)
-                if at in self.led and end == _target_directory(real, head):
+        empty = _EmptyAt(self, touched)
+        starts: set[str] = set()
+        for at, real in copies.items():
+            name = at.rpartition(f"{os.sep}node_modules{os.sep}")[2]
+            for target in climbing.get(real, ()):
+                landing = self._landing(name, target)
+                if landing and empty[at[: -len(landing[0])], landing[1]]:
                     continue
-                if _under(self.root, end) and end != self.root:
-                    names.add(end[len(self.root) + 1 :])
-        return bool(names) and any(
-            name in names for path in touched for name in (path, *_directories([path]))
+                if (start := self._start(at, target)) is not None:
+                    starts.add(start)
+        # each package's entries, all at its own name, so each target is read once for all
+        led: dict[str, list[str]] = {}
+        for at, real in self.real.items() if self.climbing else ():
+            if real in self.climbing and at in self.led:
+                led.setdefault(real, []).append(at)
+        for real, ats in led.items():
+            name, targets = self.climbing[real]
+            for target in targets:
+                own, landing = self._start(real, target), self._landing(name, target)
+                for at in ats:
+                    if landing and empty[at[: -len(landing[0])], landing[1]]:
+                        continue
+                    if (start := self._start(at, target)) is not None and start != own:
+                        starts.add(start)
+        return any(
+            (names and any(name in names for name in (path, *_directories([path]))))
+            or (starts and any(path[:end] in starts for end in range(len(path) + 1)))
+            for path in touched
         )
+
+    def _landing(self, name: str, target: str) -> tuple[str, str] | None:
+        """Where `target` of the package or copy at `name` in a `node_modules` lands where
+        it stays in that `node_modules`: the end `/node_modules/<name>` of the entry's path,
+        and the name in that `node_modules` the join passes, `dist` for
+        `../../dist/<p>/index.d.ts` at `@x/<p>`; None for one that climbs out of it or is
+        rooted. Where the listing lacks that name, and no path of the window lies below the
+        `node_modules`' real path (`_EmptyAt`), nothing the compiler can take there moves,
+        so the join is not read, as each member's `node_modules/@x` linked to `packages`
+        joins each package's target. Each target is parsed once (`climbs`)."""
+        if (parsed := self.climbs.get(target)) is None:
+            parts = os.path.normpath(target).split("/")
+            up = next((n for n, part in enumerate(parts) if part != ".."), len(parts))
+            first = parts[up] if up < len(parts) else ""
+            parsed = self.climbs[target] = (-1 if os.path.isabs(target) else up, first)
+        up, first = parsed
+        if up < 0 or up > (depth := name.count(os.sep) + 1):
+            return None
+        passed = name.split(os.sep, 1)[0] if up < depth else first
+        return f"{os.sep}node_modules{os.sep}{name}", passed
+
+    def _start(self, directory: str, target: str) -> str | None:
+        """The root-relative text each name the compiler tries for `target` joined to
+        `directory` begins with: its part before any `*`, less a known extension
+        (`_SUFFIXED_EXT`), joined to `directory` as text, as the compiler joins it, then
+        read through the links on the way to its directory (`_real_dir`): `lib` for
+        `lib.d.ts` at the root, `types/` for `types/*`. None outside the checkout."""
+        head = target.split("*", 1)[0]
+        joined = os.path.normpath(os.path.join(directory, head))
+        parent, leaf = (joined, "") if head.endswith("/") else os.path.split(joined)
+        if (real := self._real_dir(parent)) is None:
+            return None
+        rel, leaf = real[len(self.root) + 1 :], _SUFFIXED_EXT.sub("", leaf)
+        return f"{rel}/{leaf}" if rel else leaf
+
+    def _real_dir(self, path: str) -> str | None:
+        """The real path of the directory `path`, None outside the checkout, read once for
+        each directory on the way: one its directory's listing (`_listed`) lacks, or that is
+        no link, lies at its name below that directory's real path, so a path where nothing
+        lies costs no system call past the listings, and nothing lies below it."""
+        chain, at = [], path
+        while at not in self.reals:
+            if not _under(self.root, at):
+                real = os.path.realpath(at)
+                self.reals[at] = real if _under(self.root, real) else None
+                break
+            chain.append(at)
+            at = os.path.dirname(at)
+        for at in reversed(chain):
+            if (up := self.reals[os.path.dirname(at)]) is None:
+                self.reals[at] = None
+                continue
+            name, real = os.path.basename(at), os.path.join(up, os.path.basename(at))
+            listed = None if up in self.absent else _listed(up, self.held)
+            if up in self.absent or (listed is not None and name not in listed):
+                self.absent.add(real)
+            elif os.path.islink(real):
+                real = os.path.realpath(real)
+            self.reals[at] = real if _under(self.root, real) else None
+        return self.reals[path]
 
     def _unread(self, scope: str, group: str, name: str) -> bool:
         """Whether the compiler can take a file at `name` in the directory `scope`, where the
@@ -3677,7 +3787,7 @@ class _Links:
             if not os.path.lexists(modules):
                 continue
             real, listed = self._directory(modules), _listed(modules, self.held)
-            found.places.setdefault(real, []).append((modules, ""))
+            found.places.setdefault(real, {}).setdefault("", modules)
             groups = self.stems.keys() if listed is None else self.stems.keys() & {"", *listed}
             for group in groups:
                 scope, behind = modules, real
@@ -3685,7 +3795,7 @@ class _Links:
                     scope, behind = os.path.join(modules, group), os.path.join(real, group)
                     if os.path.islink(scope):
                         behind = os.path.realpath(scope)
-                        found.places.setdefault(behind, []).append((scope, group))
+                        found.places.setdefault(behind, {}).setdefault(group, scope)
                 if (entries := read.get((behind, group))) is None:
                     entries = read[behind, group] = self._entries(scope, group, behind)
                 for name, end, copy in entries:
