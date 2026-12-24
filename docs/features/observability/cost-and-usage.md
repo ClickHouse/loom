@@ -366,7 +366,10 @@ loom call cost.summary from_date=<YYYY-MM-DD> to_date=<YYYY-MM-DD> 'group_by:=["
 On the dashboard, **Usage** offers **By turn**, **By run** and **By session** when the
 server lists them in `group_by_values`. Each reads every namespace you can read, names
 `''` "undeclared", labels the response tokens as estimated, and finds a row by part of
-its id.
+its id. **By session** heads the cost **Loom $**: what Loom's own model calls for the session
+cost. The agent's own model cost is on the
+[session timeline](../code-index/agent-use.md#a-sessions-timeline), which the session's id
+opens over the same seven days.
 
 ## Daily spend caps
 

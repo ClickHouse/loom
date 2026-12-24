@@ -55,7 +55,13 @@ from server.knowledge.api.models_sources import (
     ProfileAnswer,
     ProfilePreview,
 )
-from server.knowledge.app import anchoring, copy_freshness, facet_dictionaries, source_publication
+from server.knowledge.app import (
+    anchoring,
+    copy_freshness,
+    facet_dictionaries,
+    hidden_reads,
+    source_publication,
+)
 from server.knowledge.domain import (
     extraction,
     facets,
@@ -1405,14 +1411,16 @@ async def preview(src: KnowledgeSource, sent: SourceProfile) -> ProfilePreview:
     remove, the machine blocks its block rules read, and whether only a fetch makes the
     item whole under it. All of it is planned over the text a read serves
     (`_as_served`), spans being offsets into that text: a passage a read leaves out gives
-    no match, link, key, facet value, strip, block or count. The write derives links over
-    the stored text, so for an item with such a passage the preview may list fewer links
-    than the write adds, and list as removed a stored link only the passage states, which
-    the write keeps; and a match across the place a passage was cut can show a link, key
-    or facet value the write does not give. An item the caller may not read is neither
-    listed nor counted, nor read by a range check, and a stored row this build cannot
-    read refuses the preview (`_stored`), as does an extractor version given to another
-    rule (`check_versions`). Each listed item is noted at the revision read
+    no match, link, key, facet value, strip, block or count. Its links and facet values
+    are those a write's derive gives, which reads the same text
+    (`item_links_write.served_text`), and its keys those a write gives, read over that
+    text with no passage shown (`key_outputs.key_text`). The write reads machine blocks
+    over the stored text, which keeps a block written as an HTML comment though no read
+    serves it, so for an item with one the preview may list fewer block links and facet
+    values than the write gives. An item the caller may not read is neither listed nor
+    counted, nor read by a range check, and a stored row this build cannot read refuses
+    the preview (`_stored`), as does an extractor version given to another rule
+    (`check_versions`). Each listed item is noted at the revision read
     (`note_document`), for the receipts of the update op's dry run. A deployment's rules
     read at most `extraction.DEPLOYMENT_SCAN_CHARS` of each item, which bounds the
     preview's scans. The update op's gate admits a writer of the namespace: a writer
@@ -1606,16 +1614,20 @@ async def _texts(
 
 
 def _as_served(row: DocumentRow) -> tuple[DocumentRow, tuple[tuple[int, int], ...]]:
-    """`row` with the text a read serves (`hidden_text.served`) and the spans of the
-    passages that text keeps, at their offsets there: a preview's matches, links, keys and
-    counts come from no passage a read leaves out, and its key step still gives no key in
-    a kept passage, as a write gives none. Stored spans that do not verify serve the
-    stored text, as a read does. With it, the ranges of the stored text left out, which
-    carry what else holds offsets into that text, such as a turn map, onto the served
-    one."""
+    """`row` with the text a read serves, counted as a read of the update op
+    (`hidden_reads.served`), and the spans of the passages that text keeps, at their
+    offsets there: what a write's derive reads of the stored row
+    (`item_links_write.served_text`). A preview's matches, links, keys and counts come
+    from no passage a read leaves out, and its key step still gives no key in a kept
+    passage, as a write gives none. Stored spans that do not verify serve the stored
+    text, as a read does. With it, the ranges of the stored text left out, which carry
+    what else holds offsets into that text, such as a turn map, onto the served one, and
+    the places no facet value spans (`item_links_write.preview_plan`)."""
     if not row.hidden_json:
         return row, ()
-    s = hidden_text.served(row.content, row.hidden_json, row.hidden_visible)
+    s = hidden_reads.served(
+        row.content, row.hidden_json, row.hidden_visible, op="knowledge.source.update"
+    )
     if not s.omitted:
         return row, ()
     kept = [

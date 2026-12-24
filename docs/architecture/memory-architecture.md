@@ -3575,12 +3575,16 @@ person. Tags match as stored, case-sensitively.
   (`X-Loom-Conversation-Id`), which is all that the Claude Code plugin's MCP connection
   sends; no read takes its line from it, since the connection outlives a `/clear`. For a
   branch it does not name, the save's own `branch:` tag stands in, `main` and `master`
-  aside. A save for a branch that stays unknown is stored for the session, as a captured
-  branch fact is, with the advisory `branch_unknown` (`fact_scope.branch_advisory`),
-  unless the same text is kept for a branch already; a call that names no session either
-  is refused (422 `SCOPE_UNKNOWN`) rather than stored everywhere.
+  aside, and for a repository its one `repo:` tag (`request_repo.repo_of_save`), so a client
+  that sends no such header can save for a branch. The tag only says where the caller's own
+  row applies: the namespace is authorized as for any save. `loom call` sends both headers
+  for the checkout it runs in (`_checkout.work_line`), the branch as the plugins name it. A
+  save for a branch that stays unknown is stored for the session, as a captured branch fact
+  is, with the advisory `branch_unknown` (`fact_scope.branch_advisory`), unless the same
+  text is kept for a branch already; a call that names no session either is refused (422
+  `SCOPE_UNKNOWN`) rather than stored everywhere.
   `in_line` serves a row on any line its tags name, so a branch save keeps no `repo:` tag
-  but the request's (MCP adds the one of the connection's indexed repository), and a
+  but its repository's (MCP adds the one of the connection's indexed repository), and a
   restatement of the same bytes that names no scope keeps the row's and loses its own
   `repo:`, `branch:` and `lineage:` tags (`fact_scope.restated_tags`). So no direct save
   lifts a scope, `memory.apply_everywhere` does; one that names another scope or stage is

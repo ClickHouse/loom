@@ -309,7 +309,8 @@ operation.
   the turns of a map written before author kinds were kept, answer an empty string. The
   links its namespace's rules derive come with `links.derived`
   (`loom call knowledge.get source_uri=<uri> links.derived:=true`, or `loom_fetch` sent
-  the field), not in the dashboard yet ([derived links](#derived-links)).
+  the field), and in the dashboard, Library → a document → **Links** → **Include
+  derived** ([derived links](#derived-links)).
 - `knowledge.ingest_retry` ([reference](../reference/operations/knowledge.md#knowledgeingest_retry)):
   in the dashboard, a failed upload's **Retry** in Add document, for a namespace admin;
   `loom call knowledge.ingest_retry --namespace <ns> ingestion_id=<id>`; over MCP, through
@@ -2380,8 +2381,11 @@ show. An agent reads that call on the card as data, and the probe checks it:
   `include_hidden`: the probe reads the card's namespace alone, as a plain reader.
   Arguments the op does not take, or values it refuses, answer 422 `BAD_CONFIG` with
   `reason` `example_call_arguments` and `field`, naming the first problem and not the
-  value, and nothing is stored. Every string of the arguments, at most 300 characters,
-  takes the lint's refusing rules, as the question does.
+  value, and nothing is stored. So does a `knowledge.get` of the address of a card the
+  probe's reader is shown, or an item of the card's namespace at one, beside a field a
+  card refuses ([catalogue hits](#catalogue-hits)): the update looks that card up as the
+  probe's reader, under the namespace's sources lease. Every string of the arguments, at
+  most 300 characters, takes the lint's refusing rules, as the question does.
 - `expected_property`: `min_hits` (1 to 50, default 1), the hits the answer must hold;
   `from_source` (default true), to count only hits from this source; and `contains`, at
   most 200 characters that one counted hit must hold, in any case. The hits of a
@@ -2795,8 +2799,13 @@ placeholders, against the input of the op it runs. With `dry_run` it answers eac
 check, the waves, the digest and the card lint's findings on the texts the card shows,
 and stores nothing. A field a column fills is checked only when the composite runs, where
 its value exists; so are the op's own limits, such as `knowledge_fetch_max_items`, and
-whether the caller reads a part's namespace. From the command line, with the declaration
-in a file:
+whether the caller reads a part's namespace. A request key the op's input has no field
+for is an error at `request.<key>`, since a call of the op would run without it: a stored
+request holds no key its op drops. That includes the keys a transport reads off a call
+itself, such as `consumer` and `traffic_class`: a part runs through no transport, so
+nothing would read them. When the keys cannot all be listed (an empty name, one that is not
+valid UTF-8, or names past 2,048 bytes together), one error at `request` names none of
+them. From the command line, with the declaration in a file:
 
 ```bash
 loom call knowledge.composite.set --data @composite.json dry_run=true
@@ -6910,7 +6919,9 @@ links again, so a changed or deleted link or item changes the next answer. A sea
 none. `graph.derived_warnings` says why a rule answered fewer links than it could, `[]` when
 none did: `relation_retired` (a relation of its path is retired), `nodes`, `seeds` or
 `hub` (a bound stopped it), `rules_capped`, `rule_unreadable` or `rule_too_long` (its
-path is longer than the limit allows now). How rules are checked and walked:
+path is longer than the limit allows now). The dashboard's document view lists the
+derived links and these warnings under **Include derived** in its **Links** section
+([the Documents page](dashboard.md#documents)). How rules are checked and walked:
 [derived rules](../architecture/links.md#derived-rules).
 
 ### Expanding hits with links
@@ -7002,11 +7013,17 @@ they say. Agents never read a marked passage:
   `property_equals` read is parsed with every such passage blanked. A passage a person
   shows to agents is served by `knowledge.get`, its properties with it, but stays blanked
   in the record, which no reader's choice changes.
-- A source profile's dry run (`knowledge.source.update` with `dry_run`) plans the text
-  without it: no match, link, key, facet value or count comes from it. A write still
-  derives links from it, so the dry run may list fewer links than the write adds, and a
-  match across the place it was cut can show a link, key or facet value the write does
-  not give.
+- A source profile reads the text without it: no link, mention or facet value comes
+  from it, so neither the `links` nor the `facets` of a `knowledge.get` name anything
+  only the passage states. The one exception is a
+  [machine block](../guides/source-profiles.md#machine-blocks) written as an HTML
+  comment outside any passage hidden for another reason, which a profile's block rules
+  read though a read leaves the comment out; in an ingested file, only one whose
+  paragraph is the comment alone. A key output reads none of a passage, even
+  one a person showed to agents, so no chunk holds a key from one. The profile's dry run
+  (`knowledge.source.update` with `dry_run`) plans each item the same way, so it lists
+  the links, keys and facet values a write would give, but for those of such a comment
+  block, which the dry run's text leaves out.
 
 A hidden PowerPoint slide or Excel sheet is not hidden text: it is served, and a hit or a
 passage from it is labelled (`hidden: "hidden_slide"`, `"hidden_sheet"`; `loom_search`
@@ -9878,8 +9895,9 @@ closed, and links to the report. It takes the writer role on the namespace that 
 item ([how the dashboard files a report](../architecture/knowledge-reports.md#dashboard)).
 
 A search on the dashboard's Recall page that abstained or found nothing offers **Report
-missing knowledge…**, which files a report with no target that names the search, and an
-answered search of the Documents page's **Find a passage** offers it too.
+missing knowledge…**, unless your private notes are its only rows. The button files a report
+with no target that names the search. An answered search of the Documents page's **Find a
+passage** offers it too.
 
 In the dashboard, the Review queue's [Reports tab](dashboard.md#the-review-queue) opens a
 report with the acts its state allows. An admin takes or releases it, asks its reporter

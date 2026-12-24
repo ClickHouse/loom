@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { CodeLink, MemoryDetail } from "../api";
-import { codeBadge, codeMark } from "./codeState";
+import { codeBadge, codeMark, hiddenForCode } from "./codeState";
 
 const link = (over: Partial<CodeLink> = {}): CodeLink => ({
   code_namespace: "code-a",
@@ -11,17 +11,17 @@ const link = (over: Partial<CodeLink> = {}): CodeLink => ({
   ...over,
 });
 
-const mark = (over: Partial<MemoryDetail>) =>
-  codeMark({
-    found: true,
-    value: "tokens refresh twice",
-    memory_type: "semantic",
-    confidence: 1,
-    version: 1,
-    pinned: false,
-    created_at: "2026-12-01T09:00:00Z",
-    ...over,
-  });
+const memory = (over: Partial<MemoryDetail>): MemoryDetail => ({
+  found: true,
+  value: "tokens refresh twice",
+  memory_type: "semantic",
+  confidence: 1,
+  version: 1,
+  pinned: false,
+  created_at: "2026-12-01T09:00:00Z",
+  ...over,
+});
+const mark = (over: Partial<MemoryDetail>) => codeMark(memory(over));
 
 describe("codeBadge", () => {
   it("words the three states of code that changed under the memory, and no other", () => {
@@ -29,6 +29,35 @@ describe("codeBadge", () => {
     expect(codeBadge("unresolved")).toEqual({ text: "Possibly renamed", state: "warning" });
     expect(codeBadge("missing")).toEqual({ text: "Code removed", state: "danger" });
     for (const state of ["fresh", "moved", "unlinked", "toString", "", undefined]) expect(codeBadge(state)).toBeNull();
+  });
+});
+
+describe("hiddenForCode", () => {
+  const gone = link({ state: "missing" });
+
+  it("hides a memory whose every link is missing, under any policy but flag", () => {
+    const all = memory({ code: [gone, { ...gone, symbol: "rotate" }], status: "active", verification: "stale" });
+    expect(["", "retire_removed", "revise", "flag"].map((policy) => hiddenForCode(all, policy))).toEqual([
+      true,
+      true,
+      true,
+      false,
+    ]);
+    expect(hiddenForCode(all)).toBe(true);
+  });
+
+  it.each<[string, Partial<MemoryDetail>]>([
+    ["one link is current", { code: [gone, link({ state: "fresh" })] }],
+    ["one link was possibly renamed", { code: [gone, link({ state: "unresolved" })] }],
+    ["somebody cleared the mark", { code: [{ ...gone, confirmed: true }] }],
+    ["it has no link", { code: [] }],
+    ["it is pinned", { pinned: true }],
+    ["it is locked", { lock_mode: "no_delete" }],
+    ["a person verified it", { verification: "human" }],
+    ["its links may have been cut", { code: Array.from({ length: 32 }, () => gone) }],
+    ["search leaves it out for its status", { status: "superseded" }],
+  ])("does not when %s", (_when, over) => {
+    expect(hiddenForCode(memory({ code: [gone], ...over }))).toBe(false);
   });
 });
 

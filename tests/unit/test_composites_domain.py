@@ -171,6 +171,25 @@ def test_a_live_part_takes_no_ad_hoc_statement() -> None:
     _part(raw, "status")["request"]["sql"] = "SELECT 1"
     got = _refused(raw)
     assert (got["reason"], got["part"], got["field"]) == ("invalid_part", "status", "request.sql")
+    assert got["message"].startswith("Part status sets 'request.sql'; a live part takes only ")
+
+
+@pytest.mark.parametrize(
+    ("key", "written", "field"),
+    [
+        ("sq\u202el", "'request.sq\\u202el'", "request.sq\u202el"),
+        ("\ud800", "(name not shown)", "request"),
+    ],
+)
+def test_a_live_parts_key_is_written_escaped(key: str, written: str, field: str) -> None:
+    """Fails when the refusal of a live part's key outside its call fields writes the key
+    raw, such as a bidirectional override that reorders the sentence, or names in `field`
+    a key no answer can show."""
+    raw = composite_decl(live=True)
+    _part(raw, "status")["request"][key] = 1
+    got = _refused(raw)
+    assert got["message"].startswith(f"Part status sets {written}; ")
+    assert key not in got["message"] and got["field"] == field
 
 
 @pytest.mark.parametrize("op", ["eng/docs", "eng//recent", "", None])

@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from server.clients import gdrive, linear, notion, slack
+from server.clients import gdrive, github_issues, linear, notion, slack
 from server.knowledge.app import source_sync
 from server.settings import Settings
 
@@ -53,6 +53,9 @@ KINDS = (
     # The token check draws at the unknown-limit rate; the list of the app's channels and
     # leg 1's history page at one documented rate.
     Kind("slack", 3, 45, 1 / slack._DOCUMENTED["conversations.history"].rps, False, SHARED_QUOTA),
+    # Two repositories: the installation's token, the repositories it reaches and one
+    # listing of issues each.
+    Kind("github", 4, 43, 1 / github_issues._DOCUMENTED["rest"].rps, False, SHARED_QUOTA),
     Kind("crawl", 15, 5, gdrive.PAGE_PACE_S, True, SHARED_QUOTA),
     Kind("snapshot", 2, 75, 0.0, True, CONNECTED_QUOTA),  # the worker channel keeps no pace
     # Its two refreshes, and the one call that asks which resources the server named.

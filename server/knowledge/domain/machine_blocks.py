@@ -311,12 +311,20 @@ def shown_author(keys: Sequence[AuthorKey]) -> str:
     return next((v for kind, v in keys if kind != "email" and not holds_contact(v)), "")
 
 
-def _in_hidden(text: str, raw: RawBlock, hidden: Sequence[tuple[int, int]]) -> bool:
-    """Whether a fenced block overlaps a passage the text hides. A block written as an
-    HTML comment is hidden by its form, and is read all the same."""
-    if text.startswith(OPEN, raw.start):
-        return False
-    return any(a < raw.end and raw.start < b for a, b in hidden)
+def _in_hidden(text: str, raw: RawBlock, hidden: Sequence[hidden_text.HiddenSpan]) -> bool:
+    """Whether a block overlaps a passage the text hides. A block written as an HTML
+    comment is hidden by its form and read all the same, but only when no other passage
+    overlaps it: one in hidden text is not read. The stored spans merge overlapping
+    passages into one named by the first, so the comment exempts only a comment passage
+    that lies within the block."""
+    comment = text.startswith(OPEN, raw.start)
+
+    def its_form(s: hidden_text.HiddenSpan) -> bool:
+        return (
+            comment and s.reason == hidden_text.COMMENT and raw.start <= s.start < s.end <= raw.end
+        )
+
+    return any(s.start < raw.end and raw.start < s.end and not its_form(s) for s in hidden)
 
 
 def evaluate(
@@ -324,13 +332,13 @@ def evaluate(
     rules: Sequence[BlockRule],
     turn_map: TurnMap | None,
     item_author: str,
-    hidden: Sequence[tuple[int, int]] = (),
+    hidden: Sequence[hidden_text.HiddenSpan] = (),
 ) -> Evaluated:
     """The blocks of `rules` in `text` (`scan`, `parse`), each checked against its rule's
     required keys (one with only empty values is missing) and allowed values and its
     author against the rule's `authors`, each entry against the author's key of its kind
-    (`listed_key`). A fenced block in one of the `hidden` passages is not read
-    (`_in_hidden`)."""
+    (`listed_key`). A block in one of the `hidden` passages is not read, unless it is
+    written as an HTML comment and that passage is its own comment (`_in_hidden`)."""
     if not rules:
         return Evaluated()
     raws, past = scan(text, rules)
