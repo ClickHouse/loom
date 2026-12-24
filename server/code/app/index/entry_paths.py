@@ -87,12 +87,16 @@ def _inode(path: str) -> tuple[int, int] | None:
 
 
 def links_of(path: str) -> set[str]:
-    """Where `path` leads and each link it goes through, with their parents resolved. As in
-    the kernel 40 links are the limit; the next one of a loop counts as a plain name."""
+    """Where `path` leads, each link it goes through and each directory it goes up from by
+    `..`, with their parents resolved: it leads nowhere without one of them. As in the
+    kernel 40 links are the limit; the next one of a loop counts as a plain name."""
     parts = os.path.join(os.getcwd(), path).split(os.sep)
     real, links, left = os.sep, set(), 40
     while parts:
-        here = os.path.normpath(os.path.join(real, parts.pop(0)))
+        part = parts.pop(0)
+        if part == os.pardir:
+            links.add(real)
+        here = os.path.normpath(os.path.join(real, part))
         if left and os.path.islink(here):
             links.add(here)
             left -= 1

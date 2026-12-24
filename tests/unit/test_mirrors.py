@@ -10,7 +10,15 @@ from typing import Any
 
 import pytest
 
-from server.code.app.index import bootstrap, gitrepo, mirror_locks, mirrors, pass_fetch, sandbox
+from server.code.app.index import (
+    bootstrap,
+    entry_paths,
+    gitrepo,
+    mirror_locks,
+    mirrors,
+    pass_fetch,
+    sandbox,
+)
 from server.code.app.index import repo_registry as reg
 from server.settings import settings
 
@@ -838,6 +846,31 @@ async def test_the_sweep_keeps_the_directory_that_holds_a_link_on_the_way(
     removed = [os.path.basename(p) for p in await mirrors.sweep()]
     assert (root / named).is_dir()
     assert removed == ["checkout-code-gone"]
+
+
+@pytest.mark.asyncio
+async def test_the_sweep_keeps_the_directory_a_path_goes_up_from(monkeypatch, tmp_path) -> None:
+    """The entry names `link/../app` and `link` leads to `self/checkout-old`: without that
+    directory the path leads nowhere, though its tree is `self/app`."""
+    root = tmp_path / "self"
+    for name in ("checkout-old", "checkout-code-gone", "app"):
+        _old(root / name)
+    (tmp_path / "link").symlink_to(root / "checkout-old", target_is_directory=True)
+    _entry_with_checkout(monkeypatch, root, "../link/../app")
+    assert [os.path.basename(p) for p in await mirrors.sweep()] == ["checkout-code-gone"]
+    assert (tmp_path / "link" / ".." / "app").is_dir()
+
+
+@pytest.mark.parametrize(
+    ("tree", "holds"), [("work", True), ("work/sub", False), ("app", False), ("other", False)]
+)
+def test_a_tree_holds_the_directory_a_path_goes_up_from(tmp_path, tree: str, holds: bool) -> None:
+    """`work/sub/../../app` needs `sub`, which a clean of `work` can remove and one of `sub`
+    cannot."""
+    for name in ("work/sub", "app", "other"):
+        (tmp_path / name).mkdir(parents=True)
+    inside = entry_paths.held([f"{tmp_path}/work/sub/../../app"], inside=True)
+    assert (tmp_path / tree in inside) is holds
 
 
 @pytest.mark.asyncio
