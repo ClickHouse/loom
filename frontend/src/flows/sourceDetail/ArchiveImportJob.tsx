@@ -168,6 +168,10 @@ export function ArchiveImportJob({
   const stateRef = useRef<HTMLParagraphElement>(null);
   // The job as the last stop or undo answered it, shown until the details are read again.
   const [answered, setAnswered] = useState<{ jobs: readonly Job[]; job: Job } | null>(null);
+  // The jobs drawn last: a read can land while a step is open, and the answer replaces the
+  // job in that read's list, not in the one drawn when the step opened.
+  const latest = useRef(jobs);
+  latest.current = jobs;
   const [note, setNote] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<"cancel" | "undo" | null>(null);
@@ -196,7 +200,7 @@ export function ArchiveImportJob({
   // The answered job drawn before the focus moves: the control that opened the step has
   // left with its old state.
   const took = (out: ImportArchiveResult) => {
-    flushSync(() => setAnswered({ jobs, job: out.job }));
+    flushSync(() => setAnswered({ jobs: latest.current, job: out.job }));
     reload();
     onChanged();
   };

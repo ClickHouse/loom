@@ -1,7 +1,8 @@
 """Every code an archive import job answers has the words a person reads, the same in the
 dashboard's copy: each state, skip reason and live status, each error the leg ends a job
 on and each reason under it (read from the code that raises them), and each pause and
-undo outcome. A failure says what to do, and no entry names an operation or a code."""
+undo outcome. A failure says what to do, and no entry names an operation or a code. The
+dashboard's copy of the state sets is the server's."""
 
 from __future__ import annotations
 
@@ -15,17 +16,35 @@ from typing import get_args
 
 import pytest
 
-from server.knowledge.domain.archive_jobs import ARCHIVE_SETTINGS, ARCHIVE_WORDS, KNOWN
+from server.knowledge.app.archive_import import STOPPABLE
+from server.knowledge.domain.archive_jobs import (
+    ARCHIVE_SETTINGS,
+    ARCHIVE_WORDS,
+    ENDED,
+    KNOWN,
+    OPEN,
+    UNDOING,
+)
 from server.knowledge.domain.slack import FOLLOW_STATES
 from server.knowledge.domain.slack_archive import SkipReason
 from server.settings import Settings
 
 ROOT = Path(__file__).resolve().parents[2]
 COPY = ROOT / "frontend/src/lib/archiveImportWords.json"
+STATES = ROOT / "frontend/src/lib/archiveImportStates.json"
 APP = ROOT / "server/knowledge/app"
 LEG = APP / "archive_leg.py"
 READERS = (APP / "archive_parts.py", LEG)
 FORMAT = ROOT / "server/knowledge/domain/slack_archive.py"
+# The attributes of a caught exception the reader follows, each to the modules that raise
+# it and the position its value is raised at: `e.code` under `except ArchiveUnreadable as
+# e` stands for each code an ArchiveUnreadable is raised with.
+CAUGHT: dict[tuple[str, str], tuple[tuple[Path, ...], int]] = {
+    ("ArchiveUnreadable", "code"): (READERS, 0),
+    ("ArchiveUnreadable", "reason"): (READERS, 1),
+    ("ArchivePaused", "reason"): (tuple(APP.glob("*.py")), 0),
+    ("ArchiveFormatError", "reason"): ((FORMAT,), 0),
+}
 # The kinds whose every entry is a failure with its remedy after "; ".
 REMEDIED = ("live_status", "errors", "error_reasons", "paused", "undo_outcomes")
 # Its words carry no remedy: the reason's words follow them.
@@ -49,7 +68,9 @@ def _callee(call: ast.Call) -> str:
 def _values(path: Path, callee: str, index: int | None, keyword: str = "") -> set[str]:
     """The text constants the module passes to `callee` at position `index` or as
     `keyword`. A parameter of the calling function passed on stands for each constant the
-    module passes for it where it calls that function."""
+    module passes for it where it calls that function, and an attribute in `CAUGHT` of a
+    caught exception for each value the exception is raised with; any other argument fails,
+    naming the call, since its values cannot be read."""
     tree, _ = _parse(path)
     found: set[str] = set()
     for call in (n for n in ast.walk(tree) if isinstance(n, ast.Call) and _callee(n) == callee):
@@ -61,7 +82,29 @@ def _values(path: Path, callee: str, index: int | None, keyword: str = "") -> se
                 found.add(arg.value)
             elif isinstance(arg, ast.Name):
                 found |= _passed_on(path, call, arg.id)
+            elif (raised := _caught(path, arg)) is not None:
+                found |= raised
+            else:
+                where = f"{path.name}:{call.lineno} passes {ast.unparse(arg)}"
+                pytest.fail(f"{where}: give the code as a text constant")
     return found
+
+
+def _caught(path: Path, arg: ast.expr) -> set[str] | None:
+    """The values `arg`, an attribute in `CAUGHT` of the exception an enclosing `except`
+    names, is raised with; None for any other expression."""
+    if not (isinstance(arg, ast.Attribute) and isinstance(arg.value, ast.Name)):
+        return None
+    _, parents = _parse(path)
+    bound = arg.value.id
+    node = parents.get(arg)
+    while node is not None and not (isinstance(node, ast.ExceptHandler) and node.name == bound):
+        node = parents.get(node)
+    if not (isinstance(node, ast.ExceptHandler) and isinstance(node.type, ast.Name)):
+        return None
+    error = node.type.id
+    raised = CAUGHT.get((error, arg.attr))
+    return None if raised is None else _raised(raised[0], error, raised[1])
 
 
 def _passed_on(path: Path, call: ast.Call, name: str) -> set[str]:
@@ -88,6 +131,10 @@ def _raised(paths: tuple[Path, ...], error: str, index: int) -> set[str]:
 
 def test_the_dashboard_copy_is_the_server_table() -> None:
     assert json.loads(COPY.read_text(encoding="utf-8")) == ARCHIVE_WORDS
+    sets = {"open": OPEN, "stoppable": STOPPABLE, "ended": ENDED, "undoing": UNDOING}
+    assert json.loads(STATES.read_text(encoding="utf-8")) == {
+        name: sorted(states) for name, states in sets.items()
+    }
 
 
 # Read in the test, so a code the reader cannot follow fails its own case.
@@ -97,20 +144,9 @@ def test_the_dashboard_copy_is_the_server_table() -> None:
         ("states", lambda: KNOWN),
         ("skip", lambda: frozenset(get_args(SkipReason))),
         ("live_status", lambda: frozenset({"not_held", *FOLLOW_STATES})),
-        (
-            "errors",
-            lambda: _values(LEG, "end", None, "error") | _raised(READERS, "ArchiveUnreadable", 0),
-        ),
-        (
-            "error_reasons",
-            lambda: (
-                _raised(READERS, "ArchiveUnreadable", 1) | _values(FORMAT, "ArchiveFormatError", 0)
-            ),
-        ),
-        (
-            "paused",
-            lambda: _values(LEG, "pause", 0) | _raised(tuple(APP.glob("*.py")), "ArchivePaused", 0),
-        ),
+        ("errors", lambda: _values(LEG, "end", None, "error")),
+        ("error_reasons", lambda: _values(LEG, "end", None, "error_reason")),
+        ("paused", lambda: _values(LEG, "pause", 0)),
         ("undo_outcomes", lambda: frozenset({"failed", "stalled"})),
     ],
 )
@@ -153,6 +189,44 @@ def test_the_reader_follows_a_method_s_parameter_and_names_a_name_it_cannot_foll
     top = module("top.py", "end(error=CODE)\n")
     with pytest.raises(pytest.fail.Exception, match=r"top\.py:1 passes CODE outside a function"):
         _values(top, "end", None, "error")
+
+
+def test_the_reader_follows_a_caught_exception_to_its_raises(tmp_path: Path) -> None:
+    path = tmp_path / "leg.py"
+    path.write_text(
+        "def run(job):\n    try:\n        go()\n    except ArchiveUnreadable as e:\n"
+        "        job.end('failed', error=e.code)\n",
+        encoding="utf-8",
+    )
+    raised = _raised(READERS, "ArchiveUnreadable", 0)
+    assert raised and _values(path, "end", None, "error") == raised
+
+
+@pytest.mark.parametrize(
+    ("body", "passed"),
+    [
+        ("job.end('failed', error=other.code)", "other.code"),
+        ("job.end('failed', error=codes[0])", "codes[0]"),
+        ("job.end('failed', error=code())", "code()"),
+        ("job.end('failed', error=f'leg_{n}')", "f'leg_{n}'"),
+        (
+            "try:\n        go()\n    except ValueError as e:\n        job.end('failed', error=e.code)",
+            "e.code",
+        ),
+        (
+            "try:\n        go()\n    except ArchiveUnreadable as e:\n"
+            "        job.end('failed', error=e.args)",
+            "e.args",
+        ),
+    ],
+)
+def test_the_reader_names_an_argument_it_cannot_read(
+    tmp_path: Path, body: str, passed: str
+) -> None:
+    path = tmp_path / "leg.py"
+    path.write_text(f"def run(job, other, codes, n):\n    {body}\n", encoding="utf-8")
+    with pytest.raises(pytest.fail.Exception, match=rf"leg\.py:\d+ passes {re.escape(passed)}:"):
+        _values(path, "end", None, "error")
 
 
 @pytest.mark.parametrize("kind", REMEDIED)

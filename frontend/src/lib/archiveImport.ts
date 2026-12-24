@@ -1,8 +1,10 @@
 // A chat source's archive import jobs as knowledge.source.inspect lists them: their words,
 // the figures each state shows, which jobs Cancel and Undo apply to, and the command that
-// confirms a preview. The words are the server's table (archive_jobs.ARCHIVE_WORDS), held
-// equal to this copy by tests/unit/test_archive_import_words.py.
+// confirms a preview. The words copy the server's table (archive_jobs.ARCHIVE_WORDS), and
+// the state sets its archive_jobs.OPEN, ENDED and UNDOING and archive_import.STOPPABLE;
+// tests/unit/test_archive_import_words.py holds both copies equal to the server's.
 import type { Identity } from "../api";
+import STATES from "./archiveImportStates.json";
 import WORDS from "./archiveImportWords.json";
 import { ApiError } from "./errors";
 import { fmtInt, sentenceCase } from "./format";
@@ -106,14 +108,14 @@ export function words(kind: WordKind, code: string): string {
   return Object.hasOwn(table, code) ? table[code] : code;
 }
 
-// The states a source holds at most one job in, Stopping included (the server's OPEN).
-const OPEN = new Set(["previewing", "queued", "running", "undo_queued", "undoing", "cancelling"]);
+// The states a source holds at most one job in, Stopping included.
+const OPEN = new Set(STATES.open);
 // The states a cancel stops.
-const STOPPABLE = new Set(["previewing", "previewed", "queued", "running"]);
+const STOPPABLE = new Set(STATES.stoppable);
 // The states an import ends in, which an undo can follow.
-const ENDED = new Set(["done", "cancelled", "failed", "undone"]);
+const ENDED = new Set(STATES.ended);
 /** An undo the worker has yet to end. */
-export const UNDOING = new Set(["undo_queued", "undoing"]);
+export const UNDOING = new Set(STATES.undoing);
 
 /** Whether a job in `state` keeps its source from taking another: open, or a state this
  *  dashboard does not know, as the server counts it. */

@@ -302,6 +302,37 @@ describe("Cancel", () => {
     expect(screen.getByRole("list", { name: "Earlier imports" })).toContainElement(undo[0]);
   });
 
+  // Fails when a poll's read that lands while the confirm is open drops the stop's answer:
+  // the job would read Importing, with its Stop button, until the next read.
+  it("updates the job in place when a poll's read lands while the confirm is open", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    answers = [answer(as(RUNNING, { state: "cancelling" }))];
+    let move: (jobs: Job[]) => void = () => {};
+    // The poll's read lists the job again, in a new list; the read after the stop never
+    // lands, so the stop's answer stays drawn.
+    const reload = vi.fn().mockImplementationOnce(() => move([{ ...RUNNING }]));
+    function Holder() {
+      const [jobs, setJobs] = useState([RUNNING]);
+      move = setJobs;
+      return <ArchiveImportJob place={PLACE} source={SOURCE} jobs={jobs} reload={reload} onChanged={() => {}} />;
+    }
+    render(
+      <>
+        <Holder />
+        <ConfirmViewport />
+      </>,
+    );
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    await user.click(screen.getByRole("button", { name: "Stop import" }));
+    const confirm = await screen.findByRole("dialog", { name: "Stop the import?" });
+    act(() => vi.advanceTimersByTime(POLL_MS));
+    expect(reload).toHaveBeenCalledTimes(1);
+    await user.click(within(confirm).getByRole("button", { name: "Stop import" }));
+    await waitFor(() => expect(reload).toHaveBeenCalledTimes(2));
+    expect(stateLine()).toHaveTextContent(WORDS.states.cancelling);
+    expect(within(group()).queryByRole("button", { name: "Stop import" })).toBeNull();
+  });
+
   // Fails when Escape in the stop's confirm closes the details too, or the focus is lost;
   // or when, once the stop is sent, the focus stays on a button that left.
   it("closes on Escape alone, and moves the focus to the state line once sent", async () => {
