@@ -26,7 +26,8 @@ import logging
 from collections import Counter, defaultdict
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Final, cast
+from functools import partial
+from typing import Final
 
 from server.auth import aliases, machines
 from server.core import keyed_hash
@@ -330,27 +331,27 @@ class HoldersMemo:
         if unread := sorted(set(keys) - reads.keys()):
             task = asyncio.create_task(_read_holders(org, pairs, unread, history_days))
             reads.update(dict.fromkeys(unread, task))
+            task.add_done_callback(partial(_forget_failed, reads))
         tasks = list(dict.fromkeys(reads[k] for k in keys))
-        done = await asyncio.gather(*map(asyncio.shield, tasks), return_exceptions=True)
-        failed = {
-            t: got for t, got in zip(tasks, done, strict=True) if isinstance(got, BaseException)
-        }
-        if failed:
-            for k in [k for k, t in reads.items() if t in failed]:
-                del reads[k]
-            raise next(iter(failed.values()))
-        found = {k: held for got in cast(list[_Held], done) for k, held in got.items()}
+        done = await asyncio.gather(*map(asyncio.shield, tasks))
+        found = {k: held for got in done for k, held in got.items()}
         return {k: found[k] for k in keys if k in found}
 
     def release(self) -> None:
         """Stop every read no lookup awaits any more and drop what was read."""
         for reads in self._reads.values():
             for task in set(reads.values()):
-                if not task.done():
-                    task.cancel()
-                elif not task.cancelled():
-                    task.exception()  # retrieved: every awaiter of a failed read is gone
+                task.cancel()
         self._reads.clear()
+
+
+def _forget_failed(reads: dict[str, asyncio.Task[_Held]], task: asyncio.Task[_Held]) -> None:
+    """Drop from `reads` the keys still mapped to `task` when it failed or was cancelled,
+    so the next lookup reads them again, whether or not a lookup still awaited it; the
+    error is retrieved here, so none is logged as never retrieved."""
+    if task.cancelled() or task.exception() is not None:
+        for k in [k for k, t in reads.items() if t is task]:
+            del reads[k]
 
 
 @dataclass

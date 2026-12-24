@@ -36,14 +36,11 @@ def note_budget_shape(shape: object) -> None:
 def note_costlier_budget_shape(op_name: str, shape: str) -> None:
     """Declare `shape` unless the shape this request declared already is priced higher
     for `op_name` (`OP_SHAPE_BUDGETS_P99_MS`, a shape it does not price at its base
-    budget), so the request is held to the larger of the two budgets. Never raises."""
-    try:
-        base = OP_BUDGETS_P99_MS.get(op_name, 0)
-        priced = OP_SHAPE_BUDGETS_P99_MS.get(op_name, {})
-        if priced.get(shape, base) >= priced.get(current_budget_shape(), base):
-            note_budget_shape(shape)
-    except Exception:  # noqa: BLE001 — telemetry never fails a request
-        pass
+    budget), so the request is held to the larger of the two budgets."""
+    base = OP_BUDGETS_P99_MS.get(op_name, 0)
+    priced = OP_SHAPE_BUDGETS_P99_MS.get(op_name, {})
+    if priced.get(shape, base) >= priced.get(current_budget_shape(), base):
+        note_budget_shape(shape)
 
 
 def current_budget_shape() -> str:
