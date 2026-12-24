@@ -34,12 +34,12 @@ from __future__ import annotations
 
 from server.memory.store.bm25_stats import index_late_rows, late_rows
 from server.memory.store.dedup import (
+    canonical_refs,
     canonical_rows_by_ids,
     clear_duplicate_tag,
     find_duplicate_clusters,
     find_duplicate_pairs,
     find_orphan_duplicates,
-    get_canonical_row,
     live_ids_in_scope,
     status_by_rows,
     superseded_successors,
@@ -349,7 +349,7 @@ __all__ = [
     "LIVE_HEADS_IDS_MAX",
     "get_by_key",
     "get_by_key_for_write",
-    "get_canonical_row",
+    "canonical_refs",
     "actors_by_key",
     "get_many_by_keys",
     "head_versions_by_keys",

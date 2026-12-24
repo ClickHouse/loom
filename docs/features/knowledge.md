@@ -306,7 +306,10 @@ operation.
   dashboard, Library → a document, whose Turns list marks a bot's message;
   `loom docs cat`; `loom call knowledge.get`; over MCP, the `loom_fetch` tool. Each Slack
   turn says whether a person or a bot wrote it in `author_kind`; a meeting's turns, and
-  the turns of a map written before author kinds were kept, answer an empty string.
+  the turns of a map written before author kinds were kept, answer an empty string. The
+  links its namespace's rules derive come with `links.derived`
+  (`loom call knowledge.get source_uri=<uri> links.derived:=true`, or `loom_fetch` sent
+  the field), not in the dashboard yet ([derived links](#derived-links)).
 - `knowledge.ingest_retry` ([reference](../reference/operations/knowledge.md#knowledgeingest_retry)):
   in the dashboard, a failed upload's **Retry** in Add document, for a namespace admin;
   `loom call knowledge.ingest_retry --namespace <ns> ingestion_id=<id>`; over MCP, through
@@ -392,6 +395,13 @@ operation.
   with the same flags or `--remove-item`; `loom call knowledge.source.add`. Its traversal
   shows in `knowledge.source.inspect`'s `sync.traversal`
   ([a page store's workspace](#a-page-stores-workspace)).
+- A `notion` source's unshare bound (`kind_options.unshare_bound_s` on
+  `knowledge.source.add` and `.update`): in the dashboard, its Edit items' **Unshare bound**
+  in hours and minutes; `loom knowledge source add` or `update` with
+  `--kind-option unshare_bound_s=<seconds>`; `loom call knowledge.source.update`; over MCP,
+  through `loom_op`. Its id pass shows in
+  `knowledge.source.inspect`'s `sync.unshare`, printed by `loom knowledge source inspect`
+  ([a page store's unshare bound](#a-page-stores-unshare-bound)).
 - A source's declared upstream rate (`rate_budget` on `knowledge.source.add` and
   `update`): in the dashboard, a source's **Rate…** in its row menu, and the declared
   rate field of **Edit assignment** for a source assigned to a worker;
@@ -2370,8 +2380,11 @@ show. An agent reads that call on the card as data, and the probe checks it:
   `include_hidden`: the probe reads the card's namespace alone, as a plain reader.
   Arguments the op does not take, or values it refuses, answer 422 `BAD_CONFIG` with
   `reason` `example_call_arguments` and `field`, naming the first problem and not the
-  value, and nothing is stored. Every string of the arguments, at most 300 characters,
-  takes the lint's refusing rules, as the question does.
+  value, and nothing is stored. So does a `knowledge.get` of the address of a card the
+  probe's reader is shown, or an item of the card's namespace at one, beside a field a
+  card refuses ([catalogue hits](#catalogue-hits)): the update looks that card up as the
+  probe's reader, under the namespace's sources lease. Every string of the arguments, at
+  most 300 characters, takes the lint's refusing rules, as the question does.
 - `expected_property`: `min_hits` (1 to 50, default 1), the hits the answer must hold;
   `from_source` (default true), to count only hits from this source; and `contains`, at
   most 200 characters that one counted hit must hold, in any case. The hits of a
@@ -3829,6 +3842,70 @@ once as an exclusion keeps it out; a row the search lists in an excluded data so
 never read and counts each time the search lists it, so again when an expired search
 cursor restarts the listing.
 
+#### A page store's unshare bound
+
+A `notion` source that holds its own integration token stops serving a page unshared from
+the integration within its unshare bound, `kind_options.unshare_bound_s`: 21,600 seconds
+(6 hours) by default, up to 604,800 (7 days). Each turn, after its own reading, goes on
+with the source's id pass once one is due, half a bound after the last one started: the
+pass lists the page ids the store's search returns, fetching no page, then looks up each
+stored page the search did not return. A page the store answers not found, in the trash
+or archived is retired, its removal record decided by `lookup`; any other is kept, since
+the store documents its search as incomplete and a page's absence from it retires
+nothing. A page stored at more than one address is decided once each of its copies is. A
+page whose retirement already waits on a legal hold is decided, and no pass looks it up
+again. A lookup that fails decides nothing, and the pass's next turns ask it again after
+the pages not yet asked, until the next pass is due; once only such pages are left then,
+the pass ends and leaves them to a later one, so pages the store keeps failing hold back
+no other, and the bound counts for each from what it counted from when its lookup first
+failed until a lookup decides it. A page unshared after a pass listed it is left to the
+next pass, so the bound counts from the start of the last pass to end. A pass looks up at
+most 4% of the source's pages; the rest wait for a later pass. The passes look up the
+waiting pages in rounds, in id order, each starting after the page the last one reached:
+a round ends in the pass whose lookups reach the page it started after, and that pass
+starts the next. While pages wait, the bound counts from the start of the first
+pass of the last round to end, or before one has, from the start of the pass before the
+first that left pages. A rate limit, a refused token or the end of the pass's time stops
+the pass; the next turn resumes it from the search's cursor. A rate limit or the end of
+the pass's time stops the pass alone: the turn keeps what its own reading completed (its
+stamp, a full listing's retirement, a workspace's generation), and a rate limit's `error`
+names the pass (`unshare id pass: ...`). A refused token ends the turn
+`credential_invalid`. A search cursor the store refuses starts the listing over, once a
+turn; a second refusal stops the pass as a failure does.
+
+A pass spends one search request for each 100 pages the search returns. The rate check
+counts one lookup for each 100 pages the source stores (a pass looks up as many as 4 for
+each 100), and two passes a bound must fit in a quarter of the source's rate budget: its
+declared `default` rate, else the store's published one (about 2.9 requests a second).
+The search returns every page the integration shares, so a source whose items are a few
+pages or databases of a large workspace lists far more pages than it stores; the last
+pass's count of them is what the budget is checked against. A pass due
+runs in the source's next sync turn, which can end `knowledge_source_sync_interval_seconds`
+plus twice `knowledge_source_sync_max_pass_seconds` after the turn before it started: one
+turn may start its sync pass and the next end its own. So no bound below twice that holds:
+4,200 seconds (70 minutes) at the defaults. An add or update that sets a bound below the
+smallest the source holds is refused with 422 `VALIDATION_FAILED`, reason
+`cadence_unmeetable`, whose `detail.smallest_s` is that smallest bound, rounded up to a
+minute: 5,340 seconds for 100,000 pages at 3 requests a second, and whose `detail.binds`
+says what sets it, `turns` or `rate`. A source that grows past its bound after it is set
+keeps its bound, and its passes run as often as the turns and the budget let them. An add
+or update that sends the option answers 503 `OVERLOADED` (`reason: "rollout_incomplete"`,
+`retry_after_s` 30) until every Loom process runs the build that holds the bound
+([rolling upgrades](../architecture/rolling-upgrades.md)).
+
+`knowledge.source.list` and `.inspect` answer the pass as `sync.unshare`: the `bound_s`,
+when the last pass ended (`last_pass_at`) and its age (`pass_age_s`), the page ids its
+search returned (`listed`), the `pages` the source stores, the `smallest_bound_s` it
+holds for them and what sets it (`binds`), the pages left to a later pass, those whose
+lookup failed among them (`deferred`), and the pages retired past the bound
+(`missed`). `loom knowledge source inspect` prints
+it in hours and minutes, and the dashboard's source details show it as **Unshare bound**,
+with a warning that names what sets the smallest bound once it passes the source's own. A
+source past its bound logs a WARNING naming it, never a page, and raises
+[`LoomUnshareBoundMissed`](../operations/alerts.md#loomunshareboundmissed). A paused
+source runs no pass but still serves its copies, so it falls past its bound and raises
+the alert until it is resumed.
+
 #### How a retirement is recorded
 
 Every document a source retires leaves a removal record, which names how the retirement
@@ -4168,7 +4245,7 @@ A source's `sync` in `list` and `inspect` shows what its last turn did:
 | `links_retracted`                  | Links it tombstoned: no longer stated by their item, or their item was deleted or retired.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `links_invalid`                    | Links it did not store because an attribute, an address or the validity was not of its declared type, or their asserter was outside the writer's classes or of no known kind.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `links_capped`                     | Links it did not store because their item already holds `LOOM_KNOWLEDGE_LINKS_PER_ITEM_MAX` links; strong links are kept first.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| `links_refused`                    | Links the namespace's [relation registry](../architecture/links.md#relation-registry) refused, by reason: `relation_unknown`, `relation_retired`, `endpoint_type`, `self_link`. `loom knowledge source list` prints a source's link counts on stderr when any is not zero.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `links_refused`                    | Links the namespace's [relation registry](../architecture/links.md#relation-registry) refused, by reason: `relation_unknown`, `relation_retired`, `endpoint_type`, `self_link`, `derived_relation` (a [derived rule](#derived-links)'s name, under which no link is stored). `loom knowledge source list` prints a source's link counts on stderr when any is not zero.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `block_issues`                     | Machine blocks the last turn's derives ignored, the last 20: each item's `address`, the `block` rule and the `reason` (`block_malformed`, `block_missing_required`, `block_invalid_enum`, `block_untrusted`). See [machine blocks](../guides/source-profiles.md#machine-blocks).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `rolling_since`, `rederived_total` | `gdrive`: when the source's rolling window began to apply ("" for a source that is not rolling, and until every Loom process keeps the window), and the copies derived again before their window ended since then ([rolling Drive sources](#rolling-drive-sources)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `max_derived_age_s`                | `gdrive`, a shared source in its namespace only: the age in seconds of the oldest copy within its window, as the governance pass last read it; a copy derived before the source began rolling is not counted. 0 with none, for a source that is not rolling, and for every other source.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
@@ -6690,6 +6767,8 @@ loom call knowledge.get source_uri=<uri> links.depth:=2 links.limit:=50
 - `limit`: links per node at most, 1 to 20,000. Unset serves every link up to the node
   cap.
 - `as_of`: the links as they stood at that time (below).
+- `derived`: `true` adds the links the namespace's derived rules compute from the
+  document read ([derived links](#derived-links)). Off by default.
 - `cursor`: the cursor of a cut's `next`; send the other fields as you first did.
 
 Each edge names `from` and `to` by node address, the `relation` as the node it was read
@@ -6791,11 +6870,48 @@ other address, or a read that asks for a draft or reads its source with `fresh`,
 answer still says what it is: `found: false`, `replaced_by` for a renamed address,
 `your_draft` for a document held as a draft. The `cut.next` of a page of the
 text sends no `links`. A read with `known_as_of` or `revision` and a catalogue card read
-no links and name `links` in `ignored_args`; `links.derived` is named there too. A
-server a release behind that reads no links, or that reads links at depth 1 alone and is
-sent `items`, names `links` in `ignored_args`, and the SDKs raise their not-applied
-error ([rolling upgrade](../architecture/links.md#rolling-upgrade)). A deleted document
-answers no `graph`.
+no links and name `links` in `ignored_args`, and a read of several documents names
+`links.derived` there. A server a release behind that reads no links, or that reads
+links at depth 1 alone and is sent `items`, names `links` in `ignored_args`, and the
+SDKs raise their not-applied error
+([rolling upgrade](../architecture/links.md#rolling-upgrade)). A deleted document answers
+no `graph`.
+
+#### Derived links
+
+A derived rule is a relation computed at read from a path of stored relations: "the
+issues a change fixes, and their parent issues" is `fixes` followed out, then
+`parent_of` followed in. An admin registers one with `namespace.register_ontology`,
+`kind: "relation_verb"` and `derived`: its `path` of 1 to
+`knowledge_derived_rule_max_path` steps (default 3), each a stored relation with
+`direction` `out` or `in`, the last steps after the first optionally `optional` to let
+the path end before them; and `project`, a facet field of the linked items to return,
+or none.
+
+```bash
+loom call namespace.register_ontology kind=relation_verb name=fix_scope \
+  'derived:={"path": [{"relation": "fixes", "direction": "out"},
+                      {"relation": "parent_of", "direction": "in", "optional": true}],
+             "project": "component"}'
+loom call knowledge.get source_uri=<uri> links.derived:=true
+```
+
+With `links.derived: true`, the graph also holds each item a rule's path reaches from
+the document as an edge under the rule's name, with `derived: true`, `via` (the
+addresses the path passed), `hop` (its length) and, for a rule that projects a facet,
+`projected` with up to 32 of the item's values of it. A path passes only items you may
+read, so a derived link never names or goes through one you cannot. `links.relations`
+names the rules to walk; unset walks the first 16 by name. A paged read carries the
+derived links on its first page, whole: a graph the reply budget cuts leaves out stored
+links instead. With `as_of`, the rules walk the links as they stood then, and a
+projected facet's values are the item's now. Nothing is stored: each read computes the
+links again, so a changed or deleted link or item changes the next answer. A search's
+[link filters](#link-filters) read stored links alone, so one that names a rule matches
+none. `graph.derived_warnings` says why a rule answered fewer links than it could, `[]` when
+none did: `relation_retired` (a relation of its path is retired), `nodes`, `seeds` or
+`hub` (a bound stopped it), `rules_capped`, `rule_unreadable` or `rule_too_long` (its
+path is longer than the limit allows now). How rules are checked and walked:
+[derived rules](../architecture/links.md#derived-rules).
 
 ### Expanding hits with links
 

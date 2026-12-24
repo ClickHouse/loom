@@ -9,7 +9,15 @@ targets `eng` does not hold: `OPS_TARGET`, a document of `ops` found through its
 alias; `MIRROR_TARGET`, a restricted copy a mirror holds the same way; and
 `ENTITY_TARGET`, an entity record of `ops`. The source `tracker_b` of `eng` has five
 items, each referencing six `legacy://` tickets and the missing `issue://example/app/99`:
-30 links and 5. `reader` reads `eng` and not `ops`.
+30 links and 5. `reader` reads `eng` and not `ops`; `ops_reader` reads both.
+
+`add_fix_lines` adds the derived rule `fix_lines` (`FIX_LINES_RULE`: the change that fixes
+an issue, then optionally that change's backport, with each one's `target_branch`), with
+`fixed_by` and `backport` registered in `eng` as relations of their own, so the links the
+corpus states are read under the names it writes (a namespace's spelling shadows the
+seed's inverse `fixed_by`). It also states a path through `ops`: the third issue is fixed
+by `OPS_TARGET` too, and `ops` states that `OPS_TARGET` carries the fix to the first
+change.
 
 Each item, link, alias and facet row is written as the link writer stores it, through the
 link store's row builders, one insert per table; the documents through
@@ -30,6 +38,7 @@ from server.auth.jwt import AuthInfo
 from server.core import keyed_hash
 from server.core.datetimes import naive_utc_now_ms
 from server.knowledge.app import item_links_write
+from server.knowledge.domain import derived_rules
 from server.knowledge.domain.access_list import AccessList
 from server.knowledge.domain.addresses import entity_address
 from server.knowledge.domain.item_links import (
@@ -63,6 +72,12 @@ TRACKER_B_ITEMS = tuple(f"https://tickets.example.com/acme/{n}" for n in range(1
 LEGACY_PER_ITEM = 6
 MISSING = "issue://example/app/99"
 WRITER = Writer(actor=SYNC_WORKER_ACTOR, source_class="imported", user_id="sync@example.com")
+FIX_LINES = "fix_lines"
+# `fix_lines` as `namespace.register_ontology` takes it in `derived`.
+FIX_LINES_RULE: dict[str, Any] = {
+    "path": [{"relation": FIXED_BY}, {"relation": BACKPORT, "optional": True}],
+    "project": "target_branch",
+}
 # The spec of the entity kind `service`, which `ops` accepts.
 SERVICE = EntitySpec(key_pattern="[a-z][a-z0-9-]{1,62}", names=["title"])
 
@@ -112,6 +127,17 @@ def reader(org: str) -> AuthInfo:
     )
 
 
+def ops_reader(org: str) -> AuthInfo:
+    """A reader of `eng` and `ops`."""
+    return AuthInfo(
+        subject="ops-reader@example.com",
+        org=org,
+        namespaces=(ENG, OPS),
+        roles=(Role.VIEWER,),
+        is_service_account=False,
+    )
+
+
 def link(
     org: str,
     owner: str,
@@ -121,13 +147,14 @@ def link(
     version: int,
     relation: str = REFERENCES,
     asserter: str = "",
+    namespace: str = ENG,
     **kw: Any,
 ) -> dict[str, Any]:
-    """A version of the link `owner` of `source` in `eng` states to `to`."""
+    """A version of the link `owner` of `source` in `namespace` states to `to`."""
     a = LinkAssertion(
         relation, owner, to, Basis.STATED, Authority.LEAD, asserter or field_asserter("refs")
     )
-    item = ItemRef(org, ENG, owner, 1, source)
+    item = ItemRef(org, namespace, owner, 1, source)
     return links_store.link_row(
         item, a, WRITER, asserted_at=naive_utc_now_ms(), version=version, **kw
     )
@@ -243,3 +270,31 @@ def _register_service(ch_client: Any, org: str) -> None:
         [[org, OPS, "entity_type", "service", "accepted", SERVICE.model_dump_json()]],
         column_names=["org", "namespace", "kind", "name", "status", "entity_spec"],
     )
+
+
+def add_fix_lines(ch_client: Any, c: Corpus) -> None:
+    """Register `fix_lines` and the relations it follows in `eng`, as the registry stores
+    them, and state the path through `ops` (see the module docstring)."""
+    rule = derived_rules.DerivedRule(
+        FIX_LINES,
+        (derived_rules.Step(FIXED_BY, "out"), derived_rules.Step(BACKPORT, "out", True)),
+        "target_branch",
+    )
+    columns = ["org", "namespace", "kind", "name", "status", "from_types", "to_types"]
+    verb = [c.org, ENG, "relation_verb"]
+    entries = [[*verb, name, "accepted", ["item"], ["item"], ""] for name in (FIXED_BY, BACKPORT)]
+    entries.append([*verb, FIX_LINES, "accepted", [], [], derived_rules.to_json(rule)])
+    ch_client.insert("loom.namespace_ontology", entries, column_names=[*columns, "derived_json"])
+    rows = [
+        link(c.org, ISSUES[2], OPS_TARGET, source=TRACKER_A, version=c.version, relation=FIXED_BY),
+        link(
+            c.org,
+            OPS_TARGET,
+            CHANGES[0],
+            source="",
+            version=c.version,
+            relation=BACKPORT,
+            namespace=OPS,
+        ),
+    ]
+    insert(ch_client, "loom.item_links", rows)

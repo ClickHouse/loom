@@ -780,8 +780,9 @@ async def _copy_preview(run: SpeakerRun) -> None:
             raise PreconditionFailedError(_record_lost(ns), reason="preview_stale", namespace=ns)
         if marker is None:  # the saga's copy holds it
             continue
-        # Decision reads: a short page ends the namespace's copy, and the marker added after
-        # it makes every step erase by a record without the documents that page left out.
+        # Decision reads: a short page ends that kind's copy, and the marker added after the
+        # namespace's rows makes every step erase by a record without the documents that
+        # page left out.
         with decision_reads():
             for kind in speaker_items.PREVIEW_ROWS:
                 limit = speaker_items.RUNS_PAGE if kind == speaker_items.PREVIEW_RUNS else ITEM_PAGE
@@ -804,7 +805,8 @@ async def _preview_held(
     """Whether the saga can erase the namespace by its preview record, with the record's
     marker when it is young enough to copy (PREVIEW_COPYABLE). Otherwise the saga's copy
     holds it when it holds the copy's marker, copied last: held, with no marker. Decision
-    reads: a marker they miss fails the saga `preview_stale` while a record holds it."""
+    reads: a marker they miss fails the saga `preview_stale`, or lists the erasure for
+    re-issue in a journal replay (`preview_lost`), while a record holds it."""
     with decision_reads():
         marker = await speaker_items.preview_marker(
             org, preview_id, ns, younger_than=speaker_items.PREVIEW_COPYABLE

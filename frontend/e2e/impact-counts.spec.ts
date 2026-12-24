@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { installApi, posted } from "./fixtures";
+import { installApi, NAMESPACE, posted } from "./fixtures";
 
 // How many memories rest on a key, said before a person changes it: in the drawer's edit
 // Alert and Delete confirm and under each side of a conflict. Each count is memory.backlinks
@@ -48,6 +48,7 @@ async function answerConflict(page: Page) {
       json: {
         found: true,
         memory_id: "m-db-old",
+        namespace: NAMESPACE,
         memory_key: "decisions/db-old",
         value: "We move to MySQL.",
         version: 2,

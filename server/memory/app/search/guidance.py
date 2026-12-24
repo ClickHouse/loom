@@ -475,11 +475,12 @@ async def _guidance_states(
     keys: dict[int, IdentityKey],
     usable: dict[int, dict[str, Any]],
     marking: Coroutine[Any, Any, dict[int, Mark]],
+    *,
     timeout_s: float,
 ) -> tuple[dict[int, str], dict[int, str], dict[int, EventFlag | None], dict[int, Mark]]:
     """hit index -> the code state, the source state and the event flag of each `usable`
-    hit, and the dispute marks `marking` reads. Off Postgres, each procedural memory hit's
-    row in `usable` gets its `procedure_fields`."""
+    hit, and the dispute marks `marking` reads. Off Postgres, the row in `usable` of each
+    procedural hit in `keys` gets its `procedure_fields`; a shared copy's row gets none."""
     if usable:
         eligible = list(usable.values())
         # A procedural hit's fields are read apart from its head, which leaves out the
@@ -586,7 +587,7 @@ async def attach_search_guidance(
         )
     )
     code_states, source_states, event_flags, marks = await _guidance_states(
-        input, hits, keys, usable, marking, timeout_s
+        input, hits, keys, usable, marking, timeout_s=timeout_s
     )
     trust, _ = await asyncio.gather(trusting, protecting)
     kept = []

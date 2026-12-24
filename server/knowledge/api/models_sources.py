@@ -52,6 +52,11 @@ from server.knowledge.domain.assigned_source import (
     MAX_ASSIGNED_ITEMS,
     MAX_ITEM_ID_BYTES,
 )
+from server.knowledge.domain.kinds.notion import (
+    UNSHARE_BOUND,
+    UNSHARE_BOUND_MAX_S,
+    UNSHARE_BOUND_MIN_S,
+)
 from server.knowledge.domain.link_checks import REPORT_GROUPS
 from server.knowledge.domain.mcp_worker_source import WorkerMode
 from server.knowledge.domain.rate_budget import CLASSES_MAX, METHOD_CLASS_RE, RPS_MAX, RPS_MIN
@@ -1118,6 +1123,29 @@ class KnowledgeSourceTraversal(BaseModel):
     ancestry_unknown: int = 0
 
 
+class KnowledgeSourceUnshare(BaseModel):
+    """A `notion` source's id pass against its unshare bound, as its sync turns left it: times
+    and counts, no page id (docs/features/knowledge.md#a-page-stores-unshare-bound)."""
+
+    # The source's unshare bound, in seconds (`kind_options.unshare_bound_s`).
+    bound_s: int = 0
+    # When the last id pass ended, ISO UTC, and how many seconds ago; '' and null before one.
+    last_pass_at: str = ""
+    pass_age_s: int | None = None
+    # The page ids the last id pass's search returned: every page the integration shares.
+    listed: int = 0
+    # The pages the source stores, and the smallest bound it holds, in seconds, as its last
+    # turn counted them.
+    pages: int = 0
+    smallest_bound_s: int = 0
+    # What sets `smallest_bound_s`: the sync turns (`turns`) or the rate budget (`rate`).
+    binds: Literal["turns", "rate"] = "turns"
+    # Stored pages left to a later pass, those whose lookup failed among them.
+    deferred: int = 0
+    # Pages retired past the bound, every pass counted.
+    missed: int = 0
+
+
 # The longest detail of one checklist line, and the most lines a check answers.
 CHECK_DETAIL_MAX = 300  # not a setting: wire contract
 CHECKS_MAX = 20  # not a setting: wire contract
@@ -1735,6 +1763,7 @@ class KnowledgeSourceSync(BaseModel):
         default_factory=dict,
         description="The links the last sync pass did not store because the namespace's "
         "relation registry refused them, by reason: relation_unknown, relation_retired, "
+        "derived_relation (a derived rule's name, under which no link is stored), "
         "endpoint_type or self_link. Empty when none was.",
     )
     facets_written: int = Field(
@@ -1795,6 +1824,14 @@ class KnowledgeSourceSync(BaseModel):
         description="notion with a workspace item only: where its reading of the workspace "
         "stands, the generation, its phase and counters. Null for other sources and before "
         "the first pass.",
+    )
+    unshare: KnowledgeSourceUnshare | None = Field(
+        default=None,
+        description="notion holding its own token only: its id pass against its unshare "
+        "bound, when the last one ended, the page ids it listed, the pages the source "
+        "stores, the smallest bound it holds for them and what sets it, and the pages left "
+        "to a later pass. Null for other sources, for one this build does not serve and "
+        "before the source's first turn.",
     )
     held_now: int | None = Field(
         default=None,
@@ -2134,6 +2171,17 @@ class KnowledgeSourceKindOptions(ClosedModel):
         description="github: a person states that the namespace's readers are the intended "
         "audience of the source's private repositories, required when the probe finds one "
         "it does not cover; refused over MCP (a person gives it).",
+    )
+    unshare_bound_s: int | None = Field(
+        default=None,
+        ge=UNSHARE_BOUND_MIN_S,
+        le=UNSHARE_BOUND_MAX_S,
+        description="notion only: the longest, in seconds, a page unshared from the "
+        f"integration is still served, {UNSHARE_BOUND_MIN_S:,} to {UNSHARE_BOUND_MAX_S:,}; "
+        "one below the smallest its sync turns and rate budget hold is refused (reason "
+        "cadence_unmeetable, naming it in smallest_s). "
+        f"Default {UNSHARE_BOUND.default:,} ({UNSHARE_BOUND.default // 3600} hours); null "
+        "keeps the stored value on update.",
     )
 
 
