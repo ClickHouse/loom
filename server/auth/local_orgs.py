@@ -7,15 +7,17 @@ carry, as before; one a platform admin suspended or deleted is refused by every 
 gate and worker pass (`org_registry.gates_locally`). A deleted org's row stays, as its
 tombstone, so its name is never used again.
 
-A platform admin's org.create of an org already in use (it holds a tenant row, or the
-configuration names it) registers it, so the org gets an owner claim; a sign-up refuses such
-a name. Each write reads the org's row and writes its next version under the org's lease,
-one writer at a time across replicas, so two redeems never both spend one claim.
+Each process gives every org its configuration names a row with no owner claim when it
+starts (`configure`); a platform admin's org.update reissues its claim. A platform admin's
+org.create of another org already in use (it holds a tenant row) registers it, so the org
+gets an owner claim; a sign-up refuses such a name. Each write reads the org's row and
+writes its next version under the org's lease, one writer at a time across replicas, so two
+redeems never both spend one claim.
 """
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -211,6 +213,12 @@ async def create(
                 raise OrgNameRetiredError(name)
             if row["request_hash"] == digest:
                 return answer(row)
+            if row["origin"] == "config":
+                raise OrgExistsError(
+                    f"org {quoted_name(name)} exists: the configuration names it; "
+                    "org.update reissue_owner_claim gives it an owner claim",
+                    name,
+                )
             raise OrgExistsError(
                 f"org {quoted_name(name)} exists: another request created it", name
             )
@@ -235,6 +243,42 @@ async def create(
             "deleted_at": None,
         }
         return await _write(new, actor, "create", origin=origin)
+
+
+async def configure(orgs: Iterable[str]) -> list[str]:
+    """Give each of `orgs`, the orgs this deployment's configuration names, a row if it has
+    none: origin `config`, active, with no owner claim, so no redeem matches it before a
+    reissue. Each is written under the org's lease and an existing row is kept, so
+    replicas starting together write one. The orgs written, in name order."""
+    written = []
+    for org in sorted(set(orgs) - cell.ORG_FREE):
+        # A read first: once the row exists, a start takes no lease for it.
+        if await _read(org) is not None:
+            continue
+        async with _changing(org) as row:
+            if row is not None:
+                continue
+            now = _now()
+            new = {
+                "org": org,
+                "display_name": org_names.display_for(org),
+                "origin": "config",
+                "request_hash": "",
+                "owner_claim_sha256": "",
+                "owner_claim_expires_at": None,
+                "owner_claim_version": 0,
+                "claimed_at": None,
+                "created_at": now,
+                "updated_at": now,
+                "version": 1,
+                "state": "active",
+                "suspended_at": None,
+                "deleting_at": None,
+                "deleted_at": None,
+            }
+            await _write(new, "-", "create", origin="config")
+        written.append(org)
+    return written
 
 
 async def update(

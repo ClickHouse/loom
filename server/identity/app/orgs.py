@@ -75,7 +75,7 @@ def _org(row: dict[str, Any]) -> Org:
     return Org(name=row["org"], **{k: row[k] for k in Org.model_fields if k in row})
 
 
-def _claim_url(row: dict[str, Any]) -> str:
+def claim_url(row: dict[str, Any]) -> str:
     """Where the org's owner claims it: at its cell's host, which a router's row answers,
     else from LOOM_PUBLIC_BASE_URL, never a Host; a path alone where none is set."""
     if row.get("host"):
@@ -84,7 +84,7 @@ def _claim_url(row: dict[str, Any]) -> str:
 
 
 def _with_claim(row: dict[str, Any], claim: str) -> OrgClaimed:
-    return OrgClaimed(**_org(row).model_dump(), owner_claim=claim, claim_url=_claim_url(row))
+    return OrgClaimed(**_org(row).model_dump(), owner_claim=claim, claim_url=claim_url(row))
 
 
 async def handle_create(inp: OrgCreateInput) -> OrgClaimed:

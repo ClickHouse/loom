@@ -390,6 +390,19 @@ back.
   a listed handle as a new name, so create the account first, then list its handle.
   With SSO, an identity-provider group can confer the role instead
   ([platform admins](sso.md#platform-admins)).
+- **The first org admin.** The person who installs Loom becomes the org admin of its first
+  org by redeeming the org's owner claim at `/org/claim`, which writes their account and
+  their org admin row. With no router under the ClickHouse authority, Loom Lite with auth
+  on included, the first org is `LOOM_SELF_SIGNUP_ORG`: each start gives it, and every
+  other org the configuration names, a directory row with no claim. On the host,
+  `loom org admin add --org <org> --claim` prints the org's claim and the page to post it
+  at; a platform admin's `org.update` with `reissue_owner_claim` answers one too. Where
+  people already hold accounts in the org, `--subject <handle>` in place of `--claim`
+  makes one of them its org admin. The host's command needs no platform admin and writes
+  an audit row in the org with actor `operator:<os user>`
+  ([with no router](../architecture/cells.md#with-no-router)). With a router, `org.create`
+  of the first org answers its claim; a Postgres deployment with no router keeps no org
+  admins.
 
 ### Public URL and clients
 
