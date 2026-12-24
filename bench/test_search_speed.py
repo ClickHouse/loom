@@ -266,6 +266,16 @@ def test_report_lists_stages_whose_first_server_medians_tie_by_name() -> None:
     assert stages == ["| stage a", "| stage b", "| stage a", "| stage b"]
 
 
+def test_report_shows_the_hits_and_names_degraded_and_empty_answers() -> None:
+    t = Timings(build="aaa", walls=[1.0, 2.0], hits=[0, 0], degraded=1)
+
+    lines = report("memory.search", {"http://a": t}).splitlines()
+
+    assert "| hits | 0.0 | 0.0 |" in lines
+    assert "1 of 2 answers named a degraded reason." in lines
+    assert any(line.startswith("No answer held a hit") for line in lines)
+
+
 def test_report_names_a_query_log_that_holds_none_of_the_requests() -> None:
     t = Timings(build="aaa", walls=[10.0], unlogged="localhost:8123")
 
@@ -452,6 +462,24 @@ def test_measure_pairs_each_request_across_the_servers(monkeypatch: pytest.Monke
         assert t.request_ids == [f"{host}-3", f"{host}-4", f"{host}-5"]
         assert t.stages == {"embed": [3.0, 4.0, 5.0]}
         assert len(t.walls) == 3 and not t.statements
+
+
+def test_measure_counts_each_answer_s_hits_and_the_degraded_answers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def answer(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/health":
+            return httpx.Response(200, json={"build_commit": "x"})
+        cut = request.url.host == "b"
+        read = {"results": [] if cut else [{}, {}], "degraded": ["fact: timeout"] if cut else []}
+        return httpx.Response(200, json=read, headers={"x-request-id": "r"})
+
+    _mock_servers(monkeypatch, answer)
+
+    a, b = search_speed._measure(_measure_args(env="")).values()
+
+    assert (a.hits, a.degraded) == ([2, 2, 2], 0)
+    assert (b.hits, b.degraded) == ([0, 0, 0], 3)
 
 
 def test_measure_refuses_a_base_url_named_twice(monkeypatch: pytest.MonkeyPatch) -> None:

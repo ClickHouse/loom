@@ -25,10 +25,10 @@ further requests, each with the same body to every `--base-url`, in a shuffled o
 request, as the measurement reader `latency-bench`, which no served row or recall credit
 follows. It prints, per server: the build that answered (`LOOM_BUILD_COMMIT`), the client
 wall, its paired difference from the first server with the 95% interval of that difference's
-median, each stage `retrieval_work.stage_ms` reports, and the ClickHouse statements each
-request sent (`system.query_log` of the ClickHouse `--env` names, joined by the
-`x-request-id` its answer carries) with the longest chain of them that ran one after
-another:
+median, the hits each answer held and how many answers named a `degraded` reason, each stage
+`retrieval_work.stage_ms` reports, and the ClickHouse statements each request sent
+(`system.query_log` of the ClickHouse `--env` names, joined by the `x-request-id` its answer
+carries) with the longest chain of them that ran one after another:
 
     PYTHONPATH=$PWD .venv/bin/python bench/search_speed.py measure --op memory.search \\
         --namespace speed-80000 --n 60 \\
@@ -213,6 +213,10 @@ class Timings:
     # The ClickHouse whose query log holds none of these requests' statements: `--env` names
     # a ClickHouse other than the one the servers read, or the op sent none there.
     unlogged: str = ""
+    # The hits of each answer that lists `results`, and the answers that named a `degraded`
+    # reason: a search that found nothing or cut a leg is faster for it.
+    hits: list[int] = field(default_factory=list)
+    degraded: int = 0
 
 
 def payload(op: str, args: argparse.Namespace, query: str, rnd: random.Random) -> dict[str, Any]:
@@ -285,7 +289,11 @@ def _measure(args: argparse.Namespace) -> dict[str, Timings]:
                 t = out[url]
                 t.walls.append(wall)
                 t.request_ids.append(answer.headers.get("x-request-id", ""))
-                for stage, ms in stage_ms(answer.json()).items():
+                read = answer.json()
+                if isinstance(read.get("results"), list):
+                    t.hits.append(len(read["results"]))
+                t.degraded += bool(read.get("degraded"))
+                for stage, ms in stage_ms(read).items():
                     t.stages.setdefault(stage, []).append(ms)
     if ch is not None:
         for t in out.values():
@@ -306,7 +314,7 @@ def _high(values: list[float]) -> float:
 
 def report(op: str, results: dict[str, Timings]) -> str:
     """A markdown table per server: its build, wall, the wall's paired difference from the
-    first server, statements, serial depth and each stage. A row shows its p99, or its
+    first server, statements, serial depth, hits and each stage. A row shows its p99, or its
     maximum when it holds too few values to bound the p99 (`_high`); a stage that only some
     answers report names how many."""
     lines: list[str] = []
@@ -323,6 +331,8 @@ def report(op: str, results: dict[str, Timings]) -> str:
         if t.statements:
             rows += [("statements", [float(x) for x in t.statements])]
             rows += [("serial depth", [float(x) for x in t.depths])]
+        if t.hits:
+            rows += [("hits", [float(x) for x in t.hits])]
         ordered = sorted(
             t.stages.items(),
             key=lambda kv: (kv[0] not in rank, rank.get(kv[0], -_pct(kv[1], 0.5)), kv[0]),
@@ -346,6 +356,14 @@ def report(op: str, results: dict[str, Timings]) -> str:
         if paired:
             low, _, top = quantile_ci(paired, 0.5)
             lines += ["", f"The paired median's 95% interval: {low:.1f} to {top:.1f} ms."]
+        if t.degraded:
+            lines += ["", f"{t.degraded} of {len(t.walls)} answers named a degraded reason."]
+        if t.hits and not any(t.hits):
+            lines += [
+                "",
+                "No answer held a hit: check `--org` and `--namespace`, and that the server "
+                "reads the rows of the harness's ClickHouse.",
+            ]
         if t.unlogged:
             lines += ["", f"No statement of these requests is in the query log of {t.unlogged}."]
         lines.append("")
