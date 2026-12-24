@@ -2717,8 +2717,14 @@ type KnowledgeSourceParseLinksOutput = wire.KnowledgeSourceParseLinksOutput
 // KnowledgeSourceParsedLink is a model used by Loom operations.
 type KnowledgeSourceParsedLink = wire.KnowledgeSourceParsedLink
 
+// KnowledgeSourcePass is a model used by Loom operations.
+type KnowledgeSourcePass = wire.KnowledgeSourcePass
+
 // KnowledgeSourceProbe is a model used by Loom operations.
 type KnowledgeSourceProbe = wire.KnowledgeSourceProbe
+
+// KnowledgeSourceProgress is a model used by Loom operations.
+type KnowledgeSourceProgress = wire.KnowledgeSourceProgress
 
 // KnowledgeSourcePushConfigureInput is the request to knowledge.source.push_configure.
 type KnowledgeSourcePushConfigureInput = wire.KnowledgeSourcePushConfigureInput

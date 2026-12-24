@@ -3820,6 +3820,46 @@ def test_a_slow_first_of_the_rest_does_not_hold_back_the_others_behind_a_request
     assert cursor["at"] == f"{ORG}/{NS}/bbb"
 
 
+def test_a_turn_advances_its_listing_and_records_its_pass(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a turn leaves the source's listing as it was, or its pass leaves no record
+    once its leases are released."""
+    src = _source()
+    world.sources = [src]
+    asked = {"requested_at": "2026-01-01T00:00:00Z"}
+    world.states[src.name] = {"state_value": "", "detail": json.dumps(asked)}
+    recorded: list[Any] = []
+
+    async def record(records: list[Any]) -> None:
+        recorded.extend(records)
+
+    async def _turn(source: Any, state: Any, run: Any) -> source_sync.TurnResult:
+        return source_sync.TurnResult(documents_seen=7, changed=2, removed=1, full=True)
+
+    monkeypatch.setattr(source_sync.source_passes, "record", record)
+    monkeypatch.setattr(source_sync, "_turn_of", lambda source: _turn)
+    run = source_sync.Pass(source_sync._budget(), left=5)
+    turn = asyncio.run(source_sync._sync_turn(src, run, source_sync.PassResult()))
+    assert turn is not None
+    detail = _detail(world, src.name)
+    listing = detail["listing"]
+    assert (listing["base_done"], listing["ended_at"]) == (7, detail["last_synced_at"])
+    assert listing["started_at"] <= listing["ended_at"]
+    [one] = recorded
+    assert (one.engine, one.trigger, one.status, one.full, one.pass_id) == (
+        "native",
+        "request",
+        "ok",
+        True,
+        turn.pass_id,
+    )
+    assert (one.listed, one.written, one.unchanged, one.retired) == (7, 2, 5, 1)
+    # The full listing's end is shown as `last_full_at`.
+    shown = sync_of(world.states[src.name]["detail"])
+    assert shown["last_full_at"] == detail["full_listed_at"]
+
+
 @pytest.mark.parametrize(
     ("kind", "provider", "status", "expected_failures"),
     [

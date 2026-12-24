@@ -195,7 +195,9 @@ def test_a_failed_call_prints_one_line_and_exits_1(
     monkeypatch.setattr(cli, "connect", lambda args: ("tok", "flag"))
     monkeypatch.setattr(cli, "refused_for_agent", lambda source: False)
     monkeypatch.setattr(cli, "post_op", lambda *a, **kw: (status, answer))
-    args = SimpleNamespace(token=None, org="acme", namespace="docs", server_url="http://x")
+    args = SimpleNamespace(
+        token=None, org="acme", namespace="docs", server_url="http://x", progress=False
+    )
     assert cli._cmd_list(args) == 1
     assert capsys.readouterr().err.strip() == line
 
@@ -214,7 +216,9 @@ def test_list_prints_the_rule_the_server_answered(
     monkeypatch.setattr(cli, "connect", lambda args: ("tok", "flag"))
     monkeypatch.setattr(cli, "refused_for_agent", lambda source: False)
     monkeypatch.setattr(cli, "post_op", lambda *a, **kw: (200, answer))
-    args = SimpleNamespace(token=None, org="acme", namespace="docs", server_url="http://x")
+    args = SimpleNamespace(
+        token=None, org="acme", namespace="docs", server_url="http://x", progress=False
+    )
     assert cli._cmd_list(args) == 0
     # The answer is printed whole, so the rule shows with every code the server sent.
     assert json.loads(capsys.readouterr().out)["sources"][0]["access_rule"] == rule
@@ -829,6 +833,42 @@ def test_each_answer_prints_its_sentences(
     assert _run([*ASSIGN, "--dry-run"]) == 0
     printed = capsys.readouterr()
     assert printed.out.splitlines() == lines and printed.err == ""
+
+
+def test_list_progress_prints_a_row_a_source(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a source's progress, its rate or its newest good pass leaves its row, a
+    mirrored source's admitted documents read as the listing's, or an older server's answer
+    is printed as a table of dashes."""
+    progress = {
+        "engine": "table",
+        "scope": "all",
+        "pages_listed": 2,
+        "documents_done": 40,
+        "documents_total_estimate": 120000,
+        "rate_per_hour": 40,
+        "listing_ended_at": "",
+    }
+    good = [{"ended_at": "2026-03-01T11:00:00+00:00"}, {"ended_at": "2026-03-01T12:00:00+00:00"}]
+    orders = {"name": "orders", "progress": progress, "last_good_pass": good}
+    private = {
+        "name": "private",
+        "progress": {"engine": "native", "scope": "admitted", "documents_done": 7},
+    }
+    _answers(monkeypatch, 200, {"sources": [orders, private]})
+    assert _run(["list", "--namespace", "docs", "--org", "acme", "--progress"]) == 0
+    printed = capsys.readouterr()
+    assert printed.out.splitlines() == [
+        "SOURCE   ENGINE  PROGRESS                                     WRITTEN/H  LAST GOOD PASS",
+        "orders   table   40 of ~120,000 documents, 2 pages (listing)  40         2026-03-01T12:00:00+00:00",
+        "private  native  7 documents you may read                     —          —",
+    ]
+    _answers(monkeypatch, 200, {"sources": [{"name": "older", "sync": {"status": "ok"}}]})
+    assert _run(["list", "--namespace", "docs", "--org", "acme", "--progress"]) == 0
+    printed = capsys.readouterr()
+    assert printed.out == ""
+    assert printed.err.splitlines() == [cli._NO_PROGRESS]
 
 
 SUITE_LIST = ["list", "--namespace", "docs", "--org", "acme"]

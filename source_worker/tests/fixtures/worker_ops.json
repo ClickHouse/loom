@@ -359,6 +359,30 @@
               "minimum": 0,
               "type": "integer"
             },
+            "pages": {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "passed": {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
             "profile_refused": {
               "default": 0,
               "minimum": 0,
@@ -726,6 +750,19 @@
         "seq": {
           "minimum": 1,
           "type": "integer"
+        },
+        "total_estimate": {
+          "anyOf": [
+            {
+              "maximum": 1000000000000,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "required": [

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { listTimeTitle } from "./format";
 import type { KnowledgeSource, KnowledgeSourceRate } from "./knowledgeSources";
-import { progressText, sourceColumns } from "./sourceColumns";
+import { progressText, progressWords, sourceColumns } from "./sourceColumns";
 
 const SOURCE: KnowledgeSource = {
   name: "design-docs",
@@ -58,7 +58,7 @@ describe("a source's list columns", () => {
     const columns = text({
       ...SOURCE,
       mode: "Indexed",
-      progress: { summary: "1,200 of 3,000 files read" },
+      progress: { engine: "native", documents_done: 1200, documents_total_estimate: 3000, listing_ended_at: "" },
       access_rule: {
         reader_policy: "source_permission_checked",
         reason: "",
@@ -68,8 +68,24 @@ describe("a source's list columns", () => {
       },
     });
     expect(columns.mode).toBe("Indexed");
-    expect(columns.progress).toBe("1,200 of 3,000 files read");
+    expect(columns.progress).toBe("1,200 of about 3,000 documents so far");
     expect(columns.who_reads).toBe("Per provider permissions");
+  });
+
+  // Fails when a source's progress words count what the caller may not see, or say a
+  // listing runs once it ended.
+  it("word a source's progress as the server shows it", () => {
+    expect(progressWords({ engine: "native", items_done: 3, items_total: 12, documents_done: 40 })).toBe(
+      "3 of 12 items, 40 documents so far",
+    );
+    expect(
+      progressWords({ engine: "table", documents_done: 5000, listing_ended_at: "2026-03-01T12:30:00+00:00" }),
+    ).toBe("5,000 documents");
+    // A mirrored source shown to a reader: only the documents they may read.
+    expect(progressWords({ engine: "native", scope: "admitted", documents_done: 7 })).toBe("7 documents you can read");
+    expect(progressWords({ engine: "native", scope: "admitted", documents_done: null })).toBe("—");
+    // Nothing listed yet.
+    expect(progressWords({ engine: "worker" })).toBe("—");
   });
 
   // Fails when a source worker's registration, whose row has no other place for it, does

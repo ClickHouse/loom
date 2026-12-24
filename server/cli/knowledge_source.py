@@ -262,6 +262,11 @@ def _register_reads(ssub: Any) -> None:
     """`list`, then `inspect` and `check`."""
     p_list = ssub.add_parser("list", help="List the namespace's sources, items and sync state.")
     _common(p_list)
+    p_list.add_argument(
+        "--progress",
+        action="store_true",
+        help="Print a table of each source's listing progress and last good pass instead",
+    )
     p_list.set_defaults(func=_cmd_list)
     # Imported here: the module takes its helpers from this one.
     from server.cli.knowledge_source_inspect import register_knowledge_source_inspect_cli
@@ -1679,6 +1684,9 @@ def _lifecycle_lines(sources: Sequence[Mapping[str, Any]]) -> list[str]:
 
 
 def _cmd_list(args: argparse.Namespace) -> int:
+    if args.progress:
+        return _call(args, "knowledge.source.list", {}, show=_print_progress)
+
     def notes(out: dict[str, Any]) -> list[str]:
         return (
             _lifecycle_lines(out.get("sources") or [])
@@ -1694,6 +1702,67 @@ def _cmd_list(args: argparse.Namespace) -> int:
         )
 
     return _call(args, "knowledge.source.list", {}, notes=notes)
+
+
+# What `list --progress` prints for an answer whose sources carry no `progress`.
+_NO_PROGRESS = "This server does not report progress."
+
+
+def _print_progress(out: dict[str, Any]) -> None:
+    """`list --progress`: one row a source, its engine, how far its current listing has
+    come (`progress_words`), the documents its passes wrote in the last hour and when its
+    newest good pass ended; dashes for what the answer leaves null."""
+    sources = [s for s in out.get("sources") or [] if isinstance(s, dict)]
+    if sources and not any("progress" in s for s in sources):
+        print(_NO_PROGRESS, file=sys.stderr)
+        return
+    rows = [("SOURCE", "ENGINE", "PROGRESS", "WRITTEN/H", "LAST GOOD PASS")]
+    for source in sources:
+        found = source.get("progress")
+        progress: dict[str, Any] = found if isinstance(found, dict) else {}
+        passes = [p for p in source.get("last_good_pass") or [] if isinstance(p, dict)]
+        ended = max((str(p.get("ended_at") or "") for p in passes), default="")
+        rate = progress.get("rate_per_hour")
+        rows.append(
+            (
+                str(source.get("name") or ""),
+                str(progress.get("engine") or "—"),
+                progress_words(progress),
+                str(rate) if type(rate) is int else "—",
+                ended or "—",
+            )
+        )
+    widths = [max(len(row[i]) for row in rows) for i in range(len(rows[0]))]
+    for row in rows:
+        print(
+            "  ".join(cell.ljust(width) for cell, width in zip(row, widths, strict=True)).rstrip()
+        )
+
+
+def progress_words(progress: dict[str, Any]) -> str:
+    """A source's `progress` in words: its items and documents done, of the upstream's
+    estimate, and whether its listing runs or ended; only the documents the caller may
+    read of a mirrored source. '—' when it says nothing."""
+
+    def number(key: str) -> int | None:
+        value = progress.get(key)
+        return value if type(value) is int else None
+
+    done, estimate = number("documents_done"), number("documents_total_estimate")
+    if progress.get("scope") == "admitted":
+        return "—" if done is None else f"{done:,} documents you may read"
+    parts = []
+    items, total = number("items_done"), number("items_total")
+    if items is not None and total is not None:
+        parts.append(f"{items:,} of {total:,} items")
+    if done is not None:
+        parts.append(f"{done:,} of ~{estimate:,} documents" if estimate else f"{done:,} documents")
+    if (pages := number("pages_listed")) is not None:
+        parts.append(f"{pages:,} pages")
+    if not parts:
+        return "—"
+    ended = str(progress.get("listing_ended_at") or "")
+    return ", ".join(parts) + (f" (listed {ended})" if ended else " (listing)")
 
 
 _RECORDING_ITEMS = "a recording source takes --meeting-id, not --link, --item or --item-json"

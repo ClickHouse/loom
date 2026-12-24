@@ -41,6 +41,7 @@ from server.core.hashing import sha256_text
 from server.knowledge.app import source_sync as sync
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain import convert
+from server.knowledge.domain.source_passes import LISTED_ITEMS
 from server.knowledge.domain.sources import KnowledgeSource, item_ids, json_object
 from server.settings import settings
 
@@ -261,13 +262,16 @@ async def _list(t: _Turn, edited_after: str) -> None:
     """The listed pages, the pages of the listed databases (only those edited after
     `edited_after` when it is set) and the known child pages. A page in the trash or
     a child the store no longer has is left out, so a full listing's lookup retires
-    its document."""
+    its document. The listed pages and databases read whole are the listing's progress."""
+    read: list[str] = []
+    t.result.kind_state[LISTED_ITEMS] = read
     for page_id in item_ids(t.src.items, "page"):
         try:
             page = await notion.page(t.token, page_id)
         except notion.VendorError as e:
             _container_failed(t.result, e)
             continue
+        read.append(f"page:{page_id}")
         if not page.get("in_trash"):
             t.add(page)
     for database_id in item_ids(t.src.items, "database"):
@@ -280,6 +284,7 @@ async def _list(t: _Turn, edited_after: str) -> None:
             # Its pages are not removed one by one, so nothing says which to retire.
             t.result.fail("failed", f"database {database_id}: in the trash")
             continue
+        listed = True
         for data_source_id in notion.data_source_ids(db):
             try:
                 found, whole = await notion.query_pages(
@@ -287,6 +292,7 @@ async def _list(t: _Turn, edited_after: str) -> None:
                 )
             except notion.VendorError as e:
                 _container_failed(t.result, e)
+                listed = False
                 continue
             for page in found:
                 if not page.get("in_trash"):
@@ -294,6 +300,9 @@ async def _list(t: _Turn, edited_after: str) -> None:
             if not whole:
                 # Write what it listed, but keep the stamp and retire nothing.
                 t.result.mark(sync.TurnMark.INCOMPLETE_RESULT)
+                listed = False
+        if listed:
+            read.append(f"database:{database_id}")
     for child_id in list(t.known):
         try:
             page = await notion.page(t.token, child_id)

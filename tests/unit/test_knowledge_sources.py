@@ -420,12 +420,14 @@ def test_list_and_inspect_return_config_and_sync_never_the_credential(
     assert listed.enabled
     sync = listed.sources[0].sync.model_dump()
     assert (sync["requested_at"], sync["status"], sync["changed"]) == ("t", "ok", 2)
+    # The last full listing's end, and no first one before a build records it.
+    assert (sync["last_full_at"], sync["first_full_at"]) == ("t0", "")
     # The pending count is shown, never the mined documents' addresses.
     # The fields only a source assigned to a worker subject fills stay empty.
     assigned_only = {"reason", "verified_at", "copies_expired_at", "silent", "next_due_at"}
     assigned_only |= {"copies_withheld_at", "copies_delete_at", "copies_withheld"}
     assigned_only |= {"verified_gap_seconds", "outside_bound"}
-    assigned_only |= {"last_full_at", "absent_held", "copies", "reader_stats"}
+    assigned_only |= {"absent_held", "copies", "reader_stats"}
     assigned_only |= {"profile_changed", "fields"}
     # Derived from the setting when shown, never stored; empty with no revoked token.
     derived = {"revoked_purge_at"}
@@ -1265,8 +1267,9 @@ def test_sync_state_of_reports_only_reader_fields() -> None:
     detail = json.dumps(
         {"requested_at": "t", "full": True, "full_listed_at": "t0", "changed": "2", "removed": 1}
     )
-    # The worker's bookkeeping stays out, and a field of the wrong type is left out.
-    assert domain.sync_of(detail) == {"requested_at": "t", "removed": 1}
+    # The worker's bookkeeping stays out, and a field of the wrong type is left out; the
+    # last full listing's end is shown as `last_full_at`.
+    assert domain.sync_of(detail) == {"requested_at": "t", "removed": 1, "last_full_at": "t0"}
     assert domain.sync_of("not json") == {}
 
 

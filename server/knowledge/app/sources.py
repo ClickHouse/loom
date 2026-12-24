@@ -117,6 +117,7 @@ from server.knowledge.app import (
     source_access,
     source_draw,
     source_gates,
+    source_passes,
     source_probes,
     source_publication,
     source_titles,
@@ -1262,6 +1263,14 @@ async def handle_knowledge_source_list(
     await legal_holds.fill_sources(input.org, input.namespace, entries)
     _fill_governance(found, entries, views)
     await _fill_cascades(input.org, input.namespace, found, entries)
+    await _fill_coverage(
+        input.org,
+        input.namespace,
+        found,
+        entries,
+        {s.name: _state_detail(states.get(s.name)) for s in found},
+        op="knowledge.source.list",
+    )
     return KnowledgeSourceListOutput(
         accepts_sources=await place_refusal(input.org, input.namespace) is None,
         sources=entries,
@@ -1269,6 +1278,30 @@ async def handle_knowledge_source_list(
         enabled=bool(settings.knowledge_source_sync_enabled),
         self_service=bool(settings.knowledge_source_self_service_enabled),
     )
+
+
+async def _fill_coverage(
+    org: str,
+    namespace: str,
+    found: list[KnowledgeSource],
+    entries: Sequence[Any],
+    details: Mapping[str, dict[str, Any]],
+    *,
+    op: str,
+) -> None:
+    """Each entry's `progress` and `last_good_pass` (`source_passes.coverage`), from the
+    sources' sync states `details` by name."""
+    covered = await source_passes.coverage(
+        org,
+        namespace,
+        found,
+        details,
+        platform_admin=authz.is_platform_admin(current_auth()),
+        op=op,
+    )
+    for src, entry in zip(found, entries, strict=True):
+        if (shown := covered.get(src.name)) is not None:
+            entry.progress, entry.last_good_pass = shown.progress, shown.last_good_pass
 
 
 async def _governance(
@@ -1549,6 +1582,17 @@ async def handle_knowledge_source_inspect(
         await _fill_rate(src, output, viewer, detail, details=details)
         _fill_governance([src], [output], views)
         output.archive_imports = await _archive_imports(src, viewer)
+        if not read:  # the state the progress is read from
+            unread = await store.read_states(src.org, src.namespace, {src.name: src.source_id})
+            detail = _state_detail(unread.get(src.name))
+        await _fill_coverage(
+            src.org,
+            src.namespace,
+            [src],
+            [output],
+            {src.name: detail},
+            op="knowledge.source.inspect",
+        )
         return output
 
 

@@ -1,0 +1,347 @@
+"""Pass records and listing progress of document sources: the pure rules
+(`server.knowledge.domain.source_passes`), the record's row and its gate
+(`server.knowledge.store.source_passes`, `server.knowledge.app.source_passes.record`), and
+what list, inspect and the catalogue are shown of them (`source_passes.coverage`)."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from datetime import UTC, datetime
+from typing import Any
+
+import pytest
+
+from server.knowledge.app import source_passes as app
+from server.knowledge.domain import source_passes as passes
+from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
+from server.knowledge.store import source_passes as store
+from tests.unit.ch_fake import RecordingCH
+from tests.unit.schema_ddl import column_names
+
+ORG, NS = "acme", "team"
+T0, T1, T2 = "2026-03-01T10:00:00+00:00", "2026-03-01T11:00:00+00:00", "2026-03-01T12:00:00+00:00"
+
+
+def _source(name: str = "docs", **fields: Any) -> KnowledgeSource:
+    return KnowledgeSource(ORG, NS, name, fields.pop("kind", "gdrive"), f"sid-{name}", **fields)
+
+
+def _record(**fields: Any) -> passes.PassRecord:
+    base: dict[str, Any] = {
+        "org": ORG,
+        "namespace": NS,
+        "source_id": "sid-docs",
+        "home_namespace": NS,
+        "source_name": "docs",
+        "pass_id": "p1",
+        "actor": "worker:knowledge-source-sync",
+        "engine": "native",
+        "trigger": "schedule",
+        "full": True,
+        "complete": True,
+        "status": "ok",
+        "started_at": datetime(2026, 3, 1, 10, tzinfo=UTC),
+        "ended_at": datetime(2026, 3, 1, 11, tzinfo=UTC),
+        "listed": 9,
+        "written": 4,
+        "unchanged": 5,
+        "total_estimate": 12,
+    }
+    return passes.PassRecord(**{**base, **fields})
+
+
+def test_the_engine_names_how_a_source_is_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a crawl, an assigned reader or a native kind is named another engine."""
+    assert passes.engine_of(_source()) == "native"
+    assert passes.engine_of(_source(credential_mode="crawl")) == "crawl"
+    monkeypatch.setattr(passes, "is_assigned", lambda src: True)
+    for reader, engine in (("table", "table"), ("push", "push"), ("mcp_mapped", "mapped")):
+        config = type("Config", (), {"reader": reader})()
+        monkeypatch.setattr(passes, "decode_assigned_source", lambda src, c=config: (c, ()))
+        assert passes.engine_of(_source()) == engine
+    config = type("Config", (), {"reader": "pages"})()
+    monkeypatch.setattr(passes, "decode_assigned_source", lambda src: (config, ()))
+    assert passes.engine_of(_source()) == "worker"
+
+
+def test_a_pass_status_says_how_it_ended() -> None:
+    """Fails when a pass short of its listing's end reads ok, or a blocked one failed."""
+    assert passes.status_of_native("ok", True) == "ok"
+    assert passes.status_of_native("ok", False) == "partial"
+    assert passes.status_of_native("blocked", False) == "held"
+    assert passes.status_of_native("rate_limited", False) == "failed"
+    assert passes.status_of_worker("timeout", "complete", 0) == "failed"
+    assert passes.status_of_worker("", "complete", 3) == "held"
+    assert passes.status_of_worker("", "partial", 0) == "partial"
+    assert passes.status_of_worker("", "complete", 0) == "ok"
+
+
+def test_a_worker_turns_counts_name_documents() -> None:
+    """Fails when a refusal is not counted failed or withheld, or a count the worker did
+    not send reads as one."""
+    counts = {"listed": 9, "uploaded": 4, "unchanged": 3, "too_large": 1, "over_cap": 2}
+    counts |= {"acl_stale": 1, "pages": None, "passed": None}
+    assert passes.worker_counts(counts, 2) == {
+        "listed": 9,
+        "written": 4,
+        "unchanged": 3,
+        "retired": 2,
+        "failed": 1,
+        "withheld": 3,
+    }
+    # A worker that counts no pages: its listed documents stand for the pages' documents.
+    assert passes.documents_passed(counts) == 9
+    assert passes.documents_passed({"listed": 9, "passed": 6}) == 6
+
+
+def test_a_listing_adds_its_turns_until_it_ends_and_the_next_starts_afresh() -> None:
+    """Fails when a listing loses a turn's documents, counts a turn twice, or an ended one
+    goes on."""
+    first = passes.advance(
+        None, started=T0, now=T1, pages=2, done=40, complete=False, total_estimate=100
+    )
+    assert first == passes.ListingProgress(T0, "", 2, 40, 100)
+    ended = passes.advance(
+        first, started=T1, now=T2, pages=1, done=20, complete=True, total_estimate=None
+    )
+    assert ended == passes.ListingProgress(T0, T2, 3, 60, 100)
+    assert passes.ListingProgress.of({passes.LISTING: ended.stored()}) == ended
+    again = passes.advance(
+        ended, started=T2, now=T2, pages=1, done=5, complete=False, total_estimate=None
+    )
+    assert again == passes.ListingProgress(T2, "", 1, 5, None)
+    # A native listing counts the most documents one of its turns listed.
+    native = passes.advance_native(None, started=T0, now=T1, seen=30, complete=False)
+    native = passes.advance_native(native, started=T1, now=T2, seen=25, complete=False)
+    assert native.base_done == 30
+    assert passes.advance_native(native, started=T1, now=T2, seen=45, complete=True).base_done == 45
+
+
+def test_a_worker_turn_is_folded_in_once() -> None:
+    """Fails when a running turn is not shown, a lapsed one is folded twice, or an ended
+    one is taken for running."""
+    detail: dict[str, Any] = {
+        "turn": "7.abc",
+        "turn_done": False,
+        passes.TURN_STARTED: T0,
+        passes.TURN_ESTIMATE: 50,
+        "counts": {"listed": 12, "pages": 2, "passed": 10},
+    }
+    running = passes.running_turn(detail)
+    assert running == passes.TurnCounts("7.abc", T0, 2, 10, 50)
+    folded = passes.lapsed(detail, now=T1)
+    assert folded is not None
+    assert folded[1] == passes.ListingProgress(T0, "", 2, 10, 50, "7.abc")
+    detail[passes.LISTING] = folded[1].stored()
+    assert passes.running_turn(detail) is None and passes.lapsed(detail, now=T2) is None
+    # A turn that ended before a build kept a listing is not shown as running.
+    assert passes.running_turn({"turn": "6.def", "turn_done": True, "counts": {}}) is None
+
+
+def test_a_kind_counts_the_items_its_listing_read_whole() -> None:
+    """Fails when a stopped or unfollowed channel counts, or an item listed by no turn
+    counts done."""
+    chat = _source(kind="slack")
+    detail = {
+        "slack_channels": {
+            "C1": {"walked_at": T0, "status": "ok"},
+            "C2": {"status": "ok"},
+            "C3": {"walked_at": T0, "status": "not_in_channel"},
+            "C4": {"walked_at": T0, "follow": "waiting"},
+        }
+    }
+    assert passes.kind_progress(chat, detail) == passes.KindProgress(1, 2)
+    pages = _source(
+        kind="notion", items=[{"type": "page", "id": "p1"}, {"type": "database", "id": "d1"}]
+    )
+    listed = {passes.LISTED_ITEMS: ["page:p1", "page:gone"]}
+    assert passes.kind_progress(pages, listed) == passes.KindProgress(1, 2)
+    assert passes.kind_progress(_source(), {}) == passes.KindProgress()
+
+
+def test_a_reader_not_shown_a_sources_counts_sees_only_what_it_may_read() -> None:
+    """Fails when a mirrored source's listing reaches anyone but a platform admin."""
+    listing = passes.ListingProgress(T0, "", 3, 60, 100)
+    running = passes.TurnCounts("7.abc", T1, 1, 10, None)
+    shown = passes.progress_view(
+        engine="worker",
+        listing=listing,
+        running=running,
+        kind=passes.KindProgress(),
+        rate=12,
+        shown=True,
+        admitted_documents=None,
+        now=T2,
+    )
+    assert (shown.pages_listed, shown.documents_done, shown.documents_total_estimate) == (
+        4,
+        70,
+        100,
+    )
+    assert (shown.rate_per_hour, shown.listing_started_at, shown.listing_ended_at) == (12, T0, "")
+    hidden = passes.progress_view(
+        engine="native",
+        listing=listing,
+        running=None,
+        kind=passes.KindProgress(1, 2),
+        rate=12,
+        shown=False,
+        admitted_documents=7,
+        now=T2,
+    )
+    assert hidden == passes.ProgressView("native", scope="admitted", documents_done=7)
+
+
+def test_a_mirrored_sources_counts_stay_in_its_mirror() -> None:
+    """Fails when the home namespace's record of a mirrored source carries a count."""
+    record = _record()
+    assert passes.copy_records(record, mirrored=False, mirror="") == [record]
+    home, mirror = passes.copy_records(record, mirrored=True, mirror="mirror-1")
+    assert (home.namespace, home.listed, home.written, home.total_estimate) == (NS, 0, 0, None)
+    assert (home.status, home.ended_at) == (record.status, record.ended_at)
+    assert (mirror.namespace, mirror.listed, mirror.home_namespace) == ("mirror-1", 9, NS)
+    # A turn that did not learn its mirror leaves the home's record alone.
+    assert passes.copy_records(record, mirrored=True, mirror="") == [home]
+
+
+def test_the_row_fills_every_column() -> None:
+    """Fails when the row builder and the table's columns drift apart."""
+    assert set(store.pass_row(_record())) == set(column_names("knowledge_source_passes"))
+
+
+def test_records_wait_for_the_fleet_and_never_fail_the_turn(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a record is written before every replica runs the migration, or a
+    failed insert raises into the turn."""
+    ch = RecordingCH()
+    ch.install(monkeypatch)
+    counted: list[tuple[str, int]] = []
+    monkeypatch.setattr(
+        app.metrics, "record_source_pass_records", lambda r, n: counted.append((r, n))
+    )
+    fleet = {"ready": False}
+
+    async def fleet_at(migration: int) -> bool:
+        assert migration == store.PASSES_MIGRATION
+        return fleet["ready"]
+
+    monkeypatch.setattr(app.machines, "fleet_at_cached", fleet_at)
+    asyncio.run(app.record([_record()]))
+    assert ch.inserted("knowledge_source_passes") == [] and counted == [("waiting", 1)]
+    fleet["ready"] = True
+    asyncio.run(app.record([_record()]))
+    [row] = ch.inserted("knowledge_source_passes")
+    assert (row["pass_id"], row["agent"], row["user_id"], row["session_id"]) == (
+        "p1",
+        "-",
+        "-",
+        "-",
+    )
+
+    async def refuse(*_: Any, **__: Any) -> None:
+        raise OSError("insert refused")
+
+    monkeypatch.setattr(app.store, "insert", refuse)
+    asyncio.run(app.record([_record()]))
+    assert counted[-1] == ("failed", 1)
+
+
+def _coverage_ch(monkeypatch: pytest.MonkeyPatch, good: list[dict[str, Any]]) -> RecordingCH:
+    ch = RecordingCH().on("max(ended_at) AS last_ended_at", good).on("sum(written)", [])
+    ch.install(monkeypatch)
+
+    async def ready(migration: int) -> bool:
+        return True
+
+    monkeypatch.setattr(app.machines, "fleet_at_cached", ready)
+    return ch
+
+
+def _good_row(source_id: str, namespace: str = NS) -> dict[str, Any]:
+    return {
+        "source_id": source_id,
+        "namespace": namespace,
+        "engine": "native",
+        "last_ended_at": datetime(2026, 3, 1, 11),
+        "pass_id": "p1",
+        "started_at": datetime(2026, 3, 1, 10),
+        "trigger": "request",
+        "full": True,
+        "listed": 9,
+        "written": 4,
+        "unchanged": 5,
+        "retired": 0,
+        "failed": 0,
+        "withheld": 0,
+    }
+
+
+def test_list_shows_a_served_sources_progress_and_its_last_good_pass(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a source every reader sees loses its listing or its pass's counts, or a
+    mirrored one shows a reader its counts."""
+    _coverage_ch(monkeypatch, [_good_row("sid-docs"), _good_row("sid-private")])
+    served, mirrored = _source(), _source("private", access=MIRRORED_ACCESS)
+    listing = passes.ListingProgress(T0, T1, 0, 9, None).stored()
+    covered = asyncio.run(
+        app.coverage(
+            ORG,
+            NS,
+            [served, mirrored],
+            {"docs": {passes.LISTING: listing}, "private": {}},
+            platform_admin=False,
+            op="knowledge.source.list",
+        )
+    )
+    docs = covered["docs"]
+    assert docs.progress is not None
+    assert (docs.progress.scope, docs.progress.documents_done, docs.progress.listing_ended_at) == (
+        "all",
+        9,
+        T1,
+    )
+    [last] = docs.last_good_pass
+    assert (last.trigger, last.written, last.ended_at) == (
+        "request",
+        4,
+        "2026-03-01T11:00:00+00:00",
+    )
+    private = covered["private"]
+    assert private.progress is not None and private.progress.scope == "admitted"
+    assert private.progress.documents_done is None
+    [shown] = private.last_good_pass
+    assert (shown.listed, shown.written, shown.ended_at) == (0, 0, last.ended_at)
+
+
+def test_a_mirrored_turn_keeps_its_counts_and_listing_in_the_mirror(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a mirrored source's namespace row or home record carries what the
+    mirror's copies counted, or loses when its full listings completed."""
+    from server.knowledge.app import source_sync
+
+    writes: dict[str, dict[str, Any]] = {}
+
+    async def write_state(org: str, namespace: str, name: str, **kw: Any) -> None:
+        writes[namespace] = kw["detail"]
+
+    monkeypatch.setattr(source_sync.store, "write_state", write_state)
+    src = _source(access=MIRRORED_ACCESS)
+    turn = source_sync.TurnResult(documents_seen=5, changed=3, full=True, mirror="mirror-1")
+    turn.started_at = T0
+    mirror_row = {"detail": json.dumps({"first_full_at": T0})}
+    home, mirror = asyncio.run(source_sync._write_mirrored_state(src, {}, turn, {}, mirror_row))
+    shown, kept = writes[NS], writes["mirror-1"]
+    assert passes.LISTING in kept and passes.LISTING not in shown
+    assert "documents_seen" not in shown and kept["documents_seen"] == 5
+    assert (shown["last_full_at"], shown["first_full_at"]) == (kept["full_listed_at"], T0)
+    assert (home.namespace, home.written, mirror.namespace, mirror.written) == (
+        NS,
+        0,
+        "mirror-1",
+        3,
+    )
+    assert home.pass_id == mirror.pass_id == turn.pass_id

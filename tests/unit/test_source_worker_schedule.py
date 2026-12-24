@@ -287,6 +287,7 @@ def test_the_sync_block_shows_the_turn_without_its_cursor() -> None:
         "verified_gap_seconds": INTERVAL,
         "copies_expired_at": "",
         "last_full_at": "",
+        "first_full_at": "",
         "absent_held": 6,
         "copies": 40,
         "next_due_at": detail["not_before"],

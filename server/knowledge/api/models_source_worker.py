@@ -376,6 +376,18 @@ class KnowledgeSourceWorkerCounts(BaseModel):
         description="Documents not sent: their record does not have the shape the reader's "
         "field profile needs.",
     )
+    pages: int | None = Field(
+        default=None,
+        ge=0,
+        description="Listing pages the turn's commits finished; null from a worker that "
+        "counts none.",
+    )
+    passed: int | None = Field(
+        default=None,
+        ge=0,
+        description="Documents the finished pages named; null from a worker that counts "
+        "none, whose `listed` stands for it.",
+    )
 
 
 class KnowledgeSourceWorkerObservation(BaseModel):
@@ -574,6 +586,13 @@ class KnowledgeSourceWorkerCommitInput(BaseModel):
         description="With `done`, on a turn whose claim named `qualify`: the conformance "
         "report of the spec the turn ran, stored when its `spec_digest` is the assigned "
         "profile's digest.",
+    )
+    total_estimate: int | None = Field(
+        None,
+        ge=0,
+        le=10**12,
+        description="The upstream's estimate of the documents the turn's listing names, "
+        "when it gives one; null keeps the turn's last.",
     )
     budget_want_rps: float | None = _want_rps()
     rate_limit_answers: list[KnowledgeSourceWorkerRateLimitAnswer] = _rate_limit_answers()

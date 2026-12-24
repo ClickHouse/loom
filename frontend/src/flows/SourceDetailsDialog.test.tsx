@@ -2134,10 +2134,16 @@ describe("the details' sections by role", () => {
 
   // Fails when a section leaves its place in the order, or an empty section says nothing.
   it("an admin sees every section in order, each saying when it has nothing yet", async () => {
-    const { baseElement } = open(ADMIN, { progress: { summary: "1,200 of 3,000 files read" } });
+    const { baseElement } = open(ADMIN, {
+      progress: { engine: "native", documents_done: 1200, documents_total_estimate: 3000, listing_ended_at: "" },
+      sync: { ...DETAIL.sync, first_full_at: "2026-02-01T08:00:00+00:00", last_full_at: "2026-03-01T12:30:00+00:00" },
+    });
     await screen.findByRole("heading", { name: "Overview" });
     expect(sectionHeadings()).toEqual(["Overview", "Coverage", "Contract", "Access", "Content", "Jobs"]);
-    expect(screen.getByRole("region", { name: "Coverage" })).toHaveTextContent("1,200 of 3,000 files read");
+    const coverage = screen.getByRole("region", { name: "Coverage" });
+    expect(coverage).toHaveTextContent("1,200 of about 3,000 documents so far");
+    expect(coverage).toHaveTextContent("First complete listing");
+    expect(coverage).toHaveTextContent("Last complete listing");
     expect(screen.getByRole("region", { name: "Contract" })).toHaveTextContent(
       "No contract details for this source yet.",
     );

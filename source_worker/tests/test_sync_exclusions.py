@@ -63,7 +63,8 @@ async def test_an_excluded_id_spends_no_budget() -> None:
     assert sorted(server.copies) == ids[1:]
     assert report.listing == "complete"
     assert report.counts == {**_NO_COUNTS, "listed": 39, "uploaded": 39}
-    assert server.commits[-1]["counts"] == report.counts
+    # Its commits also say how far the listing came: one page of 39 documents.
+    assert server.commits[-1]["counts"] == {**report.counts, "pages": 1, "passed": 39}
 
 
 async def test_a_claim_answer_without_the_field_skips_nothing() -> None:

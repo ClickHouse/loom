@@ -19,7 +19,12 @@ from typing import Any
 from server.core.datetimes import as_aware_utc
 from server.knowledge.domain import source_worker_held as holds
 from server.knowledge.domain.mcp_worker_source import copied_at
-from server.knowledge.domain.sources import CUT_ABSENCE_CHECK, CUT_RATE_LIMITED, CUT_READER_BOUND
+from server.knowledge.domain.sources import (
+    CUT_ABSENCE_CHECK,
+    CUT_RATE_LIMITED,
+    CUT_READER_BOUND,
+    FIRST_FULL_KEY,
+)
 
 OK = "ok"
 IMPORTING = "importing"
@@ -549,7 +554,7 @@ def shown(detail: dict[str, Any], *, version: int, interval: int, now: datetime)
     request, the last turn's end, status and reason, which bound cut that turn short,
     when the source was last verified, the seconds between its verified turns
     (`gap_seconds`) and when its next turn is due ('' while a person must act), when its
-    copies were last retired for their age, when a full listing last completed, the
+    copies were last retired for their age, when a full listing last and first completed, the
     retirement the share guard holds with the copies it was measured against (both 0
     when none is held), the turn's counts and the copies it retired as the sync block
     names them, the counts its reader last reported, whether a changed profile is still
@@ -572,6 +577,7 @@ def shown(detail: dict[str, Any], *, version: int, interval: int, now: datetime)
         "verified_gap_seconds": gap_seconds(state, interval=interval),
         "copies_expired_at": state.copies_expired_at,
         "last_full_at": state.last_full_at,
+        FIRST_FULL_KEY: _text(detail.get(FIRST_FULL_KEY)),
         "absent_held": state.absent_held,
         "copies": state.copies if state.absent_held else 0,
         "next_due_at": ""

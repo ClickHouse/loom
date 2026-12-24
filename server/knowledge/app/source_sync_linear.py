@@ -37,6 +37,7 @@ from server.core.errors import ChecksRequiredError, ValidationError
 from server.knowledge.app import source_sync as sync
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain import access_list
+from server.knowledge.domain.source_passes import LISTED_ITEMS
 from server.knowledge.domain.sources import KnowledgeSource, home, item_ids, json_object
 from server.knowledge.store import documents
 from server.knowledge.store import sources as store
@@ -86,6 +87,9 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
     projects = item_ids(src.items, "project")
     listed_at = datetime.now(UTC)
     files: dict[str, dict[str, Any]] = {}
+    # The projects whose documents the turn listed: its listing's progress.
+    read: list[str] = []
+    result.kind_state[LISTED_ITEMS] = read
     for project_id in projects:
         try:
             permissions = access_list.UNREAD
@@ -106,6 +110,7 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
             # and the other projects' documents are still written.
             result.fail("failed", sync.client_error(e))
             continue
+        read.append(f"project:{project_id}")
         for node in nodes:
             f = _as_file(node)
             if src.credential_mode == "connected":

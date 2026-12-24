@@ -12981,6 +12981,29 @@ in ClickHouse as before.
      mixed-version gate checks N-1's answers by field and by header, N's refusal and
      `audience: pending` while N-1 serves.
 
+595. **Every ingestion pass leaves a record once every replica runs the table**
+     (`loom.knowledge_source_passes`, migration `396_knowledge_source_passes.sql`): N
+     writes one row per sync turn, and per worker turn that ends or lapses, only once
+     every live replica runs migration 396 (`source_passes.record`,
+     `machines.fleet_at_cached`): N-1's namespace erasure has no statement for the
+     table, so a row written beside it could outlive the namespace's erasure. Reads wait
+     for the same mark, so before it `knowledge.source.list` and
+     `knowledge.source.inspect` answer with an empty `last_good_pass`, and their
+     `progress` and the catalogue's carry no rate. The listing
+     progress lives in the sync state (`listing`, `turn_started_at`, `turn_estimate`,
+     `listed_items`); N-1 copies keys it does not know when it rewrites a state and
+     never advances them, so while both builds run the progress counts the turns N runs,
+     and a worker turn N-1 claimed that lapses is dated by the last turn N claimed. N-1
+     rewrites a mirrored source's namespace row without `last_full_at` and
+     `first_full_at`, which N's next turn copies back from the mirror row. A source
+     worker sends `counts.pages`, `counts.passed` and the commit's `total_estimate`;
+     N-1 drops the two counts and names `total_estimate` in `ignored_args`, and N reads
+     a commit without them, from an older worker, as pages and an estimate unknown and
+     the documents it listed as the ones it passed. A rollback leaves rows nothing reads, which the table's 90-day TTL
+     removes; erasing a namespace on N-1 leaves its rows until then.
+     `tests/unit/test_source_passes.py` checks the gate; the mixed-version gate does not
+     check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

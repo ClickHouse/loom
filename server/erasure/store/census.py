@@ -636,6 +636,9 @@ _CENSUS: tuple[Substrate, ...] = (
     # under its mirror's name with the access lists its copies carry: derived, rebuilt by
     # the next refresh from the copies a person erasure rewrote, and gone after 7 days.
     Substrate("loom.knowledge_source_stats", None, "knowledge_source_stats.delete", None),
+    # What each pass of a source did, in counts, codes and times, and the source's name;
+    # a mirrored source's counts under its mirror's name: gone after 90 days.
+    Substrate("loom.knowledge_source_passes", None, "knowledge_source_passes.delete", None),
     # Source-scoped ACL evidence, under the mirror: retain none after its erasure.
     Substrate("loom.knowledge_group_members", None, "knowledge_group_members.delete", None),
     # A replayed response body quotes whatever the op returned. The rows name the

@@ -781,12 +781,13 @@ class TableReader:
                 complete = whole and not resumed
                 if counted:
                     complete = await self._snapshot_held(total, seen, deadline)
-                yield Page(items, gone, closed, complete)
+                yield Page(items, gone, closed, complete, total_estimate=total)
                 return
             if (at, key) == start:
                 # A page of rows the cursor does not pass: the listing would not end.
                 raise ReaderError("protocol")
-            yield Page(items, gone, _encode(at, key, more=True, whole=whole), False, more=True)
+            cursor = _encode(at, key, more=True, whole=whole)
+            yield Page(items, gone, cursor, False, more=True, total_estimate=total)
 
     async def _snapshot_held(self, total: int | None, seen: int, deadline: float) -> bool:
         """Whether the scope still holds the rows the first page counted after the last

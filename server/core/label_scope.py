@@ -1116,6 +1116,7 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
                 "loom.knowledge_source_changes",
                 "loom.knowledge_source_kept_items",
                 "loom.knowledge_source_listings",
+                "loom.knowledge_source_passes",
                 "loom.knowledge_source_push",
                 "loom.knowledge_source_stats",
                 "loom.knowledge_uploads",

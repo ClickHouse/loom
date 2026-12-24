@@ -1081,7 +1081,9 @@ def test_the_lease_row_the_log_and_the_audit_row_hold_no_claim(
                 "profile_refused",
             ),
             0,
-        ),
+        )
+        # A worker that counts no pages sends none.
+        | {"pages": None, "passed": None},
         "retired": 0,
         "absent_held": 0,
     }
@@ -1161,6 +1163,10 @@ def test_a_turn_ends_at_its_bound(world: _World) -> None:
     # The source is claimable again, and the old claim stays lost beside the new turn.
     again = _claim()
     assert again.status == "claimed" and again.source.checkpoint == "in time"
+    # The claim folded the lapsed turn's counts into the source's listing, once.
+    lapsed = world.detail()
+    assert world.state_writes == writes + 1 and lapsed["listing"]["turn"] == lapsed["turn"]
+    writes = world.state_writes
     _lost(claim, 4)
 
     async def unreadable(lease_name: str) -> None:
@@ -3712,3 +3718,46 @@ def test_an_upload_counts_its_declaration_once_its_copy_is_stored(
     monkeypatch.setattr(kh, "handle_knowledge_upsert", upsert)
     assert _put(claim).status == "stored"
     assert counted == [(PUT, "implicit")]
+
+
+def test_a_turns_last_commit_folds_its_counts_into_the_listing_and_records_its_pass(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a worker turn's pages and documents are not added to the source's
+    listing once, the listing's estimate is lost between turns, or the pass leaves no
+    record past the lease."""
+    recorded: list[Any] = []
+
+    async def record(records: list[Any]) -> None:
+        recorded.extend(records)
+
+    monkeypatch.setattr(turns.source_passes, "record", record)
+    world.assign()
+    claim = _claim().claim
+    counts = {"listed": 3, "uploaded": 2, "unchanged": 1, "pages": 1, "passed": 3}
+    assert _commit(claim, counts=counts, total_estimate=10).status == "ok"
+    assert "listing" not in world.detail() and recorded == []
+    counts |= {"listed": 5, "uploaded": 4, "pages": 2, "passed": 5}
+    assert _done(claim, 2, counts=counts, listing="partial").status == "ok"
+    detail = world.detail()
+    listing = detail["listing"]
+    assert (listing["base_pages"], listing["base_done"], listing["total_estimate"]) == (2, 5, 10)
+    assert listing["ended_at"] == "" and listing["turn"] == detail["turn"]
+    [first] = recorded
+    assert (first.status, first.engine, first.trigger, first.full) == (
+        "partial",
+        "worker",
+        "schedule",
+        True,
+    )
+    assert (first.listed, first.written, first.unchanged, first.total_estimate) == (5, 4, 1, 10)
+    assert first.pass_id == detail["turn"] and first.namespace == first.home_namespace == HOME
+    # The next turn goes on with the listing and ends it; its own estimate is none.
+    again = _claim().claim
+    counts = {"listed": 2, "uploaded": 2, "pages": 1, "passed": 2}
+    assert _done(again, counts=counts).status == "ok"
+    listing = world.detail()["listing"]
+    assert (listing["base_pages"], listing["base_done"], listing["total_estimate"]) == (3, 7, 10)
+    assert listing["ended_at"] != "" and listing["started_at"] == detail["listing"]["started_at"]
+    assert [r.status for r in recorded] == ["partial", "ok"]
+    assert recorded[1].total_estimate is None

@@ -1,0 +1,82 @@
+"""How far a document source's listing has come and its last good passes, as
+`knowledge.source.list`, `knowledge.source.inspect` and `knowledge.catalog` answer them
+(docs/features/knowledge.md, Coverage: passes and backfill progress)."""
+
+from __future__ import annotations
+
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+PROGRESS_DESCRIPTION = (
+    "How far the source's current listing has come, as the caller may see it; null from a "
+    "build that does not report it."
+)
+LAST_GOOD_DESCRIPTION = (
+    "The source's newest pass that ended ok, one per engine: its home namespace's records "
+    "to every reader, and a mirror's too to a platform admin; [] before one."
+)
+
+
+class KnowledgeSourceProgress(BaseModel):
+    """The source's current listing: a full one while it backfills. Every figure only
+    rises within one listing; a source whose copies live in a mirror shows anyone but a
+    platform admin only the documents they may read (`scope: admitted`)."""
+
+    engine: str = Field(
+        ..., description="How the source is read: native, worker, mapped, table, push or crawl."
+    )
+    scope: Literal["all", "admitted"] = Field(
+        "all",
+        description="`all`: the listing's own figures; `admitted`: only the documents of a "
+        "mirrored source the caller may read, and every other figure null.",
+    )
+    pages_listed: int | None = Field(
+        None, description="Pages the listing committed; null for a native source."
+    )
+    documents_done: int | None = Field(
+        None, description="Documents the listing has read so far; null before its first turn."
+    )
+    documents_total_estimate: int | None = Field(
+        None, description="The upstream's estimate of the documents to list; null when unknown."
+    )
+    rate_per_hour: int | None = Field(
+        None,
+        description="Documents the source's passes wrote in the last hour; null with no pass "
+        "in it.",
+    )
+    items_done: int | None = Field(
+        None,
+        description="Items the current listing read whole, of those the caller may see; null "
+        "for a kind that lists no items.",
+    )
+    items_total: int | None = Field(
+        None, description="Items the caller may see; null for a kind that lists no items."
+    )
+    listing_started_at: str = Field(
+        "", description="When the listing's first turn started, ISO UTC; '' before one."
+    )
+    listing_ended_at: str = Field(
+        "", description="When the listing reached its end, ISO UTC; '' while it runs."
+    )
+
+
+class KnowledgeSourcePass(BaseModel):
+    """One pass of the source that ended ok: its counts are documents."""
+
+    engine: str = Field(..., description="How the pass read the source, as `progress.engine`.")
+    pass_id: str = Field(..., description="The pass's id.")
+    trigger: str = Field(
+        ..., description="What started it: schedule, request, hint, qualify or full."
+    )
+    full: bool = Field(..., description="Whether it listed every document.")
+    started_at: str = Field(..., description="When it started, ISO UTC.")
+    ended_at: str = Field(..., description="When it ended, ISO UTC.")
+    listed: int = Field(0, description="Documents its listing named.")
+    written: int = Field(0, description="Documents it wrote: new or changed.")
+    unchanged: int = Field(0, description="Documents already stored as listed.")
+    retired: int = Field(0, description="Copies it retired.")
+    failed: int = Field(0, description="Documents it could not read or store.")
+    withheld: int = Field(
+        0, description="Documents it kept back: past the source's limit or with no usable list."
+    )

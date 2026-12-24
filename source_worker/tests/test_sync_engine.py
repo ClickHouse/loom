@@ -411,6 +411,8 @@ class _Upstream:
         # What a fetch costs on the clock.
         self.clock: _Clock | None = None
         self.fetch_s = 0.0
+        # The documents each page says the listing names, when it says.
+        self.estimate: int | None = None
 
     def revision(self, document_id: str) -> str:
         text = self.documents[document_id].encode(errors="backslashreplace")
@@ -438,7 +440,8 @@ class _Upstream:
             ]
             gone = self.listed_gone if start <= self.page_size else []
             pages += 1
-            yield Page(items, gone, str(start), self.complete and last and whole, not last)
+            complete = self.complete and last and whole
+            yield Page(items, gone, str(start), complete, not last, total_estimate=self.estimate)
             if last or pages == self.pages_per_call:
                 return
 
@@ -522,6 +525,25 @@ def _four() -> _Upstream:
     return _Upstream({"a": "text a", "b": "text b, edited", "c": "text c", "d": "text d"})
 
 
+async def test_each_commit_says_how_far_the_listing_came() -> None:
+    """Fails when a commit counts a page its checkpoint does not carry, drops the
+    upstream's estimate, or the turn's report counts pages as documents."""
+    upstream, server = _four(), _Server()
+    upstream.estimate = 4
+
+    report = await _turn(server, upstream)
+
+    assert report.listing == "complete" and "pages" not in report.counts
+    assert [
+        (c["checkpoint"], c["counts"]["pages"], c["counts"]["passed"], c["total_estimate"])
+        for c in server.commits
+    ] == [("2", 1, 2, 4), ("4", 2, 4, 4), ("4", 2, 4, 4)]
+    # A reader that estimates nothing sends no estimate.
+    server = _Server()
+    await _turn(server, _four())
+    assert all("total_estimate" not in c for c in server.commits)
+
+
 @pytest.mark.parametrize("lean", [True, False])
 async def test_a_turn_uploads_what_changed_and_skips_what_is_stored(lean: bool) -> None:
     upstream, server = _four(), _Server()
@@ -561,7 +583,11 @@ async def test_a_turn_uploads_what_changed_and_skips_what_is_stored(lean: bool) 
         (2, "4", False),
         (3, "4", True),
     ]
-    assert server.commits[-1]["listing"] == "complete" and server.commits[-1]["counts"] == counts
+    assert server.commits[-1]["listing"] == "complete" and server.commits[-1]["counts"] == {
+        **counts,
+        "pages": 2,
+        "passed": 4,
+    }
     assert {key: copy["revision"] for key, copy in server.copies.items()} == {
         key: upstream.revision(key) for key in upstream.documents
     }
@@ -1226,7 +1252,11 @@ async def test_a_refused_tag_fails_one_document_and_the_turn_goes_on() -> None:
 
     assert report.outcome == "done" and report.error == "" and report.listing == "complete"
     counts = {**_NO_COUNTS, "listed": 4, "uploaded": 3, "failed": 1}
-    assert report.counts == counts and server.commits[-1]["counts"] == counts
+    assert report.counts == counts and server.commits[-1]["counts"] == {
+        **counts,
+        "pages": 2,
+        "passed": 4,
+    }
     assert [put["document_id"] for put in server.sent("put")] == ["a", "b", "c", "d"]
     assert sorted(server.copies) == ["a", "c", "d"]
     assert server.copies["c"]["tags"] == ["label:tides"]
@@ -1858,7 +1888,11 @@ async def test_a_source_at_its_cap_still_learns_where_its_listed_documents_moved
         "over_cap_moved": 1,
         "absent": 1,
     }
-    assert report.counts == counts and server.commits[-1]["counts"] == counts
+    assert report.counts == counts and server.commits[-1]["counts"] == {
+        **counts,
+        "pages": 2,
+        "passed": 4,
+    }
     assert (report.listing, report.error) == ("complete", "")
 
     report = await _turn(server, upstream)
@@ -2041,7 +2075,11 @@ async def test_a_moved_document_without_a_copy_is_not_sent_past_the_cap() -> Non
 
     assert [put["document_id"] for put in server.sent("put")] == ["fresh"]
     counts = {**_NO_COUNTS, "listed": 2, "over_cap": 2, "over_cap_moved": 1}
-    assert report.counts == counts and server.commits[-1]["counts"] == counts
+    assert report.counts == counts and server.commits[-1]["counts"] == {
+        **counts,
+        "pages": 1,
+        "passed": 2,
+    }
     assert server.observed() == [] and sorted(server.copies) == ["old"]
 
 

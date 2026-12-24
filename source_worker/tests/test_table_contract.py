@@ -364,6 +364,8 @@ async def test_a_snapshot_listing_is_complete_only_while_its_count_holds(
     table = Table(_rows(5))
     pages = await _listed(table.reader(profile(password, page_rows=1)))
     assert pages[-1].complete and len(_ids(pages)) == 5
+    # Every page carries the count its first page read: the listing's estimate.
+    assert {page.total_estimate for page in pages} == {5}
     assert table.kinds() == ["readonly", *["listing"] * 6, "count"]
     listings = [statement for kind, statement, _ in table.sent if kind == "listing"]
     assert ") AS total FROM" in listings[0]

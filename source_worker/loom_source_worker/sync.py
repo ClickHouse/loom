@@ -521,6 +521,13 @@ class _Turn:
         self._deadline = now() + _read(claimed, "turn_ends_in_s", int) - COMMIT_RESERVE_S
         self._seq = 0
         self._counts = dict.fromkeys(_COUNTS, 0)
+        # The listing's pages whose commit carried their checkpoint, and the documents they
+        # named: how far the source's listing has come, which every commit carries. A page
+        # a deadline cut is listed again by the next turn, so it counts in neither.
+        self._pages = self._passed = 0
+        # The upstream's estimate of the documents the listing names, from its last page
+        # that gave one; every commit carries it.
+        self._estimate: int | None = None
         self._puts = 0
         self._retired = 0
         # After the first `over_cap` no new address is sent; after the first
@@ -774,8 +781,9 @@ class _Turn:
         reader's options and counts, from a reader that reports them, `absence_cut` when
         the deadline cut the absence check, and `absence_checked` when that check ran to
         its end. Each commit once the reader is bound names the digest of its field
-        profile, '' for none (`fields_digest`). A server that does not read these names
-        them ignored and records the rest. `disabled_action`, sent only when set, says
+        profile, '' for none (`fields_digest`), and once the reader estimated the
+        listing's documents, the estimate (`total_estimate`). A server that does not read
+        these names them ignored and records the rest. `disabled_action`, sent only when set, says
         what an upstream admin does to turn the API on again after `upstream_disabled`."""
         if checkpoint is None:
             checkpoint = self._checkpoint
@@ -784,7 +792,7 @@ class _Turn:
             **self._scope(),
             "seq": self._seq,
             "checkpoint": checkpoint,
-            "counts": self._counted(),
+            "counts": {**self._counted(), "pages": self._pages, "passed": self._passed},
             "done": done,
             "listing": listing,
             "error": error,
@@ -806,6 +814,8 @@ class _Turn:
             arguments["disabled_action"] = disabled_action
         if self._fields_digest is not None:
             arguments["fields_digest"] = self._fields_digest
+        if self._estimate is not None:
+            arguments["total_estimate"] = self._estimate
         # The last commit releases the share: it asks for none.
         answer = await self._exchange(self._loom.commit, arguments, renewal=not done, answers=True)
         if answer.get("status") != "ok":
@@ -922,6 +932,8 @@ class _Turn:
                         break
                     page = self._kept(listed)
                     self._counts["listed"] += len(page.items)
+                    if listed.total_estimate is not None:
+                        self._estimate = listed.total_estimate
                     complete, more = page.complete, page.more
                     stored = await self._held(page)
                     observed = [(gone, "gone") for gone in page.gone if gone in stored]
@@ -934,6 +946,8 @@ class _Turn:
                             seen.add(moved)
                         if kind:
                             observed.append((item.id, kind))
+                    self._pages += 1
+                    self._passed += len(page.items)
                     await self._page(observed, page.checkpoint)
                     observed = []
                     # Past the last page the deadline cuts only the absence check.

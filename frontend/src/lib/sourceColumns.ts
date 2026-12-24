@@ -9,6 +9,7 @@ import {
   syncBadge,
   workerModeWords,
   type KnowledgeSource,
+  type KnowledgeSourceProgress,
 } from "./knowledgeSources";
 import { listTimeTitle } from "./format";
 
@@ -28,9 +29,37 @@ export interface SourceColumn {
 
 const ABSENT = "—";
 
-/** How far a source's import has come, in the server's words; "—" while it sends none. */
+function counted(n: number): string {
+  return n.toLocaleString("en-US");
+}
+
+function numberOf(value: number | null | undefined): number | null {
+  return typeof value === "number" ? value : null;
+}
+
+/** How far a source's current listing has come, in words: the items it read whole and
+ *  the documents it read, of the upstream's estimate when one was given, "so far" while
+ *  the listing runs; of a source shown `admitted`, only the documents the caller may read.
+ *  "—" where the server sends nothing to word. */
+export function progressWords(p: KnowledgeSourceProgress | null | undefined): string {
+  if (!p) return ABSENT;
+  const done = numberOf(p.documents_done);
+  if (p.scope === "admitted") return done === null ? ABSENT : `${counted(done)} documents you can read`;
+  const parts: string[] = [];
+  const items = numberOf(p.items_done);
+  const total = numberOf(p.items_total);
+  if (items !== null && total !== null) parts.push(`${counted(items)} of ${counted(total)} items`);
+  const estimate = numberOf(p.documents_total_estimate);
+  if (done !== null) {
+    parts.push(estimate ? `${counted(done)} of about ${counted(estimate)} documents` : `${counted(done)} documents`);
+  }
+  if (parts.length === 0) return ABSENT;
+  return `${parts.join(", ")}${p.listing_ended_at ? "" : " so far"}`;
+}
+
+/** A source's progress in words (`progressWords`); "—" while the server sends none. */
 export function progressText(s: Pick<KnowledgeSource, "progress">): string {
-  return s.progress?.summary || ABSENT;
+  return progressWords(s.progress);
 }
 
 /** A source's list columns, in order. Each reads only what the answer carries, so an older
