@@ -302,6 +302,25 @@ async def test_a_held_erasure_lock_refuses_the_write_before_any_row(store: Store
     assert pg_working_memory._LOCK not in store.statements
 
 
+async def test_a_write_is_accepted_at_its_commit_and_a_lost_commit_is_not(store: Store) -> None:
+    """loom.write_trace's acceptance: stamped once the commit returned."""
+    with request_work.http_owner({}):
+        bag = request_work.begin()
+        await wm.handle_working_memory_set(
+            _input(WorkingMemorySetInput, content="one"), label=_label()
+        )
+    assert bag.accepted_at is not None
+    assert "working_memory.commit" in bag.span_ms
+    store.fail_at = "COMMIT"
+    with request_work.http_owner({}):
+        bag = request_work.begin()
+        with pytest.raises(pg.PostgresUnavailableError):
+            await wm.handle_working_memory_append(
+                _input(WorkingMemoryAppendInput, addition="x"), label=_label()
+            )
+    assert bag.accepted_at is None
+
+
 async def test_a_failure_before_the_commit_is_a_plain_503(store: Store) -> None:
     store.fail_at = pg_working_memory._PUT
     with pytest.raises(pg.PostgresUnavailableError) as e:
