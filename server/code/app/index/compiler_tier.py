@@ -335,8 +335,8 @@ async def gc_tier_checkout(cfg: RepoConfig, producer: str) -> None:
 
 def submodule_stores(git_dir: Path) -> list[Path]:
     """The repositories `git submodule update` keeps under `git_dir/modules`, nested
-    submodules' too, in path order. Each fetch of a new pin adds a pack to its store,
-    so each needs a gc of its own."""
+    submodules' too, in path order. Each fetch of a new pin adds to its store, so each
+    needs a gc of its own."""
     stores = []
     for root, dirs, files in os.walk(git_dir / "modules"):
         dirs.sort()

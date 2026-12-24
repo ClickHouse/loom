@@ -1135,7 +1135,7 @@ memory the workers process has. The full index of such a tree takes about an hou
   `git gc --no-prune` every `LOOM_CODE_MIRROR_GC_INTERVAL_H`, under the same rules as
   the mirrors (below), then each submodule store under the checkout's `.git/modules`
   the same way, each with its own interval and room check: every fetch of a new pin
-  adds a pack to its store. Every git command a tier runs in a checkout has auto-gc and
+  adds to its store. Every git command a tier runs in a checkout has auto-gc and
   background maintenance off, so no fetch starts a repack.
 - **C/C++ entry locks.** The `code_scip_full` and `code_scip_delta` workers never work
   on the same entry at once: each takes the entry's lock file in `LOOM_CODE_SCIP_LOCK_DIR`
