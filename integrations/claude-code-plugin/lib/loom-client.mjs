@@ -1572,9 +1572,10 @@ const SECRET_VALUE_RES = [
 // the prefix of the literal (`b"…"`, `u8"…"`, `r#"…"#`, `@"…"`). An `f` is not one: such a
 // literal mostly holds an expression. Of a literal in three quotes the first line with text
 // counts, and none does below a line that ends in a colon: that is a docstring (`class Token:`).
+// The literal is only looked at, so an assignment in the text it holds is found as well.
 const SECRET_LITERAL_RE = new RegExp(
   String.raw`(${SECRET_NAME}["'\]]{0,2}[^\n"'\`;,(){}]{0,64}?[=:>]\s*(?:u8|[bru]{1,2}|[L@])?#?)` +
-    String.raw`((?<!:[^\S\n]*\n\s*r?)(?:"""\s*[^"\n]*|'''\s*[^'\n]*)|"[^"\n]*"|'[^'\n]*'|\`[^\`\n]*\`)`,
+    String.raw`(?=((?<!:[^\S\n]*\n\s*r?)(?:"""\s*[^"\n]*|'''\s*[^'\n]*)|"[^"\n]*"|'[^'\n]*'|\`[^\`\n]*\`))`,
   "gi",
 );
 // A bare value that is no call, member or index: `token=ab12cd34`, not `token = read(2)`.
@@ -1590,12 +1591,13 @@ const BARE_WORDS_RE = /\.(?:sh|sh\.in|bash|bats|command|dash|ksh|mksh|tmux|tool|
  *  so a quote in it is escaped. */
 const notebookText = (json) => json.replace(/\\(?:n(?:",\s*")?|(["\\]))/g, (_, char) => char ?? "\n");
 
-// A Lua long string where SECRET_LITERAL_RE looks for a literal, to its end or its first
-// bracket. A `[[` elsewhere, in a quoted string or a comment, opens none, and a `]]` can
-// close two indexes: a quote in `token[ids[1]] = "…"` would part the name from its literal.
-const LUA_LITERAL_RE = /([=:>]\s*)\[(=*)\[(\s*[^[\]\n]*)(\]\2\])?/g;
+// A Lua long string where SECRET_LITERAL_RE looks for a literal: whole when it holds no
+// bracket, else its opener alone, so a long string inside it is found as well. A `[[`
+// elsewhere, in a quoted string or a comment, opens none, and a `]]` can close two indexes:
+// a quote in `token[ids[1]] = "…"` would part the name from its literal.
+const LUA_LITERAL_RE = /([=:>]\s*)\[(=*)\[(?:([^[\]]*)\]\2\])?/g;
 const luaText = (text) =>
-  text.replace(LUA_LITERAL_RE, (_, before, level, body, end) => `${before}"""${body}${end ? '"' : ""}`);
+  text.replace(LUA_LITERAL_RE, (_, before, level, body) => `${before}"""${body === undefined ? "" : `${body}"`}`);
 
 /** `text` of the file at `path` with its literals in the quotes SECRET_LITERAL_RE reads, where
  *  the format writes others: a notebook, Lua's `[[…]]`, a jsonnet text block. */

@@ -254,6 +254,7 @@ test("source that names a secret without holding one is sent", () => {
     `API_KEY = """${value}"""`,
     `API_KEY = '''${value}'''`,
     `API_KEY = """\n    ${value}\n"""`,
+    `token = """\npassword: "${value}"\n"""`,
   ])
     assert.equal(holds(text), true, text);
   assert.equal(holds(`token: ${value}`, "run.sh"), true, "a shell has no types");
@@ -278,6 +279,9 @@ test("source that names a secret without holding one is sent", () => {
     `s:find("[[", 1, true)\ntoken[ids[1]] = "${value}"`,
     `token = "[[${value}"`,
     `--[==[\nlocal token = [[${value}]]\n]==]`,
+    `local script = [==[\nlocal token = [[${value}]]\n]==]`,
+    `-- x = [[\nlocal token = [[${value}]]`,
+    `-- token = [[\nlocal token = [[${value}]]`,
   ])
     assert.equal(holds(text, "a.lua"), true, text);
   assert.equal(holds("local token = [[]] .. read(index0001)", "a.lua"), false, "the literal ends at its brackets");
