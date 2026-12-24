@@ -295,7 +295,7 @@ only with emails); the others run per namespace that may hold the person:
 | S1m       | Which of the namespaces have a map naming one of the person's keys.                                                                                                                                                                        |
 | S3m       | Per namespace and source, the documents that cannot be checked, by reason.                                                                                                                                                                 |
 | S5m       | Per namespace, the live discussion titles and topics holding a token sequence of a name given or an email's local part.                                                                                                                    |
-| S1, S1d   | The live and the deleted heads whose map at the head's revision names a key: a match at an older revision is not listed.                                                                                                                   |
+| S1, S1d   | The live and the deleted turn-mapped heads whose map at the head's revision names a key: a match at an older revision is not listed.                                                                                                       |
 | S1c, S1dc | How many heads S1 or S1d holds in all, read only when its list of 1,001 is full.                                                                                                                                                           |
 | S2        | With names given, the heads no map places, read back from their text.                                                                                                                                                                      |
 | S4t       | With a source that cannot be checked, its 500 most common labels, from the turn maps' speaker keys alone.                                                                                                                                  |
@@ -578,7 +578,9 @@ The renderer (`speaker_text.remove_turns`) replaces each removed turn with a pla
 paragraph, drops the person from the participants and the turn map, and gives a title
 that names them `Meeting · <start> UTC`. A Slack channel's name is never rewritten: Slack
 owns it. A held document is listed and left: its wait row has the hold's release erase it
-([legal holds and release](#legal-holds-and-release)).
+([legal holds and release](#legal-holds-and-release)). When the head written since still
+has something to change, the rewrite's second try reads the holds and that head's source
+tags again, and lists and leaves a head a hold covers the same way.
 
 ### Versions below the head
 
@@ -759,15 +761,31 @@ the speaker request's emails, chat member ids and names alone.
   (`uid:github:id:<n>`). The change history below keys the same kind by login
   (`github:<login>`), and no login holds a `:`, so a login made of digits never matches
   another person's numeric id. A `linear` source of teams sets `linear` with the
-  tracker's user id for an issue's author and each commenter (`uid:linear:<id>`). The
-  preview does not match these keys yet: both kinds are `authors_unkeyed`, so a `github`
-  or `linear` source is answered `no_author_ids`. The person's login given as a name
-  finds their GitHub issues and comments by their turns' labels when it holds at least
-  three letters (`person_hash.MIN_NAME_CHARS`, the least a name may hold); a shorter login
-  finds none. Every write of a `github` or `linear` document goes through
-  `native_write.write_native`, which runs the speaker suppression first, so a commenter
-  an entry matches is left out of every later write and an author it matches leaves no
-  `source_author` or `author:` tag.
+  tracker's user id for an issue's author and each commenter (`uid:linear:<id>`). A
+  `notion` source's page maps set `notion` with the store's user id for the page's
+  creator and each block's creator and last editor (`uid:notion:<id>`): each turn is a
+  run of one creator's blocks, so an entry on a creator's key drops their blocks whole
+  and keeps everyone else's, and a last editor of another's block is marked
+  `edits_unattributed`. The preview does not match these keys yet: the three kinds are
+  `authors_unkeyed`, so such a source is answered `no_author_ids`. The person's login
+  given as a name finds their GitHub issues and comments by their turns' labels when it
+  holds at least three letters (`person_hash.MIN_NAME_CHARS`, the least a name may hold);
+  a shorter login finds none. Every write of a `github`, `linear` or `notion` document goes
+  through `native_write.write_native`, which runs the speaker suppression first, so a
+  commenter or a block's creator an entry matches is left out of every later write and an
+  author it matches leaves no `source_author` or `author:` tag. A page whose copy has no
+  map at its revision (stored before its kind's maps, or its map's write failed) is read
+  again at its next listing (`source_sync_notion.refetch_unchanged`), through the same
+  write.
+- **Turn-mapped pages.** A page of a page store is a discussion only when it holds a
+  meeting block (`discussion_kind`, `meeting`), so only such a page's hits name speakers.
+  The speaker reads take every page with a map (`discussion.turn_mapped_doc`, and
+  `TURN_MAPPED_DOC_SQL` in S1, S1d and their counts), and the saga's mined-decision
+  check reads the same test, so a key the request matches finds each page whose map names
+  it, and the page's passages by their authors. A page
+  that is no discussion is read only by its stored map, never by `<label>: ` paragraphs
+  of its text, and one with none is not read. S0, S2, S3m and the title statements keep
+  to discussions: a page with no map is not a discussion awaiting one.
 - **The content test** (`server/erasure/domain/keep_out.py`). A form is an email, a login
   and its `@` mention, a chat member id's mention, raw mention and display names, a
   numeric account id's raw mention (an upstream id holding a `:`, as `github:id:<n>`,
@@ -887,7 +905,8 @@ is removed for good with every version. Below any other deleted head every row i
 and the head stays, as below a live one: a document written at the address during the
 hold is not the one held. A live head the release is rewriting that is deleted or
 purged after it loaded the page waits for the next try, which judges what is there, and
-one written over after the load is judged at once by the rewrite's second try. A deleted
+one written over after the load is judged at once by the rewrite's second try, which
+first reads the holds again: a head a hold covers waits for the next try. A deleted
 head written after the load waits for the next try only where the release was removing
 the deleted head it loaded (`remove_deleted` answers the address `moved`). Where it
 purges below a deleted head that stays, at the revision it loaded, or below a loaded
@@ -994,9 +1013,11 @@ builders read only `resolved`, which every block the chat member ids key lists i
 so a request they build from N's answer names every id a listed document was matched by;
 N-1's dashboard and CLI print those lines once per such block, an id only a stored map
 holds with an empty workspace ("in the Slack workspace ."). N-1 ignores a participant's
-`edits_unattributed` key, which no map builder sets yet. The Rust SDK's unchecked reasons
-are a closed enum: N's crate fails to parse N-1's `mirrored_source`, and N-1's crate the
-reasons N added, so Rust clients are upgraded with the server
+`edits_unattributed` key, which a page store's maps set, and its speaker reads admit no
+page of a page store, so a person erasure previewed or run on N-1 during the roll misses
+those pages ([rolling upgrades](rolling-upgrades.md), rule 748). The Rust SDK's unchecked
+reasons are a closed enum: N's crate fails to parse N-1's `mirrored_source`, and N-1's
+crate the reasons N added, so Rust clients are upgraded with the server
 ([rolling upgrades](rolling-upgrades.md), rule 581).
 
 Migration 327 (`scopes.PERSON_SOURCES_MIGRATION`, no statement) marks the build whose

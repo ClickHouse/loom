@@ -2095,7 +2095,13 @@ class LmeAdapter:
         probes = build_lme_probes([self.raw[i] for i in item_ids], 100, 7)
         usage = await judge_lme_probes(client, probes, model, concurrency=8)
         summary = summarize(probes, model)
-        cost = turn_cost_usd(model, input_tokens=usage["tin"], output_tokens=usage["tout"])
+        per_call = usage.get("per_call")
+        if per_call is not None:
+            cost = sum(
+                turn_cost_usd(model, input_tokens=tin, output_tokens=tout) for tin, tout in per_call
+            )
+        else:
+            cost = turn_cost_usd(model, input_tokens=usage["tin"], output_tokens=usage["tout"])
         if not summary["n_pos"] or not summary["n_neg"]:
             return None, cost
         return summary, cost

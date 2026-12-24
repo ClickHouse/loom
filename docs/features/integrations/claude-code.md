@@ -2124,6 +2124,7 @@ such as `out of date` and `contradicted` are never cut, so a line with many is l
 reads a record in full with `loom_memory_get`, so the format needs a toolset that lists
 that tool, as the default `coding` does. A read of the file a record is about still adds
 it, and the session's start does not change. Under `full`, the default, records come whole.
+The `recall format` line of `/clickhouse-loom:loom-status` says when `pointers` is set.
 
 ```text
 - [memory:acme/ch-port by=you date=2026-11-20] Integration tests need ClickHouse on 9000: run make ch-up first.
