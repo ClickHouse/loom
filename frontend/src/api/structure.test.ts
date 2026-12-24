@@ -78,7 +78,7 @@ describe("structure client", () => {
         { ...seed, name: "revises", reserved: true, shadowed: false },
       ],
     });
-    const entries = await listOntology(id);
+    const { entries } = await listOntology(id);
     expect(entries.map((e) => [e.name, e.reserved, e.shadowed])).toEqual([
       ["fixes", false, false],
       ["supersedes", true, true],
@@ -98,7 +98,11 @@ describe("structure client", () => {
         { ...seed, name: "supersedes", inverse: "replaced_by", origin: "namespace", reserved: true },
       ],
     });
-    expect([...decisionSpellings(await listOntology(id))].sort()).toEqual(["restates", "revised_by", "revises"]);
+    expect([...decisionSpellings((await listOntology(id)).entries)].sort()).toEqual([
+      "restates",
+      "revised_by",
+      "revises",
+    ]);
   });
 
   // Fails if a degraded listing reads as whole: a ref edit would then drop the refs it hid.

@@ -952,7 +952,7 @@ async def assert_lineage_links(
         )
         for link in links
     )
-    with query_tag("knowledge.links.lineage"):
+    with query_step_tag("knowledge.links.lineage"):
         # Its reads choose what is tombstoned and, with `erase`, deleted.
         with decision_reads():
             p = await plan(
@@ -966,7 +966,7 @@ async def assert_lineage_links(
             )
         await _write(p, records=None)
     if erase and (gone := p.dropped_keys(owner.owner_uri)):
-        with query_tag("knowledge.links.lineage_erase"):
+        with query_step_tag("knowledge.links.lineage_erase"):
             await store.delete_owned_keys(owner.org, owner.namespace, owner.owner_uri, list(gone))
     counts = p.counts[owner.owner_uri]
     if counts.capped:

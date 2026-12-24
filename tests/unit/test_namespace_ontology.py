@@ -2882,7 +2882,9 @@ async def test_a_memory_verb_of_a_decision_relations_name_stays_transitive(
     table: Ontology, fleet: list[int], clock: list[datetime]
 ) -> None:
     await _register(name="supersedes", transitive=True)
-    assert await onto.load_transitive("acme", "eng") == frozenset({"supersed"})
+    rmap = (await onto.load_snapshot("acme", "eng")).relation_map
+    assert rmap.by_stored["supersed"] == ("supersedes", False)
+    assert rmap.defs["supersedes"].transitive
 
 
 async def test_a_register_hands_its_rows_to_the_writer_only_when_its_refs_or_acceptance_change(

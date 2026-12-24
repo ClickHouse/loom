@@ -89,6 +89,8 @@ function stale(refs: OntologyRef[], extra: Partial<OntologyEntry> = {}): Ontolog
     code_refs_unread: false,
     transitive: false,
     rejected: false,
+    reserved: false,
+    shadowed: false,
     refs,
     possibly_stale: true,
     stale_hidden: false,

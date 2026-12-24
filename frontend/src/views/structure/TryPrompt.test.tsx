@@ -37,6 +37,8 @@ function term(name: string, refs: [shown: string, declared: string][] = []): Ont
     code_refs_unread: false,
     transitive: false,
     rejected: false,
+    reserved: false,
+    shadowed: false,
   };
 }
 

@@ -1,7 +1,7 @@
 """Only decision lineage writes the decision relations: no module of `server/` outside
 LINEAGE_LINK_CALLERS calls `assert_lineage_links`, and only the link writer passes
-`lineage` to the registry's `normalise` or to its own `plan`, a `**` splat counted as
-passing it. A defect this fails on: a source, finding or push path that states a decision
+`lineage` to the registry's `normalise` or to its own `normalised` or `plan`, a `**` splat
+counted as passing it. A defect this fails on: a source, finding or push path that states a decision
 relation through the lineage door."""
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ WRITER = "server/knowledge/app/item_links_write.py"
 # the modules that call the lineage writer, each holding its decision's lease
 LINEAGE_LINK_CALLERS: frozenset[str] = frozenset()
 # the calls that take `lineage`, a keyword-only argument of each
-GUARDED: frozenset[str] = frozenset({"normalise", "plan", "_checked"})
+GUARDED: frozenset[str] = frozenset({"normalise", "normalised", "plan", "_checked"})
 
 
 def _called(node: ast.Call) -> str:
