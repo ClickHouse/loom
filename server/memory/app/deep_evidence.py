@@ -19,8 +19,8 @@ Shape:
    rows only if nothing scoped exists, bounded per memory and in total by characters so
    a whole-window memory cannot expand into its whole conversation.
 3. `render_raw_evidence` — the block the synthesizer reads, each turn dated,
-   role-tagged and labelled with the memory key it supports so citations
-   keep working.
+   role-tagged and labelled with each key the prompt shows its memory under so
+   citations keep working.
 
 Ordinary CH or LLM failures remain best effort. Lost access propagates so the
 caller discards the generated answer. Nothing here writes.
@@ -71,7 +71,7 @@ _JSON_RE = re.compile(r"\{.*\}", re.DOTALL)
 
 @dataclass
 class EvidenceTurn:
-    memory_key: str
+    memory_keys: tuple[str, ...]
     role: str
     observed_at: str
     content: str
@@ -182,18 +182,22 @@ async def select_candidates(
 _BY_IDENTITY = "namespace, agent, user_id, session_id, memory_key"
 _BY_ID = "namespace, memory_id, memory_key"
 
+# One condition on loom.memory and the `GROUP BY` of the memories it reads.
+_Term = tuple[str, str]
+
 
 def _row_terms(
     hits: Sequence[Any], search_input: MemorySearchInput, params: dict[str, Any]
-) -> tuple[list[tuple[str, str]], dict[str, str]]:
-    """The rows of loom.memory that `hits` are, as one condition and its `GROUP BY` for each
-    way a hit names its row, so that each is read by its own index. A hit names its row by
-    identity and key. A typed record stands for the memory it cites, else for its writer's
-    row of its key. A cited id, and a writer that named no agent, do not say whose row the
-    search could serve, so there its own agent, user and session filters bind the read too.
-    Beside them, each cited memory's id with the key of the record that cites it."""
+) -> tuple[list[_Term], list[_Term], dict[str, list[str]]]:
+    """The rows of loom.memory that `hits` are, as one term for each way a hit names its
+    row, so that each is read by its own index: the terms that name rows by the hit's own
+    key, then the term of the cited memories. A hit names its row by identity and key. A
+    typed record stands for the memory it cites, else for its writer's row of its key. A
+    cited id, and a writer that named no agent, do not say whose row the search could serve,
+    so there its own agent, user and session filters bind the read too. Beside them, each
+    cited memory's id with the keys of the records that cite it."""
     rows: set[tuple[str, ...]] = set()
-    cited: dict[str, str] = {}
+    cited: dict[str, list[str]] = {}
     agentless: set[tuple[str, ...]] = set()
     for h in hits:
         if names_row(h):
@@ -201,7 +205,7 @@ def _row_terms(
             continue
         memory_id, agent, *who = h._record_parent
         if memory_id:
-            cited.setdefault(memory_id, h.memory_key)
+            cited.setdefault(memory_id, []).append(h.memory_key)
         elif agent:
             rows.add((agent, *who, h.memory_key))
         else:
@@ -212,38 +216,31 @@ def _row_terms(
         if agent := agent_filter(search_input.agent):
             params["agent"] = agent
             asked.append("agent = {agent:String}")
-    terms: list[tuple[str, str]] = []
+    by_key: list[_Term] = []
+    by_id: list[_Term] = []
     if rows:
         params["rows"] = sorted(rows)
         named = (
             "(agent, user_id, session_id, memory_key)"
             " IN {rows:Array(Tuple(String, String, String, String))}"
         )
-        terms.append((named, _BY_IDENTITY))
+        by_key.append((named, _BY_IDENTITY))
     if cited:
         params["cited"] = sorted(cited)
-        terms.append((" AND ".join(["memory_id IN {cited:Array(UUID)}", *asked]), _BY_ID))
+        by_id.append((" AND ".join(["memory_id IN {cited:Array(UUID)}", *asked]), _BY_ID))
     if agentless:
         params["agentless"] = sorted(agentless)
         of_writer = (
             "(user_id, session_id, memory_key) IN {agentless:Array(Tuple(String, String, String))}"
         )
-        terms.append((" AND ".join([of_writer, *asked]), _BY_IDENTITY))
-    return terms, cited
+        by_key.append((" AND ".join([of_writer, *asked]), _BY_IDENTITY))
+    return by_key, by_id, cited
 
 
-# The link rows behind a set of memory rows. `memory_belief_sources` is a
-# ReplacingMergeTree(created_at) keyed (org, namespace, memory_key,
-# evidence_id); a link is written once and re-inserted only as a tombstone, so
-# `LIMIT 1 BY` over the key after `ORDER BY created_at DESC` is the merge, on
-# the granules the primary key already selected. The tombstone filter sits
-# outside so a tombstoned latest version cannot let an older live one through.
-# A key repeats across users, agents and sessions and the link table has no identity or
-# label columns, so the read keeps the links of the memory rows of `terms` (`_row_terms`)
-# whose newest version the request's label condition admits, since a record can cite a memory
-# its reader may not read, and inside a narrowed read's predicates (`in_scope`). Each memory
-# is read under its own key, which a record that cites it need not share.
-def _links_sql(terms: Sequence[tuple[str, str]], in_scope: str) -> str:
+def _links_of(terms: Sequence[_Term], in_scope: str) -> str:
+    """The condition that a link belongs to a memory `terms` read, under that memory's key."""
+    if not terms:
+        return "false"
     memories = " UNION ALL ".join(
         f"""
                     SELECT memory_key, argMax(memory_id, version) AS mid/*newest_label*/
@@ -253,19 +250,35 @@ def _links_sql(terms: Sequence[tuple[str, str]], in_scope: str) -> str:
                     HAVING /*label*/"""
         for term, one_memory in terms
     )
+    return f"""(memory_key, memory_id) IN (
+                SELECT memory_key, mid FROM ({memories}
+                )
+              )"""
+
+
+# The link rows behind a set of memory rows. `memory_belief_sources` is a
+# ReplacingMergeTree(created_at) keyed (org, namespace, memory_key,
+# evidence_id); a link is written once and re-inserted only as a tombstone, so
+# `LIMIT 1 BY` over the key after `ORDER BY created_at DESC` is the merge, on
+# the granules the primary key already selected. The tombstone filter sits
+# outside so a tombstoned latest version cannot let an older live one through.
+# A key repeats across users, agents and sessions and the link table has no identity or
+# label columns, so the read keeps the links of the memory rows of the terms (`_row_terms`)
+# whose newest version the request's label condition admits, since a record can cite a memory
+# its reader may not read, and inside a narrowed read's predicates (`in_scope`). A record that
+# cites a memory need not share its key: `own_key` says whether a hit names the memory by it.
+def _links_sql(by_key: Sequence[_Term], by_id: Sequence[_Term], in_scope: str) -> str:
     return f"""
-        SELECT memory_key, toString(memory_id) AS memory_id, support_type, char_start, char_end,
-               toString(evidence_id) AS evidence_id
+        SELECT memory_key, toString(memory_id) AS memory_id, own_key, support_type,
+               char_start, char_end, toString(evidence_id) AS evidence_id
         FROM (
             SELECT memory_key, memory_id, support_type, char_start, char_end, evidence_id,
-                   tombstoned_at
+                   tombstoned_at,
+                   {_links_of(by_key, in_scope)} AS own_key
             FROM loom.memory_belief_sources
             WHERE org = {{org:String}}
               AND namespace = {{ns:String}}
-              AND (memory_key, memory_id) IN (
-                SELECT memory_key, mid FROM ({memories}
-                )
-              )
+              AND (own_key OR {_links_of(by_id, in_scope)})
             ORDER BY memory_key, evidence_id, created_at DESC
             LIMIT 1 BY memory_key, evidence_id
         )
@@ -318,6 +331,7 @@ def join_links_to_evidence(
             {
                 "memory_key": str(link.get("memory_key") or ""),
                 "memory_id": str(link.get("memory_id") or ""),
+                "own_key": bool(link.get("own_key")),
                 "support_type": str(link.get("support_type") or ""),
                 "scoped_span": char_end > char_start + 1,
                 "role": str(ev.get("role") or ""),
@@ -376,10 +390,10 @@ async def fetch_raw_evidence(
     base: dict[str, Any] = {"org": org, "ns": namespace}
     in_scope = scope_and(request_scope(), base)
     linked = dict(base)
-    terms, cited = _row_terms(hits, search_input, linked)
+    by_key, by_id, cited = _row_terms(hits, search_input, linked)
     try:
         held = await label_scope.scope(org, [namespace])
-        links_sql = label_scope.fill(_links_sql(terms, in_scope), held, linked)
+        links_sql = label_scope.fill(_links_sql(by_key, by_id, in_scope), held, linked)
         links = await client.query_all(links_sql, params=linked)
         ids = sorted({str(r.get("evidence_id") or "") for r in links} - {""})
         evidence = (
@@ -432,10 +446,11 @@ async def fetch_raw_evidence(
         used_per_memory[memory_id] = used_per_memory.get(memory_id, 0) + len(piece)
         total += len(piece)
         seen.add(sig)
+        # The model is shown the record that cites a memory, not always the memory.
+        own = [r["memory_key"]] if r["own_key"] else []
         out.append(
             EvidenceTurn(
-                # The model is shown the record that cites a memory, not always the memory.
-                memory_key=cited.get(memory_id, r["memory_key"]),
+                memory_keys=tuple(dict.fromkeys([*own, *cited.get(memory_id, ())])),
                 role=str(r.get("role") or ""),
                 observed_at=str(r.get("observed_at") or "")[:19],
                 content=piece,
@@ -444,7 +459,7 @@ async def fetch_raw_evidence(
         )
     # Keep the block chronological across memories so "what changed" reads
     # in order; ties keep the per-memory grouping.
-    out.sort(key=lambda t: (t.observed_at, t.memory_key))
+    out.sort(key=lambda t: (t.observed_at, t.memory_keys))
     return out
 
 
@@ -457,7 +472,8 @@ def render_raw_evidence(turns: list[EvidenceTurn]) -> str:
     if not turns:
         return ""
     parts = [
-        f"[{t.observed_at[:10] or 'undated'}] [{t.memory_key}] ({t.role or 'turn'}) {t.content}"
+        f"[{t.observed_at[:10] or 'undated'}] [{'] ['.join(t.memory_keys)}]"
+        f" ({t.role or 'turn'}) {t.content}"
         for t in turns
     ]
     return "\n\n".join(parts)

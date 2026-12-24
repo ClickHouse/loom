@@ -98,7 +98,7 @@ def env(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     )
     e.turns = [
         EvidenceTurn(
-            "m1",
+            ("m1",),
             "user",
             "2026-01-02 10:00:00",
             "my favourite colour is cobalt blue, not navy",
@@ -256,11 +256,14 @@ def test_candidate_lines_are_numbered_and_compact() -> None:
 def test_render_raw_evidence_labels_each_turn() -> None:
     block = render_raw_evidence(
         [
-            EvidenceTurn("m1", "user", "2026-01-02 10:00:00", "hello", "extracted_from"),
-            EvidenceTurn("m1", "", "", "again", "window"),
+            EvidenceTurn(("m1",), "user", "2026-01-02 10:00:00", "hello", "extracted_from"),
+            EvidenceTurn(("m1", "m2"), "", "", "again", "window"),
         ]
     )
-    assert block.split("\n\n") == ["[2026-01-02] [m1] (user) hello", "[undated] [m1] (turn) again"]
+    assert block.split("\n\n") == [
+        "[2026-01-02] [m1] (user) hello",
+        "[undated] [m1] [m2] (turn) again",
+    ]
 
 
 class _FakeCH:
@@ -283,6 +286,7 @@ class _FakeCH:
                 {
                     "memory_key": r["memory_key"],
                     "memory_id": r["memory_id"],
+                    "own_key": r["own_key"],
                     "support_type": r["support_type"],
                     "char_start": 0,
                     "char_end": 10 if r["scoped_span"] else 0,
@@ -308,10 +312,12 @@ def _row(
     content: str,
     ts: str = "2026-01-01 00:00:00",
     memory_id: str = "",
+    own_key: bool = True,
 ):
     return {
         "memory_key": key,
         "memory_id": memory_id or f"id-{key}",
+        "own_key": own_key,
         "support_type": support,
         "scoped_span": scoped,
         "role": "user",
@@ -461,8 +467,8 @@ async def test_fetch_opens_the_window_only_when_nothing_is_scoped_and_caps_it() 
     )
     per_key = {}
     for t in turns:
-        per_key[t.memory_key] = per_key.get(t.memory_key, 0) + len(t.content)
-    assert per_key["m1"] <= 500
+        per_key[t.memory_keys] = per_key.get(t.memory_keys, 0) + len(t.content)
+    assert per_key[("m1",)] <= 500
     assert sum(per_key.values()) <= 560
     # Chronological across memories.
     assert [t.observed_at for t in turns] == sorted(t.observed_at for t in turns)
@@ -481,8 +487,10 @@ async def test_fetch_reads_the_links_of_the_hits_rows_not_of_every_row_of_their_
     ch = _FakeCH([])
     await _fetch(ch, _search(user_id="alice"), _row_hit("home", "alice"))
     sql, params = ch.calls[0]
-    assert "AND (memory_key, memory_id) IN (" in sql
-    assert "(agent, user_id, session_id, memory_key) IN {rows:" in sql
+    named, links = sql.split(" AS own_key\n")
+    assert "(memory_key, memory_id) IN (" in named
+    assert "(agent, user_id, session_id, memory_key) IN {rows:" in named
+    assert "AND (own_key OR false)" in links
     assert params["rows"] == [("a", "alice", "-", "home")]
     assert "cited" not in params and "agentless" not in params
     # Of a row deleted and written again under a new id, the newest id alone.
@@ -518,9 +526,11 @@ async def test_a_record_that_cites_a_memory_or_names_no_agent_keeps_the_requests
         " AND user_id = {rs_user_id:String} AND session_id = {rs_session_id:String}"
         " AND agent = {agent:String}"
     )
-    assert "memory_id IN {cited:Array(UUID)}" + asked in sql
+    # A record that cites none names its row by its own key; a citation names no key.
+    named, links = sql.split(" AS own_key\n")
+    assert "memory_id IN {cited:Array(UUID)}" + asked in links
     agentless = "(user_id, session_id, memory_key) IN {agentless:"
-    assert agentless + "Array(Tuple(String, String, String))}" + asked in sql
+    assert agentless + "Array(Tuple(String, String, String))}" + asked in named
     assert (params["cited"], params["agentless"]) == ([cited], [("alice", "s1", "k")])
     assert (params["rs_user_id"], params["rs_session_id"], params["agent"]) == ("alice", "s1", "a")
     assert "rows" not in params
@@ -546,24 +556,30 @@ async def test_the_links_of_each_memory_are_read_under_the_label_condition(monke
     assert params["ls_u0"] == [entry]
 
 
-async def test_a_cited_memorys_turns_carry_the_key_of_the_record_that_cites_it() -> None:
-    """The model is shown the record, so a citation of the cited memory's key names nothing."""
+async def test_a_turn_carries_each_key_the_prompt_shows_its_memory_under() -> None:
+    """The model is shown the records that cite the flat and not the flat, whose own key would
+    name nothing, and is shown home beside the record that cites it."""
     ch = _FakeCH(
         [
-            _row("flat", "window", False, "the flat's turn", memory_id="id-flat"),
-            _row("home", "window", False, "home's own turn", memory_id="id-home"),
+            _row("flat", "window", False, "the flat's turn", own_key=False),
+            _row("home", "window", False, "home's own turn"),
         ]
     )
     turns = await fetch_raw_evidence(
         search_input=_search(),
-        hits=[_record_hit("lease", "id-flat", "a", "bob", "-"), _row_hit("home", "alice")],
+        hits=[
+            _record_hit("lease", "id-flat", "a", "bob", "-"),
+            _record_hit("rent", "id-flat", "a", "bob", "-"),
+            _record_hit("city", "id-home", "a", "alice", "-"),
+            _row_hit("home", "alice"),
+        ],
         max_chars_per_memory=60,
         max_chars_total=5000,
         ch=ch,
     )
-    assert {t.memory_key: t.content for t in turns} == {
-        "lease": "the flat's turn",
-        "home": "home's own turn",
+    assert {t.memory_keys: t.content for t in turns} == {
+        ("lease", "rent"): "the flat's turn",
+        ("home", "city"): "home's own turn",
     }
 
 

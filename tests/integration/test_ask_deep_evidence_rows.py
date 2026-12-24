@@ -74,9 +74,9 @@ async def _remember(
     return str(written.memory_id)
 
 
-async def _opened(org: str, ns: str, *hits: Any) -> list[tuple[str, str]]:
-    """The turns the pass opens for the hits of a search that named nobody, each with the
-    memory key the model is shown for it."""
+async def _opened(org: str, ns: str, *hits: Any) -> list[tuple[str, ...]]:
+    """The turns the pass opens for the hits of a search that named nobody, each after the
+    memory keys the model is shown for it."""
     from server.memory.api.models_search import MemorySearchInput
     from server.memory.app.deep_evidence import fetch_raw_evidence
 
@@ -86,7 +86,7 @@ async def _opened(org: str, ns: str, *hits: Any) -> list[tuple[str, str]]:
         max_chars_per_memory=1000,
         max_chars_total=5000,
     )
-    return [(t.memory_key, t.content) for t in turns]
+    return [(*t.memory_keys, t.content) for t in turns]
 
 
 async def test_an_ask_opens_the_turns_of_the_rows_it_serves(
@@ -179,6 +179,26 @@ async def test_a_memory_written_again_after_its_delete_opens_its_own_turns_alone
     ]
     opened = await _opened(org, ns, *cites)
     assert sorted(opened) == [("after", moved), ("before", TURNS["alice"])]
+
+
+async def test_a_turn_carries_its_memorys_own_key_only_where_a_hit_names_that_memory() -> None:
+    """Two records cite `alice`'s memory. Its key is `bob`'s too, so a hit on his row does not
+    put her turn under it; a hit on hers does, beside the keys of both records."""
+    from server.core.ch import get_client
+
+    await get_client().connect()
+    org, ns = unique_org("deep-keys"), f"deep-keys-{os.urandom(3).hex()}"
+    ids = {user: await _remember(org, ns, user, *CITED) for user in TURNS}
+    cites = [
+        SimpleNamespace(memory_key=key, _record_parent=(ids["alice"], "a", "alice", "-"))
+        for key in ("lease", "rent")
+    ]
+    rows = {user: SimpleNamespace(memory_key=KEY, _row_identity=("a", user, "-")) for user in TURNS}
+    assert sorted(await _opened(org, ns, *cites, rows["bob"])) == [
+        ("lease", "rent", TURNS["alice"]),
+        (KEY, TURNS["bob"]),
+    ]
+    assert await _opened(org, ns, *cites, rows["alice"]) == [(KEY, "lease", "rent", TURNS["alice"])]
 
 
 async def test_a_record_opens_no_turn_of_a_memory_its_reader_may_not_read(

@@ -789,6 +789,7 @@ class _LinkedTurnsCH:
             return [
                 {
                     "memory_key": "m1",
+                    "own_key": 1,
                     "support_type": "extracted_from",
                     "char_start": 0,
                     "char_end": 10,
