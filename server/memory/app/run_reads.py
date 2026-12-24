@@ -85,6 +85,7 @@ from server.settings import settings
 
 if TYPE_CHECKING:
     from server.auth.jwt import AuthInfo
+    from server.auth.namespace_labels import NamespaceLabelFacts
     from server.operations.base import Operation
 
 log = logging.getLogger(__name__)
@@ -408,7 +409,7 @@ async def _record(rec: Recording, op: Operation, names: set[str]) -> None:
     try:
         # Read on every reply, before `_seen`: a namespace erasure gives the namespace a
         # new incarnation and deletes its rows, so a read after it is a row to write again.
-        entries = await entries_of(rec.org, names)
+        entries = await _entries(rec.org, names)
     except namespace_labels.LabelStateUnavailable as e:
         await _failed(rec, op, "label_state", e)
         return
@@ -586,17 +587,41 @@ async def _keys(org: str, p: Principal, audience: str) -> tuple[list[str], str]:
     return keys, begins
 
 
-async def entries_of(org: str, names: Iterable[str]) -> list[ServedEntry]:
-    """Each of `names` (the namespaces a reply served, or those a write's label names)
-    with its incarnation, and each namespace its default label names with that one's."""
-    facts: dict[str, Any] = dict(await namespace_labels.facts(org, names))
-    labelled = {k for f in facts.values() for k in f.default_label} - set(facts)
+async def _entries(org: str, names: Iterable[str]) -> list[ServedEntry]:
+    """Each namespace served with its incarnation, and each namespace its default label
+    names with that one's."""
+    served = list(names)
+    return served_entries(await label_state(org, served), served)
+
+
+async def label_state(
+    org: str, served: Iterable[str], *, also: Iterable[str] = ()
+) -> dict[str, NamespaceLabelFacts]:
+    """The label state of each of `served` and of each namespace its default label names,
+    with that of `also` in the same read: one read of their incarnations, and one more
+    only when a default label names a namespace outside them; nothing for no name. Raises
+    `LabelStateUnavailable`."""
+    names, others = list(served), list(also)
+    if not names and not others:
+        return {}
+    known = dict(await namespace_labels.facts(org, [*names, *others]))
+    labelled = {k for n in names for k in known[n].default_label} - known.keys()
     if labelled:
-        facts.update(await namespace_labels.facts(org, labelled))
-    out: dict[tuple[str, int], ServedEntry] = {}
-    for name, f in facts.items():
-        out[(name, int(f.incarnation))] = ServedEntry(name, int(f.incarnation))
-    return sorted(out.values(), key=lambda e: (e.namespace, e.incarnation))
+        known.update(await namespace_labels.facts(org, labelled))
+    return known
+
+
+def served_entries(
+    known: Mapping[str, NamespaceLabelFacts], names: Iterable[str]
+) -> list[ServedEntry]:
+    """What a read of each of `names` records, from their `label_state`: its own entry
+    and those of the namespaces its default label names."""
+    found = {
+        ServedEntry(n, int(known[n].incarnation))
+        for name in names
+        for n in (name, *known[name].default_label)
+    }
+    return sorted(found, key=lambda e: (e.namespace, e.incarnation))
 
 
 def identity(input_obj: Any, p: Principal, namespace: str | None = None) -> Ident:

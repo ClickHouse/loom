@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal
 from server.auth import namespace_labels, own_namespace, reach
 from server.auth.namespace_labels import LabelStateUnavailable
 from server.core import naming
+from server.core.background import bounded_gather, gather_or_cancel
 from server.core.errors import (
     DerivationPendingError,
     DerivationRequiredError,
@@ -222,32 +223,7 @@ async def label_for_write(ctx: WriteContext, declared: Declared) -> LabelSet:
         return LabelSet((), (), "person", "person", derived_from=declared.sent)
     declared = _named(ctx, declared)
     try:
-        run, token, cited, items, (decl, unread) = await asyncio.gather(
-            _run_reads(ctx, p),
-            _token_reads(ctx, p),
-            _cited_reads(ctx, p, declared.derived_from_run),
-            _item_entries(ctx, declared.derived_from),
-            _declared_entries(ctx, declared.labels),
-        )
-        if run.truncated or token.truncated or cited.truncated:
-            raise LabelTooWideError(
-                TOO_MANY_READS_TEXT, namespaces=(), limit=READS_MAX, cause="reads"
-            )
-        ev = Evidence(
-            run=tuple(sorted(run.entries)),
-            run_recorded=run.recorded,
-            token_run=tuple(sorted(token.entries)),
-            token_recorded=token.recorded,
-            cited_run=tuple(sorted(cited.entries)),
-            cited=bool(declared.derived_from_run),
-            derived_from=items,
-            derived_from_given=bool(declared.derived_from),
-            declared=decl,
-            labels_given=declared.labels is not None,
-            unread=unread,
-        )
-        names = {ns_of(e) for e in (*ev.run, *ev.token_run, *ev.cited_run, *items, *decl)}
-        facts = await target_facts(ctx, names) if names else TargetFacts(ctx.target)
+        ev, facts = await _evidence(ctx, p, declared)
     except (run_reads.RunReadsUnavailable, LabelStateUnavailable) as e:
         raise DerivationPendingError(DERIVATION_PENDING_TEXT) from e
     limit = int(settings.write_label_max_namespaces)
@@ -351,6 +327,51 @@ def _listed(names: Sequence[str]) -> tuple[tuple[str, ...], str]:
     return named, ", ".join(named) + (f" and {rest} more" if rest else "")
 
 
+async def _evidence(
+    ctx: WriteContext, p: Principal, declared: Declared
+) -> tuple[Evidence, TargetFacts]:
+    """The write's evidence, and what holds for its target over the namespaces it names.
+    The run records, the items and the writer's reach on the declared namespaces are read
+    at once, the first failure cancelling the rest; then the label state of the declared
+    namespaces and of the items' targets in one read (`run_reads.label_state`), and the
+    target's facts (`target_facts`)."""
+    # Tasks awaited together, so each result keeps its own type.
+    run = asyncio.ensure_future(_run_reads(ctx, p))
+    token = asyncio.ensure_future(_token_reads(ctx, p))
+    cited = asyncio.ensure_future(_cited_reads(ctx, p, declared.derived_from_run))
+    items = asyncio.ensure_future(_item_rows(ctx, declared.derived_from))
+    reached = asyncio.ensure_future(_declared_reach(ctx, declared.labels))
+    await gather_or_cancel(run, token, cited, items, reached)
+    if any(r.result().truncated for r in (run, token, cited)):
+        raise LabelTooWideError(TOO_MANY_READS_TEXT, namespaces=(), limit=READS_MAX, cause="reads")
+    rows, (read, unread) = items.result(), reached.result()
+    carried = {str(e) for row in rows for e in row["input_namespaces"]}
+    carried |= {str(e).rpartition(":")[0] for row in rows for e in row["reach_removed"]}
+    targets = sorted({naming.target_of(str(row["namespace"])) for row in rows})
+    known = await run_reads.label_state(ctx.org, [*read, *targets], also=unread)
+    # A declared namespace the writer does not read adds its own entry alone.
+    kept = {entry_text(ServedEntry(n, int(known[n].incarnation))) for n in unread}
+    declared_entries = {entry_text(e) for e in run_reads.served_entries(known, read)} | kept
+    item_entries = carried | {entry_text(e) for e in run_reads.served_entries(known, targets)}
+    ev = Evidence(
+        run=tuple(sorted(run.result().entries)),
+        run_recorded=run.result().recorded,
+        token_run=tuple(sorted(token.result().entries)),
+        token_recorded=token.result().recorded,
+        cited_run=tuple(sorted(cited.result().entries)),
+        cited=bool(declared.derived_from_run),
+        derived_from=tuple(sorted(item_entries)),
+        derived_from_given=bool(declared.derived_from),
+        declared=tuple(sorted(declared_entries)),
+        labels_given=declared.labels is not None,
+        unread=tuple(sorted(kept)),
+    )
+    names = {
+        ns_of(e) for e in (*ev.run, *ev.token_run, *ev.cited_run, *ev.derived_from, *ev.declared)
+    }
+    return ev, (await target_facts(ctx, names) if names else TargetFacts(ctx.target))
+
+
 async def _run_reads(ctx: WriteContext, p: Principal) -> RunReads:
     """The reads of the request's run and the runs it continues, for a bot, under the rule
     the recorder writes them by: the run counts when its begin row names the writer's
@@ -381,53 +402,36 @@ async def _cited_reads(ctx: WriteContext, p: Principal, run_id: str) -> RunReads
     return await run_reads.cited(ctx.org, run_id, p)
 
 
-async def _declared_entries(
+async def _declared_reach(
     ctx: WriteContext, names: Sequence[str] | None
-) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    """The entries of the namespaces `labels` declares, and those of namespaces the writer
-    does not read. One it reads adds its own entry with those its default label names, as
-    a read of it records; one it does not read adds its own entry alone, which the removal
-    rules keep (`Evidence.unread`), so neither a refusal nor the label's width says what
-    that namespace's settings or grants hold."""
+) -> tuple[list[str], list[str]]:
+    """The namespaces `labels` declares that the writer reads, and those it does not. One
+    it reads adds its own entry with those its default label names, as a read of it
+    records; one it does not read adds its own entry alone, which the removal rules keep
+    (`Evidence.unread`), so neither a refusal nor the label's width says what that
+    namespace's settings or grants hold."""
     if not names:
-        return (), ()
+        return [], []
     wanted = sorted(set(names))
-    reached = await asyncio.gather(*(_reaches(ctx.org, n) for n in wanted))
+    reached = await gather_or_cancel(*(_reaches(ctx.org, n) for n in wanted))
     read = [n for n, ok in zip(wanted, reached, strict=True) if ok]
     unread = [n for n, ok in zip(wanted, reached, strict=True) if not ok]
-    entries = {entry_text(e) for e in await run_reads.entries_of(ctx.org, read)} if read else set()
-    kept: set[str] = set()
-    if unread:
-        known = await namespace_labels.facts(ctx.org, unread)
-        kept = {entry_text(ServedEntry(n, int(f.incarnation))) for n, f in known.items()}
-    return tuple(sorted(entries | kept)), tuple(sorted(kept))
+    return read, unread
 
 
-async def _item_entries(ctx: WriteContext, refs: Sequence[EvidenceRef]) -> tuple[str, ...]:
-    """The entries the `derived_from` items the writer reads contribute: each one's
-    namespace and the namespaces its default label names, and the entries the item's own
-    label carries and its removals name. The items of one namespace are read together, and
-    an item the writer may not read contributes what a missing one does: nothing."""
-    if not refs:
-        return ()
+async def _item_rows(ctx: WriteContext, refs: Sequence[EvidenceRef]) -> list[Mapping[str, Any]]:
+    """The namespace and label columns of the `derived_from` items the writer reads. The
+    items of one namespace are read together, `_ITEM_READS` namespaces at a time, and an
+    item the writer may not read is left out, as a missing one is: it contributes nothing.
+    A found item contributes its namespace and the namespaces its default label names, and
+    the entries its own label carries and its removals name."""
     keys: dict[tuple[str, str], list[str]] = {}
     for r in refs:
         keys.setdefault((r.kind, r.namespace), []).append(r.key)
-    gate = asyncio.Semaphore(_ITEM_READS)
-
-    async def one(kind: str, namespace: str, wanted: list[str]) -> Sequence[Mapping[str, Any]]:
-        async with gate:
-            return await _items(ctx.org, kind, namespace, wanted)
-
-    read = await asyncio.gather(*(one(k, ns, wanted) for (k, ns), wanted in keys.items()))
-    found = [row for rows in read for row in rows]
-    if not found:
-        return ()
-    carried = {str(e) for row in found for e in row["input_namespaces"]}
-    carried |= {str(e).rpartition(":")[0] for row in found for e in row["reach_removed"]}
-    targets = {naming.target_of(str(row["namespace"])) for row in found}
-    served = await run_reads.entries_of(ctx.org, targets)
-    return tuple(sorted(carried | {entry_text(e) for e in served}))
+    read = await bounded_gather(
+        _ITEM_READS, (_items(ctx.org, kind, ns, wanted) for (kind, ns), wanted in keys.items())
+    )
+    return [row for rows in read for row in rows]
 
 
 async def _items(
@@ -454,7 +458,7 @@ async def _items(
         return await document_reads.readable_heads(org, namespace, keys)
     except LabelStateUnavailable:
         raise
-    except Exception as e:
+    except Exception as e:  # an unread item refuses the write (503), never drops from its label
         raise LabelStateUnavailable("An item the write names could not be read.") from e
 
 
@@ -472,18 +476,17 @@ async def _reaches(org: str, namespace: str) -> bool:
 
 async def target_facts(ctx: WriteContext, names: Collection[str]) -> TargetFacts:
     """What holds now for the write's target over the namespaces its evidence names: its
-    default label, whether the public reaches it, those of `names` granted to the public
-    and to everyone in the org (with the removal rule each takes), the access mirrors among
-    them, and a person writer's own personal collection."""
-    gf = await namespace_labels.grant_facts(ctx.org, ctx.target, names)
-    everyone: dict[str, RemovalRule] = {n: "everyone" for n in gf.granted_everyone}
-    everyone.update(dict.fromkeys(gf.org_readable, "org_readable"))
+    default label, from the org's cached settings; those of `names` granted to everyone in
+    the org, with the removal rule each takes; the access mirrors among them; and a person
+    writer's own personal collection. The public reaches no target, and no name is granted
+    to the public (`namespace_labels.everyone_granted`)."""
+    everyone, org_readable = await namespace_labels.everyone_granted(ctx.org, names)
+    granted: dict[str, RemovalRule] = {n: "everyone" for n in everyone}
+    granted.update(dict.fromkeys(org_readable, "org_readable"))
     return TargetFacts(
         namespace=ctx.target,
-        default_label=gf.default_label,
-        public_reachable=gf.public_reachable,
-        granted_public=gf.granted_public,
-        granted_everyone=everyone,
+        default_label=await namespace_labels.default_label(ctx.org, ctx.target),
+        granted_everyone=granted,
         mirrors=frozenset(n for n in names if naming.is_mirror_name(n)),
         personal_collection=await _personal_collection(ctx, names),
     )
@@ -505,7 +508,7 @@ async def _personal_collection(ctx: WriteContext, names: Collection[str]) -> str
             continue
         try:
             owner = await namespace_owner(get_client(), ctx.org, n)
-        except Exception as e:
+        except Exception as e:  # an unread owner refuses the write (503), never decides a removal
             raise LabelStateUnavailable("A personal collection's owner could not be read.") from e
         if owner and owner.lower() == person:
             return n

@@ -13,7 +13,7 @@ from typing import Any, NamedTuple
 from uuid import UUID
 
 from server.core import label_scope, pg, usage_counters
-from server.core.ch import sequential_reads_active
+from server.core.ch import decision_reads, query_step_tag, sequential_reads_active
 from server.core.datetimes import as_aware_utc, naive_utc_now
 from server.core.hashing import hash_text, served_content_sha256
 from server.core.label_scope import LabelScope
@@ -1850,23 +1850,25 @@ async def label_heads_by_keys(
 ) -> list[dict[str, Any]]:
     """The head `get_many_by_keys` answers for each of `memory_keys`, by its namespace and
     label columns alone (`_LABEL_HEAD_COLUMNS`), located with sequential consistency as for
-    a read that feeds a write: a write's label reads the memories it cites. Under the
-    Postgres authority from the authority's heads."""
+    a read that feeds a write: a write's label reads the memories it cites, so each
+    statement is a decision statement. Under the Postgres authority from the authority's
+    heads."""
     if not memory_keys:
         return []
-    if pg.enabled():
-        rows = await get_many_by_keys(identity, memory_keys, scope=scope, strong=True)
-        return [{c: getattr(r, c) for c in _LABEL_HEAD_COLUMNS} for r in rows]
-    body, params = _keys_locate(
-        identity,
-        memory_keys,
-        label=await label_scope.scope(identity.org, [identity.namespace]),
-        scope=scope,
-        strong=True,
-        exclude_high_sensitivity=False,
-        columns=", ".join(_LABEL_HEAD_COLUMNS),
-    )
-    return await _located(ch or _default_client(), body, params, memory_keys, strong=True)
+    with query_step_tag("label_heads"), decision_reads():
+        if pg.enabled():
+            rows = await get_many_by_keys(identity, memory_keys, scope=scope, strong=True)
+            return [{c: getattr(r, c) for c in _LABEL_HEAD_COLUMNS} for r in rows]
+        body, params = _keys_locate(
+            identity,
+            memory_keys,
+            label=await label_scope.scope(identity.org, [identity.namespace]),
+            scope=scope,
+            strong=True,
+            exclude_high_sensitivity=False,
+            columns=", ".join(_LABEL_HEAD_COLUMNS),
+        )
+        return await _located(ch or _default_client(), body, params, memory_keys, strong=True)
 
 
 def _keys_locate(

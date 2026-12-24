@@ -24,14 +24,13 @@ from server.core.errors import (
     LabelTooWideError,
     ValidationError,
 )
-from server.core.label_scope import GrantFacts
 from server.core.principals import personal_name
-from server.knowledge.app import document_reads
+from server.knowledge.app import copy_freshness, document_reads
 from server.memory import store as memory_repo
 from server.memory.api.models_crud import MemorySetInput, MemorySetOutput
 from server.memory.app import labels, run_reads, write
 from server.memory.domain.labels import Claims, principal_of
-from server.memory.domain.run_reads import BeginRow, RunReads, ServedEntry
+from server.memory.domain.run_reads import BeginRow, RunReads
 from server.observability import run_context
 
 ORG = "acme"
@@ -46,8 +45,10 @@ PERSON = principal_of(Claims("p1@example.com", token_id="jti-p", person="p1@exam
 STABLE = SimpleNamespace(name="memory.set", maturity="stable")
 EXPERIMENTAL = SimpleNamespace(name="knowledge.upsert", maturity="experimental")
 MIRROR = "acl-0123456789abcdef01234567"
-# The real grant facts, read through the faked label state.
-GRANT_FACTS = namespace_labels.grant_facts
+# The real reads of the grants to everyone and of a cited document's head, kept before the
+# fixture replaces them.
+EVERYONE_GRANTED = namespace_labels.everyone_granted
+READABLE_HEADS = document_reads.readable_heads
 
 
 def _reads(*names: str, key: str = "k", truncated: bool = False) -> RunReads:
@@ -78,6 +79,8 @@ class World:
         # The default label of each namespace, which a read of it records beside it.
         self.labelled: dict[str, tuple[str, ...]] = {}
         self.read_keys: list[str] = []
+        # The names of each read of the label state's incarnations.
+        self.state_reads: list[list[str]] = []
         self.item_reads: list[tuple[str, str, tuple[str, ...]]] = []
         self.reach_asked: list[str] = []
         self.counted: list[tuple[str, ...]] = []
@@ -100,24 +103,22 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
     async def begin_of(org: str, key: str) -> BeginRow | None:
         return w.begins.get(key) if org == ORG else None
 
-    async def entries_of(org: str, names: Any) -> list[ServedEntry]:
-        found = {*names, *(k for n in names for k in w.labelled.get(n, ()))}
-        return [ServedEntry(n, 0) for n in sorted(found)]
-
     async def facts(org: str, names: Any) -> dict[str, Any]:
+        w.state_reads.append(list(names))
+        if w.fail_state:
+            raise LabelStateUnavailable()
         return {
             n: SimpleNamespace(incarnation=0, default_label=w.labelled.get(n, ())) for n in names
         }
 
-    async def grant_facts(org: str, target: str, names: Any) -> GrantFacts:
+    async def default_label(org: str, namespace: str) -> frozenset[str]:
         if w.fail_state:
             raise LabelStateUnavailable()
-        return GrantFacts(
-            target=target,
-            default_label=frozenset(w.default_label),
-            granted_everyone=frozenset(set(names) & (w.everyone | w.org_readable)),
-            org_readable=frozenset(set(names) & w.org_readable),
-        )
+        return frozenset(w.default_label)
+
+    async def everyone_granted(org: str, names: Any) -> tuple[frozenset[str], frozenset[str]]:
+        asked = set(names)
+        return frozenset(asked & (w.everyone | w.org_readable)), frozenset(asked & w.org_readable)
 
     async def row_reach(org: str, namespace: str, role: Any = None) -> bool | None:
         w.reach_asked.append(namespace)
@@ -143,11 +144,11 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
 
     monkeypatch.setattr(run_reads, "gate", gate)
     monkeypatch.setattr(run_reads, "label_reads", label_reads)
-    monkeypatch.setattr(run_reads, "entries_of", entries_of)
     monkeypatch.setattr(run_reads, "companion_of", companion_of)
     monkeypatch.setattr(run_reads, "_reads", lambda: SimpleNamespace(begin_of=begin_of))
-    monkeypatch.setattr(labels.namespace_labels, "grant_facts", grant_facts)
     monkeypatch.setattr(labels.namespace_labels, "facts", facts)
+    monkeypatch.setattr(labels.namespace_labels, "default_label", default_label)
+    monkeypatch.setattr(labels.namespace_labels, "everyone_granted", everyone_granted)
     monkeypatch.setattr(authz, "row_reach", row_reach)
     monkeypatch.setattr(memory_repo, "label_heads_by_keys", label_heads_by_keys)
     monkeypatch.setattr(document_reads, "readable_heads", readable_heads)
@@ -212,7 +213,7 @@ async def test_an_unread_grant_is_derivation_pending(
     async def down(org: str, principals: Any) -> set[str]:
         raise TimeoutError("down")
 
-    monkeypatch.setattr(labels.namespace_labels, "grant_facts", GRANT_FACTS)
+    monkeypatch.setattr(labels.namespace_labels, "everyone_granted", EVERYONE_GRANTED)
     monkeypatch.setattr(sharing, "audience_collections", down)
     world.records["tok:jti-x::"] = _reads("col-a")
     with pytest.raises(DerivationPendingError) as e:
@@ -242,6 +243,76 @@ async def test_an_unread_item_is_derivation_pending(world: World) -> None:
     with pytest.raises(DerivationPendingError) as e:
         await _label(refs=("memory:r1/k",))
     assert isinstance(e.value.__cause__.__cause__, TimeoutError)
+
+
+@pytest.mark.parametrize(
+    ("held", "uri"),
+    [
+        pytest.param(
+            copy_freshness.Withheld(unread=frozenset({"docs"})),
+            "source-doc:0123456789abcdef/a.md",
+            id="copy stamps unread",
+        ),
+        pytest.param(
+            copy_freshness.Withheld(tagged=frozenset({("docs", "source:wiki")})),
+            "a.md",
+            id="tags unread",
+        ),
+    ],
+)
+async def test_a_cited_document_whose_withholding_is_unread_is_derivation_pending(
+    world: World, monkeypatch: pytest.MonkeyPatch, held: Any, uri: str
+) -> None:
+    """Fails when a document address left out because what the namespace withholds could
+    not be read is answered as a missing document: the write would be stored without the
+    document's namespace in its label."""
+
+    async def withheld_for(org: str, pairs: Any, **_: Any) -> Any:
+        return held
+
+    async def tags_down(*_: Any, **__: Any) -> Any:
+        raise TimeoutError("down")
+
+    stored: list[Any] = []
+
+    async def write_once(input: Any, **_: Any) -> Any:
+        stored.append(input)
+        return MemorySetOutput(version=1)
+
+    monkeypatch.setattr(document_reads, "readable_heads", READABLE_HEADS)
+    monkeypatch.setattr(copy_freshness, "withheld_for", withheld_for)
+    monkeypatch.setattr(copy_freshness.documents, "tags_of", tags_down)
+    monkeypatch.setattr(write, "_handle_memory_set", write_once)
+    monkeypatch.setattr(
+        labels.WriteContext, "current", classmethod(lambda cls, org, target, op: _ctx())
+    )
+    body = MemorySetInput(
+        org=ORG,
+        namespace="c",
+        agent="a",
+        memory_key="k",
+        value="v",
+        derived_from=[f"knowledge:docs/{uri}"],
+    )
+    with pytest.raises(DerivationPendingError) as e:
+        await write.handle_memory_set_op(body)
+    assert isinstance(e.value.__cause__.__cause__, copy_freshness.StampsUnread)
+    assert e.value.status_code == 503 and stored == []
+
+
+async def test_the_label_state_is_read_once_for_declared_namespaces_and_items(
+    world: World,
+) -> None:
+    """Fails when the declared namespaces, the unread ones and the items' targets each read
+    their incarnations apart: one statement for all of them, and one more only for the
+    namespace a default label names."""
+    world.reach["r9"] = False
+    world.labelled["r1"] = ("hr",)
+    world.memory[("r2", "k")] = _row("r2")
+    with pytest.raises(LabelTooWideError) as e:
+        await _label(refs=("memory:r2/k",), names=("r1", "r9"))
+    assert e.value.extra["namespaces"] == ["hr", "r1", "r2", "r9"]
+    assert world.state_reads == [["r1", "r2", "r9"], ["hr"]]
 
 
 async def test_a_stable_op_stores_an_undeclared_bot_write_unchecked(world: World) -> None:
@@ -326,6 +397,8 @@ async def test_removed_namespaces_leave_an_empty_label(world: World) -> None:
     got = await _label(op=EXPERIMENTAL)
     assert got.checked and got.entries == ()
     assert got.reach_removed == ("e1#0:everyone", "k#0:default_label")
+    # The target's default label comes from the org's cached settings: no incarnation read.
+    assert world.state_reads == []
 
 
 @pytest.mark.parametrize(

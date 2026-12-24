@@ -15,13 +15,12 @@ from pydantic import BaseModel, Field, StringConstraints
 from server.core.naming import NAMESPACE_MAX_LEN
 from server.operations.base import MCP_HIDDEN
 
-# The references one memory write may cite: a fixed bound, the default of the documents'
-# `knowledge_derived_from_max`.
+# not a setting: the wire contract's bound on the references one memory write may cite,
+# the default of the documents' `knowledge_derived_from_max`
 DERIVED_FROM_REFS_MAX: Final = 50
-# The namespaces `labels` may name: write_label_max_namespaces' upper bound.
+# not a setting: the wire contract's bound on the namespaces `labels` may name,
+# write_label_max_namespaces' upper bound
 LABELS_MAX: Final = 64
-# A run id's bound, as run.begin applies it.
-RUN_ID_MAX_CHARS: Final = 128
 
 LabelName = Annotated[str, StringConstraints(min_length=1, max_length=NAMESPACE_MAX_LEN)]
 # 'memory:<namespace>/<key>' or 'knowledge:<namespace>/<source_uri>'.
@@ -38,7 +37,7 @@ class LabelFields(BaseModel):
 
     derived_from_run: str = Field(
         default="",
-        max_length=RUN_ID_MAX_CHARS,
+        max_length=128,
         json_schema_extra=MCP_HIDDEN,
         description=(
             "A run whose recorded reads this write derives from; they join its label. Default none."

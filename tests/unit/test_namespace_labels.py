@@ -641,11 +641,23 @@ async def test_no_fallback_of_the_op_gate_admits_a_namespace_with_a_default_labe
     assert asked == []
 
 
-# --- the grant facts of a write's removals ----------------------------------------------
+# --- what a write's removals read ------------------------------------------------------
+
+
+async def _no_incarnation_read(org: str, names: Any) -> dict[str, int]:
+    raise AssertionError("an incarnation was read")
 
 
 @pytest.mark.usefixtures("hidden")
-async def test_grant_facts_tell_org_readable_code_from_collections_granted_to_everyone(
+async def test_a_targets_default_label_comes_from_the_cached_settings_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(namespace_labels, "_incarnations", _no_incarnation_read)
+    assert await namespace_labels.default_label(ORG, HIDDEN) == {"hr"}
+    assert await namespace_labels.default_label(ORG, OPEN) == frozenset()
+
+
+async def test_the_grants_to_everyone_tell_org_readable_code_from_collections(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from server.auth import sharing
@@ -657,20 +669,14 @@ async def test_grant_facts_tell_org_readable_code_from_collections_granted_to_ev
     async def org_readable(org: str, namespace: str) -> bool:
         return namespace == "code-a"
 
-    async def no_incarnations(org: str, names: Any) -> dict[str, int]:
-        return {}
-
-    monkeypatch.setattr(namespace_labels, "_incarnations", no_incarnations)
+    monkeypatch.setattr(namespace_labels, "_incarnations", _no_incarnation_read)
     monkeypatch.setattr(sharing, "audience_collections", audience_collections)
     monkeypatch.setattr(authz, "is_org_readable_code_namespace", org_readable)
-    facts = await namespace_labels.grant_facts(ORG, HIDDEN, ["col-all", "code-a", "r1"])
-    assert facts.default_label == {"hr"}
-    assert facts.granted_everyone == {"col-all", "code-a"}
-    assert facts.org_readable == {"code-a"}
+    everyone, code = await namespace_labels.everyone_granted(ORG, ["col-all", "code-a", "r1"])
+    assert (everyone, code) == ({"col-all", "code-a"}, {"code-a"})
 
 
-@pytest.mark.usefixtures("hidden")
-async def test_grant_facts_that_cannot_read_a_grant_say_the_label_state_is_unread(
+async def test_grants_to_everyone_that_cannot_be_read_say_the_label_state_is_unread(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from server.auth import sharing
@@ -678,11 +684,7 @@ async def test_grant_facts_that_cannot_read_a_grant_say_the_label_state_is_unrea
     async def audience_collections(org: str, principals: Any) -> set[str]:
         raise TimeoutError("grants down")
 
-    async def no_incarnations(org: str, names: Any) -> dict[str, int]:
-        return {}
-
-    monkeypatch.setattr(namespace_labels, "_incarnations", no_incarnations)
     monkeypatch.setattr(sharing, "audience_collections", audience_collections)
     with pytest.raises(namespace_labels.LabelStateUnavailable) as e:
-        await namespace_labels.grant_facts(ORG, HIDDEN, ["col-all", "r1"])
+        await namespace_labels.everyone_granted(ORG, ["col-all", "r1"])
     assert isinstance(e.value.__cause__, TimeoutError)
