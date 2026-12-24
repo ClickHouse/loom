@@ -266,6 +266,8 @@ for (const width of [375, 1024]) {
       await withRows(page);
       await open(page, "/admin/review_queue?tab=proposals");
       const check = page.getByRole("checkbox", { name: "Select alerts/threshold/lane-1" });
+      // A coordinate tap cannot scroll a row into view on a phone.
+      await check.evaluate((el) => el.scrollIntoView({ block: "center" }));
       let checked = false;
       for (const [dx, dy] of [
         [-20, 0],
