@@ -395,7 +395,9 @@ more than its people: at three people a pass polls 75 such sources, and at 500 p
 turn holds 501 requests. With `summaries` on, each person's window also sends the
 summaries listing.
 A `slack` source's count is its token check, one page of the app's channels and one page
-of the channel's last three UTC days (leg 1); the token check has no documented rate.
+of the channel's last three UTC days (leg 1); the token check has no documented rate. An
+[archive import](#archive-import) asks the upstream nothing beyond the turn's channel
+statuses and the author names a rule compares, which live sync looks up too.
 A `github` source's count is the installation's token, one page of the repositories the
 installation reaches and one page of issues updated since the last turn for each
 repository: two more than its repositories while that page of 100 names every one of
@@ -4060,12 +4062,12 @@ it once the reaction was cleared, and keeps it waiting while the controls cannot
 
 An archive import loads a Slack workspace export, held as upload parts, into the
 addresses live sync writes. A namespace admin records one as a job with
-`knowledge.source.import_archive` and its dry run. No sync worker turn takes a job on
-yet: a recorded job stays `previewing`, or `cancelling` after a cancel, until it stalls
-after seven days, and holds its source's one open job until then. The op writes a job
-only once every live process runs the migration that brings the job table, the rule that
-reads a job's state, the hold on a job's upload parts and the guard that keeps live sync
-off an imported copy.
+`knowledge.source.import_archive` and its dry run, and the source's sync turns preview it:
+what the import would write, and why each message or day file it leaves out is left out.
+A previewed job writes nothing yet, and no turn takes a confirmed one on. The op writes a
+job, and a turn reads one, only once every live process runs the migration that brings
+the job table, the rule that reads a job's state, the hold on a job's upload parts and
+the guard that keeps live sync off an imported copy.
 
 **The op.** `server/knowledge/app/archive_import.py` serves two modes, `dry_run` with
 `upload_ids` and `cancel_job`; a call sends exactly one (`MODE_REQUIRED`,
@@ -4103,11 +4105,106 @@ frees its parts (a job whose undo waits or runs reads the ended state under the 
 job in a later build's state is ended by that build. A failure there is logged and the
 removal goes on, and a job it left open stalls after seven days.
 
+**The preview.** After its live legs, a source's turn runs the archive leg
+(`server/knowledge/app/archive_leg.py`) on the source's oldest `previewing` job, with the
+turn's own channel statuses (`source_sync_slack._ArchiveSide`). The live legs write first,
+so a copy they hold wins.
+
+The leg first settles the source's jobs no leg drives again:
+
+- a cancelled preview or run ends `cancelled`;
+- a stalled import ends `failed` (`job_stalled`);
+- a stalled undo gets back the ended state it started from.
+
+The job then waits, paused (`screen_unavailable`), until every replica runs the secret
+screen. A walk that stopped in a channel the turn cannot settle pauses there
+(`state_unreadable`) before the export is opened.
+
+The leg reads the export's member list and `users.json` before anything else:
+
+- an export of another workspace ends `refused` (`archive_wrong_workspace`), with no
+  channel's day file read;
+- an export this does not read (no `channels.json`, a list or day file that is no JSON
+  list, a broken ZIP) ends `refused` with `archive_unreadable` and its reason;
+- stored parts that are gone end the job `failed` (`archive_parts_missing`).
+
+Each of these endings logs one warning with its code and reason.
+
+Each channel of `channels.json` is admitted by the turn's statuses:
+
+- one the source does not read live now (not held, or followed and waiting for its
+  notice) is `not_read_live`, with its `live_status`;
+- one the turn could not settle is `state_unreadable`;
+- a private, shared, deleted or archived one, or one without the app, takes its status,
+  and so does a public channel a private source holds (`channel_public`) or a group
+  direct message (`not_a_channel`).
+
+Those, the channels the request leaves out (`outside_request`) and every direct, group and
+multi-person conversation (`conversation_not_read`) are counted as day files from the
+member list and never read.
+
+An admitted channel's day files are read twice. The first pass builds its thread index:
+each thread's root day apart from its reply days, keeping only the threads that cross
+days, and the day files holding messages of another UTC day than their own. The second
+plans its documents: each thread whole at its root's day, and each UTC day's messages
+outside any thread as the channel-day. A day's threads take their replies from other days
+through the index, each other day file read once for all of them. A channel-day takes its
+messages from every day file holding them, so an export cut at another midnight than
+UTC's still gives the channel-days live sync writes, at their addresses.
+
+Each planned document meets, in order:
+
+- the floor: a thread at or after the channel's read floor, and any message of the
+  floor's UTC day or later outside a thread, is `live_window`;
+- the held address: a copy there is `exists_live` or `already_imported`;
+- live sync's rules, with nothing recorded: the exclusion list (`excluded`), the bound on
+  one item's messages (`too_large`), the opt-out reaction (`opted_out`, a thread whole or
+  a day's message), retention (`retention`, by the message for a thread), the source's
+  rules (`rule`) and the authors it excludes (`answer_app_post`, each message, so a
+  thread such an author started keeps the replies others wrote);
+- the source's refuse policy on its render (`secret_refused`); a detector failure holds
+  the text, as a write's screen does, so the item stays planned;
+- the room the source's document bound and the org's documents limit leave
+  (`source_full`), the org's count read once a leg.
+
+A reply whose root the export lacks is `root_not_in_archive`, and so is a reply on another
+day than a root in a day file past the reader's bounds. A name a rule compares that cannot
+be looked up pauses the job (`participants_unreadable`). Messages count as live sync
+writes them, so the figures add up: `messages` is the messages skipped plus those planned,
+and `not_read` the day files never read.
+
+The leg saves its counts and position on the job row at most every 10 seconds and at each
+stop. A channel's index goes on the job's `index` row, so a later turn resumes without
+reading a day file twice for its index; the leg encodes and decodes that row in a worker
+thread. `days_read` of `days_total` shows the progress before any message is counted.
+
+The preview ends `previewed` with `preview_sha256`, a hash of the request and its counts,
+and an expiry 24 hours later, while the job holds its parts. Other endings and stops:
+
+- a leg failing five turns in a row ends the job `failed` (`leg_failed`);
+- a cancel stops it at the next day file, its counts kept;
+- a channel whose status changed since the walk stopped in it starts the preview over;
+- a new pause asks for one more turn, so an error that passes costs a request gap.
+
+One leg runs in a process at a time, whichever concurrent sync or request worker turns
+ask, so a process holds one leg's memory at most: two upload parts, one day file and its
+parse tree, the channel's thread index and 64 MiB of parsed day files kept to gather
+replies. A sync pass gives its turns, the mirrored sources' among them, 300 seconds of leg
+time in all, which they spend in common (`source_sync.ARCHIVE_LEG_MAX_S`), and a request
+worker pass 30 (`ARCHIVE_PROMPT_LEG_MAX_S`), so a sync request's turn still starts within
+a minute behind an import; the pass's own end stops a leg too. A leg that finds the
+process's slot taken, its pass's leg time spent or the pass ended does no work and asks
+for a later turn. A leg that stops with work left asks for the next turn once it leaves
+the slot, and a request that turn settles leaves no idle hold (`TurnResult.continues`), so
+the request worker starts it after the request gap. A request the namespace's sources
+lease refuses is logged and leaves the job, its position saved, to the next sync pass.
+
 **Jobs.** `loom.knowledge_source_archive_imports`
 (`server/knowledge/store/archive_imports.py`) holds one `job` row per job, one row per
 decision a person makes on it (`preview`, `confirm`, `cancel`, `undo_preview`, `undo`),
-and an `index` row with the thread index of the channel the import reads, which no job
-read returns. Each row key has one writer, so a progress write never replaces a decision.
+and an `index` row with the thread index of the channel the import reads and its day
+files holding another UTC day, which no job read returns. Each row key has one writer, so
+a progress write never replaces a decision.
 One rule reads a job's state from these rows (`archive_jobs.effective_state`): it folds in
 the decisions the worker has not acted on (a confirm on a preview reads `queued`, a cancel
 of a run `cancelling`, an undo `undo_queued`), expires an unconfirmed preview 24 hours

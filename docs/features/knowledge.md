@@ -2893,15 +2893,17 @@ column, `request.group_by.0.column.<key>`. A stored request holds no key its op 
 That includes the keys a transport reads off a call itself, such as `consumer` and
 `traffic_class`: a part runs through no transport, so nothing would read them. When the
 keys cannot all be listed (an empty name, one that is not valid UTF-8, or names past
-2,048 bytes together), one error at `request` names none of them. An error the op's input
-gives under a key inside a request field is the op's own, such as an unknown key of
-`links`, which refuses one itself, or a `live` part's `params` key past 64 characters,
-and it judges that key alone: one that cannot be listed (an empty name, one that is not
-valid UTF-8, or one past 2,046 bytes as an answer lists it) ends the error's place at its
-parent, such as `request.links` or `request.params`, and the message says a key's name is
-not shown. A sibling key that can be listed is still named, and each key that cannot gets
-an error of its own. The set's own 422 places its errors by the same rule, such as the
-error for a part's key other than `id`, `kind`, `request` and `bindings`
+2,048 bytes together), one error at `request` names none of them. The op's input gives
+its own error under a key inside a request field, such as for an unknown key of `links`,
+which refuses one, or a `live` part's `params` key past 64 characters. Such an error
+judges that key alone: an empty name, or one past 2,046 bytes as an answer lists it, ends
+the error's place at its parent, such as `request.links` or `request.params`, and the
+message says a key's name is not shown. A sibling key that can be listed is still named,
+and each key that cannot gets an error of its own. A key of `links` that is not valid
+UTF-8 is refused at `request.links`, and the message, in the input's own words, does not
+say a key's name is not shown: the input refuses the field's keys before it reads any.
+The set's own 422 places its errors by the same rule, such as the error for a part's key
+other than `id`, `kind`, `request` and `bindings`
 ([the error envelope](../reference/errors.md#the-error-envelope-over-http)). Only a set
 checks the keys: a list or an approval reads a stored version as it was stored. From the
 command line, with the declaration in a file:
@@ -8138,10 +8140,9 @@ filters count.
 [person grouping](namespaces-and-sharing.md#person-grouping) off, naming the refused
 `fields` and the namespaces (`denied_in`), and each of those namespaces gets an audit
 row, whether or not the field's class is hidden from you. A filter on one person still
-works there, unless the field's class is hidden from you (403 `field_class_not_granted`):
-`facets: {"assignee": "<address>"}` keeps that person's items, and the other fields are
-counted. A filter on a hidden field is refused before the person-grouping check, so its
-403 writes no person-grouping audit row.
+works there: `facets: {"assignee": "<address>"}` keeps that person's items, and the other
+fields are counted. A filter on a field whose class is hidden from you is refused 403
+`field_class_not_granted` before the person-grouping check and writes no audit row.
 
 `knowledge.source.list` answers `facet_fields`, each field the namespace's active
 sources declare with its declared `types` and `masked: true` when its class is one your

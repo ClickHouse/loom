@@ -193,6 +193,7 @@ CACHE_NAMES = frozenset(
         "identity.link_suggestions",
         "identity.namespace_rows",
         "identity.ontology_cardinality",
+        "identity.person_kinds",
         "identity.protected_counts",
         "identity.retention_stamps",
         "identity.taxonomy",

@@ -1068,7 +1068,7 @@ predicates and definer clauses are included in the entity version digest.
 
 Four event columns answer, per call, what it returned, why it failed, which bot made it
 and whether it was marked. The views compute the first two from the row's argument map,
-which they do not grant (`_DERIVED` in `server/insights/domain/analysis.py`):
+which they do not grant (`DERIVED_EVENT_COLUMNS` in `server/insights/domain/analysis.py`):
 
 | Column           | What it holds                                                                                                                                                                                                                                                                     |
 | ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

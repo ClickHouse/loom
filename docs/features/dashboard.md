@@ -2210,9 +2210,9 @@ page, with its query string. There a person can:
   hits asks no counts and keeps those of the first. A field whose values are masked for
   you ([field classes](../architecture/sharing.md#field-classes)) is counted only once its
   count is turned on, lists its counts as text that filters by nothing, and has no filter
-  control; a pick of it, such as one carried in a link, is not sent and is listed under
-  **Filters on masked fields** with a remove button. A person field is counted only once
-  its count is turned on, and a place that denies
+  control; a pick of it, such as one carried in a link, is not sent and is listed as not
+  applied, since your access does not include the field's class, with a remove button. A
+  person field is counted only once its count is turned on, and a place that denies
   [person grouping](namespaces-and-sharing.md#person-grouping) offers no person count.
   When a search is refused because another namespace it reads denies it, the panel stops
   counting person fields, says which fields it stopped counting, and searches again.
