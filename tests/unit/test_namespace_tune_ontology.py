@@ -21,6 +21,7 @@ from typing import Any
 
 import pytest
 
+from server.identity.api.models_namespace_catalog import NamespaceRegisterOntologyInput
 from server.identity.api.models_namespace_tune import NamespaceTuneInput, NamespaceTuneOutput
 from server.identity.app import namespace_tune as tune
 from server.identity.app import namespace_tune_ontology as onto
@@ -204,14 +205,33 @@ async def test_a_stated_verb_drafts_an_accept_and_a_reject(world: World) -> None
     ]
     drafts, out, run = await _drafts(max_ontology_proposals=1)
     (d,) = drafts
-    args = {"org": "o", "namespace": "ns", "kind": "relation_verb", "name": "depend_on"}
+    args = {
+        "org": "o",
+        "namespace": "ns",
+        "kind": "relation_verb",
+        "name": "depend_on",
+        "description": "",
+        # Both writes name the state the draft was read at: no entry of this kind and name.
+        "if_match_sha256": "absent",
+    }
     assert (d.target, d.proposed, d.current) == ("namespace.ontology", "depend_on", "")
     assert d.id == tune.proposal_id("namespace.ontology", "relation_verb:depend_on")
     assert "the stemmed form triples store it in" in d.rationale
     assert (d.apply.op, d.apply.required_role) == ("namespace.register_ontology", "admin")
-    assert d.apply.args == {**args, "description": "", "status": "accepted"}
+    assert d.apply.args == {**args, "status": "accepted"}
     assert d.reject is not None and d.reject.op == "namespace.register_ontology"
-    assert d.reject.args == {**args, "description": "", "status": "tombstoned"}
+    assert d.reject.args == {**args, "status": "tombstoned"}
+    assert (
+        d.apply.guard
+        == d.reject.guard
+        == (
+            "The name must still be unregistered: an entry of this kind and name that the "
+            "namespace stored since the drafts were read, at any status, refuses the write."
+        )
+    )
+    # The register reads the precondition from either write as drafted.
+    for write in (d.apply, d.reject):
+        assert NamespaceRegisterOntologyInput(**write.args).if_match_sha256 == "absent"
     assert d.evidence.supporting_count == 7
     assert "9 distinct pairs of entities across 7 memories" in d.rationale
     assert (d.affected_agents, d.affected_agents_total) == (["bot"], 1)
@@ -220,7 +240,7 @@ async def test_a_stated_verb_drafts_an_accept_and_a_reject(world: World) -> None
     assert world.identity_reads == [["id-depend_on"]]
     assert [s["memory_key"] for c in world.cited for s in c] == ["notes/depend_on"]
     # The names its text says in words, none spelled out there.
-    assert d.refs == ["namespace.list_ontology", "memory.set_from_messages"]
+    assert d.refs == ["if_match_sha256", "namespace.list_ontology", "memory.set_from_messages"]
     assert _prose_names(d) == []
 
 
@@ -483,7 +503,7 @@ async def test_the_server_keeps_only_safe_types_from_the_reply(world: World) -> 
         and "zed" not in person.rationale
     )
     assert "register the name again with a description" in drafts[1].limits
-    assert person.refs == ["draft_entity_types", "memory.set_from_messages"]
+    assert person.refs == ["if_match_sha256", "draft_entity_types", "memory.set_from_messages"]
     assert drafts[1].refs == [*person.refs, "namespace.register_ontology"]
     assert [_prose_names(d) for d in drafts] == [[], [], []]
     (call,) = world.calls
