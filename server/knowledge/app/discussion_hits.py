@@ -181,7 +181,7 @@ async def document_discussion(
     *,
     include_turns: bool,
     start: int = 0,
-    persons: bool = True,
+    persons: bool,
 ) -> DiscussionDocument | None:
     """The meeting or chat fields of `row`'s revision from `tm`, its turn map as
     `turn_map_of` read it (with its turns for `include_turns`); with `include_turns`, the

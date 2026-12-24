@@ -118,7 +118,7 @@ def _discussion(row: DocumentRow, *, include_turns: bool = True, cursor: str | N
     async def read() -> Any:
         tm = await discussion_hits.turn_map_of("acme", row, with_turns=include_turns)
         return await discussion_hits.document_discussion(
-            "acme", row, tm, include_turns=include_turns, start=start
+            "acme", row, tm, include_turns=include_turns, start=start, persons=True
         )
 
     return asyncio.run(read())
