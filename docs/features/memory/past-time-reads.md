@@ -478,7 +478,12 @@ The search reads the version history of the addressed namespace and nothing else
    fused candidates the guards did not judge. A row of the block that the guards
    turn down once its text is read (the erasure fence hides it, or its version has left
    the history) takes none of the `top_k` places: the next kept candidates are served
-   in its place, from one further read of at most `top_k` of them.
+   in its place, from one further read of at most `top_k` of them. A hit served that
+   only the words leg returned, whose text has its stored vector (the vector leg ranked
+   it past its limit, or its
+   [codes-first](../../architecture/clickhouse.md#vector-storage) shortlist left it
+   out), is then given that vector's distance from one more read of each kind among the
+   hits served, a statement per form field's worth of them, and keeps its place.
 5. **A key whose history is behind its row** is no candidate, since the legs rank
    versions of the history. One statement reads the rows in the request's scope that the
    history holds no version of, at most 1,000 of them, and the coverage lists `pending`
@@ -487,15 +492,20 @@ The search reads the version history of the addressed namespace and nothing else
 
 Each hit carries, beside the fields of a hit of today's search:
 
-| Field                                                   | Meaning                                                                                              |
-| ------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| `matched_on`                                            | `vector` (the stored vector of a text unchanged since) or `words`. A `words` hit has `similarity` 0. |
-| `version`, `recorded_at`, `actor`                       | The version served, when it was recorded and who wrote it.                                           |
-| `since`, `superseded_at`                                | `current` when the key still holds that text, else `changed` and when the next version replaced it.  |
-| `valid_from`, `valid_to`, `valid_basis`, `status_dated` | When the content holds and whether its writer stated it, as on a read by key.                        |
-| `withheld`                                              | `refused` on a hit whose text a later deletion withholds; its `content_excerpt` is empty.            |
+| Field                                                   | Meaning                                                                                                                                                                                                                                                                                          |
+| ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `matched_on`                                            | `vector`: the similarity is that of the stored vector of a text unchanged since, whichever leg returned the hit. `words`: none was measured (the text has no stored vector, a shared copy has none at its version, or the search ranked no vector, as in `lexical` mode), and `similarity` is 0. |
+| `version`, `recorded_at`, `actor`                       | The version served, when it was recorded and who wrote it.                                                                                                                                                                                                                                       |
+| `since`, `superseded_at`                                | `current` when the key still holds that text, else `changed` and when the next version replaced it.                                                                                                                                                                                              |
+| `valid_from`, `valid_to`, `valid_basis`, `status_dated` | When the content holds and whether its writer stated it, as on a read by key.                                                                                                                                                                                                                    |
+| `withheld`                                              | `refused` on a hit whose text a later deletion withholds; its `content_excerpt` is empty.                                                                                                                                                                                                        |
 
-Every field of a hit comes from the version row, never from today's row.
+Every field of a hit comes from the version row, never from today's row, but these: a
+measured `similarity` and `distance` are those of today's stored vector of a text
+unchanged since (`todays` names `vectors`), and `matched_on` says whether one was
+measured; `rank_score` is the fusion's, and under `explain` its `score_components` say
+when the cap seated the key's newest version; `since`, `superseded_at` and `withheld`
+say what happened to the key afterwards.
 
 The answer's `coverage` has the shape described above, and three things are particular
 to a search:

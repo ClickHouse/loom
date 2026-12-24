@@ -2525,12 +2525,13 @@ attendees once read, and its groups are the one part that can go stale: every tu
 opens the meeting store on the source's credential first brings each stored copy's groups
 to the source's, a batch at a time as the folder turn rewrites a list, then records the
 listing row with its start, a turn cut short after that included. A list left unwritten
-or a publication owed holds the row back. The source's own state keeps a digest of the
-groups the last rewrite of every list left, and a turn whose groups match it records the
-row without reading a list: every copy, those it wrote included, names them already. A
-turn whose groups do not match clears the digest before it writes a copy. A turn whose
-credential the store refuses, or whose account is over the user bound, records none:
-either stops the source until an admin acts, and its copies lapse with it.
+or a publication owed holds the row back, and the note that says why leads the turn's
+state, ahead of its error. The source's own state keeps a digest of the groups the last
+rewrite of every list left, and a turn whose groups match it records the row without
+reading a list: every copy, those it wrote included, names them already. A turn whose
+groups do not match clears the digest before it writes a copy. A turn whose credential
+the store refuses, or whose account is over the user bound, records none: either stops
+the source until an admin acts, and its copies lapse with it.
 
 A [permission list](#the-permission-list) is stored only in a mirror: in any other
 namespace every reader of the namespace would read the document. The row builder
@@ -4302,8 +4303,10 @@ Each planned document meets, in order:
   a day's message), retention (`retention`, by the message for a thread), the source's
   rules (`rule`) and the authors it excludes (`answer_app_post`, each message, so a
   thread such an author started keeps the replies others wrote);
-- the source's refuse policy on its render (`secret_refused`); a detector failure holds
-  the text, as a write's screen does, so the item stays planned;
+- the namespace's keep-out entries (`excluded: person`, by the message);
+- the source's refuse policy on the text the write would store, without the boilerplate
+  the source's profile strips (`secret_refused`); a detector failure holds the text, as a
+  write's screen does, so the item stays planned;
 - the room the source's document bound (`knowledge_source_max_documents`, less the
   copies it holds) and the org's documents limit leave (`source_full`), the org's count
   read once a leg.
@@ -4335,7 +4338,9 @@ same order (the channel-days each day file plans, then the threads rooted on tha
 under the same rules, and writes each document they keep by live sync's own write of a
 thread or channel-day (`_ArchiveSide.write`): class `imported`, the sync worker's
 actor, the source's tag, the names the export holds and the job's id in
-`source_import_job`. Each write reads the address's head first, under either
+`source_import_job`. A member-access source's private channel is written in the
+namespace's mirror with the access list of the channel's members, as its live copies
+are. Each write reads the address's head first, under either
 storage authority: a copy this job wrote counts as written with no second write, which
 makes a resumed day file exact; any other copy holds the address (`exists_live`,
 `already_imported`), and a copy another writer holds refuses it (`write_refused`). A
@@ -4353,6 +4358,23 @@ next day file, and what it wrote stays. A cancel can read a job queued, and answ
 cancelled, while a leg starts it, so the leg reads the decisions again once its row reads
 `running`, and the import's first day file reads them too: a cancel found then ends the
 job before it writes.
+
+**Keep-out entries.** A document the import writes passes through the namespace's
+keep-out entries as a live write does ([speaker erasure](speaker-erasure.md#suppression)):
+an entry's messages are stored as the placeholder turn, and each is counted once as
+`excluded: person`, a count that names no one, however the document then ends, a refusal
+of the secret screen included. A document an entry erased whole stays out while its text,
+stripped by the source's profile, still writes one of the person's forms, as the write
+refuses it, and the messages the earlier rules left in it count `excluded: person`. The
+preview counts them by the same function that shapes the stored text
+(`discussion_writes.as_stored`: the entries, then the profile's strip rules), with nothing
+written, so a preview and its import agree. Under an entry the leg looks up every person
+a document shows before it counts the entry's messages or writes it, since an entry may
+name a person by email or name alone: a member name the turn cannot read pauses the leg
+(`participants_unreadable`) rather than write their messages. A legal hold on the
+document keeps it whole and counts nothing kept out. An entry removed later brings no
+message back: the stored copy holds the placeholder, and a second import of the export
+counts its documents `already_imported`.
 
 **The undo.** An undo removes the documents a job wrote that nothing has written since.
 `undo_job` with `dry_run` names a job that ended `done`, `cancelled`, `failed` or
@@ -4475,11 +4497,13 @@ it from a partial answer. A `store_deleted` removal of it that rests only on the
 longer returning an old message is dropped and counted, and the turn logs the count. A
 message Slack shows deleted (its tombstone, or a thread it returns with nothing left to
 write) removes it as it removes any copy. Evidence about the channel still reaches it: a
-channel turned private or shared, or deleted, has its archived copies removed with the
-rest, a channel dropped from the source has them retired, and the opt-out reaction, the
-exclusion rules, retention, privacy removal and an admin's delete reach them as they
-reach any copy. A live write of the address drops the key, and the address is live
-sync's from then on.
+channel turned private or shared has its archived copies removed with the rest as
+`channel_change`, a deleted one as `store_deleted`, at most
+`CHANNEL_REMOVALS_PER_TURN` (500) a turn, and a channel dropped from the source has them
+retired. The opt-out reaction, a later exclusion or rule, the retention sweep (by the
+messages' own time, which the copy keeps), privacy removal and an admin's delete reach
+them as they reach any copy. A live write of the address drops the key, and the address
+is live sync's from then on.
 
 ### A revoked token
 

@@ -45,7 +45,7 @@ IDENTITY_KEYS: frozenset[str] = frozenset(
     {"org", "namespace", "agent", "user_id", "session_id", "run_id"}
 )
 # The keys every call may carry, which `unread_keys` never names.
-_CARRIED: Final = TRANSPORT_KEYS | IDENTITY_KEYS
+CARRIED_KEYS: Final = TRANSPORT_KEYS | IDENTITY_KEYS
 
 
 @lru_cache(maxsize=2048)
@@ -69,14 +69,14 @@ def known_fields(
 
 def unread_keys(model: type[BaseModel], args: Any) -> Iterator[str]:
     """The top-level keys of `args` that `model` would silently drop, in the call's order:
-    those it has no field or alias for, less the keys every call may carry (`_CARRIED`).
+    those it has no field or alias for, less the keys every call may carry (`CARRIED_KEYS`).
     No keys when the model keeps or refuses extras itself (`known_fields`)."""
     if not isinstance(args, dict) or not args:
         return
     known = known_fields(model)
     if known is None:
         return
-    yield from (k for k in args if isinstance(k, str) and k not in known and k not in _CARRIED)
+    yield from (k for k in args if isinstance(k, str) and k not in known and k not in CARRIED_KEYS)
 
 
 # Types whose value never validates from a mapping: beside a model in a union, a mapping

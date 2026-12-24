@@ -24148,6 +24148,7 @@ class DiscussionParticipant(TypedDict, total=False):
 
     name: Required[str]
     email: NotRequired[Optional[str]]
+    person: NotRequired[Optional[str]]
 
 
 class KnowledgeFacetExplain(TypedDict, total=False):

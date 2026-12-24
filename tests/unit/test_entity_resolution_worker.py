@@ -912,7 +912,6 @@ def test_every_read_by_ends_takes_two_index_branches_and_no_or_across_the_ends()
         pairs_store.OPEN_NAMING,
         pairs_store.SHUT_NAMING,
         pairs_store.OPEN_SUGGESTION_FORMS,
-        pairs_store.DECISIONS_AMONG,
     ):
         assert not re.search(r"left_address IN [^)]* OR right_address", sql)
 
@@ -986,6 +985,23 @@ async def test_reads_and_deletes_bind_their_lists_a_form_field_at_a_time() -> No
                 assert sum(map(rendered_width, value)) <= FIELD_BYTES, name
     assert sum(len(s.params["pairs"]) for s in reads) == len(pairs)
     assert sum(len(s.params["cuts"]) for s in deletes) == len(cuts)
+
+
+async def test_the_decisions_between_wide_ends_or_each_end_inside_its_own_terms() -> None:
+    # ends wider than one parameter: each end's terms are ORed inside its own
+    # parentheses, and the two ends are ANDed, never ORed across
+    ch = RecordingCH().on(pairs_store.TABLE, [])
+    wide = [f"entity:person/{n:060}" for n in range(2_000)]
+    await pairs_store.decisions_among("acme", "person", [("people", wide)], ch=ch)  # type: ignore[arg-type]
+    (read,) = ch.calls
+    names = [name for name in read.params if name.startswith("ends")]
+    assert len(names) > 1 and sorted(e for n in names for e in read.params[n]) == wide
+
+    def end(column: str) -> str:
+        return "(" + " OR ".join(f"{column} IN {{{n}:Array(String)}}" for n in names) + ")"
+
+    both = f"revoked_at IS NULL AND {end('left_address')} AND {end('right_address')} AND ("
+    assert both in " ".join(read.sql.split())
 
 
 def test_aged_out_rows_are_deleted_up_to_their_own_cut_and_decisions_never() -> None:
