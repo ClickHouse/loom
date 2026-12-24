@@ -8,9 +8,9 @@ in a round trip of its own that signs nobody in (`server.auth.alias_proof`), whi
 the address admits the person, a grant made to it is written under the person's handle
 (`aliases.canonical_subject`), and the gate's grant map holds it, so a grant stored under
 the address before the proof admits the person (`grant_cache.GrantMap`). Every write moves
-the org's grants watermark (`write`), so no process serves a grant map read before it past
-`acl_watermark_poll_seconds`. A removal writes `removed` and keeps the row, so an address
-that was a person's stays known.
+the org's grants watermark (`write`, and a directory retirement's `remove_unchanged`), so no
+process serves a grant map read before it past `acl_watermark_poll_seconds`. A removal
+writes `removed` and keeps the row, so an address that was a person's stays known.
 
 The rows live in the head of the memory authority, the store `aliases._rows` reads the
 accounts from: `loom.person_aliases` in Postgres under the Postgres authority
@@ -702,7 +702,10 @@ async def remove_unchanged(org: str, picked: Sequence[AliasRow]) -> int:
     origin, state and version), read again from its head right before the write: `FINAL`
     past every committed write under ClickHouse-only, `FOR UPDATE` in the write's
     transaction under the Postgres authority, so an admin's or a person's write that landed
-    since stays. Takes no lease: a removal makes no person hold an address. How many."""
+    since stays. A write moves the org's grants watermark as `write` does: under Postgres in
+    its own transaction, under ClickHouse-only once the insert returns or raises; one that
+    writes nothing moves none. Takes no lease: a removal makes no person hold an address.
+    How many."""
     if not picked:
         return 0
     persons = sorted({r.person for r in picked})
@@ -717,19 +720,23 @@ async def remove_unchanged(org: str, picked: Sequence[AliasRow]) -> int:
         ]
 
     if pg.enabled():
-        async with pg.transaction() as conn:
-            stored = await pg_alias_rows.held(conn, org, addresses, persons, lock=True)
+        async with grant_cache.writing() as w:
+            stored = await pg_alias_rows.held(w.conn, org, addresses, persons, lock=True)
             out = changed([AliasRow.of(r) for r in stored])
             if out:
-                await pg_alias_rows.upsert(conn, [asdict(r) for r in out])
-        return len(out)
-    with sequential_reads(), decision_reads():
-        stored = await _held_in_clickhouse(get_client(), org, addresses, persons)
-    out = changed([AliasRow.of(r) for r in stored])
+                await pg_alias_rows.upsert(w.conn, [asdict(r) for r in out])
+                w.changing(org)
+    else:
+        with sequential_reads(), decision_reads():
+            stored = await _held_in_clickhouse(get_client(), org, addresses, persons)
+        out = changed([AliasRow.of(r) for r in stored])
+        if out:
+            async with grant_cache.announced(org):
+                await get_client().insert(
+                    TABLE, [asdict(r) for r in out], settings=committed_insert_settings()
+                )
     if out:
-        await get_client().insert(
-            TABLE, [asdict(r) for r in out], settings=committed_insert_settings()
-        )
+        aliases.invalidate_org(org)
     return len(out)
 
 

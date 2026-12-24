@@ -19112,6 +19112,19 @@ in ClickHouse as before.
      `tests/unit/test_readiness.py` and `tests/unit/test_health_error_text.py` check
      N's side; the mixed-version gate does not check this rule.
 
+799. **A directory alias's retirement moves the org's grants watermark**
+     (`alias_rows.remove_unchanged`; no migration, no stored form, no wire change). N's
+     write of `removed` over each directory alias a whole turn of the org identity source
+     did not prove (at a turn's end, a clear or the retirement pass) moves the org's grants
+     watermark, under Postgres in the write's own transaction, and drops the writing
+     process's grant maps and alias reads at once. N-1's moves none, so while both serve,
+     an alias N-1 retires keeps admitting its person through a grant map read before the
+     write, on either build, for up to `grant_cache_ttl_seconds` (10 s). One N retires
+     reaches every process within `acl_watermark_poll_seconds`, N-1's included, since both
+     builds watch the same watermark. Both builds write rows of one form, and a rollback
+     needs no step. `tests/unit/test_gate_alias_grants.py` checks N's side; the
+     mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

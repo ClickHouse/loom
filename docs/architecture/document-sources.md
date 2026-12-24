@@ -3282,11 +3282,14 @@ directory alias no page of it proved. The proof is of the (person, address) pair
 not of the address: an address another record lists now keeps no alias of a person whose
 record no longer lists it, as when that person left the directory or no longer maps to one
 active account, and the other person's claim, refused while the alias stood, passes at the
-next turn. An alias the turn holds out is not proved again, so the turn retires it too. A
-directory group it did not list keeps no address or held group, so it matches no group
-entry. That retirement, and the count of readers past the per-reader cap, run after the
-turn is proved again but outside the sources lease, whose hold is bounded for a few
-statements: they admit no one, and remove only what the turn did not list.
+next turn. An alias the turn holds out is not proved again, so the turn retires it too.
+The retirement's write of `removed` moves the org's grants watermark, as every alias write
+does, so no cached grant map admits the person by the alias past
+`acl_watermark_poll_seconds`. A directory group it did not list keeps no address or held
+group, so it matches no group entry. That retirement, and the count of readers past the
+per-reader cap, run after the turn is proved again but outside the sources lease, whose
+hold is bounded for a few statements: they admit no one, and remove only what the turn did
+not list.
 
 Each write of the turn holds its source's sources lease from its proof that the source is
 still designated and active, and its read of two keep-out lists, to its insert: the

@@ -2603,9 +2603,11 @@ namespace list names what the gate admits, and `grants.list`, its member count a
   account holds the address. An ASCII address is held by a name or email equal to it in
   any case, the Kelvin sign (U+212A) read as the `k` it lowers to: it is the one character
   beyond ASCII that `str.lower()` lowers into ASCII.
-- Every alias write moves the org's grants watermark (`alias_rows.write`: a claim, a
-  proof, a removal, in the write's own transaction under Postgres), and so does a user
-  erasure's deletion of a person's aliases. A deactivation or registration of an account
+- Every alias write moves the org's grants watermark, in the write's own transaction
+  under Postgres: a claim, a proof, a removal and a page of the org identity source's
+  directory (`alias_rows.write`), the retirement of each directory alias a whole turn did
+  not prove (`alias_rows.remove_unchanged`), and a user erasure's deletion of a person's
+  aliases. A deactivation or registration of an account
   and a link or unlink of an email, which can end an alias's admission, move it too. So
   no cached grant map outlives one of these changes past `acl_watermark_poll_seconds`, as
   none outlives a revoked grant. A registry row whose write moves no grants watermark (a

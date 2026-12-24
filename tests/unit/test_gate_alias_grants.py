@@ -309,6 +309,25 @@ async def test_a_removal_or_a_proof_here_moves_the_watermark_and_applies_at_once
     assert await _marks(kept) == 2
 
 
+@pytest.mark.asyncio
+async def test_a_directory_retirement_here_moves_the_watermark_and_applies_at_once(
+    kept: KeptCH,
+) -> None:
+    """Fails when a retirement's write of `removed` over a directory alias
+    (`alias_rows.remove_unchanged`) leaves the org's cached grant maps and alias generation
+    as they were: the retired alias would keep admitting through a map read before it, here
+    and in every other process, until `grant_cache_ttl_seconds`."""
+    assert (await grant_cache.grant_map(ORG, "ann")).rank("team-a") == 2
+    generation = aliases.generation(ORG)
+    picked = _row("a.smith@old.example", alias_rows.VERIFIED, 1)
+    assert await alias_rows.remove_unchanged(ORG, [picked]) == 1
+    # This process reads again at once; every other one at its next poll.
+    found = await grant_cache.grant_map(ORG, "ann")
+    assert found.rank("team-a") is None and "a.smith@old.example" not in found.held
+    assert await _marks(kept) == 1
+    assert aliases.generation(ORG) > generation
+
+
 class _LostReply(KeptCH):
     """Writes an alias row, then loses the reply."""
 
@@ -401,3 +420,64 @@ async def test_an_alias_write_under_postgres_moves_the_watermark_in_its_transact
         ("acme", None, grant_cache.GRANTS),
         ("globex", None, grant_cache.GRANTS),
     ]
+
+
+@pytest.mark.asyncio
+async def test_a_directory_retirement_under_postgres_moves_the_watermark_in_its_transaction(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a retirement's locked re-read and write of `removed` run in a transaction
+    that moves no grants generation, or when a page whose rows all changed since its pick
+    moves one."""
+    from contextlib import asynccontextmanager
+    from dataclasses import asdict
+
+    from server.auth import pg_alias_rows
+
+    changes: list[Any] = []
+    upserted: list[tuple[Any, list[dict[str, Any]]]] = []
+    reads: list[tuple[Any, bool]] = []
+    conn = object()
+
+    @asynccontextmanager
+    async def writing() -> Any:
+        yield grant_cache.Writing(conn, changes)
+
+    @asynccontextmanager
+    async def transaction() -> Any:
+        yield object()  # a transaction that moves no generation
+
+    unchanged = _row("a.smith@old.example", alias_rows.VERIFIED, 1)
+    rewritten = _row("ann.x@old.example", alias_rows.VERIFIED, 2)
+
+    async def held(
+        c: Any, org: str, addresses: Any, persons: Any, *, lock: bool = False
+    ) -> list[dict[str, Any]]:
+        reads.append((c, lock))
+        return [asdict(unchanged), asdict(replace(rewritten, version=3))]
+
+    async def upsert(c: Any, rows: list[dict[str, Any]]) -> None:
+        upserted.append((c, rows))
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "transaction", transaction)
+    monkeypatch.setattr(grant_cache, "writing", writing)
+    monkeypatch.setattr(pg_alias_rows, "held", held)
+    monkeypatch.setattr(pg_alias_rows, "upsert", upsert)
+    generation = aliases.generation(ORG)
+    assert await alias_rows.remove_unchanged(ORG, [unchanged, rewritten]) == 1
+    assert [(c.org, c.subjects, c.kind) for c in changes] == [(ORG, None, grant_cache.GRANTS)]
+    assert reads == [(conn, True)]
+    ((on, rows),) = upserted
+    assert on is conn
+    assert [(r["address"], r["state"]) for r in rows] == [
+        ("a.smith@old.example", alias_rows.REMOVED)
+    ]
+    assert aliases.generation(ORG) > generation
+    # A page whose every row changed since its pick writes nothing and moves nothing.
+    changes.clear()
+    upserted.clear()
+    generation = aliases.generation(ORG)
+    assert await alias_rows.remove_unchanged(ORG, [rewritten]) == 0
+    assert upserted == [] and changes == []
+    assert aliases.generation(ORG) == generation
