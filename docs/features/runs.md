@@ -1147,7 +1147,8 @@ can say what was used. These lists travel on `run.complete`:
 - **`memories_misled`** — the keys that sent the agent the wrong way. Each gets a `misled`
   event and one `harm` event, whatever the outcome: a run can succeed in spite of a
   memory. A failed run's `memories_used` get `harm` and no `misled`: a run that fails does
-  not say which memory was wrong.
+  not say which memory was wrong. In the SDKs' run handles, `run.misled(...)` (Python) and
+  `RunFinishOptions::memories_misled(...)` (Rust) name them.
 - **`memories_likely_used`** — at most 100 keys the session's client judges were used, from
   what it saw of the session. Each gets a `likely_used` event, which ranks no memory. The
   field is not listed over MCP: an agent knows what it used. The Claude Code and Codex
@@ -2940,6 +2941,7 @@ async with Agent(org="acme", namespace="support", agent="triage-bot") as agent:
         hits = await agent.memory.search("refund exceptions for annual plans")
         run.used(hits["results"][0])  # a hit: its key, with the version it prints
         run.delivered("policy/refunds/annual", "policy/refunds/monthly")  # what the prompt showed
+        run.misled("policy/refunds/2023")  # sent the run the wrong way
         run.final_response = answer["answer"]
 
     replay = await agent.run.get(run.run_id)

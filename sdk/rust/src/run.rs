@@ -193,6 +193,16 @@ impl RunFinishOptions {
         self.input.memories_used = Some(keys.into_iter().map(Into::into).collect());
         self
     }
+
+    /// Keys of memories that sent the run the wrong way. Each is charged whatever the
+    /// outcome, delivered or not, and a key that is also used counts as misled only.
+    /// No key sends no field. A server that predates the field refuses the whole completion
+    /// (422 `UNKNOWN_ARGUMENT`) and closes nothing: send the input that
+    /// [`RunFinishError::Call`] returns again without `memories_misled`.
+    pub fn memories_misled(mut self, keys: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.input.memories_misled = Some(keys.into_iter().map(Into::into).collect());
+        self
+    }
 }
 
 impl fmt::Debug for RunFinishOptions {
@@ -570,11 +580,13 @@ impl RunHandle {
         input.session_id =
             Some(effective_string(identity, "session_id").unwrap_or_else(|| "-".into()));
         validate_finish(&input)?;
-        let override_keys = input.memories_used.take().map(|keys| {
+        let normalize = |keys: Vec<String>| {
             let mut normalized = OrderedKeys::default();
             normalized.extend(keys);
-            normalized.order
-        });
+            normalized
+        };
+        let override_keys = input.memories_used.take().map(|keys| normalize(keys).order);
+        let misled = normalize(input.memories_misled.take().unwrap_or_default());
         let mut ledger = self.context.ledger();
         require_active(&ledger)?;
         if ledger.in_flight != 0 {
@@ -585,14 +597,18 @@ impl RunHandle {
         let (used, filtered_out): (Vec<_>, Vec<_>) = override_keys
             .unwrap_or_else(|| ledger.used.order.clone())
             .into_iter()
+            // A key named both ways is misled only, as the server counts it.
+            .filter(|key| !misled.seen.contains(key))
             .partition(|key| {
                 ledger
                     .delivered
                     .as_ref()
                     .is_none_or(|delivered| delivered.seen.contains(key))
             });
-        if used.len() > 500 {
-            return Err(Error::Input("memories_used permits at most 500 keys".into()).into());
+        for (field, keys) in [("memories_used", &used), ("memories_misled", &misled.order)] {
+            if keys.len() > 500 {
+                return Err(Error::Input(format!("{field} permits at most 500 keys")).into());
+            }
         }
         if input.outcome.is_none() {
             input.outcome = match input.status {
@@ -604,6 +620,7 @@ impl RunHandle {
             };
         }
         input.memories_used = Some(used);
+        input.memories_misled = (!misled.order.is_empty()).then_some(misled.order);
         serde_json::to_vec(&input)
             .map_err(|_| Error::Input("cannot encode run completion".into()))?;
         self.pending = Some(input.clone());
@@ -885,6 +902,46 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn misled_keys_go_with_the_used_ones_and_none_sends_no_field() {
+        let run = || {
+            let run = handle();
+            run.used(["good", "both", "unseen"]).unwrap();
+            run.delivered(["good", "both"]).unwrap();
+            run
+        };
+        let mut misled = run();
+        let attempt = misled
+            .prepare_finish(
+                RunFinishOptions::completed().memories_misled([" both ", "other", "both", ""]),
+                &CallOptions::default(),
+            )
+            .unwrap();
+        let sent = serde_json::to_value(attempt.input()).unwrap();
+        assert_eq!(sent["memories_used"], json!(["good"]));
+        assert_eq!(sent["memories_misled"], json!(["both", "other"]));
+        assert_eq!(attempt.filtered_out, ["unseen"]);
+        for options in [
+            RunFinishOptions::completed(),
+            RunFinishOptions::completed().memories_misled([""]),
+        ] {
+            let mut run = run();
+            let attempt = run
+                .prepare_finish(options, &CallOptions::default())
+                .unwrap();
+            let sent = serde_json::to_value(attempt.input()).unwrap();
+            assert_eq!(sent["memories_used"], json!(["good", "both"]));
+            assert!(sent.get("memories_misled").is_none());
+        }
+        assert!(matches!(
+            run().prepare_finish(
+                RunFinishOptions::completed().memories_misled((0..501).map(|n| format!("key-{n}"))),
+                &CallOptions::default(),
+            ),
+            Err(RunFinishError::Input { .. })
+        ));
     }
 
     #[test]

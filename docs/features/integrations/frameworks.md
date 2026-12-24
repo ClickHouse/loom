@@ -142,6 +142,30 @@ await tools.close();
   serves, so `load()` raises `NotAppliedError` for `toolset`. Use the helper once every
   replica runs this release.
 
+## What `loom_recall` returns
+
+The SDKs' `loom_recall` tool runs `memory.search` and gives the model its hits in
+`memories`, in the search's order, each with its text, `similarity`, provenance and state.
+These fields say how far a memory holds, each present only when set:
+
+| Field                  | What it says                                                                                                                                                                                |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `code_changed_since`   | The commit since which the code the memory is linked to is changed or gone; `code_state` says which                                                                                         |
+| `upstream_changed`     | A memory it rests on changed after it was written or last confirmed                                                                                                                         |
+| `names_replaced`       | It names what a decision was about, and that decision was replaced or set aside: the newest one                                                                                             |
+| `contradicted_by_user` | The day a person said it is wrong                                                                                                                                                           |
+| `protected`            | Only a person may change it ([protected memories](../memory/conflicts-and-refusal.md#protected-memories))                                                                                   |
+| `fact_scope_label`     | It applies in one session or branch, or to one person ([scopes](../memory/search-and-ask.md#memories-kept-for-one-session-branch-or-person)); on a private note the label ends in `private` |
+| `fact_branch`          | The branch it is kept for                                                                                                                                                                   |
+| `fact_scope_ended`     | That session ended or that branch merged                                                                                                                                                    |
+| `private`              | It is the caller's own [private note](../namespaces-and-sharing.md#private-notes), which the model is told not to copy into a team note                                                     |
+
+The caller's private notes are placed among the other memories by `similarity`, after a
+team memory of equal similarity and after a governed definition. They count toward
+`max_result_chars`, and `omitted` counts those left out. `abstain` judges the team's
+memories alone, so a private note can come with `abstain: true`. When nothing was found,
+`searched` says where the search looked.
+
 ## LangChain
 
 `LoomKnowledgeRetriever` searches the namespace's documents (`knowledge.search`) and

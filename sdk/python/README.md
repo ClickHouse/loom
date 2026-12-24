@@ -191,9 +191,15 @@ the same block. See the
 `loom_remember` returns the server's receipt: `stored` confirms a persisted row, while
 `noop` and `merged_into_key` distinguish reuse of an existing fact. Conflicts retain their
 peers and next action. `loom_recall` preserves abstention, code freshness, row status,
-provenance and verification fields when the server supplies them. `retrieval_risk` and
-`retrieval_confidence` score non-governed hits; `governed` identifies authoritative
-definitions and `term_leg` reports the definition lookup status. A missing attestation
+provenance and verification fields when the server supplies them. A memory says how far it
+holds in `code_changed_since`, `upstream_changed`, `names_replaced`,
+`contradicted_by_user`, `protected`, `fact_scope_label`, `fact_branch` and
+`fact_scope_ended`, each present only when set. The caller's own
+[private notes](https://github.com/ClickHouse/loom/blob/main/docs/features/namespaces-and-sharing.md#private-notes)
+are placed among the memories by similarity, each with `private: true`; `abstain` judges
+the team's memories alone. `searched` says where a search that found nothing looked.
+`retrieval_risk` and `retrieval_confidence` score non-governed hits; `governed` identifies
+authoritative definitions and `term_leg` reports the definition lookup status. A missing attestation
 is not verification. Memory results remain valid JSON: whole memories that do not fit are
 counted in `omitted`; metadata that cannot fit returns `insufficient` and
 `metadata_omitted`. A budget too small for that marker is rejected before the call.
