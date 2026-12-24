@@ -367,9 +367,9 @@ def _publish_config_errors(errors: dict[str, str]) -> None:
 def config_errors_for(namespace: str) -> list[str]:
     """Why this process could not use the entry for `namespace`, as of its last
     `configured_repos()` call: the reasons the loader skipped it, and an array it could
-    not read, which holds every entry but the scalar one. An error that skips no entry
-    (`_READ_ENTRY_ERRORS`) is none. A key holds no org, so the reason of an entry
-    skipped for a name another org's entry holds is found too."""
+    not read, where an operator entry other than the scalar one is listed. An error that
+    skips no entry (`_READ_ENTRY_ERRORS`) is none. A key holds no org, so the reason of an
+    entry skipped for a name another org's entry holds is found too."""
     out = []
     for key, msg in _config_errors.items():
         if key.startswith(("entry:", *_READ_ENTRY_ERRORS)):  # `entry:<i>` is an index
@@ -885,10 +885,13 @@ def _configured_from_env(config: Settings, errors: dict[str, str]) -> list[RepoC
     raw = config.code_repos_json.strip()
     if not raw:
         return _scalar_entries(config, errors)
+    quoting = ""
     try:
         entries = json.loads(raw)
     except Exception:  # noqa: BLE001 — a malformed value falls back below, never fails the config read
         entries = None
+        # A value that does not parse is most often one a dotenv reader unquoted.
+        quoting = "; in .env, write the value between single quotes"
     if isinstance(entries, list) and not entries:
         # An empty array names no operator entry: a deployment whose repositories all
         # come from the registry says exactly that. No error, no scalar entry either.
@@ -896,7 +899,7 @@ def _configured_from_env(config: Settings, errors: dict[str, str]) -> list[RepoC
     if not isinstance(entries, list):
         errors[_UNREAD_ARRAY] = (
             "LOOM_CODE_REPOS_JSON is not a JSON array — falling back to the "
-            "scalar single-repo config; in .env, write the value between single quotes"
+            f"scalar single-repo config{quoting}"
         )
         return _scalar_entries(config, errors)
     base = _scalar_repo(config)

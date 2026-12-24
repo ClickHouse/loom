@@ -1203,7 +1203,7 @@ def test_a_code_command_for_an_unconfigured_entry_records_nothing(
         ([("beta", "main"), ("acme", "feature")], "pass --namespace feature,"),
         ([("acme", "feature"), ("beta", "main")], "pass --namespace feature,"),
         ([("beta", "main")], "pass --org beta --namespace main,"),
-        ([("beta", "code-default")], "pass --org beta for beta/code-default,"),
+        ([("beta", "code-default")], "pass --org beta --namespace code-default,"),
     ],
 )
 def test_an_org_with_no_entry_at_its_default_namespace_is_told_its_own_entries(

@@ -686,23 +686,50 @@ async def test_a_failure_of_this_instances_store_git_or_spool_has_its_exit_code(
 
 
 @pytest.mark.parametrize(
-    ("why", "exit"),
+    ("configured", "why", "exit"),
     [
-        (REGISTRY_UNREAD_MESSAGE, code_ship.RETRY),
-        ("no code namespace addressed", code_ship.REFUSED),
+        ("unread", REGISTRY_UNREAD_MESSAGE, code_ship.RETRY),
+        ("none", "no code namespace addressed", code_ship.REFUSED),
+        (
+            "another",
+            "o/code-o is not a configured code repo entry: pass --namespace code-a, or "
+            "configure o/code-o",
+            code_ship.REFUSED,
+        ),
     ],
 )
 async def test_an_unread_registry_exits_75_and_an_entry_not_shipped_from_here_2(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], why: str, exit: int
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    configured: str,
+    why: str,
+    exit: int,
 ) -> None:
-    async def connect(ch: Any, args: Any) -> None:
-        raise SystemExit(why)
+    """A ship with no `--namespace` resolves the default one's entry before it connects:
+    an unread registry is retried, and no namespace or a default namespace no entry
+    holds is refused. Fails when the command declares its org first, or ships another
+    entry of the org under the default name."""
+    from server.code.domain.index import repos
 
+    connected: list[Any] = []
+
+    async def connect(ch: Any, args: Any) -> None:
+        connected.append(args)
+
+    addressed = "" if configured == "none" else "o"
+    monkeypatch.setattr(settings, "code_org", addressed)
+    monkeypatch.setattr(settings, "code_namespace", addressed and "code-o")
+    entries = [{"namespace": "code-a", "repo": "acme/a"}] if configured == "another" else []
+    monkeypatch.setattr(settings, "code_repos_json", json.dumps(entries))
+    monkeypatch.setattr(repos, "_config_errors", {})
+    monkeypatch.setattr(repos, "_config_errors_logged", set())
+    monkeypatch.setattr(repos, "_registry_loaded", configured != "unread")
     monkeypatch.setenv(code_ship.SHIP_TOKEN_ENV, "token")
     monkeypatch.setattr(_ch, "connect_code_plane", connect)
-    args = SimpleNamespace(to="https://serving.example", paths_file="")
+    args = SimpleNamespace(to="https://serving.example", paths_file="", org=None, namespace=None)
     assert await code_ship._ship_command(args) == exit
     assert f"loom code ship: {why}" in capsys.readouterr().err
+    assert connected == []
 
 
 async def test_a_ship_takes_the_served_models_label_without_building_its_embedder(
