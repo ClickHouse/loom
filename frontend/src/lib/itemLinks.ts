@@ -1,8 +1,17 @@
 /** The document view's Links section without its view: the `links` its controls send, an
- *  answer's links grouped by hop, the words for a link, a node and each cut, and a page a
- *  cut's `next` served merged into the graph read before it. */
-import type { AppliedOption, LinkDirection, LinkEdge, LinkGraph, LinkNode, LinksRequest } from "../api/knowledge";
-import { docsText, linkedName } from "./docsText";
+ *  answer's links grouped by hop, its derived links apart, the words for a link, a node and
+ *  each cut, and a page a cut's `next` served merged into the graph read before it. */
+import type {
+  AppliedOption,
+  DerivedEdge,
+  DerivedWarning,
+  LinkDirection,
+  LinkEdge,
+  LinkGraph,
+  LinkNode,
+  LinksRequest,
+} from "../api/knowledge";
+import { type DocsTextKey, docsText, linkedName } from "./docsText";
 import { fmtInt } from "./format";
 
 export interface LinksControls {
@@ -13,9 +22,17 @@ export interface LinksControls {
   leads: boolean;
   /** Empty: every relation. */
   relations: string[];
+  /** Also the links the namespace's derived rules compute at read. */
+  derived: boolean;
 }
 
-export const DEFAULT_CONTROLS: LinksControls = { depth: 1, direction: "both", leads: false, relations: [] };
+export const DEFAULT_CONTROLS: LinksControls = {
+  depth: 1,
+  direction: "both",
+  leads: false,
+  relations: [],
+  derived: false,
+};
 
 /** The `links` the controls send: only what differs from the server's defaults, so the
  *  default view sends `{}` and reads what a fetch naming no option reads. */
@@ -25,7 +42,95 @@ export function linksBody(c: LinksControls): LinksRequest {
     ...(c.direction !== "both" ? { direction: c.direction } : {}),
     ...(c.leads ? { authority: "all" as const } : {}),
     ...(c.depth > 1 ? { depth: c.depth } : {}),
+    ...(c.derived ? { derived: true } : {}),
   };
+}
+
+const isDerived = (e: LinkEdge): e is DerivedEdge => e.derived === true;
+
+/** The graph with its stored links alone and the nodes they reach: the section lists the
+ *  derived ones apart. The server lists the nodes only a derived link reaches after the
+ *  stored ones, apart from them by namespace and address, but a link names its ends by
+ *  address alone, so each end is kept at its first node. The document read stays when no
+ *  stored link names it. */
+export function storedLinks(g: LinkGraph): LinkGraph {
+  const edges = g.edges.filter((e) => !isDerived(e));
+  const ends = new Set(edges.flatMap((e) => [e.from, e.to]));
+  // `delete` answers true once per address, so a later node there is left out.
+  return { ...g, nodes: g.nodes.filter((n) => ends.delete(n.address) || n.hop === 0), edges };
+}
+
+/** A read's derived links as the section shows them: the derived edges in the answer's
+ *  order, the answer's nodes, which name each link's far end and the items its path
+ *  passed, and why a rule answered fewer; or not applied by the server. `filtered`: the
+ *  read named relations, and the server applies only the rules among them. */
+export type DerivedState =
+  | { kind: "not_applied" }
+  | { kind: "read"; edges: DerivedEdge[]; nodes: LinkNode[]; warnings: DerivedWarning[]; filtered: boolean };
+
+/** The derived links of an answer to `links.derived`, read with a relation filter when
+ *  `filtered`. A server that predates derived rules names `links.derived` in `ignored_args`
+ *  and answers without `derived_warnings`, which every server that computed them sends:
+ *  either one is a read not applied, never one that found none. (A server that ignores
+ *  `links` whole serves no graph at all.) */
+export function derivedState(g: LinkGraph, ignored: readonly string[], filtered: boolean): DerivedState {
+  if (ignored.includes("links.derived") || !g.derived_warnings) return { kind: "not_applied" };
+  return { kind: "read", edges: g.edges.filter(isDerived), nodes: g.nodes, warnings: g.derived_warnings, filtered };
+}
+
+const WARNING_WORDS = new Map<string, DocsTextKey>([
+  ["relation_retired", "ui.item_links.derived.relation_retired"],
+  ["nodes", "ui.item_links.derived.nodes"],
+  ["seeds", "ui.item_links.derived.seeds"],
+  ["hub", "ui.item_links.derived.hub"],
+  ["rules_capped", "ui.item_links.derived.rules_capped"],
+  ["rule_unreadable", "ui.item_links.derived.rule_unreadable"],
+  ["rule_too_long", "ui.item_links.derived.rule_too_long"],
+]);
+
+/** A derived rule's warning in words; null for a reason this build has none for, which the
+ *  section shows by its code. */
+export function derivedWarningWords(w: DerivedWarning): string | null {
+  const key = WARNING_WORDS.get(w.reason);
+  return key ? docsText(key, { rule: w.rule, relation: w.relation }) : null;
+}
+
+/** A node as a row names it on a page of `pageNs`: its title, else its address. */
+export const nodeName = (n: LinkNode, pageNs: string) =>
+  linkedName({ namespace: n.namespace, source_uri: n.address, title: n.title }, pageNs);
+
+/** Whether a node opens in the Library: an entity has no namespace to open it in, and a
+ *  deleted item is not there. */
+export const opensInLibrary = (n: LinkNode) => !!n.namespace && (n.state === "live" || n.state === "revised");
+
+/** A derived link as its row draws it: the node at its far end and the name the row shows
+ *  for it, the names of the items its path passed, and a key that adds the link's place in
+ *  the read. */
+export interface DerivedRow {
+  edge: DerivedEdge;
+  node: LinkNode | undefined;
+  name: string;
+  passed: string[];
+  key: string;
+}
+
+/** The rows of a read's derived links on a page of `pageNs`. The server keys a rule's ends
+ *  by namespace and address, but the link names them by address alone, so two namespaces
+ *  that hold one address answer two links otherwise alike: an address more than one of the
+ *  answer's nodes holds names no node, and its row shows the address and opens nothing. */
+export function derivedRows(edges: readonly DerivedEdge[], nodes: readonly LinkNode[], pageNs: string): DerivedRow[] {
+  const byAddress = new Map<string, LinkNode | null>();
+  for (const n of nodes) byAddress.set(n.address, byAddress.has(n.address) ? null : n);
+  const named = (address: string) => {
+    const node = byAddress.get(address) ?? undefined;
+    return { node, name: node ? nodeName(node, pageNs) : address };
+  };
+  return edges.map((edge, at) => ({
+    edge,
+    ...named(edge.to),
+    passed: edge.via.map((address) => named(address).name),
+    key: `${edge.relation}|${edge.to}|${at}`,
+  }));
 }
 
 /** A link as its hop lists it, with the node at its far end and the name the row shows
@@ -55,9 +160,8 @@ export function hopGroups(g: LinkGraph, pageNs: string): { hop: number; rows: Li
   for (const edge of g.edges) {
     const node = nodes.get(edge.direction === "out" ? edge.to : edge.from);
     if (!node) continue;
-    const name = linkedName({ namespace: node.namespace, source_uri: node.address, title: node.title }, pageNs);
     const rows = byHop.get(edge.hop) ?? [];
-    rows.push({ edge, node, name, first: false });
+    rows.push({ edge, node, name: nodeName(node, pageNs), first: false });
     byHop.set(edge.hop, rows);
   }
   const groups = [...byHop].sort(([a], [b]) => a - b).map(([hop, rows]) => ({ hop, rows: rows.sort(byRow) }));

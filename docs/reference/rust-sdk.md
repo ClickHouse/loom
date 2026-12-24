@@ -438,6 +438,16 @@ unknown to the SDK. Probe does not run automatically at
 construction; see the
 [probe contract](https://github.com/ClickHouse/loom/blob/main/sdk/rust/README.md#capability-probe).
 
+`client.tools()` runs a model's tool calls. A memory `loom_recall` returns carries the marks
+that say how far it holds, and the caller's private notes are among the memories
+([the fields](../features/integrations/frameworks.md#what-loom_recall-returns)).
+
+`client.start_run(...)` returns a run handle: `run.used(keys)` names the memories the run
+used, and `RunFinishOptions::memories_misled(keys)` those that sent it the wrong way, both
+sent in the one completion ([served is not used](../features/runs.md#served-is-not-used)).
+A server that predates `memories_misled` refuses a completion that carries it with 422
+`UNKNOWN_ARGUMENT` and closes nothing: the handle stays active, so finish again without it.
+
 The [examples guide](https://github.com/ClickHouse/loom/blob/main/sdk/rust/examples/README.md)
 covers async and blocking memory, document search, code lookup and multi-agent
 flows.
