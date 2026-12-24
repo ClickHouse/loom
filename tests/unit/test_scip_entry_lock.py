@@ -319,6 +319,42 @@ def test_scip_full_builds_in_no_checkout_another_tier_moves(
     assert why in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("named", ["b.python", "b.python/src", "shares-git"])
+def test_a_tier_checkout_its_own_tier_refuses_is_refused_by_hand_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, named: str
+) -> None:
+    """C's edited clone lies in B's Python checkout, so B's Python tier does not take that
+    tree. A's scip-full or manual Python pass, given it, a folder in it or a tree on its
+    `.git`, would write C's files over: it does not take it either."""
+    from server.code.domain.index import repos
+
+    tree = tmp_path / "b.python"
+    for name in ("b.python/sub", "b.python/src", "shares-git"):
+        (tmp_path / name).mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(tree)], check=True)
+    (tmp_path / "shares-git" / ".git").symlink_to(tree / ".git", target_is_directory=True)
+    a, b, c = (
+        repo_config(
+            org="acme",
+            namespace=f"code-{name}",
+            git_dir=str(tmp_path / "bare.git"),
+            scip_producer=producer,
+            scip_checkout_dir=str(tmp_path / checkout),
+        )
+        for name, producer, checkout in (
+            ("a", "clang", "a"),
+            ("b", "go", "b"),
+            ("c", "typescript", "b.python/sub"),
+        )
+    )
+    monkeypatch.setattr(repos, "configured_repos", lambda: [a, b, c])
+    assert compiler_tier.shared_tree(b, "python")
+    # B's own manual Python pass, given the tree its tier refuses, included
+    for cfg, producer in ((a, "clang"), (a, "python"), (b, "python")):
+        why = compiler_tier.others_tree(cfg, producer, tmp_path / named)
+        assert "holds the checkout or the mirror of an entry" in why
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("producer", ["go", "none"])
 async def test_scip_full_skips_an_entry_that_can_never_run_clang_before_its_first_index(

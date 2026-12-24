@@ -685,9 +685,10 @@ def shared_tree(cfg: RepoConfig, producer: str) -> str:
 def others_tree(cfg: RepoConfig, producer: str, tree: Path) -> str:
     """Why `producer` must not move `tree`, a checkout the caller names, '' when it may: a
     tier that does not work under the entry lock the caller holds (each of the entry's but
-    clang's, any of another entry's) moves it, or another entry names it and runs no tier
-    there. A folder inside such a tree counts, and so does one whose `.git` leads to it. Run
-    in a thread, as `shared_tree`."""
+    clang's, any of another entry's) moves it, any tier keeps out of its own there for an
+    entry's path inside, or another entry names it and runs no tier there. A folder inside
+    such a tree counts, and so does one whose `.git` leads to it. Run in a thread, as
+    `shared_tree`."""
     from server.code.domain.index.repos import local_repos
 
     git_dir = _checkout_git_path(tree, "--absolute-git-dir")
@@ -695,11 +696,15 @@ def others_tree(cfg: RepoConfig, producer: str, tree: Path) -> str:
     for c in (cfg, *local_repos()):
         own = ("clang", producer) if (c.org, c.namespace) == (cfg.org, cfg.namespace) else ()
         for p in runnable_producers(c):
-            if p in own or p not in TIER_PRODUCERS:
+            its = checkout_for(c, p)
+            if p not in TIER_PRODUCERS or not any(_same_tree(t, its) for t in named):
                 continue
             # a tier `shared_tree` keeps out of its checkout moves nothing there
-            if any(_same_tree(t, checkout_for(c, p)) for t in named) and not shared_tree(c, p):
+            if p not in own and not shared_tree(c, p):
                 return f"it is the {p} tier's checkout of {c.label}"
+            # what keeps that tier out keeps the caller out, the entry's own passes included
+            if its != entry_checkout(c) and holds_entry_path(c, its):
+                return f"it {HOLDS_ENTRY_PATH}"
         if not own and any(_same_tree(t, entry_checkout(c)) for t in named):
             return f"it is the checkout of {c.label}"
     return ""
