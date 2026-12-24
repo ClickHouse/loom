@@ -4170,6 +4170,7 @@ class _ArchiveSide:
         address, and another writer's refuses it. A write the store or the source's rules
         refuse is counted by its reason, and the turn's errors go on."""
         t = self.t
+        # not served: whose copy the address holds and which import wrote it
         with sequential_reads():  # a replica behind this job's last write would say free
             head = await documents.get_one(t.src.org, t.ns, item.uri)
         if head is not None:
