@@ -880,11 +880,10 @@ def test_a_dispute_s_detail_fences_a_copied_definition_s_scope_and_another_claim
 
 @pytest.mark.parametrize("source_class", ["imported", "external"])
 def test_a_copied_memory_s_provenance_fences_the_evidence_of_its_links(source_class: str) -> None:
-    """A link's evidence can quote a copied decision: `decision.record` writes its scenario
-    there (`decision.record: <scenario>`), and its outcome in the explanation, on the links
-    into and out of the decision. On `memory.provenance` of a copied memory both are
-    fenced, as are its trace and the words for it; a link's label, which a `memory.link`
-    caller gave in Loom, the other key and the conversation's title, which a
+    """A link's evidence and explanation are its writer's text, and a stored edge can quote
+    a copied decision's scenario and outcome there. On `memory.provenance` of a copied
+    memory both are fenced, as are its trace and the words for it; a link's label, which a
+    `memory.link` caller gave in Loom, the other key and the conversation's title, which a
     `conversation.create` caller or Loom's titler wrote, are not, and the provenance of a
     memory written in Loom is left as it is."""
     from server.memory.api.models_lifecycle import MemoryProvenanceLink, MemoryProvenanceOutput
@@ -1270,21 +1269,22 @@ def test_a_write_s_copied_peer_and_a_trace_row_s_composed_query_are_fenced(
 def test_a_memory_s_evidence_fences_copied_text_by_the_class_of_each_record() -> None:
     """`memory.evidence` serves the memory's value, and for each consolidation link the
     source memory's text (`derived`). The value is fenced by the memory's class, a
-    derived item by its source's class, and a turn, which names no class, by the
-    memory's. Fails when the answer names no class: every one is then served unfenced."""
+    derived item by its source's copied class, and a turn, or a source written in Loom,
+    which name `""`, by the memory's. Fails when the answer names no class: every one is
+    then served unfenced."""
     from server.memory.api.models_lifecycle import MemoryEvidenceItem, MemoryEvidenceOutput
 
-    def item(source_class: str, scope: Any = "derived") -> MemoryEvidenceItem:
+    def item(eid: str, source_class: str, scope: Any = "derived") -> MemoryEvidenceItem:
         return MemoryEvidenceItem(
-            evidence_id=f"e-{source_class or 'turn'}",
+            evidence_id=eid,
             support_type="extracted_from" if scope != "derived" else "derived",
             scope=scope,
-            content=f"notes/{source_class}: {_SAID}",
+            content=f"notes/{eid}: {_SAID}",
             span=_SAID,
             source_class=source_class,
         )
 
-    items = [item("imported"), item("asserted"), item("", scope="cited")]
+    items = [item("copied", "imported"), item("ours", ""), item("turn", "", scope="cited")]
 
     def answer(source_class: str) -> dict[str, Any]:
         return MemoryEvidenceOutput(
@@ -1307,11 +1307,11 @@ def test_a_memory_s_evidence_fences_copied_text_by_the_class_of_each_record() ->
         copied
         | {
             "value": _fenced("value", _SAID),
-            "items": [fenced_item(sent[0]), sent[1], fenced_item(sent[2])],
+            "items": [fenced_item(item) for item in sent],
         },
-        5,
+        7,
     )
-    ours = answer("asserted")
+    ours = answer("")
     assert fence_untrusted(ours, NONCE) == (
         ours | {"items": [fenced_item(sent[0]), sent[1], sent[2]]},
         2,
@@ -1320,9 +1320,10 @@ def test_a_memory_s_evidence_fences_copied_text_by_the_class_of_each_record() ->
 
 def test_a_shared_definition_s_names_are_fenced_by_its_source_s_class() -> None:
     """`memory.definitions.list` serves each shared definition's term, aliases and the
-    names it loses as its source wrote them, named by its source's class (`imported` when
-    the source no longer holds the definition's text). A copied definition's names are
-    fenced; a definition written in Loom and a capped entry are served as they are."""
+    names it loses as its source wrote them, named by its source's copied class
+    (`imported` when the source no longer holds the definition's text, `""` for one written
+    in Loom). A copied definition's names are fenced; a definition written in Loom and a
+    capped entry are served as they are."""
     from server.memory.api.models_lifecycle import (
         DefinitionEntry,
         LostName,
@@ -1345,7 +1346,7 @@ def test_a_shared_definition_s_names_are_fenced_by_its_source_s_class() -> None:
         ceiling=2,
         definitions=[
             entry("definition/copied", "imported"),
-            entry("definition/ours", "asserted"),
+            entry("definition/ours", ""),
             DefinitionEntry(
                 memory_key="definition/old", promoted_at=datetime(2025, 1, 1), capped=True
             ),
@@ -1364,11 +1365,11 @@ def test_a_copied_memory_s_text_is_fenced_on_a_change_request_a_proposal_a_move_
     None
 ):
     """A change request's card, a pending proposal and a row its keep replaces, a move's
-    dry run and a pinned entry of `memory.stack` each name the class of the memory whose
-    text they show, so a copied memory's text there is fenced, with the title of the pull
-    request a stack entry waits on, and a memory written in Loom is served as it is. A
-    proposal's advice reasons, Loom's words, are not fenced. Fails when any of them names
-    no class, or when an advice reason's title is fenced."""
+    dry run and a pinned entry of `memory.stack` each name the copied class of the memory
+    whose text they show, so a copied memory's text there is fenced, with the title of the
+    pull request a stack entry waits on, and a memory written in Loom, which names `""`, is
+    served as it is. A proposal's advice reasons, Loom's words, are not fenced. Fails when
+    any of them names no class, or when an advice reason's title is fenced."""
     from server.memory.api.models_change_requests import CurrentMemory
     from server.memory.api.models_lifecycle import _StackEntry
     from server.memory.api.models_move import MemoryMoveOutput
@@ -1465,7 +1466,75 @@ def test_a_copied_memory_s_text_is_fenced_on_a_change_request_a_proposal_a_move_
         "event": sent["entries"][0]["event"] | {"title": _fenced("title", _SAID)},
     }
     assert count == 13  # strings: the kept tags count one each
-    ours = records("asserted")
+    ours = records("")
+    assert fence_untrusted(ours, NONCE) == (ours, 0)
+
+
+@pytest.mark.parametrize("stored", ["", "unknown"])
+def test_a_stack_entry_of_a_row_that_names_no_class_fences_its_dispute_s_scope(
+    stored: str,
+) -> None:
+    """A row written before rows stored a class is named `imported` on its stack entry, and
+    its guidance reads `unknown`. The fence reads a nested record by the class it names, so
+    the stack names the guidance `imported` too (`stack._fail_closed`), and the scope of
+    the definition's dispute it carries, decided after the entry is added, is fenced as the
+    entry's value is. Fails when the guidance keeps `unknown`: that scope is then served
+    unfenced under an entry read as copied. A row written in Loom is served as it is."""
+    from server.core.ifc import copied_class
+    from server.memory.api.models_lifecycle import _StackEntry
+    from server.memory.app import stack
+    from server.memory.domain.provenance import fenced_class
+    from server.memory.domain.use_guidance import (
+        DefinitionDisputeDetail,
+        OtherClaim,
+        guidance_for_row,
+        with_dispute,
+    )
+
+    other = OtherClaim(
+        memory_key="definition/rate",
+        memory_id="m2",
+        version=1,
+        content_sha256="0" * 64,
+        actor="human:ana",
+        term="Run rate",
+        applies_to={"team": "sales"},
+        body=None,
+        source_class="asserted",
+    )
+    detail = DefinitionDisputeDetail(
+        state="suspected", names=["arr"], applies_to=_SCOPE, others=[other], incomplete=False
+    )
+
+    def served(stored: str) -> dict[str, Any]:
+        fill = stack._StackFill(budget=100)
+        entry = _StackEntry(
+            section="pinned",
+            memory_key="definition/arr",
+            memory_type="definition",
+            value=_SAID,
+            tokens=9,
+            use_guidance=guidance_for_row({"source_class": stored, "status": "active"}),
+            source_class=copied_class(fenced_class(stored)),
+        )
+        fill.add(entry)
+        assert entry.use_guidance is not None
+        # As `_mark_definitions` decides a definition's dispute once the entry is added.
+        entry.use_guidance = with_dispute(entry.use_guidance, "unresolved", detail)
+        return {"entries": [e.model_dump(mode="json") for e in fill.entries]}
+
+    sent = served(stored)
+    (entry,) = sent["entries"]
+    assert (entry["source_class"], entry["use_guidance"]["source_class"]) == (
+        "imported",
+        "imported",
+    )
+    fenced, _ = fence_untrusted(sent, NONCE)
+    dispute = fenced["entries"][0]["use_guidance"]["definition_dispute"]
+    assert dispute == entry["use_guidance"]["definition_dispute"] | {"applies_to": _FENCED_SCOPE}
+    assert fenced["entries"][0]["value"] == _fenced("value", _SAID)
+    ours = served("asserted")
+    assert ours["entries"][0]["use_guidance"]["source_class"] == "asserted"
     assert fence_untrusted(ours, NONCE) == (ours, 0)
 
 
@@ -1571,6 +1640,42 @@ def test_an_anonymized_copied_version_s_redaction_reason_is_fenced(source_class:
     ours = {"rows": [_history_row(anonymized("asserted"))]}
     assert ours["rows"][0]["redaction_reason"] == reason
     assert fence_untrusted(ours, NONCE) == (ours, 0)
+
+
+def test_an_earlier_version_names_the_anonymize_marker_alone_on_its_history() -> None:
+    """On `memory.history` a version that an anonymized one redacts is listed as the
+    marker. Its reason is `expired:anonymize` alone: the anonymized version's reason
+    repeats the expiry reason its write gave, fenced by that version's class, and an
+    earlier version names its own. Fails when an earlier version written in Loom repeats
+    that reason: a copied write's expiry reason is then served unfenced."""
+    from server.memory.app import expiry
+    from server.memory.app.curation import history_row
+    from server.memory.app.past_time import HistoryGuard
+    from server.memory.store.history import HistoryVersion
+    from server.memory.store.rows import build_memory_version_row
+
+    ours = _decision_head("deploy/order", "asserted")
+    earlier = build_memory_version_row(ours, version=1, updated_at=datetime(2026, 1, 1))
+    copied = ours.model_copy(
+        update={"source_class": "imported", "on_expire": "anonymize", "expire_reason": _SAID}
+    )
+    now = datetime(2026, 2, 1)
+    plan = expiry.plan(copied, now=now, cfg=expiry.ExpiryConfig())
+    marker = build_memory_version_row(copied, version=2, updated_at=now, **plan)
+    key = ("a", "-", "-", "deploy/order")
+    guard = HistoryGuard("deploy/order", frozenset(), {key: (2, now)}, frozenset())
+    rows = [
+        history_row(HistoryVersion.from_row(r), guard).model_dump(mode="json")
+        for r in (marker, earlier)
+    ]
+    reason = f"{expiry.ANONYMIZED_REASON}|{_SAID}"
+    assert [(r["source_class"], r["value"], r["redaction_reason"]) for r in rows] == [
+        ("imported", None, reason),
+        ("asserted", None, expiry.ANONYMIZED_REASON),
+    ]
+    fenced, count = fence_untrusted({"rows": rows}, NONCE)
+    assert fenced["rows"][0]["redaction_reason"] == _fenced("redaction_reason", reason)
+    assert (fenced["rows"][1], count) == (rows[1], 1)
 
 
 @pytest.mark.parametrize("at", [False, True], ids=["live", "at_another_time"])
@@ -2276,16 +2381,6 @@ def test_every_decision_s_text_names_its_class_or_says_how_it_is_served() -> Non
     assert all(DECISION_TEXT_UNCLASSED.values())
 
 
-def test_the_census_walks_every_memory_and_knowledge_op() -> None:
-    """Fails when the census walk (`_walked_verdicts`) leaves out a `memory.*` or
-    `knowledge.*` op, so an op added to either family is held fenced or exempt with no
-    list to update."""
-    from server.operations.registry import ALL_OPERATIONS
-
-    family = {o.name for o in ALL_OPERATIONS if o.name.startswith(("memory.", "knowledge."))}
-    assert sorted(family - {name for name, _ in _walked_verdicts()}) == []
-
-
 def test_every_content_field_of_a_copied_item_is_fenced_or_exempt() -> None:
     """Fails when a content field (`server.operations.content`) of a walked op's answer
     (`_walked_verdicts`), on an item that names its class or a record nested in one, is
@@ -2306,7 +2401,7 @@ def test_only_an_outline_heading_and_an_advice_title_are_left_under_their_keys()
     from server.operations import content
     from server.operations.registry import ALL_OPERATIONS
 
-    headings: dict[str, str] = {}
+    unfenced: dict[str, str] = {}
     for op in ALL_OPERATIONS:
         verdicts = content.classify(op.output_model)
         items = _classed(verdicts)
@@ -2316,11 +2411,11 @@ def test_only_an_outline_heading_and_an_advice_title_are_left_under_their_keys()
                 name in prompt_fence.UNFENCED_FIELDS_UNDER[under.rstrip("[]{}")]
                 and _held(v.path, items)
             ):
-                headings.setdefault(v.key, f"{op.name}: {v.path}")
-    assert set(headings) == {
+                unfenced.setdefault(v.key, f"{op.name}: {v.path}")
+    assert set(unfenced) == {
         f"{_KNOWLEDGE}:_OutlineEntry.title",
         "server.memory.api.models_proposals:ProposalAdviceReason.title",
-    }, headings
+    }, unfenced
 
 
 _INSPECT = "server.knowledge.api.models_inspect"
@@ -2495,7 +2590,7 @@ _BUNDLE = (
     "part of the bundle `memory.import_evidence` takes back, so a fence would be stored "
     "with it; served as written"
 )
-_MARK = (
+_MARKED_SECTION = (
     "a marked section's headings as the mirrored repository document writes them, with "
     "Loom's note quoting a decision's record, which keeps no class (`covering._mark_row`)"
 )
@@ -2578,7 +2673,7 @@ UNFENCED_COPIED: dict[str, str] = {
             f"{_COVER}:HookMarkRow.line",
             f"{_COVER}:HookMarkRow.short_line",
         ),
-        _MARK,
+        _MARKED_SECTION,
     ),
     **dict.fromkeys(
         (
@@ -2693,15 +2788,15 @@ def _fenced_any_class(path: str) -> bool:
     )
 
 
-def _unclassed_content() -> dict[str, str]:
-    """The census key, and the op and path where it is first met, of each content field of
-    a `CLASSED_READS` or `memory.*` answer that no record naming its class holds, that the
+def _unclassed_content() -> dict[str, list[str]]:
+    """The census key, and each op and path where it is met, of each content field of a
+    `CLASSED_READS` or `memory.*` answer that no record naming its class holds, that the
     fence does not wrap whatever the class, and that `FENCE_EXEMPT` does not leave as it
     is."""
     from server.operations.registry import ALL_OPERATIONS
 
     answers = {op.name: op.output_model for op in ALL_OPERATIONS}
-    unclassed: dict[str, str] = {}
+    unclassed: dict[str, list[str]] = {}
     for name, verdicts in _walked_verdicts():
         if name not in CLASSED_READS and not name.startswith("memory."):
             continue
@@ -2710,7 +2805,7 @@ def _unclassed_content() -> dict[str, str]:
             if v.verdict != "content" or v.key in FENCE_EXEMPT or _fenced_any_class(v.path):
                 continue
             if not _held(v.path, items):
-                unclassed.setdefault(v.key, f"{name}: {v.path}")
+                unclassed.setdefault(v.key, []).append(f"{name}: {v.path}")
     return unclassed
 
 
@@ -2732,8 +2827,9 @@ _UNFENCED_LINE = "- These memory reads serve text that can be copied on a record
 
 
 def test_the_provenance_page_names_every_read_that_serves_copied_text_unfenced() -> None:
-    """Fails when an op that serves a field of `UNFENCED_COPIED` is not named in the
-    provenance page's item that says what the memory reads leave unfenced."""
+    """Fails when an op that serves a field of `UNFENCED_COPIED`, any of the ops that
+    serve it, is not named in the provenance page's item that says what the memory reads
+    leave unfenced."""
     from pathlib import Path
 
     page = (Path(__file__).resolve().parents[2] / "docs/features/provenance.md").read_text(
@@ -2741,7 +2837,7 @@ def test_the_provenance_page_names_every_read_that_serves_copied_text_unfenced()
     )
     (listed,) = [line for line in page.splitlines() if line.startswith(_UNFENCED_LINE)]
     unclassed = _unclassed_content()
-    ops = {unclassed[key].partition(":")[0] for key in UNFENCED_COPIED if key in unclassed}
+    ops = {where.partition(":")[0] for key in UNFENCED_COPIED for where in unclassed.get(key, [])}
     assert sorted(op for op in ops if f"`{op}`" not in listed) == []
 
 

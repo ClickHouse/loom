@@ -25,13 +25,16 @@ export type {
   AssistantTurn,
   AssistantUsage,
 } from "./assistant.js";
+export type { Postable } from "./audience.js";
 export {
   askerNote,
   chooseAudience,
   DEFAULT_MEMBERSHIP_CACHE_S,
   MAX_MEMBERSHIP_CACHE_S,
   MembershipCheck,
+  postable,
   WITHHELD_FOR_AUDIENCE,
+  within,
 } from "./audience.js";
 export { auditReads, auditReadsPage } from "./audit-reads.js";
 export { canonicalJson } from "./canonical-json.js";

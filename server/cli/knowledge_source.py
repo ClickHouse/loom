@@ -1983,9 +1983,10 @@ def _age_words(seconds: int) -> str:
 
 def _rolling_lines(out: dict[str, Any]) -> list[str]:
     """For each listed source whose rolling window applies (`sync.rolling_since`): its
-    window, how many copies were derived again, or that none is in strict mode, and once
-    the governance pass read them the age of its oldest copy and the copies removed with
-    none derived again. An answer without the fields, an older server's, names none."""
+    window, how many copies were derived again and how many media copies were handed to
+    transcription again, or that none is in strict mode, and once the governance pass read
+    them the age of its oldest copy and the copies removed with none derived again. An
+    answer without the fields, an older server's, names none."""
     from server.knowledge.domain.rolling import DEFAULT_DAYS
 
     def lines_of(source: dict[str, Any], sync: dict[str, Any]) -> list[str]:
@@ -2000,8 +2001,11 @@ def _rolling_lines(out: dict[str, Any]) -> list[str]:
         tail += f"; {purged} removed unrederived" if isinstance(purged, int) and purged > 0 else ""
         if options.get("rolling_rederive") is False:
             return [f"{window}: copies not re-derived{tail}"]
-        total = sync.get("rederived_total")
-        return [f"{window}: {total if isinstance(total, int) else 0} copies re-derived{tail}"]
+        total, queued = sync.get("rederived_total"), sync.get("rederive_queued")
+        count = f"{total if isinstance(total, int) else 0} copies re-derived"
+        if isinstance(queued, int) and queued > 0:
+            count += f"; {queued} handed to transcription again"
+        return [f"{window}: {count}{tail}"]
 
     return _source_lines(out, lines_of)
 
@@ -2577,7 +2581,7 @@ def _notice_dry_run(args: argparse.Namespace, body: dict[str, Any], *, confirm: 
         lines = _notice_lines(notice, first, command)
         if asked and notice:
             lines[-1:] = ["Then add the source:", lines[-1]]
-        print("\n".join(lines), file=sys.stderr)
+        print("\n".join(lines + _projection_lines(out)), file=sys.stderr)
 
     # An asked dry run prints the answer itself.
     code = _call(
@@ -2647,12 +2651,120 @@ def _asked(body: Mapping[str, Any]) -> list[str]:
     ]
 
 
+# The first sync's or backfill's clause in place of its days at a daily quota of 0.
+_NO_QUOTA = (
+    "and this namespace transcribes nothing until knowledge_stt_daily_audio_seconds is raised"
+)
+# Why a recording source's hours may be fewer: the meetings counted have no transcript file.
+_MEETING_TRANSCRIPTS = (
+    "These hours count meetings without a transcript file; one the store has a meeting "
+    "transcript for is written from it and not transcribed (transcripts: all)."
+)
+# What an answer says of a source that transcribes when its projection could not be read.
+_UNREAD = (
+    "The audio and video this source transcribes could not be counted just now; a later "
+    "dry run or check counts them."
+)
+
+
+def _projection_lines(out: Mapping[str, Any]) -> list[str]:
+    """The transcription lines of an add dry run's or a check's answer `out`: its
+    projection's (`_transcription_lines`), or the one line saying it could not be read
+    (`transcription_unread`)."""
+    if out.get("transcription_unread"):
+        return [_UNREAD]
+    return _transcription_lines(out.get("transcription"))
+
+
+def _transcription_lines(t: object) -> list[str]:
+    """What an add dry run's or a check's `transcription` projection says, the sentences
+    the dashboard shows (`transcriptionLines`): the hours a window transcribes against the
+    namespace's daily quota (for a Drive source that transcribes each file once, that it
+    does), the first sync's (Drive) or backfill's (recording) hours, days and cost, and a
+    warning when the quota does not cover a window; in place of them one warning when no
+    transcriber, or no price, would take the media. "At least" in place of "about" for a
+    floor (`cut`, `estimated`), else "at most" for a recording source that keeps the
+    store's own meeting transcripts (`meeting_transcripts`), with a line saying why. []
+    for none."""
+    if not isinstance(t, dict):
+        return []
+    recording = t.get("backfill_days") is not None
+    if t.get("route") == "none":
+        item = "meeting without a transcript" if recording else "audio or video file"
+        return [
+            "No transcriber serves audio or video on this deployment, so nothing is "
+            f"transcribed: each {item} is counted no_extractor. An operator enables one (the "
+            "chart's transcriber.enabled, or audio and video routes in document_extractors_json)."
+        ]
+    if t.get("route") == "unpriced":
+        return [
+            "The remote transcriber has no price (knowledge_stt_price_per_minute_usd), so "
+            "nothing is transcribed: each job ends stt_unpriced. A platform admin sets the price."
+        ]
+    if t.get("cut") or t.get("estimated"):
+        about = "at least"
+    else:
+        about = "at most" if t.get("meeting_transcripts") else "about"
+    window = _days(t.get("window_days"))
+    quota = f"this namespace transcribes up to {_hours(t.get('daily_quota_hours'))} a day."
+    if t.get("audio_hours_per_window") is None:
+        lines = [f"Each audio or video file is transcribed once, as it is new or changed; {quota}"]
+    else:
+        lines = [
+            f"{about.capitalize()} {_hours(t.get('audio_hours_per_window'))} of audio to "
+            f"transcribe every {window}{_cost(t.get('cost_usd_per_window'))}; {quota}"
+        ]
+    first = f"{about} {_hours(t.get('backfill_hours'))} of audio"
+    if recording:
+        first = f"First backfill: {first} over the last {_days(t.get('backfill_days'))}"
+    else:
+        first = f"First sync: {first}"
+    cost = _cost(t.get("backfill_cost_usd"))
+    if t.get("backfill_days_at_quota") is None:  # a quota of 0
+        lines.append(f"{first}{cost}, {_NO_QUOTA}.")
+    else:
+        at_quota = _days(t.get("backfill_days_at_quota"))
+        lines.append(f"{first}, about {at_quota} at the daily quota{cost}.")
+    if t.get("meeting_transcripts"):
+        lines.append(_MEETING_TRANSCRIPTS)
+    if t.get("fits") is False:
+        then = (
+            "meetings wait longer and longer for a transcript."
+            if recording
+            else "copies expire before they are transcribed again."
+        )
+        lines.append(
+            f"That is more than the daily quota transcribes in {window} "
+            f"(knowledge_stt_daily_audio_seconds): {then}"
+        )
+    if t.get("route") == "unread":
+        lines.append("The transcriber could not be read just now, so its cost is not known.")
+    return lines
+
+
+def _hours(raw: object) -> str:
+    """Hours as the projection lines print them: one decimal, thousands separated."""
+    return f"{raw if isinstance(raw, int | float) else 0:,.1f} h"
+
+
+def _days(raw: object) -> str:
+    """A count of days, thousands separated."""
+    n = raw if isinstance(raw, int) else 0
+    return f"{n:,} day" if n == 1 else f"{n:,} days"
+
+
+def _cost(raw: object) -> str:
+    """A cost clause, ", about $3.60"; '' for none."""
+    return f", about ${raw:,.2f}" if isinstance(raw, int | float) else ""
+
+
 class _AppliedCheck:
     """An answer's `show`: the answer as JSON, then on stderr one not-applied line for the
     fields the run asked (`_asked`) that the answer's `ignored_args` names (an older server
     answers without applying them). `stored`: the request was an add that made the source,
     which now stands without them, so the line says so, never asks for the add again, and
-    each field's `_REMEDY` and line of `after` follow it. `answer` keeps the answer."""
+    each field's `_REMEDY` and line of `after` follow it. Then an add dry run's
+    transcription projection (`_projection_lines`). `answer` keeps the answer."""
 
     def __init__(
         self, body: dict[str, Any], after: Mapping[str, str] | None = None, *, stored: bool = False
@@ -2668,16 +2780,18 @@ class _AppliedCheck:
         # Flushed: a script reads standard output whole before the line on standard error.
         print(json.dumps(out, indent=2, sort_keys=True), flush=True)
         self.missed = unapplied(out, _asked(self.body))
+        for line in [*self._unapplied_lines(), *_projection_lines(out)]:
+            print(line, file=sys.stderr)
+
+    def _unapplied_lines(self) -> list[str]:
         if not self.missed:
-            return
+            return []
         then = stored_without(self.missed, "the source") if self.stored else THEN_RETRY
-        print(not_applied_line(self.missed, then), file=sys.stderr)
-        if not self.stored:
-            return
-        for field in self.missed:
-            for line in (_REMEDY.get(field), self.after.get(field)):
-                if line:
-                    print(line, file=sys.stderr)
+        lines = [not_applied_line(self.missed, then)]
+        if self.stored:
+            for field in self.missed:
+                lines += [line for line in (_REMEDY.get(field), self.after.get(field)) if line]
+        return lines
 
     def exit_code(self, code: int) -> int:
         """1 for an answer that left a sent field unapplied, else `code`."""

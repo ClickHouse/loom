@@ -17,6 +17,7 @@ from pydantic import (
 )
 
 from server.core.content_tag import CONTENT
+from server.core.ifc import UNKNOWN
 from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage, CoverageView
 from server.core.tag_sql import BlankFreeTags
 from server.knowledge.api.models_docset import EXCLUDE_WIRE_MAX
@@ -980,6 +981,12 @@ class _MemorySearchHit(
     # Provenance class: asserted | extracted | observed |
     # derived | imported | external; '' when unrecorded.
     source_class: str = ""
+    # Who may read the row: its namespace's audience label (`public`, `internal`,
+    # `members`, `restricted:<namespace>`, `item_access`, `labelled`), `personal` for a row
+    # kept for one user, and under a named audience the audience the row was served for
+    # (`group:<id>` or `user:<person>` as sent); `unknown` when the namespace's settings
+    # could not be read.
+    audience_label: str = UNKNOWN
 
     # Provenance: how the content entered memory and whether
     # an attestation is live — so a caller can filter on trust post-hoc.

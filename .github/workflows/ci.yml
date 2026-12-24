@@ -1325,10 +1325,11 @@ jobs:
           done
           curl -sf http://127.0.0.1:5000/ >/dev/null
           echo "LOOM_TEST_S3_ENDPOINT=http://127.0.0.1:5000" >> "$GITHUB_ENV"
-      # Split ordinary integration cases over the parts. Signed mirror HTTP cases and the
-      # evidence pack's role cases, which an auth-off server answers for any caller as for a
-      # platform admin, run in the authenticated isolation step below on every pull request,
-      # and the two tenant-isolation files in the tenant-isolation job.
+      # Split ordinary integration cases over the parts. Signed mirror HTTP cases, the
+      # result audience labels and the evidence pack's role cases, which an auth-off server
+      # answers for any caller as for a platform admin, run in the authenticated isolation
+      # step below on every pull request, and the two tenant-isolation files in the
+      # tenant-isolation job.
       - name: pytest (this part of tests/integration)
         if: matrix.part != 'isolation'
         env:
@@ -1346,6 +1347,7 @@ jobs:
           --ignore=tests/integration/test_compliance_sections.py
           --ignore=tests/integration/test_compliance_residency.py
           --ignore=tests/integration/test_compliance_scale.py
+          --ignore=tests/integration/test_result_audience_labels.py
           --junitxml="junit-integration-${SHARD_PART}.xml"
       # Also after a failure: the shard-weights job reads the part's seconds per test file.
       - name: Upload this part's test times
@@ -1503,6 +1505,7 @@ jobs:
           tests/integration/test_assigned_mirror_source.py::test_a_widened_list_admits_the_reader_it_adds
           tests/integration/test_permission_bound_cap.py::test_a_namespace_admin_cannot_raise_the_cap
           tests/integration/test_access_explain.py
+          tests/integration/test_result_audience_labels.py
           tests/integration/test_library_sources_surfaces.py
           tests/integration/test_discoverability.py
           tests/integration/test_ops_incidents.py
