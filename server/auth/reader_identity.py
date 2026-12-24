@@ -53,10 +53,9 @@ def signed_in_subject(auth: AuthInfo | None) -> str:
     '' for any other token, one reading as its creator included. The one token a
     person's connected account is driven from (`connected_accounts.own_subject`); a live
     read of it may also come from their personal agent token (`live_accounts_subject`).
-    Wider than
-    `sessions.is_primary_session`, which an act only the person may take requires: it
-    admits a third-party client's sign-in session (`first_party` false) and a token made
-    from a session (`parents`)."""
+    Wider than `sessions.is_primary_session`, which an act only the person may take
+    requires: it admits a third-party client's sign-in session (`first_party` false) and a
+    token made from a session (`parents`)."""
     subject = reader_subject(auth)
     if (
         auth is None

@@ -5960,8 +5960,8 @@ answer, so past the age their copies are withheld until the next listing:
    as a delegated or acting-for read: the live re-read answers for no audience. A group
    audience reads no mirrored copy at all.
 2. A read of a connected account's copies by anyone but the account's owner: only the
-   owner's own session, and the owner's personal agent token unless they turned its live
-   accounts off, read the account live.
+   owner's own session, and the owner's personal agent token that carries
+   `live_accounts`, read the account live.
 
 A copy Loom cannot read live, such as a Slack source's channel-day, or a shared source's
 copy whose live reader reads no access list, is the same: for such copies the age works as

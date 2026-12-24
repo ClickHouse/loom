@@ -428,9 +428,9 @@ no delegation token. `ReachView.creator` holds that creator's login handle, and 
 runs the token's `connected` legs as the owner and its `obo` legs as the person with the
 token as the bot (the bot `agents.bot_of` names it by, the hop grant's `bot`). Missing
 means false: a personal token minted with the option off or by a server that does not
-sign the claim, a
-Standard token, a token a personal token delegated and a token that carries the claim
-without `reads_as_creator` name nobody, so the rule skips them as before. The claim reads
+sign the claim, a Standard token, a token a personal token delegated and a token that
+carries the claim without `reads_as_creator` name nobody, so the rule skips them as
+before. The claim reads
 the same accounts the session does, through `connected_accounts.reading_subject`, which
 checks the creator's standing and the token's own lineage as `own_subject` checks a
 session's; connecting an account, adding a connected source, probing or retiring one stay

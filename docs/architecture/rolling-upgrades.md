@@ -18005,14 +18005,13 @@ in ClickHouse as before.
      another. N-1 ignores the body's `live_accounts` as an unknown key and answers none.
      N also counts a delegated token's flat `admin` in the closed rows of
      `namespace.browse` and `code.repos` only where its creator holds an admin grant in
-     the org,
-     and caps a delegated token's memory search `top_k` at its creator's grant, where N-1
-     goes by the token's own role: each replica answers by its own rule, and neither
-     stores anything. The principal digest (`context.principal_of`) counts the claim on N
-     alone, so a page parked for such a token on one build is not served to it by the
-     other, which answers the page as expired. Nothing is stored, so a rollback needs no
-     step: a token keeps the claim and N-1 ignores it. The mixed-version gate does not
-     check it; `tests/unit/test_live_leg_identity.py`,
+     the org, and caps a delegated token's memory search `top_k` at its creator's grant,
+     where N-1 goes by the token's own role: each replica answers by its own rule, and
+     neither stores anything. The principal digest (`context.principal_of`) counts the
+     claim on N alone, so a page parked for such a token on one build is not served to it
+     by the other, which answers the page as expired. Nothing is stored, so a rollback
+     needs no step: a token keeps the claim and N-1 ignores it. The mixed-version gate
+     does not check it; `tests/unit/test_live_leg_identity.py`,
      `tests/unit/test_mirror_reader_identity.py` and `tests/unit/test_token_mint.py`
      check N's side.
 

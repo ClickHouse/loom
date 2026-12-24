@@ -838,10 +838,10 @@ stores. A token from `LOOM_API_KEY`, a file or a `/me#token=` link cannot make o
 
 By default it reads what you read. With no namespaces named, or `*` among them (the
 dashboard's **Everything you belong to**), it covers every namespace you hold a grant on,
-now and later, at your sign-in's role (`writer` unless you are an org admin), capped by
-your grant in each: it reads where you read and writes where you write, and the server
-rechecks your live grant on every request, so a grant you lose ends its reach there and
-one you gain extends it. It also searches your
+now and later, at your sign-in's role (`writer` unless you are an org or platform
+admin), capped by your grant in each: it reads where you read and writes where you
+write, and the server rechecks your live grant on every request, so a grant you lose
+ends its reach there and one you gain extends it. It also searches your
 [connected accounts](../architecture/document-sources.md#connected-accounts) live as you,
 and reads the live sources that read upstream as a person
 ([whom a leg runs as](../architecture/live-broker.md#whom-a-leg-runs-as)). Narrow it as
@@ -851,12 +851,13 @@ with live accounts off, or by a server that does not sign the claim, reads no co
 account live. The token list does not show which one a token is: to change it, make a new
 token and revoke the old one.
 
-Unless you are an org admin, it administers nothing you did not name. To let it manage a
-namespace's members, settings or erasure, name that namespace at `admin` (**Only what you
-choose** in the dashboard, `--namespace-role app=admin` on the command line), so a default
-token that leaks, or that a prompt injection steers, can neither grant, delete nor erase.
-An org admin's sign-in gives a default token `admin`, which acts wherever they hold an
-admin grant; name the namespaces and roles to keep it narrower.
+Unless you are an org or platform admin, it administers nothing you did not name. To let
+it manage a namespace's members, settings or erasure, name that namespace at `admin`
+(**Only what you choose** in the dashboard, `--namespace-role app=admin` on the command
+line), so a default token that leaks, or that a prompt injection steers, can neither
+grant, delete nor erase.
+An org or platform admin's sign-in gives a default token `admin`, which acts wherever
+they hold an admin grant; name the namespaces and roles to keep it narrower.
 
 An admin's limits still hold. A restricted namespace is read only when the token names it
 and holds a grant there of its own, never above `writer`, and a collection only when its
@@ -882,11 +883,10 @@ sign-on sign-in of the dashboard, or `loom login`. A password sign-in to the das
 refused (`reason: sign_in_required`): it is a one-year token with no sign-in session. A
 dashboard signed in with a password, or opened with a token from a `/me#token=` link,
 shows the **My coding agent** type disabled and says to sign in with single sign-on or run
-`loom login`. It
-creates a token carrying `reads_as_creator: true`, and `live_accounts: true` unless the
-body sends `live_accounts: false` (a value that is not a Boolean is refused with 422), and
-lists it as
-`kind: personal_agent` in `GET /v1/me/service_accounts`. Revoke it with
+`loom login`. It creates a token carrying `reads_as_creator: true`, and
+`live_accounts: true` unless the body sends `live_accounts: false` (a value that is not a
+Boolean is refused with 422), and lists it as `kind: personal_agent` in
+`GET /v1/me/service_accounts`. Revoke it with
 `POST /v1/me/service_accounts.revoke`, like your other tokens. Its namespace roles,
 expiry, lineage and live grant checks follow [delegated tokens](#delegated-tokens).
 
