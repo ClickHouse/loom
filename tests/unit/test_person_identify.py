@@ -234,6 +234,18 @@ async def test_a_record_past_the_keys_bound_is_cut_after_the_own_email_and_count
     assert "example.com" not in caplog.text and "Ada" not in caplog.text
 
 
+async def test_a_call_with_nothing_cut_or_unread_logs_no_line(
+    world: World, caplog: pytest.LogCaptureFixture
+) -> None:
+    world.records["U01ADA"] = (_key("ada@example.com"),)
+    with caplog.at_level(logging.INFO, logger=person_identity.log.name):
+        await person_identity.identify(
+            ORG, [ana(email_verified=True), member("U01ADA"), ParticipantRef()], scope=SCOPE
+        )
+    assert caplog.records == []
+    assert world.counter.by_basis() == {"email": 1, "upstream_id": 1, "none": 1}
+
+
 async def test_before_the_fleet_runs_the_mark_nothing_is_identified_or_read(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -270,16 +282,20 @@ async def test_an_unloaded_entity_key_identifies_no_one_and_raises_nothing(
     assert world.counter.by_basis() == {"unavailable": 2}
 
 
-async def test_a_failed_record_read_keeps_the_own_emails_key(world: World) -> None:
+async def test_a_failed_record_read_keeps_the_own_emails_key(
+    world: World, caplog: pytest.LogCaptureFixture
+) -> None:
     world.fail_read = True
-    with_email, without = await person_identity.identify(
-        ORG,
-        [member("U01ADA", email="ada@example.com", email_verified=True), member("U02BO")],
-        scope=SCOPE,
-    )
+    with caplog.at_level(logging.INFO, logger=person_identity.log.name):
+        with_email, without = await person_identity.identify(
+            ORG,
+            [member("U01ADA", email="ada@example.com", email_verified=True), member("U02BO")],
+            scope=SCOPE,
+        )
     assert with_email == PersonIdentity((_key("ada@example.com"),), frozenset({"email"}))
     assert without == PersonIdentity()
     assert world.counter.by_basis() == {"email": 1, "unavailable": 2}
+    assert "unavailable=2" in caplog.text and "example.com" not in caplog.text
 
 
 async def test_calls_that_share_their_records_read_each_store_id_once(world: World) -> None:

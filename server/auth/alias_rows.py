@@ -30,11 +30,11 @@ refused `limit_reached`. The write commits before the lease is released, so the 
 reads it.
 
 A verified alias ties its person only while that person has an active account with a
-verified email and no other account holds the address (`admitted`), unless the caller asks
-for deactivated accounts too (`include_inactive`), which keys a departed person and admits
-nothing: a person deactivated since admits by no alias, and an account that came to hold
-the address after the proof (a sign-in at a mailbox the identity provider gave someone
-else) is never read as the person.
+verified email and no other account holds the address (`admitted`): a person deactivated
+since admits by no alias, and an account that came to hold the address after the proof (a
+sign-in at a mailbox the identity provider gave someone else) is never read as the person.
+With `include_inactive` a deactivated account ties its aliases too, which keys a departed
+person and admits nothing.
 A removal reaches the alias whatever the state of its person's account (`remove`).
 """
 
