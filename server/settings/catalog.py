@@ -1814,12 +1814,16 @@ class CodeSettings(BaseModel):
     def _check_twin_purge_interval(self) -> CodeSettings:
         """A purge's cutoff is one interval back. Were the interval shorter than the time
         from a chunk row's version to its insert, a row built before the cutoff and inserted
-        after the purge's copy would lose to the copy, or go with the delete. A writer
-        stamps a row when it builds it and inserts it within its pass's deadline: the ingest
-        pass's, which the interval covers, and every other code worker's, under the hour
-        (`tests/unit/test_code_twin_purge.py`). Outside a supervised pass (a refresh,
-        `loom code backfill`, `loom reembed`) it inserts a file's rows at most one file's
-        embed call after building them."""
+        after the purge's copy would lose to the copy, or go with the delete. A chunk row is
+        stamped with its version when its writer builds it and written within the writer's
+        pass: the ingest pass's deadline (`code_ingest_max_pass_seconds`), which the
+        interval is at least, or the pass deadline of embed recovery or `code_paths_apply`,
+        the other workers that write chunk rows, under an hour. A refresh or
+        `loom code backfill` runs with no deadline and writes a round of files' rows when
+        the round ends (`code_ingest_round_files`) or sooner at
+        `code_ingest_round_write_rows` rows, minutes at the defaults, and `loom reembed`
+        writes each batch right after embedding it. The pinned deadlines:
+        `tests/unit/test_code_twin_purge.py`."""
         interval = self.code_twin_purge_interval_seconds
         if 0 < interval < max(3600, self.code_ingest_max_pass_seconds):
             raise ValueError(

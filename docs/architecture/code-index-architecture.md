@@ -1211,13 +1211,17 @@ replicated engines accept, and it reaches the parts one at a time after it retur
 then a dropped key's older version may show in the shortlist. The rerank drops it, since it
 re-reads each key on the base table, and a copy made meanwhile skips it for the same reason.
 Deleted rows keep their disk until a merge rewrites their part. The rows written within the
-interval are left alone. A writer stamps a chunk row's version when it builds the row and
-inserts it within its pass's deadline, or, outside a supervised pass, at most one file's
-embed call later; the interval is at least an hour and the ingest pass's deadline
-(`LOOM_CODE_INGEST_MAX_PASS_SECONDS`), and every other code worker's pass deadline is under
-an hour. A twin fill (`loom code vector-twin`) that lands between a purge's copy and its
-delete loses those rows to the delete, and the next fill writes them again. An entry another
-Loom instance indexes runs no pass here, so its twin is not purged.
+interval are left alone. The interval is at least an hour. A chunk row is stamped with its
+version when its writer builds it and written within the writer's pass: the ingest pass's
+deadline (`LOOM_CODE_INGEST_MAX_PASS_SECONDS`), which the interval is at least, or the pass
+deadline of embed recovery or `code_paths_apply`, the other workers that write chunk rows,
+under an hour. A refresh or `loom code backfill` runs with no deadline and writes a round of
+files' rows when the round ends (`LOOM_CODE_INGEST_ROUND_FILES`) or sooner at
+`LOOM_CODE_INGEST_ROUND_WRITE_ROWS` rows, minutes at the defaults, and `loom reembed` writes
+each batch right after embedding it. A twin fill (`loom code vector-twin`) that lands
+between a purge's copy and its delete loses those rows to the delete, and the next fill
+writes them again. An entry another Loom instance indexes runs no pass here, so its twin is
+not purged.
 
 ## Compiler tier: SCIP
 

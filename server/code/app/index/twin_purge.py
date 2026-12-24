@@ -6,10 +6,10 @@ the index has dropped. The vector leg's shortlist reads all of them under FINAL 
 the live ones. Once per `code_twin_purge_interval_seconds` per namespace, the pass counts
 each configured twin's rows and live keys, and when the rows reach
 `code_twin_purge_min_ratio` times the keys it purges the rows FINAL no longer serves
-(`prefix_twin.purge_sql`), up to the version one interval back. A writer stamps a chunk
-row's version when it builds the row and inserts it within its pass's deadline, or, outside
-a supervised pass, at most one file's embed call later; the interval is longer than either
-(`CodeSettings._check_twin_purge_interval`), so no row a writer is still holding is touched.
+(`prefix_twin.purge_sql`), up to the version one interval back. A writer writes a chunk row
+within its pass of stamping its version, or within its round of files where it runs with no
+deadline, and the interval is longer (`CodeSettings._check_twin_purge_interval`), so no row
+a writer is still holding is touched.
 """
 
 from __future__ import annotations
