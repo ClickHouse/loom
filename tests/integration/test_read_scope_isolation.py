@@ -48,6 +48,7 @@ from server.erasure.api.models_speaker import ErasureSpeakerPreviewInput, Speake
 from server.identity.api.models import NamespaceSnapshotOutput
 from server.identity.api.models_members_in import IdentityMembersInInput
 from server.insights.api.models_compliance import ComplianceExportInput
+from server.knowledge.api.models_findings import KnowledgeLinksConfirmInput
 from server.knowledge.api.models_reports import RemovalTarget
 from server.knowledge.api.models_suites import SuiteCaseDraft
 from server.memory.api.models_apply import ApplyTarget, MemoryApplyInput
@@ -236,6 +237,9 @@ _MODEL_FIELDS: dict[type, dict[str, Any]] = {
     # memory.change_request_decide names the version the card showed, so its model accepts
     # the body; W's token is refused it (`_person_only_refusal`).
     ChangeRequestDecideInput: {"if_version": "1"},
+    # knowledge.links.confirm names its finding by a record address, which its model holds
+    # to at least 10 characters; the gate refuses it before the finding is read.
+    KnowledgeLinksConfirmInput: {"finding": "record:canary/canary/canary"},
     # compliance.export: a window; the gate refuses it before the window is read.
     ComplianceExportInput: {
         "since": "2026-01-01T00:00:00+00:00",
