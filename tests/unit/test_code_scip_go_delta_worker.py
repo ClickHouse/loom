@@ -3289,6 +3289,47 @@ async def test_the_refusals_cap_line_survives_a_module_failing_then_building_bes
     assert record.fix == tier_health.fix_for("file_refused", _REFUSED)
 
 
+@pytest.mark.asyncio
+async def test_a_held_pass_keeps_the_refusal_s_line_a_replica_behind_the_record_s_write_hides(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """A held run's record keeps the line of the refusal that holds it, which only the
+    record the refusal left holds: the pass builds the record it writes from the one it
+    reads (`_record_pass`), so it reads that as the newest any replica holds. A read that
+    missed it would write the hold's record without the cap to raise."""
+    from server.code.app.index.compiler_tier import _refusal_hold
+    from server.code.app.index.delta_file import delta_caps
+    from server.code.app.index.scip_delta import ScipApplyStats
+    from server.code.domain.index import tier_health
+
+    hold = _refusal_hold("a" * 40, "c" * 40, delta_caps(), w._delta_shape(_Cfg()))
+    state = {
+        "git_head": "c" * 40,
+        "scip_commit_go": "b" * 40,
+        "scip_commit_go_retry": json.dumps({"svc": "a" * 40}),
+        "scip_commit_go_refused": json.dumps([hold]),
+        "tier_health:go": _stored("file_refused"),
+    }
+    repo = _stateful_repo(state)
+    _behind(repo, "tier_health:go")
+    _host(monkeypatch, tmp_path)
+    monkeypatch.setattr(w, "git", AsyncMock())
+    monkeypatch.setattr(w, "_run_harness", _harness("done lib\n"))
+    monkeypatch.setattr(w, "_module_dirs", AsyncMock(return_value=["lib", "svc"]))
+    monkeypatch.setattr(w, "_changed_paths", AsyncMock(return_value=["lib/a.go"]))
+    monkeypatch.setattr(
+        "server.code.app.index.scip_delta.apply_delta", AsyncMock(return_value=ScipApplyStats())
+    )
+    p1, p2 = _patched(repo, [_Cfg()])
+    with p1, p2:
+        res = await w.run_pass()
+    assert not res.errors, res.errors
+    record = tier_health.parse("go", state["tier_health:go"])
+    assert record is not None and record.kind == "file_refused", record
+    assert _REFUSED in record.error, record.error
+    assert record.fix == tier_health.fix_for("file_refused", _REFUSED)
+
+
 _WITHHELD = b"output withheld: a forwarded value is too short to mask reliably"
 
 

@@ -654,7 +654,8 @@ async def _kept_when_nothing_built(repo: CodeRepo, cfg: RepoConfig) -> bool:
 async def _tier_record(repo: CodeRepo, cfg: RepoConfig) -> TierHealth | None:
     from server.code.domain.index import tier_health
 
-    raw = await repo.get_state(cfg.org, cfg.namespace, tier_health.state_key(PRODUCER))
+    with own_write_reads():  # the record a pass writes is built from this read
+        raw = await repo.get_state(cfg.org, cfg.namespace, tier_health.state_key(PRODUCER))
     return tier_health.parse(PRODUCER, raw or "")
 
 
