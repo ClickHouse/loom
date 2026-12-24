@@ -7,7 +7,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-from server.auth import namespace_rows, sharing
+from server.auth import namespace_labels, namespace_rows, sharing
 from server.auth.authz import check_authorized
 from server.auth.context import current_auth
 from server.auth.fail_closed import noting_failures
@@ -446,13 +446,17 @@ async def handle_collection_list(input: CollectionListInput) -> CollectionListOu
         roles = await sharing.roles(auth, input.org, page)
     authorized = [ns for ns in page if roles.get(ns) is not None]
     administered = [ns for ns in authorized if (r := roles.get(ns)) is not None and r >= Role.ADMIN]
-    labels, counts, in_sessions, rules, page_settings, opt_outs = await asyncio.gather(
+    labels, counts, in_sessions, rules, page_settings, (opt_outs, labelled) = await asyncio.gather(
         _labels(input.org, authorized),
         document_counts(input.org, authorized) if input.include_document_counts else _none(),
         _in_sessions(input.org, authorized),
         _page_rules(input.org, authorized),
         _page_settings(input.org, authorized),
-        _page_opt_outs(input.org, administered),
+        # Nested: a gather of seven awaitables loses their types.
+        asyncio.gather(
+            _page_opt_outs(input.org, administered),
+            _page_label_person_writes(input.org, authorized),
+        ),
     )
     entries = [
         _CollectionEntry(
@@ -466,6 +470,7 @@ async def handle_collection_list(input: CollectionListInput) -> CollectionListOu
             in_sessions=in_sessions.get(ns),
             document_rules=rules.get(ns),
             attribution_opt_out=opt_outs.get(ns),
+            label_person_writes=labelled.get(ns),
             **page_settings.get(ns, {}),
         )
         for ns in page
@@ -537,6 +542,17 @@ async def _page_settings(org: str, namespaces: list[str]) -> dict[str, dict[str,
         ns: {**lifecycle, "facet_person_grouping": facet_grouping.policy_of(rows[ns])}
         for ns, lifecycle in lifecycles.items()
     }
+
+
+async def _page_label_person_writes(org: str, namespaces: list[str]) -> dict[str, bool]:
+    """Whether people's writes into each of the page's collections are labelled from their
+    runs' reads, from the org's cached label settings; none when they cannot be read, noted:
+    a list answers without them."""
+    try:
+        return {ns: await namespace_labels.label_person_writes(org, ns) for ns in namespaces}
+    except namespace_labels.LabelStateUnavailable as e:
+        degradations.partial("collection.list", "label_settings_unread", e)
+        return {}
 
 
 async def _page_opt_outs(org: str, namespaces: list[str]) -> dict[str, list[OptOutEntryOut]]:

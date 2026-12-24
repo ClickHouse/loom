@@ -170,6 +170,8 @@ async def test_capture_records_event_and_reads_back(client, me) -> None:
         "stated_key": "",
         "msg_id": f"{sid}-t2",
         "dismissed": False,
+        # The capture declared no class, so the event is `derived` and names none.
+        "source_class": "",
     }
 
     # A replay of the window replaces its rows: still one correction.

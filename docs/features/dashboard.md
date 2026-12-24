@@ -765,18 +765,18 @@ offers **Retry**, and its other controls stay available.
 
 **Settings** on a namespace opens, for whoever manages it, on four tabs: **General**,
 which holds the fields below; **Answers**, which has nothing to set yet; **Governance**,
-which holds the attribution opt-out; and **Vector search**, which holds the **Document
-vector search** block (a repository's namespace has the same tabs, with nothing to set
-under Governance or Vector search). Anyone else reads one pane with no tab bar: General
-with every field locked and the reason, then the vector search method and its state. A
-field the server does not return, as from a server a release behind, is read-only with
-"This server does not serve this setting yet." A shared collection's menu offers
-**Settings…** before **Budget…**, to its admins and to platform admins (anyone else sees
-it unavailable with the role it needs), on the same four tabs: General and Governance
-hold the same archive, person grouping and opt-out fields as a namespace's, saved through
-`collection.settings_set`, and Answers and Vector search have nothing to set yet. A server
-without `collection.settings_set` is said: "This server does not serve collection settings
-yet."
+which holds the attribution opt-out and the labelling of people's writes; and **Vector
+search**, which holds the **Document vector search** block (a repository's namespace has
+the same tabs, with nothing to set under Governance or Vector search). Anyone else reads
+one pane with no tab bar: General with every field locked and the reason, then the vector
+search method and its state. A field the server does not return, as from a server a
+release behind, is read-only with "This server does not serve this setting yet." A shared
+collection's menu offers **Settings…** before **Budget…**, to its admins and to platform
+admins (anyone else sees it unavailable with the role it needs), on the same four tabs:
+General and Governance hold the same archive, person grouping, opt-out and labelling
+fields as a namespace's, saved through `collection.settings_set`, and Answers and Vector
+search have nothing to set yet. A server without `collection.settings_set` is said: "This
+server does not serve collection settings yet."
 
 On both, General's **Archived since** and **Use instead** set the date the namespace or
 collection is [archived](knowledge.md#archived-sources) from and the namespaces that
@@ -798,11 +798,18 @@ adds or takes off the list, and **Confirm** applies it. A removal that matches n
 so and cannot be confirmed. A server a release behind counts every email a removal sends,
 so a confirmed removal whose list read back still holds everyone it held says "The list
 read back still holds everyone it held before" and keeps the email. When the list changed
-since the dry run, the dialog says so and offers the dry run again. A server a release
-behind that ignores a field answers "Not applied by this server: …", and what was typed
-stays. When the settings cannot be read again after a stored change, the dialog says
-"Saved; couldn't read the settings again" with the reason, and General's fields keep what
-was typed.
+since the dry run, the dialog says so and offers the dry run again. Governance's **Label
+people's writes** is **Off** or **On**, saved by **Save changes**: On labels a person's
+write there from what their run read, as an agent's is, and refuses a personal agent's
+write that says nothing of where it came from
+([labels](../architecture/labels.md#computing-a-writes-label)). To the owner who completes
+a namespace's registration without administering it, the row says "Only an admin of the
+namespace changes this." and is locked. When the server could not read the label settings,
+the row shows neither value, is locked and says "Loom couldn't read this setting. Open the
+settings again to retry." A server a release behind that ignores a field
+answers "Not applied by this server: …", and what was typed stays. When the settings
+cannot be read again after a stored change, the dialog says "Saved; couldn't read the
+settings again" with the reason, and General's fields keep what was typed.
 
 The **General** tab of a namespace you manage changes its description, visibility, spend
 caps, join rule and capture consent. On a memory namespace it also sets the
@@ -3747,10 +3754,16 @@ that hold more than what waits, while nothing waits in them.
   row, in a dialog that shows the whole content and records only the hash of the text
   shown; for a document, the dialog says what the review covers and what the extraction
   did not read, and for a correction request it asks what is wrong and files it as a
-  report on the content read before it records the review. An admin names the first
-  steward and the review interval from a memory's More menu or a document's row menu on
-  the Documents page, changes or removes a steward and ends stewardship from the row, and names
-  the fallback steward. Under the fallback steward, the **Weekly reminder** line shows
+  report on the content read before it records the review. An admin chooses
+  **Add for review**, finds a shared memory or document, then picks an owner and a
+  review interval. For matching memory keys, check the writing agent. The picker
+  skips keys starting with `chunk:`, which open passages, and the writer `*`, which
+  matches any writer. A memory by an unnamed writer and one by the default
+  writer can have the same key. The first review
+  is due immediately. An admin can also start from the memory's More menu or the
+  document's row menu on the Documents page. The row in the queue lets an admin
+  change or remove an owner or stop scheduling reviews. A backup owner covers items
+  already on the list. Under the backup owner, the **Weekly reminder** line shows
   the task inbox the namespace's [weekly
   reminder](../architecture/stewardship.md#reminders) is posted to, and whoever may
   change the namespace's settings picks one of the namespace's inboxes or turns the
