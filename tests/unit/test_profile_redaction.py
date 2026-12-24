@@ -437,10 +437,16 @@ async def test_a_redaction_carried_across_a_restore_announces_nothing(monkeypatc
     receivers heard of the redaction when it was made."""
     import server.memory.store as memory_repo
     from server.memory.app import curation, webhooks
+    from server.memory.store import change_requests
     from server.memory.store import webhooks as webhook_store
     from tests.unit.ch_fake import RecordingCH
 
     _redact_setup(monkeypatch)
+
+    async def no_requests(*_: Any, **__: Any) -> None:
+        return None  # main's purge of the key's change requests, which no fake answers
+
+    monkeypatch.setattr(change_requests, "purge_keys", no_requests)
     outbox = RecordingCH()
     monkeypatch.setattr(webhook_store, "_default_client", lambda: outbox)
     hooks = {("o", "n"): (("wh1", frozenset({"memory.redacted"})),)}
@@ -475,9 +481,15 @@ async def test_a_carried_redaction_bounds_the_shared_copies_by_the_record(monkey
     import server.memory.store as memory_repo
     from server.memory.app import curation
     from server.memory.domain.redaction_lineage import REDACTED_VALUE
+    from server.memory.store import change_requests
     from server.memory.store.redaction import SharedCopy
 
     _redact_setup(monkeypatch)
+
+    async def no_requests(*_: Any, **__: Any) -> None:
+        return None  # main's purge of the key's change requests, which no fake answers
+
+    monkeypatch.setattr(change_requests, "purge_keys", no_requests)
     scrubbed: list[list[SharedCopy]] = []
 
     async def shared_copies(org: str, namespace: str, source: str) -> list[SharedCopy]:

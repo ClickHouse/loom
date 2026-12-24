@@ -3947,7 +3947,7 @@ async def _scrub_beside(
     removed = False
     for cache_key in cached:
         removed = await _key_caches(run, org, cache_key, count=True) or removed
-    asked = await purge_change_requests(key, apply=False)
+    asked = await purge_change_requests(key, apply=False, ch=run.ch)
     if held["applied"] and not (quotes or terms or records or removed or shared or asked):
         await _keep_history(run, e, held, target)  # an earlier run stopped before it
         return "skipped: the copy's head, whose text the store's head still serves"
@@ -3960,7 +3960,7 @@ async def _scrub_beside(
         if shared:
             await scrub_recorded_shared(entry, sha, apply=True, carried=shared_left, bounds=bounds)
         if asked:
-            await purge_change_requests(key, apply=True)
+            await purge_change_requests(key, apply=True, ch=run.ch)
         if records:
             await _purge_records(run, key, records, record_schemas(target))
         if quotes or terms:

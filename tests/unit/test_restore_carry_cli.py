@@ -664,6 +664,14 @@ class _Copy:
         self.tombstones: list[tuple[Any, ...]] = []
         self.swept: list[str] = []
         self.redacted: list[tuple[Any, ...]] = []
+        # The (agent, user_id, session_id, memory_key) whose change requests the copy holds.
+        self.requests: set[tuple[str, ...]] = set()
+
+        def requests_held(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            asked = {tuple(map(str, k)) for k in params["keys"]}
+            return [{"held": 1}] if asked & self.requests else []
+
+        ch.on("SELECT 1 AS held FROM loom.memory_change_requests", requests_held)
 
         def issuer(name: str, answer: Any = None, *, at: int = 0) -> Any:
             """An in-process op that records its `at`th argument (its keywords when it

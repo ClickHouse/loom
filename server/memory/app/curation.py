@@ -1509,7 +1509,7 @@ async def scrub_absent_version(
     return found, keys
 
 
-async def purge_change_requests(key: IdentityKey, *, apply: bool) -> bool:
+async def purge_change_requests(key: IdentityKey, *, apply: bool, ch: Any = None) -> bool:
     """For `loom restore-carry`, of a redaction of a version of `key` it carries in a
     restored copy that holds no such version, or keeps it as its head: what agents asked to
     change on the memory at `key`, which `memory.redact` deletes by the key, as a request
@@ -1519,9 +1519,9 @@ async def purge_change_requests(key: IdentityKey, *, apply: bool) -> bool:
 
     org, namespace, agent, user_id, session_id, memory_key = key
     asked = [(agent, user_id, session_id, memory_key)]
-    held = await change_requests.held_on_keys(org, namespace, asked)
+    held = await change_requests.held_on_keys(org, namespace, asked, ch=ch)
     if held and apply:
-        await change_requests.purge_keys(org, namespace, asked)
+        await change_requests.purge_keys(org, namespace, asked, ch=ch)
     return held
 
 

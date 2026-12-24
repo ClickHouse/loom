@@ -17,6 +17,7 @@ from server.core.hashing import sha256_value
 from server.memory.app import curation, link_suggestions
 from server.memory.app.set_chunks import set_chunk_identities
 from server.memory.domain.redaction_lineage import REDACTED_VALUE
+from server.memory.store import change_requests
 from server.memory.store.redaction import SharedCopy
 
 KEY = ("acme", "shop", "a", "u", "-", "k")
@@ -34,6 +35,7 @@ def seen(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     seen: dict[str, Any] = {"head": None, "rows": 1, "others": [], "shared_rows": 1}
     seen["copies"] = [SharedCopy("k-shared", 4, 0, json.dumps(SECRET))]
     seen |= {"derived": [], "runs": [], "read": [], "scrubbed": [], "held": [], "dropped": []}
+    seen |= {"requests": False, "purged": []}
 
     async def get_by_key(identity: Any, memory_key: str, **_: Any) -> Any:
         return seen["head"]
@@ -85,6 +87,13 @@ def seen(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     async def no_inputs(org: str, head: Any) -> str:
         return ""
 
+    async def requests_held(org: str, namespace: str, keys: Any, **_: Any) -> bool:
+        return bool(seen["requests"])
+
+    async def purge(org: str, namespace: str, keys: Any, **_: Any) -> None:
+        seen["purged"].append((org, namespace, list(keys)))
+        seen["requests"] = False
+
     monkeypatch.setattr(repos, "require_registry_read", lambda: None)
     monkeypatch.setattr(memory_repo, "get_by_key_for_write", get_by_key)
     monkeypatch.setattr(memory_repo, "key_derivative_scrubs", scrubs)
@@ -99,6 +108,8 @@ def seen(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(curation, "_live_link_inputs", no_inputs)
     monkeypatch.setattr(link_suggestions, "redacted_held", held)
     monkeypatch.setattr(link_suggestions, "scrub_redacted", dropped)
+    monkeypatch.setattr(change_requests, "held_on_keys", requests_held)
+    monkeypatch.setattr(change_requests, "purge_keys", purge)
     return seen
 
 
@@ -279,8 +290,9 @@ async def test_only_the_carried_copies_the_scrub_takes_are_named_taken(
     seen: dict[str, Any],
 ) -> None:
     """The scrub names the carried copies it takes: one the copy holds no row of, and one
-    it matches by text; not one the copy holds of another text, nor any when the copy's
-    head holds the text, which leaves every copy to a later entry of the key."""
+    it matches by text; not one the copy holds of another text. The same when the copy's
+    head holds the text: the head stays, and the store's redaction scrubbed the copies the
+    record names whatever a restored copy's head holds."""
     other = SharedCopy("k-other", 1, 0, json.dumps({"note": "another text"}))
     seen["copies"] = [SharedCopy("k-shared", 4, 0, json.dumps(SECRET)), other]
     carried = [("k-shared", 4, 9), ("k-other", 1, 0), ("k-carried", 2, 6)]
@@ -289,4 +301,20 @@ async def test_only_the_carried_copies_the_scrub_takes_are_named_taken(
     assert used == {("k-shared", 4), ("k-carried", 2)}
     seen["head"], used = _head(SECRET), set()
     await _scrub(False, shared_carried=carried, shared_used=used)
-    assert used == set()
+    assert used == {("k-shared", 4), ("k-carried", 2)}
+    assert seen["read"] and not seen["dropped"]  # the suggestions of the head's text stay
+
+
+async def test_the_change_requests_on_the_key_go_and_a_dry_run_counts_them(
+    seen: dict[str, Any],
+) -> None:
+    """What agents asked to change on the memory at the key goes, as `memory.redact`
+    deletes it, also under a head that holds the text; the dry run counts and leaves it."""
+    seen["head"], seen["rows"], seen["requests"] = _head(SECRET), 0, True
+    assert await _scrub(False) == (True, set())
+    assert seen["purged"] == []
+    assert await _scrub(True) == (True, set())
+    assert seen["purged"] == [("acme", "shop", [("a", "u", "-", "k")])]
+    seen["derived"].clear()
+    assert await _scrub(True, derived=False) == (False, set())  # an earlier entry took it
+    assert len(seen["purged"]) == 1
