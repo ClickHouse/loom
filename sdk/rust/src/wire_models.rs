@@ -3925,8 +3925,12 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     ),
     ("memory.bulk_set", &[("audience", "audience")]),
     ("memory.chain", &[("audience", "audience")]),
-    ("memory.change_requests", &[("audience", "audience")]),
+    (
+        "memory.change_requests",
+        &[("reply_offset", ""), ("audience", "audience")],
+    ),
     ("memory.changes", &[("reply_offset", "")]),
+    ("memory.clean_up", &[("reply_offset", "")]),
     ("memory.consolidate", &[("audience", "audience")]),
     ("memory.copy_rule.list", &[("reply_offset", "")]),
     (
@@ -63919,6 +63923,10 @@ pub struct QueryReceipt {
     pub plan: std::collections::HashMap<String, Value>,
     pub sql: String,
     pub params: std::collections::HashMap<String, String>,
+    #[serde(default = "default_query_receipt_coverage")]
+    pub coverage: Option<std::collections::HashMap<String, f64>>,
+    #[serde(default = "default_query_receipt_items")]
+    pub items: Option<Integer>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -64287,6 +64295,10 @@ pub enum QueryAggregateFn {
     Min,
     #[serde(rename = "max")]
     Max,
+    #[serde(rename = "p50")]
+    P50,
+    #[serde(rename = "p95")]
+    P95,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -69961,6 +69973,12 @@ pub struct SourceProfile {
         deserialize_with = "present_value"
     )]
     pub boilerplate: Option<Vec<BoilerplateRule>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub unresolvable_schemes: Option<Vec<String>>,
 }
 impl Default for SourceProfile {
     fn default() -> Self {
@@ -69979,6 +69997,7 @@ impl SourceProfile {
             facets: None,
             blocks: None,
             boilerplate: None,
+            unresolvable_schemes: None,
         }
     }
     pub fn link_edges(mut self, link_edges: bool) -> Self {
@@ -70019,6 +70038,14 @@ impl SourceProfile {
     }
     pub fn boilerplate(mut self, boilerplate: Vec<BoilerplateRule>) -> Self {
         self.boilerplate = Some(boilerplate);
+        self
+    }
+    pub fn unresolvable_schemes(
+        mut self,
+        unresolvable_schemes: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.unresolvable_schemes =
+            Some(unresolvable_schemes.into_iter().map(Into::into).collect());
         self
     }
 }
@@ -72629,6 +72656,10 @@ pub struct KnowledgeSourceInspectOutputSourceProfile {
     pub blocks: Vec<KnowledgeSourceInspectOutputBlockRule>,
     #[serde(default = "default_knowledge_source_inspect_output_source_profile_boilerplate")]
     pub boilerplate: Vec<KnowledgeSourceInspectOutputBoilerplateRule>,
+    #[serde(
+        default = "default_knowledge_source_inspect_output_source_profile_unresolvable_schemes"
+    )]
+    pub unresolvable_schemes: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -92109,6 +92140,30 @@ pub struct ChangeRequestsInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reply_chars: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reply_offset: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reply_item_offset: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reply_set: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub org: Option<String>,
@@ -92152,6 +92207,10 @@ impl ChangeRequestsInput {
     pub fn new() -> Self {
         Self {
             audience: None,
+            reply_chars: None,
+            reply_offset: None,
+            reply_item_offset: None,
+            reply_set: None,
             org: None,
             namespace: None,
             fresh: None,
@@ -92166,6 +92225,38 @@ impl ChangeRequestsInput {
     }
     pub fn audience_null(mut self) -> Self {
         self.audience = Some(None);
+        self
+    }
+    pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
+        self.reply_chars = Some(Some(reply_chars.into()));
+        self
+    }
+    pub fn reply_chars_null(mut self) -> Self {
+        self.reply_chars = Some(None);
+        self
+    }
+    pub fn reply_offset(mut self, reply_offset: impl Into<Integer>) -> Self {
+        self.reply_offset = Some(Some(reply_offset.into()));
+        self
+    }
+    pub fn reply_offset_null(mut self) -> Self {
+        self.reply_offset = Some(None);
+        self
+    }
+    pub fn reply_item_offset(mut self, reply_item_offset: impl Into<Integer>) -> Self {
+        self.reply_item_offset = Some(Some(reply_item_offset.into()));
+        self
+    }
+    pub fn reply_item_offset_null(mut self) -> Self {
+        self.reply_item_offset = Some(None);
+        self
+    }
+    pub fn reply_set(mut self, reply_set: impl Into<String>) -> Self {
+        self.reply_set = Some(Some(reply_set.into()));
+        self
+    }
+    pub fn reply_set_null(mut self) -> Self {
+        self.reply_set = Some(None);
         self
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -92568,6 +92659,30 @@ pub struct MemoryCleanUpInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reply_chars: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reply_offset: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reply_item_offset: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reply_set: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub org: Option<String>,
@@ -92604,12 +92719,48 @@ impl Default for MemoryCleanUpInput {
 impl MemoryCleanUpInput {
     pub fn new() -> Self {
         Self {
+            reply_chars: None,
+            reply_offset: None,
+            reply_item_offset: None,
+            reply_set: None,
             org: None,
             namespace: None,
             group: None,
             limit: None,
             cursor: None,
         }
+    }
+    pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
+        self.reply_chars = Some(Some(reply_chars.into()));
+        self
+    }
+    pub fn reply_chars_null(mut self) -> Self {
+        self.reply_chars = Some(None);
+        self
+    }
+    pub fn reply_offset(mut self, reply_offset: impl Into<Integer>) -> Self {
+        self.reply_offset = Some(Some(reply_offset.into()));
+        self
+    }
+    pub fn reply_offset_null(mut self) -> Self {
+        self.reply_offset = Some(None);
+        self
+    }
+    pub fn reply_item_offset(mut self, reply_item_offset: impl Into<Integer>) -> Self {
+        self.reply_item_offset = Some(Some(reply_item_offset.into()));
+        self
+    }
+    pub fn reply_item_offset_null(mut self) -> Self {
+        self.reply_item_offset = Some(None);
+        self
+    }
+    pub fn reply_set(mut self, reply_set: impl Into<String>) -> Self {
+        self.reply_set = Some(Some(reply_set.into()));
+        self
+    }
+    pub fn reply_set_null(mut self) -> Self {
+        self.reply_set = Some(None);
+        self
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
         self.org = Some(org.into());
@@ -122097,6 +122248,8 @@ pub struct WorklistEntry {
     pub dependent_state: Option<WorklistEntryDependentState>,
     #[serde(default = "default_worklist_entry_replaced")]
     pub replaced: Option<NamesReplaced>,
+    #[serde(default = "default_worklist_entry_source_class")]
+    pub source_class: Option<String>,
     #[serde(default = "default_worklist_entry_open_drafts")]
     pub open_drafts: Option<Vec<OpenDraftOut>>,
 }
@@ -158455,6 +158608,12 @@ fn default_knowledge_query_output_truncated() -> bool {
 fn default_knowledge_query_output_incomplete() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_query_receipt_coverage() -> Option<std::collections::HashMap<String, f64>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_query_receipt_items() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_query_history_list_output_enabled() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
@@ -160110,6 +160269,9 @@ fn default_knowledge_source_inspect_output_boilerplate_rule_pattern() -> Option<
 }
 fn default_knowledge_source_inspect_output_source_profile_boilerplate(
 ) -> Vec<KnowledgeSourceInspectOutputBoilerplateRule> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_source_profile_unresolvable_schemes() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_knowledge_source_inspect_output_profile(
@@ -166883,6 +167045,9 @@ fn default_worklist_entry_dependent_state() -> Option<WorklistEntryDependentStat
     serde_json::from_str("null").expect("schema default")
 }
 fn default_worklist_entry_replaced() -> Option<NamesReplaced> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_worklist_entry_source_class() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_worklist_entry_open_drafts() -> Option<Vec<OpenDraftOut>> {

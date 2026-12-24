@@ -25,6 +25,9 @@ export interface SourceProfile {
   blocks?: ProfileRule[];
   /** Strip rules: the template text removed from each item before it is stored. */
   boilerplate?: ProfileRule[];
+  /** Schemes whose link targets are never looked up: `legacy`, or a site as
+   *  `https://<host>`, stored lower-cased and sorted. */
+  unresolvable_schemes?: string[];
   [key: string]: unknown;
 }
 
@@ -173,6 +176,7 @@ export const PROFILE_KEYS = [
   "facets",
   "blocks",
   "boilerplate",
+  "unresolvable_schemes",
 ] as const;
 export type ProfileKey = (typeof PROFILE_KEYS)[number];
 

@@ -44,6 +44,9 @@ from server.memory.domain.record_kinds import PRIVATE_TO
 FactScope = Literal["everywhere", "session", "branch", "person"]
 # What a direct save may be kept to (`said_tags`); "" is everywhere.
 OnlyFor = Literal["", "session", "branch"]
+# Why a search ranks a memory below the others: nobody decided it, it applies only to another
+# session, branch or person, or it was learned only in other repositories.
+RankReason = Literal["stage", "scope", "repository"]
 # The scope tags in precedence order.
 SCOPE_TAGS: Final = ("scope:session", "scope:branch", "scope:person")
 _SCOPE_OF_TAG: Final[dict[str, FactScope]] = {
@@ -269,6 +272,23 @@ def same_repository_sql(alias: str = "") -> str:
 
 
 SAME_REPOSITORY_SQL: Final = same_repository_sql()
+
+
+# The tags by which a search asks for the memories each reason ranks lower.
+_ASKS_FOR: Final[Mapping[RankReason, tuple[str, ...]]] = {
+    "stage": (PROPOSED_TAG,),
+    "scope": ("scope:", PERSON_PREFIX, LINEAGE_PREFIX, BRANCH_PREFIX),
+    "repository": (REPO_PREFIX,),
+}
+
+
+def rank_reasons(tags: Collection[str], *, include_scoped: bool = False) -> frozenset[RankReason]:
+    """Why a search with `tags` ranks a memory lower: each `RankReason` but those whose
+    memories it asks for, by a tag of theirs or, for scoped ones, `include_scoped`."""
+    asked = {r for r, prefixes in _ASKS_FOR.items() if any(t.startswith(prefixes) for t in tags)}
+    if include_scoped:
+        asked.add("scope")
+    return frozenset(_ASKS_FOR.keys() - asked)
 
 
 def covers_repositories(kept: Iterable[str], written: Iterable[str]) -> bool:

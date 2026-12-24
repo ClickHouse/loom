@@ -636,6 +636,9 @@ class Entry:
     # replaced decision it names something of, as the wire lists it; None under every other
     # kind.
     replaced: Mapping[str, Any] | None = None
+    # Under `NAMES_REPLACED`, the memory's source class, by which the MCP fence tells a
+    # copied memory's mark; None under every other kind.
+    source_class: str | None = None
     # On a stale section, to a writer of the namespace: the document's open drafts, each
     # with the marks publishing it clears; None to another reader and on other kinds.
     open_drafts: tuple[OpenDraft, ...] | None = None

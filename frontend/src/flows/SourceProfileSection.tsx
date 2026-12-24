@@ -1,8 +1,10 @@
 import { useId, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Switch } from "@clickhouse/click-ui/Switch";
+import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import { inspectKnowledgeSource, previewSourceProfile, setSourceProfile } from "../api/knowledgeSources";
 import { Alert } from "../components/ui/Alert";
+import { described, fieldError } from "../components/ui/fieldError";
 import { SectionHeading } from "../components/ui/SectionHeading";
 import { ApiError, errorRequestId } from "../lib/errors";
 import { humanizeError } from "../lib/errorWords";
@@ -49,6 +51,18 @@ const SWITCHES = [
     help: "Links from an item to the people its fields name. Off by default.",
   },
 ] as const;
+
+const SCHEMES = "unresolvable_schemes";
+export const SCHEMES_HELP =
+  "One per line: a scheme as a link's address spells it (legacy, issue), or a site as https://host. Links to them are counted apart and never looked up.";
+
+/** The schemes the input's text holds: one a line, blank lines dropped. */
+const schemesOf = (text: string) =>
+  text
+    .split("\n")
+    .map((s) => s.trim())
+    .filter(Boolean);
+const schemesText = (profile: SourceProfile | undefined) => (profile?.unresolvable_schemes ?? []).join("\n");
 
 /** "Previewed 1 item", "Previewed 200 items". */
 export const previewedLine = (n: number) => `Previewed ${fmtInt(n)} ${n === 1 ? "item" : "items"}`;
@@ -351,6 +365,8 @@ export function SourceProfileSection({
   const [read, setRead] = useState<ProfileDetail>(detail);
   const [readError, setReadError] = useState<unknown>(null);
   const [draft, setDraft] = useState<SourceProfile>(detail.profile ?? {});
+  // The schemes input's text as typed; the draft holds its lines.
+  const [schemes, setSchemes] = useState(schemesText(detail.profile));
   const [applies, setApplies] = useState(0);
   const [busy, setBusy] = useState<"dry" | "apply" | null>(null);
   const [previewed, setPreviewed] = useState<{ body: string; preview: ProfilePreview } | null>(null);
@@ -366,6 +382,7 @@ export function SourceProfileSection({
         if (!live()) return;
         setRead(fresh);
         setDraft(fresh.profile ?? {});
+        setSchemes(schemesText(fresh.profile));
         setReadError(null);
       } catch (e) {
         if (live()) setReadError(e);
@@ -424,6 +441,10 @@ export function SourceProfileSection({
   };
   const field = refusalField(error);
   const requestId = errorRequestId(error);
+  const schemesRefused =
+    field.startsWith(`profile.${SCHEMES}`) && error instanceof ApiError
+      ? error.serverMessage || humanizeError(error)
+      : "";
   return (
     <section aria-labelledby={headingId} className="space-y-3">
       <SectionHeading id={headingId} label="Link profile" level={4} />
@@ -471,6 +492,27 @@ export function SourceProfileSection({
           />
         );
       })}
+      {SCHEMES in loaded ? (
+        <div>
+          <TextAreaField
+            id={`${headingId}-schemes`}
+            label="Unresolvable schemes"
+            rows={3}
+            value={schemes}
+            disabled={busy !== null}
+            onChange={(v) => {
+              setSchemes(v);
+              edit({ ...draft, [SCHEMES]: schemesOf(v) });
+            }}
+            {...described(`${headingId}-schemes-help`, fieldError(`${headingId}-schemes-error`, schemesRefused))}
+          />
+          <p id={`${headingId}-schemes-help`} className="mt-1 text-xs text-text-muted">
+            {SCHEMES_HELP}
+          </p>
+        </div>
+      ) : (
+        <p className="text-xs text-text-muted">{unservedKeyLine(SCHEMES)}</p>
+      )}
       {error !== null && (
         <div role="alert" className="space-y-1">
           <Alert state="danger" text={errorText(error)} />

@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import dataclasses
 import time
+from collections import defaultdict
 from collections.abc import (
     Callable,
     Collection,
@@ -97,6 +98,7 @@ from server.knowledge.domain.item_links import (
     take_steps,
     walk_digest,
 )
+from server.knowledge.domain.link_checks import Holder
 from server.knowledge.domain.source_links import document_addresses
 from server.knowledge.domain.sources import (
     SOURCE_ID_TAG_PREFIX,
@@ -703,6 +705,49 @@ def _found(
     )
 
 
+@dataclass(frozen=True, slots=True)
+class TargetEnd:
+    """A link target the link target check looks for: the link's namespace, its
+    canonical `to_address` and that address's key."""
+
+    namespace: str
+    address: str
+    key: int
+
+
+async def resolve_keys(org: str, ends: Sequence[TargetEnd]) -> dict[int, tuple[Holder, ...]]:
+    """Who holds each target, by address key, with no reach filter: only the link target
+    check calls it, and its answer never reaches a caller. An item is held where a live
+    alias of its key names a live head, or where a stored form of its address has a live
+    head in the link's own namespace; an entity where a live record answers it
+    (`entity_read.holders`), an alias to an entity address included. A namespace with a
+    reserved name holds it as a mirror. A key nothing holds is absent. One alias read,
+    one head read per namespace and one entity read, each per form field's worth."""
+    items = {e.key: e for e in ends if parse_entity(e.address) is None}
+    entities: dict[str, set[int]] = defaultdict(set)
+    for e in ends:
+        if e.key not in items:
+            entities[e.address].add(e.key)
+    candidates: dict[Address, set[int]] = defaultdict(set)
+    for e in items.values():
+        for form in document_addresses(e.address) or [e.address]:
+            candidates[(e.namespace, form)].add(e.key)
+    for k, ns, address in await store.alias_targets(org, sorted(items)):
+        if parse_entity(address) is not None:
+            entities[address].add(k)
+        else:
+            candidates[(ns, address)].add(k)
+    found: dict[int, set[Holder]] = defaultdict(set)
+    for ns, uri in await link_targets.document_heads(org, candidates):
+        for k in candidates[(ns, uri)]:
+            found[k].add(Holder(ns, naming.is_reserved_name(ns)))
+    if entities:
+        for address, namespaces in (await entity_read.holders(org, entities)).items():
+            for k in entities[address]:
+                found[k].update(Holder(ns, naming.is_reserved_name(ns)) for ns in namespaces)
+    return {k: tuple(sorted(hs, key=lambda h: h.namespace)) for k, hs in found.items()}
+
+
 # --- The paged end read ------------------------------------------------------------------
 
 
@@ -1271,27 +1316,19 @@ class _ServedEnd:
     node: GraphNode | None
 
 
-async def _with_entities(
-    org: str, served: Sequence[_ServedEnd]
-) -> list[tuple[LogicalLink, Resolved]]:
+async def _with_entities(org: str, served: Sequence[_ServedEnd]) -> None:
     """Set how the entity end of each link of `served` resolves, as the item of the node
     that lists the link mentions it: the edge carries the resolution and the node listed
     with it takes its state (`entity_read.node_state`). One `entity_read.resolve_links`
-    call for every entity end, a link each. Returns each link with what its other end
-    names, an entity's state the one its resolution gives."""
-    out = [(s.link, s.end) for s in served]
-    at = [i for i, s in enumerate(served) if parse_entity(s.end.address) is not None]
+    call for every entity end, a link each."""
+    at = [s for s in served if parse_entity(s.end.address) is not None]
     if not at:
-        return out
-    mentions = [entity_read.MentionRef(served[i].end.address, *served[i].owner) for i in at]
-    for i, res in zip(at, await entity_read.resolve_links(org, mentions), strict=True):
-        s = served[i]
+        return
+    mentions = [entity_read.MentionRef(s.end.address, *s.owner) for s in at]
+    for s, res in zip(at, await entity_read.resolve_links(org, mentions), strict=True):
         s.edge.entity = _entity(res)
-        end = replace(s.end, state=entity_read.node_state(res))
         if s.node is not None:
-            s.node.state = end.state
-        out[i] = (s.link, end)
-    return out
+            s.node.state = entity_read.node_state(res)
 
 
 def _end_nodes(
@@ -1332,16 +1369,6 @@ def _finding(
         if not end_at[s.point].stands_in:
             found.setdefault(s.other, []).append(s.link)
     return found
-
-
-def _record_unresolved(links: Iterable[tuple[LogicalLink, Resolved]]) -> None:
-    """The unresolved share of the served links of each relation."""
-    by_relation: dict[str, list[bool]] = {}
-    for link, end in links:
-        label = link.relation if relations.seed_entry(link.relation) is not None else "other"
-        by_relation.setdefault(label, []).append(end.state == "unresolved")
-    for label, unresolved in by_relation.items():
-        metrics.record_links_unresolved(label, sum(unresolved) / len(unresolved))
 
 
 def _admitted(page: Iterable[LogicalLink], nl: NodeLinks) -> dict[Address, Admitted]:
@@ -1603,7 +1630,7 @@ class _Walk:
             if not ahead.frontier:
                 break
         await _with_kinds(self.scope.org, kinds)
-        _record_unresolved(await _with_entities(self.scope.org, served_ends))
+        await _with_entities(self.scope.org, served_ends)
         return LinkWalk(
             nodes,
             served,
@@ -1680,7 +1707,7 @@ class _Walk:
             _ServedEnd(link, _at(seed), nl.resolved[link.link], s.edge, s.node)
             for link, s in zip(page, served, strict=True)
         ]
-        _record_unresolved(await _with_entities(self.scope.org, ends))
+        await _with_entities(self.scope.org, ends)
 
         def resume(point: WalkPoint) -> NextCall:
             again = WalkCursor(mode, 1, cursor.node, point.position, self.as_of)

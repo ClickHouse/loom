@@ -22,7 +22,8 @@ turn and each tier holds the one before. Every tier and arm is a namespace of it
   plain     the noise without its labels (`--plain`), printed and not judged
 
 Two reads take each prompt. `search` is `memory.search` with the deployment's own defaults
-and `top_k` 3. `hook` is what the coding plugin's prompt hook asks of `context.pack` and
+and `top_k` 3, and the repository and conversation headers that the coding plugin's MCP
+connection sends. `hook` is what the coding plugin's prompt hook asks of `context.pack` and
 prints of the answer, by the plugin's own code (`bench/recall_body.mjs`; needs Node).
 
 Gates, on the labelled arm at every tier: the fact is among the first three for at least 90
@@ -124,6 +125,11 @@ RECALL_BODY = BENCH_DIR / "recall_body.mjs"
 AGENT: Final = "bench-noise"
 OWN_REMOTE: Final = "https://git.example.com/shop/orders.git"
 OTHER_REMOTE: Final = "https://git.example.com/shop/billing.git"
+# What the plugin's MCP connection sends beside a search. No one-off is of this conversation.
+CONNECTION: Final = {
+    "X-Loom-Repo": reference_tag(OWN_REMOTE),
+    "X-Loom-Conversation-Id": "noise-reader",
+}
 CLASSES: Final = ("speculation", "one_off", "sibling", "boilerplate")
 NOISE_SHARES: Final = (0.0, 0.25, 0.5, 0.8)
 SMALL_FACTS: Final = 12
@@ -131,6 +137,7 @@ TOP_K: Final = 3
 RECALLS_A_DAY, RECALL_DAYS = 200, 5
 BULK_ROWS: Final = 50
 EMBED_WAIT_S: Final = 60.0
+WAIT_TOP_K: Final = 10
 
 SMALL_DECISIONS: Final = 4
 MARK_TOP_K: Final = 10
@@ -379,7 +386,9 @@ def unproven(rows: Sequence[Row], stored: Mapping[str, Any], *, recalls: int) ->
 def wait_embedded(post: Post, scope: Scope, row: Row) -> list[str]:
     """The models of `row`'s vectors, once the vectors alone find it by its own text."""
     deadline = time.monotonic() + EMBED_WAIT_S
-    while row.key not in read_search(post, scope, row.text, search_mode="semantic").keys:
+    # Past the first three: a row that is noise here ranks a few places below its match.
+    deep = {"search_mode": "semantic", "top_k": WAIT_TOP_K}
+    while row.key not in read_search(post, scope, row.text, **deep).keys:
         if time.monotonic() > deadline:
             raise NotValidError(f"no vector of {row.key} found after {EMBED_WAIT_S:.0f} s")
         time.sleep(1)
@@ -394,7 +403,7 @@ def wait_embedded(post: Post, scope: Scope, row: Row) -> list[str]:
 def read_search(post: Post, scope: Scope, prompt: str, **mode: Any) -> Answer:
     """What `memory.search` returns, by the deployment's defaults unless `mode` says."""
     asked = {"query": prompt, "top_k": TOP_K} | measurement_fields("search") | mode
-    found = post("memory.search", scope | asked)
+    found = post("memory.search", scope | asked, CONNECTION)
     return Answer(
         [hit["memory_key"] for hit in found["results"]],
         bool(found.get("degraded")),

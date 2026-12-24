@@ -16463,22 +16463,24 @@ in ClickHouse as before.
      check N's side; the mixed-version gate does not check this rule.
 
 712. **The ledger's digest of a call leaves out a field its op marks `LEDGER_HIDDEN`** (no
-     migration, no statement; the stored form is `args['_sha256']` of a
-     `loom.agent_events` row): N builds the `args` map of a call and its digest without
-     every input field its op marks `LEDGER_HIDDEN` (the `subjects` of `grants.resolve`,
-     the `cases` of `knowledge.suites.publish`, the `case` of
+     migration, no statement; the stored form is `args['_sha256']` of a `loom.agent_events`
+     row): N builds the `args` map of a call and its digest without every input field its
+     op marks `LEDGER_HIDDEN` (the `subjects` of `grants.resolve`, the `person` and the
+     `address` of `person.alias_add` and `person.alias_remove`, the `requester` of
+     `knowledge.source.remove` and `knowledge.source.exclude`, the `add` of
+     `knowledge.source.set_rules`, the `cases` of `knowledge.suites.publish`, the `case` of
      `knowledge.suites.add_draft`, and the `crawl_options` of `knowledge.source.add` and
      `knowledge.source.update`) and without every argument such an op does not declare,
      except a key the transports read and the mark of a restricted namespace, which stay
-     with a value the server reads there, as rule 662 keeps them
-     (`event_args.read_args`); the row of a `policy.check` call reads the call it judges
-     the same way. N-1 digests them, so its digest of a call that sends such a field, or
-     an argument such an op does not declare, is another value; for every other call both
-     builds store the same digest. A `grants.resolve` call that sends no other argument
-     has no `_sha256` on N. Each build writes its own rows and no build rewrites one, so a
-     row N-1 wrote keeps its digest, which a reader can test a guessed value against, for
-     as long as the ledger keeps the row: the days of its namespace's `retention_days`,
-     else of its org's default (`org.set_retention`), else of
+     with a value the server reads there, as rule 662 keeps them (`event_args.read_args`);
+     the row of a `policy.check` call reads the call it judges the same way. N-1 digests
+     them, so its digest of a call that sends such a field, or an argument such an op does
+     not declare, is another value; for every other call both builds store the same digest.
+     A `grants.resolve` call that sends no other argument, and a `person.alias_add` or
+     `person.alias_remove` call, has no `_sha256` on N. Each build writes its own rows and
+     no build rewrites one, so a row N-1 wrote keeps its digest, which a reader can test a
+     guessed value against, for as long as the ledger keeps the row: the days of its
+     namespace's `retention_days`, else of its org's default (`org.set_retention`), else of
      `LOOM_RETENTION_AGENT_EVENTS_DAYS`, and forever with none of the three. One reader
      compares these digests: a history rule whose leaf names `_sha256` in `args_equal`, on
      the gate and in `policy.check`. On N two calls that differ only in such a field are
@@ -17257,14 +17259,15 @@ in ClickHouse as before.
      `tests/integration/test_erasure_legal_holds.py` check N's side; the mixed-version
      gate does not check this rule.
 
-740. **A call's ledger row and the audit rows named here keep no hash of a text a secret's
-     screen or the `high` tier withholds** (no migration, no statement; the stored forms
-     are the `args` map of a `loom.agent_events` row, its `_sha256`, and the `subject` of
-     the `loom.audit_log` rows named below): N builds the map and its digest without each
-     field whose `LedgerWithheld` mark withholds the text sent there, and keeps the text's
-     length under `_withheld` as `<field>=<chars>` (`event_args.read_args`). A mark
-     withholds every text where the call cannot tell what the store keeps from a reader: a
-     document's text, title, description and bytes (`knowledge.add`, `knowledge.upsert`,
+740. **A call's ledger row keeps no hash of a text a secret's screen or the `high` tier
+     withholds, and the audit rows named here keep a text's length or a keyed hash in place
+     of its hash** (no migration, no statement; the stored forms are the `args` map of a
+     `loom.agent_events` row, its `_sha256`, and the `subject` of the `loom.audit_log` rows
+     named below): N builds the map and its digest without each field whose
+     `LedgerWithheld` mark withholds the text sent there, and keeps the text's length under
+     `_withheld` as `<field>=<chars>` (`event_args.read_args`). A mark withholds every text
+     where the call cannot tell what the store keeps from a reader: a document's text,
+     title, description and bytes (`knowledge.add`, `knowledge.upsert`,
      `knowledge.bulk_add`, `knowledge.update_metadata`, `knowledge.ingest`); the texts of a
      call whose handler writes a memory row or a decision record (reaches
      `handle_memory_set`, `handle_decision_record`, a memory row's builder or insert, a
@@ -17290,26 +17293,42 @@ in ClickHouse as before.
      `skill.get` row alone, digests a caller's `outcome` text where the op declares no
      fixed words, and keeps no `out_extract_prompt_keys` where it withholds a capture's
      text or a restricted namespace's redaction left out a text the mark would withhold.
-     N's audit subject built from an op's input keeps a marked field, and an argument named
-     for a SHA-256 at any depth, as lengths alone; its `memory.set`, `memory.update`,
-     `memory.update_by_id`, `memory.bulk_set`, `memory.append_batch` and `memory.revision`
-     receipts of a `high` row leave `content_sha256` out (`''` in a bulk row's list); its
-     `memory.amend`, `decision.review` and `knowledge.suites.submit_results` rows keep no
-     content hash; and its `memory.user_corrections.undecline` row keeps a subject's
-     length, and its `memory.cross_promote`, `memory.copy_to` and proposal rows a
-     rationale's or a reason's, in place of a digest. N-1 keeps all of these. So the two
-     builds store another map and `_sha256` for a call that sends a field N withholds,
-     every `memory.set`, `memory.pin`, `memory.lock` and `memory.apply` among them, an
-     argument named for a SHA-256, a record's text or a free-text `outcome`, a conditional
-     text over 4 KiB included, and for an answer that holds a `content_sha256` but on
-     `skill.get`; they store the same map only for a call with none of these. Each build
-     writes its own rows and no build rewrites one, so a row N-1 wrote, or a build before
-     it, keeps its hash of such a text, which a reader can test a guess against, until the
-     ledger's retention removes it (the window of rule 712) or, for an audit row, the audit
-     retention. Readers change while both builds serve. A history rule whose leaf names
-     `_sha256` in `args_equal` matches such a call only against the rows of the build that
-     judges it, until every replica runs N and the leaf's window has passed. A leaf whose
-     `args_equal` reads such a key from the judged call (`"value": "$args.value"`: a
+     N's audit subject built from an op's input (`audit.input_subject`) keeps every value
+     it does not name in clear, at any depth, as its length alone, never as a hash: a
+     marked field, an argument named for a SHA-256, and any other text, list, free-form
+     object or credential, a `memory.apply` preview's search query among them; its
+     `memory.set`, `memory.update`, `memory.update_by_id`, `memory.bulk_set`,
+     `memory.append_batch` and `memory.revision` receipts of a `high` row leave
+     `content_sha256` out (`''` in a bulk row's list); its `memory.amend`,
+     `decision.review` and `knowledge.suites.submit_results` rows keep no content hash; and
+     its `memory.user_corrections.undecline` row keeps a subject's length, its
+     `memory.cross_promote`, `memory.copy_to` and proposal rows a rationale's or a
+     reason's, its `triple.follows_row_supersession` row a closed fact's and its
+     `code.repo_group.set` row a description's, in place of a digest; its `skill.decide`,
+     `knowledge.draft_decide`, `namespace.confirm_ontology`, `namespace.guide_set` and
+     `namespace.register_ontology` rows keep a note's, a guide's text's or a term's
+     description's and usage notes' length and no longer its hash; its `person.alias_add`
+     and `person.alias_remove` rows hold the person, by login handle, and the address, and
+     its `org.sso.set` row an address, as a hash keyed by the root secret and bound to the
+     org (`audit.keyed`) in place of a digest or a length; and its
+     `knowledge.source.remove`, `knowledge.source.exclude` and `knowledge.source.set_rules`
+     rows hold a requester's address as `requester`, a hash keyed by the root secret and
+     bound to the namespace, in place of `requester_person_sha256`, an org-salted hash. N-1
+     keeps all of these. So the two builds store another map and `_sha256` for a call that
+     sends a field N withholds, every `memory.set`, `memory.pin`, `memory.lock` and
+     `memory.apply` among them, an argument named for a SHA-256, a record's text or a
+     free-text `outcome`, a conditional text over 4 KiB included, and for an answer that
+     holds a `content_sha256` but on `skill.get`; they store the same map only for a call
+     with none of these. Their audit subjects differ for every audited call that sends a
+     value N keeps as its length or keys, so an alias added on one build and removed on the
+     other holds two values of its address, and of its person, that do not match. Each
+     build writes its own rows and no build rewrites one, so a row N-1 wrote, or a build
+     before it, keeps its hash of such a text, which a reader can test a guess against,
+     until the ledger's retention removes it (the window of rule 712) or, for an audit row,
+     the audit retention. Readers change while both builds serve. A history rule whose leaf
+     names `_sha256` in `args_equal` matches such a call only against the rows of the build
+     that judges it, until every replica runs N and the leaf's window has passed. A leaf
+     whose `args_equal` reads such a key from the judged call (`"value": "$args.value"`: a
      withheld field, `memory.set`'s `value` among them, or an argument named for a SHA-256)
      does not hold on N (`skipped: args reference unresolved`); on N-1 it resolves to the
      digest N-1 computes, which no row N writes holds, so there it matches only the rows
@@ -17324,9 +17343,11 @@ in ClickHouse as before.
      hash N drops or an audit hash N leaves out: `skill.get`'s fetch count reads the hash
      its own row keeps on both builds. Rolled back, N-1 reads the rows N wrote for such a
      call as rows of another call, and digests the text again in the rows it writes.
-     `tests/unit/test_ledger_withheld_text.py` checks N's side, and holds each field of an
-     op that reaches one of those writers to a mark or to a reason it holds no such text;
-     the mixed-version gate does not check this rule.
+     `tests/unit/test_ledger_withheld_text.py` checks N's side: it holds each place of the
+     input of an op that reaches one of those writers, a field of a record the input holds
+     included, to a mark or to a reason it holds no such text, and finds no hash in the
+     audit subject built from any audited op's input; the mixed-version gate does not check
+     this rule.
 
 741. **GitHub issues retire on their own lookup, and a GitHub source keeps a retention**
      (`376_github_retention_gate.sql`, no statement;
@@ -17580,6 +17601,17 @@ in ClickHouse as before.
      contributor leaves what N wrote and that a build that runs none of the new facet
      kinds digests `facets` as N does. The mixed-version gate does not check this rule:
      it syncs no source that takes a profile.
+750. **Search ranks what is settled and holds here above what does not** (no migration; a new
+     score component): N's `memory.search` and `search.query` move an undecided memory, one
+     that applies only to another session, branch or person than the request's, and one
+     tagged only with other repositories than the request's below the next
+     `memory_search_code_changed_places` rows (`score_components.not_here_places`), and take
+     the settled rows just past a small window in beside it. N-1 serves them by relevance, so
+     the order of the same search, and with a small `top_k` its rows, differ by replica while
+     both serve. Either build reads a page the other parked, in the order it was parked.
+     Clients read `score_components` as an open map. A pack, `memory.ask` and every other op
+     search as on N-1. Rollback: nothing stored. The mixed-version gate does not check this
+     rule.
 
 750. **A frontmatter is read with its hidden passages blanked** (no migration; the spans
      are rule 266's). N's parse reads a document's frontmatter with the passages a
@@ -17598,6 +17630,65 @@ in ClickHouse as before.
      from the frontmatter of the text it serves; N-1's reads them from the whole stored
      frontmatter and the record. A rollback leaves N's records, which N-1 reads as
      current. `tests/unit/test_anchoring.py` checks N's side; the mixed-version gate does
+     not check this rule.
+
+751. **Link target checks** (`381_link_target_checks.sql`: the table
+     `loom.link_target_checks`; `link_checks.LINK_CHECKS_MIGRATION`; the profile field
+     `unresolvable_schemes`; wire change): N's `link_target_check` worker keeps one row per
+     link a source's item asserts, and N's source profile takes the schemes a source never
+     resolves. N-1 knows neither: its erasure has no step for the table, its census does
+     not count it, and it refuses `profile.unresolvable_schemes` on `knowledge.source.add`
+     and `knowledge.source.update` with 422 `VALIDATION_FAILED`, naming the field. So N's
+     worker writes no row until `machines.fleet_at` says every live replica runs migration
+     381, and until then N answers an add of a profile that declares schemes, or an apply
+     that changes them to a non-empty list, 503 `OVERLOADED`
+     (`reason: "rollout_incomplete"`, `retry_after_s` 30): no replica stores a declaration
+     another refuses. An apply that leaves the stored schemes as they are, or removes
+     them, goes through, so a declaration kept across a rollback does not hold back a
+     source's other edits. A profile that declares none is applied as before, and its row
+     and digest stay as they were. N writes the field into the `p_profile` row only when
+     it is set; N-1's decode keeps a key it does not know in the
+     row's `extra` and its apply writes it back, so a stored declaration survives an apply
+     N-1 serves, and N-1's sync skips the profile rows (rule 719). The worker keeps two
+     `loom.code_index_state` rows a namespace under the state namespace
+     `link_target_check`, keyed by the org and namespace as JSON: its cursor, which names
+     the key of the last row each step read, an item address among it, and its fence, the
+     keys of a page's rows, written before its first insert, until the turn ends. N's
+     namespace erasure deletes both rows of the namespace and its org deletion every one of
+     the org's; N-1's deletes none, and needs to delete none, since the worker writes
+     neither before every live replica runs 381. A rollback below 381 after rows were
+     written leaves them unread: an erasure N-1 completes leaves the erased user's or
+     namespace's check rows, which carry the link's identity tuple and target address, and
+     reports no residue. So the table is truncated before the rollback and again once the
+     last process of N has exited, with the worker's cursors, so N checks every namespace's
+     links again when it returns ([upgrades](../operations/upgrades.md)). An org deletion
+     N-1 runs reaches the table through its `org` column (`org_scope.org_tables`), and the
+     worker's rows go with the truncation. `tests/unit/test_link_checks_pass.py` and
+     `tests/unit/test_source_profile.py` check the gates; the mixed-version gate checks the
+     profile field (`link_target_checks_across`).
+
+752. **An erasure rewrites the `args` entries of a ledger row by the list of the build
+     that runs its step** (no migration; the stored form is the `args` map of a
+     `loom.agent_events` or `loom.agent_events_private` row a user erasure or a person
+     erasure rewrote): N writes `<erased>` over every entry that is not empty and whose
+     key is an identifier key that names what the call addressed, a text key, `_sha256`,
+     `_withheld`, `error`, `recall_cause`, `marked_sections`, `document_sections`,
+     `doc_sets`, `content_sha256`, or one of `outcome`, `premise_conflict`, `kind`,
+     `role`, `removed`, `proposed`, `as_of` and `scope`, under its own name and under
+     `out_`; an empty entry stays empty, and the entry under `source_id` and under the
+     name of every other count, flag, mode, measurement and fixed word is kept as
+     written (`steps_memory.ARGS_SCRUB_KEYS`). N-1 writes it over the request-side
+     entries `memory_key`, `memory_id`, `memory_ids`, `target_key`, `thread_id`,
+     `block_key`, `message_id`, `entity`, `subject` and `recall_cause`, empty or not.
+     Each build's step rewrites by its own list, and a step selects a row by the
+     `user_id`, `subject` or `audience` that names the person, which it rewrites, so no
+     later step selects the row, a second request for the same user or person included:
+     a row keeps the form of the build whose step rewrote it for as long as the ledger
+     keeps the row (the retention rule 662 states). Where N's form is wanted for an
+     erasure, request it once every replica runs N. N-1's `knowledge.reads` counts a
+     read N rewrote under the address `<erased>`; N counts it under none. Rolled back,
+     nothing is rewritten back and N-1 reads N's rows the same way.
+     `tests/unit/test_ledger_scrub_args.py` checks N's side; the mixed-version gate does
      not check this rule.
 
 ## What checks them
@@ -17882,6 +17973,13 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   reads it under the undeclared prompt `''`; the base build refuses `cost.agent_summary`
   grouped by `prompt_id` with a 422, and where it groups by it the turn keeps its id
   (`agent_turn_prompts_across`, rule 508);
+- a source profile that declares unresolvable schemes is refused by this build with a
+  503 `rollout_incomplete` and a 30-second retry while a base build without the link
+  target checks serves, where this build applies a profile that declares none, and by
+  the base build with a 422 naming `profile.unresolvable_schemes`; once the base build
+  stops, this build stores the schemes, and the base build, started again, reads the
+  source (`link_target_checks_across`, rule 751; skipped where the base build has the
+  table or applies no profile);
 - a build on a ledger newer than itself logs the WARNING;
 - every asset each dashboard page names loads from a replica of the other build
   (rule 9);

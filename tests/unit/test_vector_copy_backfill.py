@@ -1151,14 +1151,17 @@ async def test_an_erasure_finds_the_clusters_the_backfill_trained_and_no_read_se
     )
     reached = ["trained", "checking", "plain", "kb", "named"]
 
-    trained = await backfill.trained_namespaces("a", reached)
+    async def found() -> list[str]:
+        return backfill.trained_namespaces(await backfill.cluster_state("a"), reached)
+
+    trained = await found()
     assert trained == ["checking", "walking"]
-    assert await backfill.trained_namespaces("a", reached) == trained
+    assert await found() == trained
     assert world.rewritten == [] and world.cleared == []
 
     await backfill.forget_clusters("a", trained, actor="erasure")
 
-    assert await backfill.trained_namespaces("a", reached) == []
+    assert await found() == []
     assert world.slot("a", "checking") == (vi.READY, {"model": MODEL})
     assert world.slot("a", "walking") == (vi.BACKFILLING, {"model": MODEL, "phase": "walk"})
     assert world.slot("a", "trained")[1]["generation"] == 5

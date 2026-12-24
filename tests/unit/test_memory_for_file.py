@@ -55,6 +55,8 @@ def _row(key: str, value: str, **over: Any) -> dict[str, Any]:
         "pinned": 0,
         "status": "active",
         "agent": "claude-code",
+        "user_id": "-",
+        "session_id": "-",
         "updated_at": datetime(2026, 9, 11, 12, 0),
         # its first write: the day a line prints beside a code state
         "created_at": datetime(2026, 3, 2, 9, 0),
@@ -1754,7 +1756,11 @@ async def test_the_listing_and_the_block_keep_the_commit_a_changed_link_names(
     """The review brief reads `code_changed_since` from the listing, and the rendered block
     names it: the shared row helper keeps it beside the ids."""
     row = _row(
-        "rules/x", json.dumps("Keep 32."), code_state="changed", code_changed_since="ab" * 20
+        "rules/x",
+        json.dumps("Keep 32."),
+        namespace="ns",
+        code_state="changed",
+        code_changed_since="ab" * 20,
     )
 
     async def _merged(*_a: Any, **_k: Any) -> tuple[list[dict[str, Any]], bool, int]:
