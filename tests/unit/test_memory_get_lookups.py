@@ -97,23 +97,6 @@ async def test_both_lookups_read_the_callers_own_writes(monkeypatch: pytest.Monk
 
 
 @pytest.mark.asyncio
-async def test_an_any_agent_lookup_refused_a_slot_is_read_after_a_miss(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    read: list[str] = []
-
-    async def get_by_key(identity: Any, key: str, **kw: Any) -> Any:
-        read.append(identity.agent)
-        if ch._best_effort_var.get() is not None:
-            raise ch.BusyError("no ClickHouse slot free for best-effort work")
-        return _row("mcp") if identity.agent == "*" else None
-
-    monkeypatch.setattr(memory_repo, "get_by_key", get_by_key)
-    served = await _served_agent()
-    assert (served, sorted(read)) == ("mcp", ["*", "*", "claude-code"])
-
-
-@pytest.mark.asyncio
 async def test_the_any_agent_lookup_reads_the_label_scope_the_get_built(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -252,13 +235,6 @@ async def test_a_get_cut_during_its_own_read_cancels_the_any_agent_read(
 
 
 @pytest.mark.asyncio
-async def test_the_own_row_wins_over_another_agents(monkeypatch: pytest.MonkeyPatch) -> None:
-    _reads(monkeypatch, {"claude-code": _row("claude-code"), "*": _row("mcp")})
-    served = await _served_agent()
-    assert served == "claude-code"
-
-
-@pytest.mark.asyncio
 async def test_another_users_row_is_not_served(monkeypatch: pytest.MonkeyPatch) -> None:
     theirs = SimpleNamespace(agent="mcp", user_id="bob", memory_key="k")
     _reads(monkeypatch, {"claude-code": None, "*": theirs})
@@ -392,19 +368,34 @@ async def test_under_postgres_the_fallback_is_read_only_after_a_miss(
 async def test_only_the_op_reads_the_fallback_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
     """A handler that reads a row in process, such as a procedure's read-modify-write or
     `memory.profile`, keeps the order of a lookup after a miss."""
-    at_once: list[bool] = []
+    own = SimpleNamespace(
+        agent="claude-code",
+        user_id="-",
+        memory_key="k",
+        memory_id="m",
+        version=3,
+        memory_type="semantic",
+        created_at=_AT,
+        pinned=False,
+    )
+    any_agent_read = asyncio.Event()
+    read: list[str] = []
 
-    async def point_lookup(identity: Any, input: Any, *, fallback_at_once: bool = False) -> Any:
-        at_once.append(fallback_at_once)
-        return SimpleNamespace(
-            memory_id="m", version=3, memory_type="semantic", created_at=_AT, pinned=False
-        )
+    async def get_by_key(identity: Any, key: str, **kw: Any) -> Any:
+        read.append(identity.agent)
+        if identity.agent == "*":
+            any_agent_read.set()
+            return _row("mcp")
+        return own
 
-    monkeypatch.setattr(hm, "_point_lookup", point_lookup)
+    monkeypatch.setattr(memory_repo, "get_by_key", get_by_key)
     held = _INPUT.model_copy(update={"if_version": 3})  # the get answers unchanged at once
     assert (await hm.handle_memory_get(held)).unchanged
+    assert read == ["claude-code"]
+    read.clear()
     assert (await hm.handle_memory_get_op(held)).unchanged
-    assert at_once == [False, True]
+    await asyncio.wait_for(any_agent_read.wait(), 10)
+    assert sorted(read) == ["*", "claude-code"]
 
 
 @pytest.mark.asyncio

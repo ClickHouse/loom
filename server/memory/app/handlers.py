@@ -558,8 +558,9 @@ async def _point_lookup(
         # so the lookup reuses it and is the lane's only statement.
         await label_scope.scope(identity.org, [identity.namespace])
         claim = BestEffortClaim(_fallback_slots(), width=asyncio.Semaphore(1))
-        # A plain task: on a miss it is the get's own read, held to the request's blocks.
-        # Not cancelled after a hit: a cancelled statement closes its pooled connection.
+        # Not `create_deferred_task`: on a miss this is the get's own read, so it keeps the
+        # request's ClickHouse blocks. Not cancelled after a hit: that closes its pooled
+        # connection.
         with best_effort(claim), query_step_tag("any_agent_at_once"):
             any_agent_task = asyncio.create_task(
                 read_any_agent(), name="memory.get any-agent lookup"
