@@ -23,7 +23,7 @@ from typing import Any
 
 import pytest
 
-from server.core import ch_params
+from server.core import ch_params, naming
 from server.core.ch import sequential_reads_active
 from server.knowledge.app import copy_freshness, namespace_reads
 from server.knowledge.domain import assigned_source
@@ -403,9 +403,9 @@ async def test_stamps_that_cannot_be_read_answer_every_namespace_unread_and_cach
 
 
 async def test_a_reserved_name_is_answered_without_a_read() -> None:
-    """Fails when a mirror's or a code store's name reaches the store."""
+    """Fails when a mirror's, a code store's or a derived shadow's name reaches the store."""
     ch = RecordingCH()
-    names = ["acl-" + "a" * 24, "crs-" + "b" * 24]
+    names = ["acl-" + "a" * 24, "crs-" + "b" * 24, naming.shadow_of("docs")]
     assert await copy_freshness.stamps(ORG, names, ch=ch) == dict.fromkeys(names, ())
     assert await copy_freshness.withheld(ORG, names, ch=ch) == copy_freshness.Withheld()
     assert not ch.calls
