@@ -434,10 +434,13 @@ def _redacted(url: str) -> str:
 
 
 def server_endpoint(address: ServerAddress) -> Endpoint:
-    def driver() -> Any:
-        import clickhouse_connect
+    """A ClickHouse server's store, whose client follows no redirect: an absorb's source is
+    another deployment's, which the worker opens after the outbound host gate."""
 
-        return clickhouse_connect.get_client(
+    def driver() -> Any:
+        from server.core import remote_ch
+
+        return remote_ch.blocking_client(
             host=address.host,
             port=address.port,
             username=address.user,

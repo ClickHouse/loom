@@ -42,16 +42,16 @@ def _hold_sessions(client: AsyncClient, *, direct: bool) -> None:
 async def driver_client(
     *, host: str, port: int, secure: bool, server_host_name: str | None = None, **arguments: Any
 ) -> AsyncClient:
-    """The one constructor of a clickhouse-connect client for a ClickHouse that is not the
-    deployment's own (a tracker host, a query-history source, a live source, a record
-    database). It takes the keywords of the driver's client class, with `secure` in place
-    of `interface`, and for the keywords its callers pass it builds the client the driver's
-    factory builds, except that the client's requests go to `host` and no further
-    (`tests/unit/test_remote_ch_follows_no_redirect.py` compares the two). A redirect is
-    an answer with its status, which fails the statement: the address it names passed no
-    host check. With a `server_host_name`, `host` is a vetted address, and a plain
-    connection to it goes through no proxy the environment names: the proxy would read
-    the credential and reach the address from its own network."""
+    """The one constructor of an async clickhouse-connect client for a ClickHouse that is not
+    the deployment's own (a tracker host, a query-history source, a live source, a record
+    database); `blocking_client` builds a blocking one. It takes the keywords of the
+    driver's client class, with `secure` in place of `interface`, and for the keywords its
+    callers pass it builds the client the driver's factory builds, except that the client's
+    requests go to `host` and no further (`tests/unit/test_remote_ch_follows_no_redirect.py`
+    compares the two). A redirect is an answer with its status, which fails the statement:
+    the address it names passed no host check. With a `server_host_name`, `host` is a vetted
+    address, and a plain connection to it goes through no proxy the environment names: the
+    proxy would read the credential and reach the address from its own network."""
     # As the driver's factory reads them: TLS when asked for and on its two TLS ports, and
     # no session unless the caller asks for one.
     tls = bool(secure) or int(port) in (443, 8443)
@@ -73,6 +73,63 @@ async def driver_client(
         await client.close()
         raise RuntimeError("the ClickHouse driver opened a session this client does not hold")
     return entered
+
+
+# The keywords that shape the driver's own pool. With a pool passed in, the driver applies
+# none of them, so `blocking_client` refuses them rather than drop them.
+_POOL_KEYWORDS = frozenset(
+    {
+        "ca_cert",
+        "client_cert",
+        "client_cert_key",
+        "dedicated_pool",
+        "http_proxy",
+        "https_proxy",
+        "pool_mgr",
+        "server_host_name",
+        "verify",
+    }
+)
+
+
+def blocking_client(*, host: str, port: int, secure: bool, **arguments: Any) -> Any:
+    """The blocking clickhouse-connect client of a ClickHouse a URL names, which a thread
+    reads: an absorb's source, which a platform admin names in `instance.absorb` and the
+    worker opens after the outbound host gate, and the stores a deployment move names. It
+    takes the keywords of the driver's factory but those that shape its pool, and the
+    factory builds it on a pool of its own, whose every request is sent with
+    `redirect=False`: a redirect is an answer with its status, which fails the statement,
+    from the first statement on. It connects by name, through the proxy the environment
+    names as the driver reads it, `HTTPS_PROXY` over TLS and `HTTP_PROXY` on a plain
+    connection, never `ALL_PROXY` (`tests/unit/test_remote_ch_follows_no_redirect.py`)."""
+    import clickhouse_connect
+    from clickhouse_connect.driver.httputil import check_env_proxy, get_pool_manager
+
+    if shaping := sorted(_POOL_KEYWORDS & arguments.keys()):
+        raise TypeError(f"blocking_client builds its own pool: {', '.join(shaping)}")
+    # As the driver's factory reads them: TLS when asked for and on its two TLS ports.
+    scheme = "https" if bool(secure) or int(port) in (443, 8443) else "http"
+    proxy = check_env_proxy(scheme, host, int(port))
+    if scheme == "https":
+        pool = get_pool_manager(https_proxy=proxy)
+    else:
+        pool = get_pool_manager(http_proxy=proxy)
+    send = pool.urlopen
+
+    def held(method: str, url: str, redirect: bool = True, **kw: Any) -> Any:
+        return send(method, url, redirect=False, **kw)
+
+    pool.urlopen = held
+    try:
+        client: Any = clickhouse_connect.get_client(
+            host=host, port=int(port), secure=secure, pool_mgr=pool, **arguments
+        )
+    except BaseException:
+        pool.clear()
+        raise
+    # The driver closes only a pool it built; this one is the client's alone.
+    client._backend.owns_pool_manager = True
+    return client
 
 
 async def connect(
