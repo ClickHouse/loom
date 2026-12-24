@@ -366,17 +366,19 @@ brief stored by an earlier build has the counts without it. When a tracker names
 record may rest on, the one bound to the code namespace or the one the record says it
 read, is restricted, the brief carries the counts without `regression_prs`, as it leaves
 that tracker out of its `qa` section. When its classification cannot be read, the brief
-leaves them out too and is not stored, so the next read builds it again. When a read the
-touched functions rest on fails, they may be short or wrong: the brief's `code.impact` read
-(raised, or held a read back: `new_side_failed`, `placement_pending`), the drift read (a
-line may land on another definition) or the PR's diff: `git_diff:<error>`,
-`git_rev_parse:<error>` when the merge's first parent is unread, or `git_diff:unread` when
-an open PR's diff is empty though it changed files. When a read they are ranked by fails
-(the function rows, the caller counts or the fan-in, `fan_in:<error>`), the section may read
-the records of other functions than a full read would. The section lists that read in
-`failed` beside the records it read, so the brief is not stored. With no touched function,
-the section is `failed`, where a PR that touches no function the index holds has an `empty`
-section with verdict `no_symbols`.
+leaves them out too and is not stored, so the next read builds it again. When the tracker
+is a [binding on Loom's store](../tracker/loom-store.md), the tracker, history and blame
+sections answer each caller from its own reach, so the brief is never stored: the ingest
+builds none, and every read builds it. When a read the touched functions rest on fails,
+they may be short or wrong: the brief's `code.impact` read (raised, or held a read back:
+`new_side_failed`, `placement_pending`), the drift read (a line may land on another
+definition) or the PR's diff: `git_diff:<error>`, `git_rev_parse:<error>` when the merge's
+first parent is unread, or `git_diff:unread` when an open PR's diff is empty though it
+changed files. When a read they are ranked by fails (the function rows, the caller counts
+or the fan-in, `fan_in:<error>`), the section may read the records of other functions than
+a full read would. The section lists that read in `failed` beside the records it read, so
+the brief is not stored. With no touched function, the section is `failed`, where a PR
+that touches no function the index holds has an `empty` section with verdict `no_symbols`.
 
 The rows are ordered by what the PR changed. A regression PR that last touched lines this PR
 deletes or replaces in the row's file carries `lines_blamed`, the lines the `blame` section
@@ -1078,8 +1080,9 @@ other run is left out of the list and of every count.
 - The brief's `rationale` section adds `run_rows`: those decisions as
   `{memory_key, namespace, kind, line, via: "run", run_id}`, `line` as
   `<scenario> -> <outcome>` (at most 300 characters; a copied decision's line is cut,
-  then fenced whole, within them), in the order of `runs` and each run's newest first. A key the section's served `rows` cite in the trunk code namespace,
-  or an earlier run row in the same namespace, is left out, and the list stops at
+  then fenced whole, within them), in the order of `runs` and each run's newest first. A
+  key the section's served `rows` cite in the trunk code namespace, or an earlier run row
+  in the same namespace, is left out, and the list stops at
   `LOOM_CODE_REVIEW_BRIEF_RATIONALE_ROWS`: a decision a `token_budget` trimmed from
   `rows` is cited here when one of the runs recorded it. A decision a run recorded names
   no file, so `rows`, which are read by the PR's files, never hold it: `run_rows` is how
@@ -1568,7 +1571,9 @@ maintainers labelled for backport, per release branch, gaps first. The
 `code.backport_gap(exact, history)` per fix (`LOOM_CODE_BACKPORT_GAPS_ENABLED`, default
 on, effective only with `LOOM_CODE_PR_HISTORY_ENABLED`); the op reads that table.
 `wanted_only: false` includes unlabelled fixes. Every branch namespace is authorized
-before it is read, failing closed.
+before it is read, failing closed. The worker skips a trunk bound to a
+[tracker on Loom's store](../tracker/loom-store.md), which reads only for a signed-in
+caller, so such a trunk has no rows.
 
 ## Branch diff
 

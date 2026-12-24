@@ -1022,10 +1022,11 @@ def test_a_jvm_conversion_counts_its_documents_without_source_in_one_warning(
     """A JVM document whose source the root does not hold carries no fallback call
     edge, so a conversion that read any says so once on stderr, with their count and
     the root. The root may exist and hold none of them: one module's index converted
-    with `--path-prefix core` against the repository checkout reads
-    `<checkout>/src/...`, not `<checkout>/core/src/...`. No readable root (`''`, an
-    index whose project_root the host does not hold) warns the same way. The module
-    directory, named or as the index's project_root, holds them: edges, no warning."""
+    with `--path-prefix core` against the repository checkout without checkout mode
+    reads `<checkout>/src/...`, not `<checkout>/core/src/...`, whereas checkout mode
+    reads `<checkout>/core/src/...`. No readable root (`''`, an index whose project_root
+    the host does not hold) warns the same way. The module directory, named or as the
+    index's project_root, holds them: edges, no warning."""
     rels = {name: f"src/main/java/example/{name}.java" for name in ("Main", "Other")}
     checkout = tmp_path / "checkout"
     module = checkout / "core"
@@ -1040,13 +1041,24 @@ def test_a_jvm_conversion_counts_its_documents_without_source_in_one_warning(
         ]
         documents.append(_document(rel, occs))
 
-    def converted(project_root: Path, root: str | None) -> tuple[int, list[str]]:
+    def converted(
+        project_root: Path, root: str | None, *, source_root_is_checkout: bool = False
+    ) -> tuple[int, list[str]]:
         index = pb.Index()
         index.metadata.project_root = project_root.as_uri()
         index.documents.extend(documents)
         path = tmp_path / "index.scip"
         path.write_bytes(index.SerializeToString())
-        delta = c.convert(str(path), None, [], "c" * 40, "", source_root=root, path_prefix="core")
+        delta = c.convert(
+            str(path),
+            None,
+            [],
+            "c" * 40,
+            "",
+            source_root=root,
+            source_root_is_checkout=source_root_is_checkout,
+            path_prefix="core",
+        )
         err = capsys.readouterr().err.splitlines()
         return sum(len(f["edges"]) for f in delta["files"]), [
             line for line in err if c.NO_SOURCE_WARNING in line
@@ -1060,6 +1072,7 @@ def test_a_jvm_conversion_counts_its_documents_without_source_in_one_warning(
     ):
         edges, (warning,) = converted(project_root, root)
         assert edges == 0 and f": 2 with no source under {where} (" in warning
+    assert converted(elsewhere, str(checkout), source_root_is_checkout=True) == (2, [])
     assert converted(elsewhere, str(module)) == (2, [])
     assert converted(module, None) == (2, [])
 

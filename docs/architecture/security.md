@@ -124,6 +124,58 @@ its caller names the same person as the delegated creator; an answer's child los
 Mirrored source registration remains unavailable while the document-access and session
 protections are incomplete ([document sources](document-sources.md#who-may-read)).
 
+A personal token reads by default what its creator reads, save what only their sign-in
+session reads (below), and the person narrows it. With no namespaces named, or with `*`
+among them, its claim covers `*` at the role of the sign-in that minted it, as any
+delegated `*` token's is: `writer` for a person who administers no org, `admin` for an
+org or platform admin. The gate's creator cap (`_check_delegated`) holds it to the
+creator's live grant in each namespace on every request, so it reads and writes where
+the creator does, and covers a namespace the creator gains later. A person who
+administers no org gets a token that administers a namespace only where they name that
+namespace at `admin` at mint, so a default token of theirs that leaks, or that a prompt
+injection steers, grants, deletes and erases nothing; an org admin's default token
+administers where they hold an admin grant, unless they name a narrower list. A listing
+counts a delegated token's flat `admin` only where its creator holds an admin grant in
+the org (`authz.lists_as_flat_admin`), `grants.pending_for_me` lists a request only
+where the gate admits the token as the namespace's admin, never on its subject's admin
+grant alone, and memory search caps a delegated token's `top_k` at the lower of its role
+and its creator's grant. A named list keeps the roles
+asked for, each capped by the creator's grant at mint and on every request. A restricted
+namespace still needs the token's own grant there, which the mint caps at `writer`
+(`viewer` on a repository) and the restricted gate's two factors check, and a collection
+still needs its name in the claim (a child token reaches a collection as far as its
+creator does, below), so what an admin restricted stays restricted. A Standard token
+takes the same roles.
+
+The same token reads the person's connected accounts live, and the live sources that read
+upstream as a person, as that person, through the signed Boolean `live_accounts` claim
+([live broker](live-broker.md#whom-a-leg-runs-as)). The mint sets it unless the body
+sends `live_accounts: false`, and refuses a value that is not a Boolean. Missing means
+false; a non-Boolean claim refuses the token, and a token carries it only with
+`reads_as_creator` (`jwt.mint_token` refuses the pair otherwise).
+`reader_identity.live_accounts_subject` names the creator only for a token with both
+claims, made from another token, of one org, with an issue time and acting for no one.
+`service_accounts.create` ignores it from a body, ordinary delegation never copies it,
+and the assistant's answer token keeps it only where it keeps `reads_as_creator`, from a
+caller that carries it. The connected account's checks run as they run for the person's
+session (`connected_accounts.reading_subject`): the creator's standing, a disconnected or
+replaced account, and the token's revocation each refuse. Every other act a person takes
+as the owner of an account or a source needs their own sign-in session
+(`connected_accounts.own_subject`): connecting an account; adding a connected source,
+changing its items and probing it; reading their MCP worker sources live and their
+copies; and seeing the owner's details of their sources in `knowledge.source.list` and
+`knowledge.source.inspect`. `connected_sources.require_operator`
+(`server/knowledge/app/connected_sources.py`) admits the owner's session, while the owner
+still writes in the namespace, or a token that administers the namespace, whoever owns
+the source, to: pause and resume an MCP worker source (`sources._set_paused`) and refresh
+it (`sources._request_worker_refresh`), sync a connected source
+(`sources._require_syncable`), change the exclusion list of either
+(`source_exclusions.handle_knowledge_source_exclude`, through `sources.require_manager`)
+and remove either (`sources.require_manager`), all under `server/knowledge/app/`.
+Setting a connected source's `rate_budget` always needs the owner's session
+(`sources._require_rate_owner`, through `sources._Caller.owner`), from an owner who also
+administers the namespace.
+
 The same rule names the person behind a credential for raw sessions
 (`server/auth/own_namespace.py`, `person_behind`): a sign-in, a personal token, or a root
 token that is not a service account and acts for nobody else (`loom mint-token --subject
@@ -208,9 +260,11 @@ writes a key whose `activate_at` lies `--activate-in` seconds ahead on the clock
 store that holds the keyring (Postgres under the Postgres authority, else the ClickHouse
 server); it must exceed two of the slowest process's refresh intervals (each process records
 its own in `loom.keyring_readers` hourly), so every process verifies the key before any
-token carries it. Until a process has read the keyring once, it refuses tokens with a
-retryable 503 and signs none. Tokens signed under an older `kid` verify until
-`loom signing-key retire <kid>`, which invalidates them all within a refresh interval.
+token carries it. A process judges `activate_at` on the store's time at its last read,
+counted on by a clock that a step of its host's wall clock does not move. Until a process
+has read the keyring once, it refuses tokens with a retryable 503 and signs none. Tokens
+signed under an older `kid` verify until `loom signing-key retire <kid>`, which invalidates
+them all within a refresh interval.
 `default` can be retired too, for an RS256-only deployment; a retire that would leave no
 key to sign with is refused. One retire runs at a time across the deployment (a cluster
 claim, `server.core.leases.holding`), and it reads the keyring with sequential consistency
@@ -385,7 +439,7 @@ through `server/auth/delegation.py`) is held on a collection to the role its cre
 there through grants alone, read by the rule `sharing.granted_role` defines: the creator's
 own grants, its groups' and `everyone`'s, on the collection or on a collection above it,
 and a `public` grant on the collection itself at `viewer`. The mint reads it
-(`delegation._creator_role`) and the gate reads it again on every request, as the creator
+(`delegation.creator_role`) and the gate reads it again on every request, as the creator
 cap of `sharing.roles`; the token's own principals and claim still decide what it reaches
 inside that cap. Any other namespace keeps the creator's direct grant
 (`authz.grant_role_for`), so a service account's inheritance from its own creator does not
@@ -564,12 +618,13 @@ call on a namespace the caller cannot read, follows the call's role the same way
 
 A closed namespace takes no join, and to a caller with no grant or request there
 `namespace.join` answers it as a name that does not exist; `code.repos` and
-`namespace.browse` leave it out, but for a flat admin (the adopt path). So a closed
-repository's refusals carry no join hint, and a token whose claim does not cover it is
-refused in a missing name's words; only the note, for a token holding `platform_admin`
-without wielding it, still tells the two apart, as the restricted gate's does. A scoped
-token's grant hint stays where its claim names the repository, since a grant admits
-there. The gate reads the rule from the org's classification snapshot, read before the
+`namespace.browse` leave it out, but for a flat admin (the adopt path; a delegated token
+only where its creator holds an admin grant in the org, `authz.lists_as_flat_admin`). So
+a closed repository's refusals carry no join hint, and a token whose claim does not cover
+it is refused in a missing name's words; only the note, for a token holding
+`platform_admin` without wielding it, still tells the two apart, as the restricted gate's
+does. A scoped token's grant hint stays where its claim names the repository, since a
+grant admits there. The gate reads the rule from the org's classification snapshot, read before the
 refusal, which notes each closed row (`directory().may_be_closed`); with no snapshot
 held, no repository's refusal has the join hint. The MCP namespace screen keeps a closed
 namespace from such a caller as it keeps a restricted one, unless the token's claim names
@@ -1143,7 +1198,10 @@ once its grant is revoked or the namespace closed; nothing is written for either
 `grants.accept_invite`, which the link's secret and its maker's standing admit, keeps no
 stored answer (`replays=False`): its handler answers every repeat. A dry run of
 `knowledge.source.update` answers what its caller may read then, so it keeps none either
-(`dry_run_replays=False`), while the op's other calls keep theirs.
+(`dry_run_replays=False`), while the op's other calls keep theirs. `knowledge.synthesize`
+answers from the documents its caller may read then and keeps none (`replays=False`).
+Whatever an op declares, a call that kept the proof of a mirrored copy for the check
+before its answer is sent stores no answer, so its repeat runs the handler.
 `tracker.source.remove` and `tracker.source.set_mapping` decide a restricted namespace
 by their own rule and record it at admin; the repeat's check also asks that the token
 names the namespace, so a caller whose token does not name it has the call run. A keyed
@@ -2956,9 +3014,11 @@ attempts another replica recorded a moment ago. A sign-up is counted before it i
 recounted before its password is checked, under its identifier and its address, and
 released once it succeeds or its check fails to run, so a concurrent burst across
 processes reaches the check at most the limit's number of times (10 per identifier, 50 per
-address, per 15 minutes). A release carries its attempt's time, so the two leave the window
-together. What a refused attempt costs is bounded per process: a key seen over its limit
-is refused for 10 s without a query, at most `LOOM_AUTH_ATTEMPTS_CONCURRENCY` (8) checks
+address, per 15 minutes). An attempt's row carries the ClickHouse server's time, the clock
+its window is counted on: an admission the time its count read, which its release repeats,
+so the two leave the window together, and a failure recorded alone the server's time of the
+write. What a refused attempt costs is bounded per process: a key seen over its limit is
+refused for 10 s without a query, at most `LOOM_AUTH_ATTEMPTS_CONCURRENCY` (8) checks
 run at once (past it a caller waits a second, then gets 429 with `Retry-After: 1`), and
 attempts are waiting async inserts, so a burst shares parts and cannot take the
 ClickHouse pool every route uses.
@@ -3618,24 +3678,25 @@ its trust domain's bucket per (org, trust, op class), sized as the org's limit d
 the trust domains of the org active in the last minute, so one trust's fleet cannot take
 the part of the org's worker budget that another's draws.
 
-| Op class (`op_class_for`)   | Covers                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `memory`                    | `memory.*`, `conversation.*` (except the exact-key reads and `memory.import`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| `memory.read`               | Exact-key reads such as `memory.get`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| `memory.import`             | `memory.import`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| `knowledge.search`          | `knowledge.search`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| `knowledge.query`           | `knowledge.query`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `knowledge.read`            | The other `read_only` `knowledge.*` ops, `knowledge.inspect`, `knowledge.schema_checks.list`, `knowledge.grep` and `knowledge.citations.check` aside (`knowledge.get`, `knowledge.list`, …), the writer reads `knowledge.corrections.get`, `knowledge.corrections.list` and `knowledge.source.worker_resources`, and the admin reads `knowledge.suites.get`, `knowledge.suites.list`, `knowledge.suites.results`, `knowledge.gaps.list`, `knowledge.query_history.list`, `knowledge.source.worker_profiles`, `knowledge.source.push_status` and `knowledge.source.worker_assign_preview` |
-| `knowledge.citations.check` | `knowledge.citations.check`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| `knowledge.add`             | Every other `knowledge.*` op, `knowledge.inspect`, `knowledge.schema_checks.list`, `knowledge.grep`, `knowledge.synthesize` and `knowledge.dedup_list` included                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| `code`                      | `code.*` (except `code.outcome`, which draws from `memory`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| `insights.query`            | `insights.query`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| `assistant.ask`             | `assistant.ask` and the assistant's chat route                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| `skill.delete`              | `skill.delete`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| `source.worker.poll`        | `knowledge.source.worker.claim`, `knowledge.source.worker.stored` and `knowledge.source.worker.renew`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| `source.worker.write`       | `knowledge.source.worker.commit`, `knowledge.source.worker.put` and `knowledge.source.worker.put_identities`                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| `run.progress`              | `run.progress`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| `default`                   | Everything else                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| Op class (`op_class_for`)   | Covers                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `memory`                    | `memory.*`, `conversation.*` (except the exact-key reads and `memory.import`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `memory.read`               | Exact-key reads such as `memory.get`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `memory.import`             | `memory.import`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `knowledge.search`          | `knowledge.search`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `knowledge.query`           | `knowledge.query`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `knowledge.read`            | The other `read_only` `knowledge.*` ops, `knowledge.inspect`, `knowledge.schema_checks.list`, `knowledge.grep` and `knowledge.citations.check` aside (`knowledge.get`, `knowledge.list`, …), the writer reads `knowledge.corrections.get`, `knowledge.corrections.list` and `knowledge.source.worker_resources`, and the admin reads `knowledge.suites.get`, `knowledge.suites.list`, `knowledge.suites.results`, `knowledge.gaps.list`, `knowledge.query_history.list`, `knowledge.source.worker_profiles`, `knowledge.source.push_status`, `knowledge.source.worker_assign_preview` and `knowledge.access.explain` |
+| `knowledge.citations.check` | `knowledge.citations.check`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `knowledge.add`             | Every other `knowledge.*` op, `knowledge.inspect`, `knowledge.schema_checks.list`, `knowledge.grep`, `knowledge.synthesize` and `knowledge.dedup_list` included                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `code`                      | `code.*` (except `code.outcome`, which draws from `memory`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `insights.query`            | `insights.query`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `live.query`                | `live.query`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `assistant.ask`             | `assistant.ask` and the assistant's chat route                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `skill.delete`              | `skill.delete`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `source.worker.poll`        | `knowledge.source.worker.claim`, `knowledge.source.worker.stored` and `knowledge.source.worker.renew`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `source.worker.write`       | `knowledge.source.worker.commit`, `knowledge.source.worker.put` and `knowledge.source.worker.put_identities`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `run.progress`              | `run.progress`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `default`                   | Everything else                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 
 The org bucket comes from the verified token, never the body. A refusal is 429
 `RATE_LIMITED` with `Retry-After` and `X-RateLimit-*` headers. A limiter error refuses the
@@ -3672,6 +3733,73 @@ and fails when its notice cannot be sent, and `LOOM_BLACKLIST_CACHE_TTL_SECONDS`
 bounds how long a replica can miss one.
 [Refusal](../features/memory/conflicts-and-refusal.md#refusal-the-blacklist) says when each
 replica sees a change and which failures delay it.
+
+## Result labels
+
+Every document hit (`knowledge.search` and the `knowledge` section of `search.query`) and
+every `knowledge.get` answer that found a document carries an information-flow label, so a
+client that repeats what it read to other people can check each item first:
+
+- `audience_label`: the audience the namespace that stores the item declares;
+- `machine_authored`: true when the stored author kind of the passage or document is `bot`
+  or `agent`, or a program wrote a turn of the text the read holds;
+- `source_class`: how its writer came by the text (`asserted`, `derived`, `external`,
+  `imported`);
+- `_meta.ifc`: the same three, with `source_class` read `unknown` for a row stored before
+  its class was kept.
+
+`server/auth/audience_label.py` derives `audience_label` from the reach settings the
+namespace already holds, the narrowest rule first:
+
+| Label                    | The namespace that stores the item                                                                    |
+| ------------------------ | ----------------------------------------------------------------------------------------------------- |
+| `labelled`               | a [derived shadow](labels.md#derived-namespaces), or a namespace whose settings carry a default label |
+| `item_access`            | a mirror: each item is read through its own access list, and a mirror's name is never served          |
+| `restricted:<namespace>` | a namespace classified [restricted](#restricted-namespaces)                                           |
+| `personal`               | a person's own collection                                                                             |
+| `public`                 | a namespace granted to the public principal                                                           |
+| `internal`               | a namespace every member of the org reads                                                             |
+| `members`                | any other: the members its grants name                                                                |
+| `unknown`                | any namespace of the reply, when the classification, the grants or the label state could not be read  |
+
+The label comes from where the row is stored, never from the name the reply shows: a
+mirrored copy served under its original namespace reads `item_access`, and a shadow row
+served under its target reads `labelled`, since only readers of every namespace of its
+label are served it. It is the namespace's, not the reader's: two callers who read one
+namespace see the same label, and namespaces a caller cannot read never change it. A label
+never refuses a read, and a lookup that fails labels every namespace of the reply
+`unknown`, never a wider audience; `degraded` names `audience_label: labels_unknown`.
+
+Each part is read from stored fields: the namespace's settings, the row's `source_class`,
+the author kind a passage and a document store ([provenance](../features/provenance.md))
+and the authors a meeting's or chat's turn map stores. None is read from the item's text,
+from a model or from the writer's `actor`. A turn is a program's when its stored author
+kind is `bot` or `agent`, or its speaker is a participant stored as a bot, app or
+integration account, as the author rules read it. A search hit's `machine_authored` is
+true when its passage's stored author kind is `bot` or `agent`, or a turn it cites is a
+program's. A `knowledge.get` answer's is true when the document's stored author kind is
+`bot` or `agent` and `machine_authored: exclude` left none of its text out, or when a turn
+that shares a character with the text served is a program's, on any page of turns, when
+the read reads the turns (`include_turns`). Without `include_turns`, which a read of a
+range (`chars`, `lines`) cannot ask for, the turns' authors are not read: reading every
+turn of each meeting or chat fetch to label it would add the map's widest read to every
+such fetch. A text with no stored author, and a turn of a fetch that did not read the
+turns, reads `false`, which means not known to be machine-written.
+
+A read of one document labels the answer whatever serves it: a document, a catalogue card
+(from the namespace the card is read in), a read at another time and a read of its graph
+alone. Its label, and a search hit's, is kept under `fields`, as `source_class` is. A read
+of several documents (`items`) labels each item it finds as that read of one document
+labels it, after one lookup of every namespace the items name, made before they are read;
+an item stored in another namespace, a mirror or a shadow, adds a lookup of that namespace
+when it is read. A missing or deferred item carries none.
+
+Over MCP the per-item `_meta` is left out of `structuredContent` and the text, and the tool
+result's own `_meta.ifc` lists the label of every item the reply serves
+([MCP results](../reference/mcp.md#result-_meta)). A client that posts a reply checks
+each item against the audience it posts to: `public` may reach anyone, `internal` any
+member of the org, and any other label only the readers it names. It treats a missing
+label, as from a server that does not label, as unknown and never as `members`.
 
 ## Prompt safety
 
@@ -3719,10 +3847,10 @@ words of its report and passages of a shared document, each inside such a fence,
 what the model answers there also reaches one place: the proposed text of a correction
 plan, which changes nothing until a person who administers the namespace accepts it. The
 candidate and the plan are the curator's only content writes. Its modules name no
-operation's handler but `memory.set`'s and call it only as a dry run, which
-`tests/unit/test_curator_modules.py` checks against the handler of every operation, and
-they call no correction function but the open, the stage, the close, the cancel and two
-reads, which the same test checks. A
+operation's handler, and call the function `memory.set`'s handler hands its write to
+only as a dry run, which `tests/unit/test_curator_modules.py` checks against the handler
+of every operation, and they call no correction function but the open, the stage, the
+close, the cancel and three reads, which the same test checks. A
 candidate is written only when each quote the answer rests on stands in the cited
 revision of the document, and it becomes a fact only when a person who administers the
 namespace accepts the hash of the text they were served. The quote check does not prove

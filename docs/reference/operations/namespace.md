@@ -56,7 +56,7 @@ Discover the namespaces in the org a person can join or ask for: public ones and
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `query` | `str` | `''` | Substring match on the namespace name or description, or on a public namespace's guide summary. |
 | `limit` | `int` | `50` | At most this many rows, most members first. |
-| `include_closed` | `bool` | `False` | `closed` rows (bench/scratch) are omitted unless asked for, and then listed only where the caller, or a delegated token's creator, holds a grant or request, or to a flat admin. |
+| `include_closed` | `bool` | `False` | `closed` rows (bench/scratch) are omitted unless asked for, and then listed only where the caller, or a delegated token's creator, holds a grant or request, or to a flat admin (a delegated token only where its creator holds an admin grant… |
 | `kinds` | `list[str]` | *(computed)* | Only these kinds (`memory`, `code`, `bench`), e.g. ["code"] for the Code view; empty lists every kind. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
@@ -177,7 +177,7 @@ Fetch one namespace's metadata + settings (owner, visibility, feature flags, ret
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
-| `found` | `bool` | False when the namespace has no registry row; every other field is then None, or 0 and false for the recording change time and the ownership fields. |
+| `found` | `bool` | False when the namespace has no registry row; every other field is then None, or 0 and false for the recording change time and the ownership fields, false for `memory_protection_ready` and '' for `document_rules_note`. |
 | `namespace` | `str` | The namespace the op reads or writes. |
 | `kind` | `str \| None` | `memory`, `code` (an indexed repository branch) or `bench` (a throwaway harness). |
 | `owner_email` | `str \| None` | The subject named as owner when the namespace was registered. |
@@ -388,7 +388,7 @@ Self-join a namespace or ask its admins for a role, viewer unless role names ano
 | `role` | `Literal['viewer', 'writer', 'admin']` | The caller's role after the call, an inheriting service account's creator's where it holds none of its own; while the request of a caller holding no role waits, the role it asks for, which gives no access until an admin approves it. |
 | `status` | `str` | `active` when the role this call asked for is in effect, `pending` while it waits for an admin. |
 | `requested_role` | `Literal['viewer', 'writer', 'admin'] \| None` | The role a waiting request asks for; None when no request waits. |
-| `pending_admins` | `list[str]` | Active admins who can approve the pending request; empty when nothing is pending, or when the namespace has no admin and the request waits on the org's admins. |
+| `pending_admins` | `list[str]` | Active admins who can approve the pending request, on a restricted namespace from a token whose own role there is admin; empty when nothing is pending, or when the namespace has no admin and the request waits on the org's admins. |
 | `joined_at` | `datetime` | When the call ran, which is the written row's `granted_at` when it wrote one. |
 
 ## `namespace.leave`
@@ -500,7 +500,7 @@ List namespaces the caller is a member of (own + granted).
 
 ## `namespace.list_ontology`
 
-List the ontology terms (entity and relation kinds) registered for a namespace, with the seed relations the namespace does not register itself, and each decision relation's seed entry in place of the…
+List the namespace's vocabulary: its own terms and the seed relations, each at the status every reader reads it with its layer state and warnings, by kind and then name; with `names`, those with one…
 
 `POST /v1/namespace.list_ontology` · MCP `loom_namespace_list_ontology` · role `viewer` · read · not listed under the MCP `all` toolset · experimental
 
@@ -527,6 +527,8 @@ List the ontology terms (entity and relation kinds) registered for a namespace, 
 | `namespace` | `str` | The namespace the op reads or writes. |
 | `derived_max_path` | `int \| None` | Steps a derived rule's path may hold on this deployment (knowledge_derived_rule_max_path); a stored rule with more is skipped at read. |
 | `delivery` | `VocabularyDelivery \| None` | Whether agents are told this namespace's entries, once per answer; null under a `kind`, a `status` other than accepted, or `origin` seed, which read only some of them. |
+| `extraction` | `ExtractionOffer \| None` | How many accepted entity types extraction chooses from, and how many it offers per input. |
+| `section_warnings` | `list[TermWarning]` | Problems with the vocabulary as a whole: types_over_offer when more entity types are accepted than extraction offers per input. |
 
 ## `namespace.mark_seen`
 
@@ -544,6 +546,35 @@ Record a visit to a namespace, clearing its new mark.
 | --- | --- | --- |
 | `namespace` | `str` | The namespace the op reads or writes. |
 | `seen_at` | `datetime` | When the visit was recorded (UTC). |
+
+## `namespace.ontology_verbs`
+
+Verbs stored in this namespace's facts that its vocabulary does not hold, with their counts.
+
+`POST /v1/namespace.ontology_verbs` · MCP `loom_namespace_ontology_verbs` · role `viewer` · read · not listed under the MCP `all` toolset · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `limit` | `int` | `5` | At most this many verbs, most memories first; 0 reads nothing. |
+| `stored_form_of` | `list[str]` | *(computed)* | Spellings to answer the stored form of in stored_forms, without a read. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
+| `org` | `str` | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | The namespace the op reads or writes. |
+| `verbs` | `list[OntologyVerb]` | Stored verbs no relation of the vocabulary resolves, seen on at least two memories. |
+| `truncated` | `bool` | True when more verbs than `limit` were found. |
+| `stored_forms` | `dict[str, str]` | Each spelling of stored_form_of -> the form a fact written with it is stored as. |
+| `skipped` | `Literal['not_memory'] \| None` | Why no verb was read: "not_memory" in a namespace that holds no memories' facts. |
 
 ## `namespace.register`
 
@@ -596,7 +627,7 @@ Create a shared memory workspace within an org; on a new name the caller (a dele
 | `curator_mode` | `Literal['off', 'findings', 'assist'] \| None` | `None` | `off`, `findings` or `assist`, which calls a model: In this mode the curator sends content of this namespace to the deployment's model provider: the namespace's guide, the text of each pending proposal of its shared scope that is not… |
 | `review_policy` | `Literal['off', 'independent'] \| None` | `None` | Whether new shared memory (no `user_id` and no `session_id`) from a service account or a pipeline is refused with 403 `AUTH_INSUFFICIENT`, reason `review_required`: `off` (the default) or `independent`. |
 | `memory_protection` | `Literal['off', 'people'] \| None` | `None` | Who may change a memory a person pinned or verified: `off` (the default), any writer, or `people`, only a person on their own call. |
-| `clean_up_auto` | `Literal['', 'misleading', 'misleading_and_unused'] \| None` | `None` | Whether Loom expires memories here on its own once a day: '' (the default) does not, `misleading` expires those agents reported as misleading at least twice and more often than used, `misleading_and_unused` also those served on 10 or more… |
+| `clean_up_auto` | `Literal['', 'misleading', 'misleading_and_unused'] \| None` | `None` | Whether Loom expires memories here daily; left out keeps the stored choice, the empty string turns it off, `misleading` expires those agents reported as misleading at least twice and more often than used, and `misleading_and_unused` also… |
 | `archived_on` | `date \| None` | `None` | The date the namespace is archived from: searches label its hits archived and name its replacements; null clears it. |
 | `preferred_namespaces` | `list[str] \| None` | `None` | The namespaces that replace this one, at most 8; [] clears them and null keeps them. |
 | `archived_down_rank_factor` | `float \| None` | `None` | The factor, 0 to 1, a search with lifecycle down_rank multiplies this namespace's archived hits by; null uses the server's search_archived_down_rank_factor. |
@@ -605,6 +636,7 @@ Create a shared memory workspace within an org; on a new name the caller (a dele
 | `facet_person_grouping` | `Literal['allow', 'deny'] \| None` | `None` | `deny` refuses facet counts and facets group_by over person-typed fields in this namespace, while a filter on one person still works; a new namespace allows them, and null keeps the stored value. |
 | `dry_run` | `bool` | `False` | Answer the preview of the call's previewed changes (the attribution opt-out list) with its `preview_sha256`, and write nothing. |
 | `preview_sha256` | `str \| None` | `None` | The `preview_sha256` the dry run of this same change answered: confirms every previewed change of the call. |
+| `label_person_writes` | `bool \| None` | `None` | Label people's writes in this namespace from their run's reads too. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -619,6 +651,7 @@ Create a shared memory workspace within an org; on a new name the caller (a dele
 | `clean_up_auto` | `Literal['', 'misleading', 'misleading_and_unused']` | The automatic clean-up stored by this write; '' is off. |
 | `document_rules` | `DocumentRulesOut \| None` | The namespace's document rules as stored, when the call named `document_repo`, `document_auto_anchors`, `protected_prefixes` or `document_review`; None otherwise. |
 | `attribution_preview` | `AttributionPreview \| None` | The count of a change to the attribution opt-out list: the dry run's, with the `preview_sha256` that confirms it, or the confirmed change's. |
+| `label_person_writes` | `bool \| None` | Whether people's writes here are labelled from their runs' reads, as this call stores it (a dry run: would store it); None when the call did not name `label_person_writes`. |
 
 ## `namespace.register_category`
 
@@ -685,6 +718,7 @@ Register an entity type or relation verb for a namespace.
 | `entry` | `_OntologyEntry \| None` | The entry as list_ontology now serves it, for a decision relation's name the namespace's own row (listed with origin `namespace`); null from a server a release behind. |
 | `sha256` | `str` | Digest of the entry now stored, as list_ontology serves it. |
 | `written` | `bool` | False when the stored entry already equalled the request: nothing was stored and nothing needs retrying. |
+| `layer_effect` | `Literal['follows', 'copies'] \| None` | On a seed relation: whether the saved row follows the seed's relation fields or keeps a copy of them; null on the namespace's own terms. |
 
 ## `namespace.restore`
 
@@ -761,6 +795,39 @@ Cosine-rank the category registry against a query.
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `results` | `list[_CategoryHit]` | Embedded categories nearest to the query first; empty when the query could not be embedded. |
+
+## `namespace.set_inherited_ontology`
+
+Follow, hide or show a seed term in this namespace, or choose whether memory facts use a seed relation; dry_run previews.
+
+`POST /v1/namespace.set_inherited_ontology` · MCP `loom_namespace_set_inherited_ontology` · role `admin` · idempotent · audited · not listed under the MCP `all` toolset · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `kind` | `Literal['entity_type', 'relation_verb', 'attribute']` | required | Kind of the inherited term. |
+| `name` | `str` | required | Name of the inherited term. |
+| `action` | `Literal['follow', 'hide', 'show', 'use_for_memory_facts', 'stop_using_for_memory_facts', 'inherit_memory_facts']` | required | follow drops this namespace's copy and keeps its own fields; hide and show turn the term off and on here; the memory-facts actions apply to relations from the seed only, and inherit_memory_facts drops this namespace's own choice so the… |
+| `if_match_sha256` | `str \| None` | `None` | Digest from the listing; the change is refused when the term changed since. |
+| `dry_run` | `bool` | `False` | Answer what the change would do, and refuse as the change would, without saving it. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
+| `org` | `str` | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | The namespace the op reads or writes. |
+| `kind` | `str` |  |
+| `name` | `str` |  |
+| `action` | `Literal['follow', 'hide', 'show', 'use_for_memory_facts', 'stop_using_for_memory_facts', 'inherit_memory_facts']` |  |
+| `entry` | `_OntologyEntry` | The term as list_ontology serves it after the change (with dry_run, as it would). |
+| `previous` | `_OntologyEntry` | The term before the change, with its memory-facts use, which an undo sends back. |
+| `written` | `bool` | False when the term already had the asked state (hide on a hidden term), or with dry_run: nothing was stored. |
+| `consequence` | `str` | What the change does here, in one sentence, with the stored facts it reads differently when they could be counted. |
+| `folds` | `list[str]` | The spellings (aliases, inverse) a memory-facts action starts or stops reading as the relation; empty when the relation is hidden or its use stays as it was. |
+| `dry_run` | `bool` |  |
 
 ## `namespace.snapshot`
 
@@ -894,6 +961,7 @@ Show which team vocabulary terms a prompt, or a read of a file, would give an ag
 | `capped` | `int` | Deliverable entries past vocabulary_entries_max, which agents are not told. |
 | `budget_tokens` | `int` | The tokens a prompt's block may use, label and lead included. |
 | `preview` | `TryPreview \| None` | With `entry`: what an agent would read for it; null otherwise. |
+| `layer_effect` | `Literal['follows', 'copies'] \| None` | With `entry`, on a relation from the seed: whether saving it keeps following the seed or makes a copy; null otherwise. |
 
 ## `namespace.tune`
 

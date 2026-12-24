@@ -25,6 +25,7 @@ from server.auth.reader_identity import (
     BotReader,
     ReaderIdentity,
     bot_reader,
+    live_accounts_subject,
     persons_among,
     reader_subject,
     resolve_reader,
@@ -50,10 +51,18 @@ from server.knowledge.domain.assigned_source import (
     decode_assigned_source,
 )
 from server.knowledge.domain.document_access import fresh, source_id
+from server.knowledge.domain.org_identity import (
+    ORG_NAMESPACE,
+    ORG_SOURCE_ID,
+    as_declared,
+    evidence_routes,
+)
 from server.knowledge.domain.serving import Serving
 from server.knowledge.domain.sources import (
     MIRRORED_ACCESS,
+    GroupEvidence,
     KnowledgeSource,
+    group_evidence_value,
     is_assigned,
     is_worker_source,
     json_object,
@@ -63,6 +72,7 @@ from server.knowledge.domain.sources import (
 )
 from server.knowledge.store import documents
 from server.knowledge.store import mirrors as mirrors_repo
+from server.knowledge.store import org_identity as org_store
 from server.knowledge.store import source_access as store
 from server.observability import degradations
 from server.operations.base import Role
@@ -166,6 +176,9 @@ class ReadPlan:
     # assigned source's memberships: any other assigned source's groups admit nobody,
     # and none of its memberships is read.
     identity_streams: frozenset[tuple[str, str]] = frozenset()
+    # The (mirror, source id) of each bound source that declares `group_evidence: org`,
+    # whose group entries read the org identity source's memberships instead of its own.
+    org_evidence: dict[tuple[str, str], GroupEvidence] = field(default_factory=dict)
     reader: ReaderIdentity | None = None
     # A bot reading on its own token, which reads as no person (`reader` is None): a copy
     # whose list names a principal its labels are mapped to on the copy's source is read
@@ -218,6 +231,10 @@ class ReadPlan:
     # The reader's own sign-in subject for its worker rows, read once by `prepare` and once
     # by each `check` batch's plan; "" when the reader has none, so it owns no worker source.
     _own_subject: str | None = field(default=None, repr=False)
+    # The creator a personal agent token with `live_accounts` reads connected accounts
+    # live as, read once for the copies past their recheck age; "" when it reads none.
+    # Any other reader reads them as `_own_subject`.
+    _reading_subject: str | None = field(default=None, repr=False)
     # A leak probe's synthetic reader (`probe_plan`): `_prepare` takes it in place of the
     # directory's answer, and `_refresh_scope` keeps it, so every `check` reads as it.
     # None for every plan `prepare` builds.
@@ -537,6 +554,7 @@ class ReadPlan:
             key: bound for key, bound in snapshot.document_bounds.items() if key in held
         }
         self.identity_streams = snapshot.identity_streams
+        self.org_evidence = snapshot.org_evidence
         self.stale_sources = {
             key: original
             for key, original in snapshot.stale_sources.items()
@@ -583,7 +601,9 @@ class ReadPlan:
     async def _answers(self, age: RecheckAge, uri: str) -> bool:
         """Whether `fresh.verify` can answer for the copy at `uri` for the plan's caller:
         its kind's reader re-reads the address, a shared source's reader reads the item's
-        access list, and a connected account's copy is asked by its owner alone."""
+        access list, and a connected account's copy is asked by its owner alone, from
+        their sign-in or their personal agent token with `live_accounts`
+        (`connected_accounts.reading_subject`, as `fresh.verify` asks it)."""
         from server.knowledge.app import read_item
 
         entry = read_item.reader_for(age.kind)
@@ -591,8 +611,8 @@ class ReadPlan:
             return False
         if age.owner is None:
             return entry.reads_access
-        own = await _reader_own_subject(self, self._auth) if self._auth is not None else ""
-        return bool(own) and own == age.owner
+        reader = await _reader_reading_subject(self, self._auth) if self._auth else ""
+        return bool(reader) and reader == age.owner
 
     async def settle(self, items: list[Admitted]) -> list[Admitted]:
         """`items` less the copies past their age that `confirm` leaves out with no ask:
@@ -745,13 +765,18 @@ class ReadPlan:
         says the bot reads as the group, and a current row proves the group still exists
         upstream. Only a read within its source's bound counts, or under `keeps_stale` any
         read, and never a deleted row. An assigned source's are read only while its
-        identity stream is on (`identity_streams`). A person's are read in one statement
-        with each source's over-cap row, which ages them when it is older, and a source
-        whose over-cap row names the reader, or every reader, admits them by none of its
-        groups."""
+        identity stream is on (`identity_streams`), and a source that declares
+        `group_evidence: org` reads the org identity source's instead (`org_groups`). A
+        person's are read in one statement with each source's over-cap row, which ages them
+        when it is older, and a source whose over-cap row names the reader, or every
+        reader, admits them by none of its groups."""
         reader = self.reader
         wanted = [
-            w for w in wanted if w[:2] not in self.document_bounds or w[:2] in self.identity_streams
+            w
+            for w in wanted
+            if w[:2] not in self.document_bounds
+            or w[:2] in self.identity_streams
+            or w[:2] in self.org_evidence
         ]
         if reader is None:
             wanted = [w for w in wanted if w[2] in self.mappings.get(w[:2], NO_MAPPING).groups]
@@ -759,21 +784,24 @@ class ReadPlan:
             return {}
         if not wanted:
             return {}
+        emails = reader.emails if reader else frozenset()
+        rows, asked = await org_groups(
+            self.org, wanted, self.org_evidence, emails, capped=reader is not None
+        )
         # A group read past the bound, or judged with an over-cap row read past it, is
         # kept with that time under `keeps_stale`: `current` leaves it out and
         # `stale_counted` counts it.
         if reader is None:
             requested, at = set(wanted), now()
             found: dict[tuple[str, str], dict[str, datetime]] = {}
-            for row in await store.group_members(self.org, wanted, frozenset()):
+            for row in rows:
                 key = (row["namespace"], row["source_id"])
                 bound = self.group_bound_s(key)
                 if group_current(row, requested, at, bound_s=bound, keep_stale=self.keeps_stale):
                     found.setdefault(key, {})[row["group"]] = row["read_at"]
             return found
-        asked = group_rows(wanted)
         return group_cap.admission(
-            await store.group_members(self.org, asked, reader.emails),
+            rows,
             requested=asked,
             bound_s=self.group_bound_s,
             now=now(),
@@ -811,6 +839,41 @@ def group_rows(wanted: Iterable[tuple[str, str, str]]) -> list[tuple[str, str, s
     return sorted(asked | {(mirror, source, group_cap.CAP_GROUP) for mirror, source, _ in asked})
 
 
+async def org_groups(
+    org: str,
+    wanted: Sequence[tuple[str, str, str]],
+    declared: dict[tuple[str, str], GroupEvidence],
+    emails: frozenset[str],
+    *,
+    capped: bool = True,
+) -> tuple[list[dict[str, Any]], list[tuple[str, str, str]]]:
+    """The membership rows of the `wanted` (mirror, source id, group) triples, read in one
+    statement with each source's over-cap row unless not `capped` (a bot's read, which no
+    cap names), and the rows `group_cap.admission` judges them as. A source that
+    `declared` holds as declaring `group_evidence: org` reads the org identity source's
+    rows instead of its own (`as_declared`): a group entry matches the directory group of
+    its stable id, or, where the directory is declared authoritative, one of the groups it
+    is an address of (one more statement). A group the directory knows only by its
+    display name matches nothing."""
+
+    def rows_of(triples: Iterable[tuple[str, str, str]]) -> list[tuple[str, str, str]]:
+        return group_rows(triples) if capped else sorted(set(triples))
+
+    own = [t for t in wanted if (t[0], t[1]) not in declared]
+    by_org = [t for t in wanted if (t[0], t[1]) in declared]
+    asked = rows_of(own)
+    routes: dict[str, set[tuple[str, str, str]]] = {}
+    if by_org:
+        authoritative = {k for k, e in declared.items() if e.authoritative_directory}
+        addresses = {t[2] for t in by_org if (t[0], t[1]) in authoritative and "@" in t[2]}
+        by_email = await org_store.groups_by_email(org, addresses) if addresses else {}
+        routes = evidence_routes(by_org, authoritative, by_email)
+        asked = sorted({*asked, *rows_of((ORG_NAMESPACE, ORG_SOURCE_ID, g) for g in routes)})
+    rows = await store.group_members(org, asked, emails)
+    declaring = {(t[0], t[1]) for t in by_org}
+    return as_declared(rows, routes, declaring), group_rows(wanted)
+
+
 def membership_bound_s(src: KnowledgeSource) -> int:
     """Seconds a membership of `src` is trusted after it was read: an assigned source's
     registration's bound, any other source's the deployment's. An assigned source whose
@@ -818,7 +881,7 @@ def membership_bound_s(src: KnowledgeSource) -> int:
     registration this build does not read."""
     if not is_assigned(src):
         return int(settings.knowledge_source_acl_stale_seconds)
-    if not src.identity_stream:
+    if not src.identity_stream and not src.group_evidence.org:
         return 0
     try:
         config, _items = decode_assigned_source(src)
@@ -837,10 +900,12 @@ async def current_access_admits(
     bound_s: int,
     bot: str = "",
     reads_as: Mapping[str, Sequence[str]] | None = None,
+    evidence: GroupEvidence | None = None,
 ) -> bool | None:
     """Whether `reader` passes `access`, an item's list as its upstream reads it now, as a
     mirror read admits a copy: by the reader's verified identity, the list's canonical
-    owner and the source's group evidence read within `bound_s` (the source's,
+    owner and the source's group evidence (`evidence`, the source's declaration: the org
+    identity source's with `org`) read within `bound_s` (the source's,
     `membership_bound_s`; 0 trusts and reads none) and not capped for the reader. With
     no reader, `bot`, the name of a bot reading on its own token
     (`reader_identity.bot_name`), passes as the principals the source's `reads_as` maps
@@ -853,18 +918,22 @@ async def current_access_admits(
         # Decision statements: a wrong read admits an item to a reader.
         with sequential_reads(), private_work(), decision_reads():
             identity = await resolve_reader(org, reader) if reader else None
+            key = (copy_namespace, source_id)
+            declared = {key: evidence} if evidence is not None and evidence.org else {}
             if identity is None and bot and reads_as:
                 return await _bot_admits(
-                    org, copy_namespace, source_id, access, bot, reads_as, bound_s=bound_s
+                    org, key, access, bot, reads_as, bound_s=bound_s, declared=declared
                 )
             if identity is None:
                 return allows(access, subject="")
             owner = await canonical_subject(org, access.owner) if access.owner else ""
             groups: frozenset[str] = frozenset()
             if access.groups and identity.emails and bound_s > 0:
-                asked = group_rows((copy_namespace, source_id, group) for group in access.groups)
+                rows, asked = await org_groups(
+                    org, [(*key, group) for group in access.groups], declared, identity.emails
+                )
                 judged = group_cap.admission(
-                    await store.group_members(org, asked, identity.emails),
+                    rows,
                     requested=asked,
                     bound_s=lambda _key: bound_s,
                     now=now(),
@@ -884,33 +953,36 @@ async def current_access_admits(
 
 async def _bot_admits(
     org: str,
-    copy_namespace: str,
-    source_id: str,
+    key: tuple[str, str],
     access: AccessList,
     bot: str,
     reads_as: Mapping[str, Sequence[str]],
     *,
     bound_s: int,
+    declared: dict[tuple[str, str], GroupEvidence],
 ) -> bool:
-    """Whether bot `bot` passes `access` through the source's `reads_as` mapping of the
-    labels its row declares: by a mapped email the list names that names no person, or a
-    mapped group the list names whose members row of the source is current by `bound_s`
-    and not deleted, whoever its members; never as the list's owner or through a
-    domain. A `bound_s` of 0 trusts and reads no membership."""
+    """Whether bot `bot` passes `access`, an item's list of the (mirror, source id) `key`,
+    through the source's `reads_as` mapping of the labels its row declares: by a mapped
+    email the list names that names no person, or a mapped group the list names whose
+    members row of the source, the org identity source's where `declared` holds it
+    (`org_groups`), is current by `bound_s` and not deleted, whoever its members; never as
+    the list's owner or through a domain. A `bound_s` of 0 trusts and reads no
+    membership."""
     from server.auth import bot_flags
 
     mapped = principals_mapped(reads_as, (await bot_flags.for_subject(org, bot)).reads_as)
     # Only a mapped email the list names can admit: the others are never looked up.
     named = mapped.emails.intersection(access.emails)
     emails = named - await persons_among(org, named)
-    wanted = {
-        (copy_namespace, source_id, g) for g in access.groups if g in mapped.groups and bound_s > 0
-    }
+    wanted = {(*key, g) for g in access.groups if g in mapped.groups and bound_s > 0}
+    rows = (
+        (await org_groups(org, sorted(wanted), declared, frozenset(), capped=False))[0]
+        if wanted
+        else []
+    )
     at = now()
     groups = frozenset(
-        row["group"]
-        for row in (await store.group_members(org, sorted(wanted), frozenset()) if wanted else [])
-        if group_current(row, wanted, at, bound_s=bound_s)
+        row["group"] for row in rows if group_current(row, wanted, at, bound_s=bound_s)
     )
     return allows(access, subject=SERVICE_ACCOUNT + bot, emails=emails, groups=groups)
 
@@ -1265,6 +1337,23 @@ async def _reader_own_subject(plan: ReadPlan, auth: AuthInfo) -> str:
     return plan._own_subject
 
 
+async def _reader_reading_subject(plan: ReadPlan, auth: AuthInfo) -> str:
+    """The person whose connected accounts the reader reads live in the plan's org
+    (`connected_accounts.reading_subject`), read once for this plan: the reader's own
+    sign-in subject for any token but a personal agent token with `live_accounts`."""
+    from server.knowledge.app import connected_accounts
+
+    if not live_accounts_subject(auth):
+        return await _reader_own_subject(plan, auth)
+    if plan._reading_subject is None:
+        try:
+            reader_org, subject = await connected_accounts.reading_subject(auth)
+        except Exception:  # noqa: BLE001 — a reader without standing reads no connected copy live
+            reader_org, subject = "", ""
+        plan._reading_subject = subject if reader_org == plan.org else ""
+    return plan._reading_subject
+
+
 async def _worker_copy_eligible(plan: ReadPlan, row: dict[str, Any]) -> bool:
     """A worker row's copies are read only by their owner, while the registration this
     request first read stays the latest, keeps copies, and its approval and the owner's
@@ -1335,6 +1424,11 @@ async def _prepare(plan: ReadPlan, sources: list[dict[str, Any]], subject: str) 
     plan.opted_in = frozenset(pair for pair, s in rows_of.items() if opts_in(s))
     plan.classified = frozenset(pair for pair, s in rows_of.items() if classifies(s))
     plan.recheck_ages = {pair: age for pair, s in rows_of.items() if (age := recheck_age(s))}
+    plan.org_evidence = {
+        pair: evidence
+        for pair, s in rows_of.items()
+        if (evidence := group_evidence_value(str(s.get("group_evidence") or ""))).org
+    }
     # An assigned source's copies carry their own list's time: no listing is read.
     assigned = {pair for pair, original in pairs.items() if (original, pair[1]) in bounds}
     rows = await store.listings(plan.org, [pair for pair in pairs if pair not in assigned])

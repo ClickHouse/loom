@@ -69,7 +69,8 @@ _PY_VALUES = ("const", "type", "class")  # and of a Python module's other names
 _MAX_CONTAINER = 80
 _DOTTED = re.compile(r"[\w$#]+(?:\s*\??\.\s*[\w$#]+)*")
 _WORD = re.compile(r"[\w$]+")
-_DOT = re.compile(r"\s*\??\.\s*")
+# what `_DOTTED` allows beside a dot, dropped from a name it matches whole
+_AROUND_DOT = re.compile(r"[\s?]+")
 _EXPORTS = re.compile(r"^(?:module\.)?exports\.")
 _EXTENSION = re.compile(r"\.(?:d\.ts|[cm]?[jt]sx?|vue|svelte|astro|pyi?|ipynb)$")
 
@@ -229,7 +230,7 @@ class _File:
         if node.end_byte - node.start_byte > MAX_KEY:
             return ""  # a literal or a chain of calls: its text is not read
         written = self._text(node)
-        return _DOT.sub(".", written) if _DOTTED.fullmatch(written) else ""
+        return _AROUND_DOT.sub("", written) if _DOTTED.fullmatch(written) else ""
 
     def _around(self, node: Any) -> Iterator[Any]:
         """The scopes and the classes around `node`, innermost first."""

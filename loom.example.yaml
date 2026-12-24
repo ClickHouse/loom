@@ -3144,7 +3144,11 @@ settings:
   # code_compaction_timeout_s: 900.0
 
   # Seconds one (org, namespace)'s index status serves every caller before it is
-  # computed again. [live]
+  # computed again. The process computes a bounded number of statuses at a time, one at
+  # a time for each (org, namespace): a status that cannot start before it is one TTL
+  # old, counted from its date (taken before the state read it is built on), answers 503
+  # OVERLOADED, and so does a `code.repos` listing that needs it. Raise the TTL for a
+  # listing refused on every call. [live]
   # code_status_ttl_s: 30.0
 
   # Seconds an entry's symbol statistics are cached for its status. [live]
@@ -3262,12 +3266,13 @@ settings:
   # [live]
   # code_scip_full_retry_s: 21600
 
-  # Seconds an entry's chunk counts are cached while it is still building: they move
-  # then without a watermark moving. [live]
+  # Seconds an entry's chunk counts, and the compiler producers its tree calls for, are
+  # cached while it is still building: the counts move then without a watermark moving.
+  # [live]
   # code_status_building_counts_ttl_s: 60.0
 
-  # Seconds an indexed entry's chunk counts are cached once it is no longer building.
-  # [live]
+  # Seconds an indexed entry's chunk counts, and the compiler producers its tree calls
+  # for, are cached once it is no longer building. [live]
   # code_status_steady_counts_ttl_s: 600.0
 
   # Milliseconds the history stage of the backport-gap check may run: one grep per path
@@ -4461,6 +4466,12 @@ settings:
   # holds, pending and verified together; an alias past it is refused. [live]
   # knowledge_identity_alias_max_per_person: 10
 
+  # Most levels of groups held by groups that the org identity source's flattening walks
+  # from each group: a member reached only through a deeper path is not a member of that
+  # group, and each edge between groups the bound cuts is counted once per turn. 1 reads
+  # the groups a group holds directly. [live]
+  # knowledge_identity_nesting_max_depth: 10
+
   # Groups of one person counted for an audience that names them; past it no group grant
   # counts, only what the person's own grants and everyone's admit. Also the groups of
   # one mirrored source that admit one reader: past it no listed group of that source
@@ -4578,7 +4589,9 @@ settings:
   # The share of the copies of a source assigned to a worker subject that one full turn
   # may retire because its listing no longer names them. A turn that finds more absent
   # retires none of them until `knowledge.source.sync_now` with `accept_absent` accepts
-  # the loss. A source of fewer than 20 copies is not held; 1 never holds. [live]
+  # the loss. Also the share of a recording source's copies that its store deletions may
+  # remove while it follows the store: past it, none is removed until following is
+  # turned off. A source of fewer than 20 copies is not held; 1 never holds. [live]
   # knowledge_source_absent_share_max: 0.1
 
   # Copies the revalidation pass at the end of a sync turn of a kind with a revalidator
@@ -6317,8 +6330,9 @@ settings:
 
   # Serve the earlier synthesized answer to the same question and shape, with no LLM
   # call, when the synthesis window is byte-identical (same keys, same content_sha256
-  # per key); otherwise synthesize and store. A per-request precedents field overrides.
-  # [live]
+  # per key); otherwise synthesize and store. An ask whose prompt holds its run's
+  # working-memory blocks neither reuses nor stores one. A per-request precedents field
+  # overrides. [live]
   # memory_ask_precedents: false
 
   # Hours a stored precedent stays servable; 0 = no age bound, the evidence alone
@@ -8294,6 +8308,11 @@ settings:
   # Process cache TTL for live rows, seconds (upstream refreshes every 5–10 min); an
   # empty result is kept at most 60 s. [restart]
   # tracker_live_cache_ttl_s: 300.0
+
+  # Seconds a tracker read over Loom's store serves its rows from the process cache; a
+  # deleted or erased document leaves tracker answers within this bound. 0 = no cache.
+  # [live]
+  # tracker_loom_store_cache_ttl_s: 30.0
 
   # Kill switch: off = every tracker read answers `tracker_unavailable`. [restart]
   # tracker_live_serve: true

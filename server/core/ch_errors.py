@@ -105,12 +105,6 @@ def is_shared_memory_limit(e: BaseException) -> bool:
     return any(scope in lowered for scope in _SHARED_MEMORY)
 
 
-def is_too_many_queries(e: BaseException) -> bool:
-    """ClickHouse already runs as many queries as it allows at once (202
-    TOO_MANY_SIMULTANEOUS_QUERIES): a state that passes, not a refusal of this statement."""
-    return isinstance(e, DatabaseError) and error_code(e) == 202
-
-
 def is_passing_state(e: BaseException) -> bool:
     """ClickHouse answered with a state of its own that clears by itself (a merge
     backlog, Keeper lost, too many queries), or every pooled connection was busy: the
@@ -328,7 +322,6 @@ __all__ = [
     "is_shared_memory_limit",
     "is_replica_bound_error",
     "is_throw_if_refusal",
-    "is_too_many_queries",
     "is_transient_network_error",
     "no_answer",
     "refused_a_row",

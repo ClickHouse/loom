@@ -355,6 +355,7 @@ DOCUMENT_MAPS = frozenset(
         "worker_copies",
         "rolling_purge_below",
         "rolling_expired",
+        "summaries_judged",  # a recording source's (`recording_summaries.JUDGED_KEY`)
     }
 )
 # The sync state's end of a source's first full listing that completed, set once: a source
@@ -381,6 +382,33 @@ class WorkerSourceHistory:
     config_json: str
     items_json: str
     options_json: str
+
+
+# Where a group entry of a source's access lists finds its members: the source's own
+# identity stream or crawl (`source`), or the org identity source (`org`). With `org` a
+# group entry is matched by the directory's stable group id, and by one of the group's
+# addresses only where `authoritative_directory` says the directory's addresses are the
+# upstream's. A group the directory knows only by its display name admits nobody.
+EvidenceMode = Literal["source", "org"]
+EVIDENCE_SOURCE: EvidenceMode = "source"
+EVIDENCE_ORG: EvidenceMode = "org"
+EVIDENCE_MODES: tuple[EvidenceMode, ...] = (EVIDENCE_SOURCE, EVIDENCE_ORG)
+
+
+@dataclass(frozen=True)
+class GroupEvidence:
+    mode: EvidenceMode = EVIDENCE_SOURCE
+    authoritative_directory: bool = False
+
+    @property
+    def org(self) -> bool:
+        return self.mode == EVIDENCE_ORG
+
+    def stored(self) -> dict[str, Any] | None:
+        """The value stored under GROUP_EVIDENCE, None for the default (nothing stored)."""
+        if not self.org:
+            return None
+        return {"mode": self.mode, "authoritative_directory": self.authoritative_directory}
 
 
 @dataclass(frozen=True)
@@ -471,6 +499,14 @@ class KnowledgeSource:
     # source assigned to a worker, stored in the row's options only when not the default.
     identity_stream: bool = False
     identity_kind: str = DEFAULT_IDENTITY_KIND
+    # Whether an org admin designated this assigned source as its org's identity source
+    # (`org_identity`), whose identity turns write the org's people, directory aliases and
+    # flattened memberships; stored in the row's options only when on. An inactive row
+    # keeps it until the retirement worker has retired the source's evidence.
+    org_identity: bool = False
+    # Where a group entry of the source's access lists finds its members
+    # (`GroupEvidence`); stored in the row's options only when not the default.
+    group_evidence: GroupEvidence = field(default_factory=GroupEvidence)
     created_by: str = ""
     active: bool = True
     # On an inactive row: an admin asked for the source's documents to be retired.
@@ -1632,7 +1668,7 @@ def stale_walk_keys(src: KnowledgeSource, *, was: KnowledgeSource | None = None)
     before, read its workspace, its `child_pages` go too: the traversal's map holds every
     page it knew, which a page turn would read as children of its own pages. () for every
     other source."""
-    if src.kind == "recording" and recording_scope.is_id_list(src.config):
+    if src.kind == "recording" and src.config.get("scope", "ids") == "ids":
         return recording_scope.WALK_KEYS
     if src.kind == "notion":
         # It imports this module.
@@ -1881,6 +1917,44 @@ def identity_options(options: Mapping[str, Any]) -> tuple[bool, str]:
     return options.get(IDENTITY_STREAM) is True, kind
 
 
+# The key of an assigned source's stored options that designates it its org's identity
+# source, written only as true, and the key of every source's group evidence
+# (`GroupEvidence.stored`).
+ORG_IDENTITY = "org_identity"
+GROUP_EVIDENCE = "group_evidence"
+
+
+def org_identity_option(options: Mapping[str, Any]) -> bool:
+    """Whether a row's stored options (`json_object` of the column) designate it its org's
+    identity source: true alone."""
+    return options.get(ORG_IDENTITY) is True
+
+
+def group_evidence_option(options: Mapping[str, Any]) -> GroupEvidence:
+    """A row's group evidence as its stored options (`json_object` of the column) set it.
+    Only `org` with a boolean or no `authoritative_directory` reads as the org's: anything
+    else, a later build's value included, reads as the source's own, which admits no member
+    the source did not send."""
+    return _evidence(options.get(GROUP_EVIDENCE))
+
+
+def group_evidence_value(raw: str) -> GroupEvidence:
+    """`group_evidence_option` of the stored value alone, as JSON text: '' for none."""
+    try:
+        return _evidence(json.loads(raw) if raw else None)
+    except ValueError:
+        return GroupEvidence()
+
+
+def _evidence(stored: object) -> GroupEvidence:
+    if not isinstance(stored, dict) or stored.get("mode") != EVIDENCE_ORG:
+        return GroupEvidence()
+    authoritative = stored.get("authoritative_directory", False)
+    if not isinstance(authoritative, bool):
+        return GroupEvidence()
+    return GroupEvidence(EVIDENCE_ORG, authoritative)
+
+
 # Which bound cut a source's last turn short; '' means the turn ran to its end. A closed
 # set: nothing else is written or answered.
 CUT_DOCUMENTS = "documents"  # the turn's document bound (the pass's if mirrored) was spent
@@ -2013,6 +2087,17 @@ SYNC_FIELDS: dict[str, type] = {
     "window_advanced_at": str,
     "page_token_expired": int,
     "users_not_found": int,
+    # A recording source's last turn: the summaries it wrote, found gone at the store and
+    # withheld (a person the opt-out list or a speaker erasure holds, or a list or map it
+    # could not read), and the meetings it found with no transcript, waiting or given up.
+    "summaries_written": int,
+    "summary_gone": int,
+    "summary_withheld": int,
+    "no_transcript": int,
+    # A recording source that follows the store: the meetings the store listed in its
+    # trash or answered deleted whose copies its turns recorded for removal since the last
+    # full listing began (the state's `store_deleted_in` names that listing).
+    "store_deleted": int,
     # With `UPSTREAM_DISABLED`: {reason, action, at}; and the last probe's record: a
     # passing check that released the source from `UPSTREAM_DISABLED`, or a scheduled
     # probe while it failed (`source_probe_state`).
@@ -2364,6 +2449,9 @@ __all__ = [
     "DISCOVER_ORG_WIDE",
     "DOCUMENTS_BEFORE_GATE",
     "DOCUMENT_MAPS",
+    "EVIDENCE_MODES",
+    "EVIDENCE_ORG",
+    "EVIDENCE_SOURCE",
     "FIRST_FULL_KEY",
     "GDRIVE_DEFAULT_INCLUDE",
     "GDRIVE_FORMATS",
@@ -2371,6 +2459,7 @@ __all__ = [
     "GDRIVE_ROLLING_MIGRATION",
     "GDRIVE_MIME_TYPES",
     "GITHUB_SOURCE_MIGRATION",
+    "GROUP_EVIDENCE",
     "IDENTITY_KIND",
     "IDENTITY_KIND_PATTERN",
     "IDENTITY_STREAM",
@@ -2409,6 +2498,7 @@ __all__ = [
     "NOTION_EXCLUSIONS",
     "NOTION_UNSHARE_MIGRATION",
     "NOTION_WORKSPACE_MIGRATION",
+    "ORG_IDENTITY",
     "PASSED_STATUSES",
     "PAUSED",
     "POLICY_COLLECTION_WIDE",
@@ -2451,6 +2541,8 @@ __all__ = [
     "WORKER_KIND",
     "AccessRefused",
     "AccessRule",
+    "EvidenceMode",
+    "GroupEvidence",
     "KnowledgeSource",
     "MappedSource",
     "WorkerSourceHistory",
@@ -2470,6 +2562,8 @@ __all__ = [
     "fits_id_list",
     "full_request_waits",
     "governed",
+    "group_evidence_option",
+    "group_evidence_value",
     "group_of",
     "has_home",
     "home",
@@ -2500,6 +2594,7 @@ __all__ = [
     "normalize_name",
     "notion_item_rules",
     "options_in",
+    "org_identity_option",
     "owner_only",
     "page_store_id",
     "parse_config",

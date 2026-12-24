@@ -101,8 +101,8 @@ class QuestionPrecedent(DecisionTrustOptional):
     outcome: Annotated[str, CONTENT] = ""
     # How like this question it is, 0 to 1.
     similarity: float = 0.0
-    # Who decided.
-    decision_maker: str = ""
+    # Who decided, as the decision's writer named them.
+    decision_maker: Annotated[str, CONTENT] = ""
     # How the answer reached Loom.
     answered_via: str = ""
     # Whom the question was for; '' for anyone.
@@ -123,8 +123,9 @@ class QuestionAnswer(BaseModel):
     text: str = ""
     # The answerer's note.
     note: Annotated[str, CONTENT] = ""
-    # Who answered; for a settled question, who made the decision that settled it.
-    answered_by: str = ""
+    # Who answered; for a settled question, who made the decision that settled it, as its
+    # writer named them.
+    answered_by: Annotated[str, CONTENT] = ""
     # How the answer reached Loom: dashboard, cli, in_session, mcp, agent_http or http.
     answered_via: str = ""
     # When the answer was recorded.

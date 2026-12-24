@@ -19,6 +19,7 @@ from pydantic import (
     PrivateAttr,
     SerializerFunctionWrapHandler,
     StringConstraints,
+    field_serializer,
     field_validator,
     model_serializer,
     model_validator,
@@ -34,7 +35,7 @@ from server.core.evidence import (
     FoldReason,
     SyncedFrom,
 )
-from server.core.ifc import EvidenceClass
+from server.core.ifc import UNKNOWN, EvidenceClass, ItemMeta, ifc_of
 from server.core.input_bounds import ClosedModel
 from server.core.naming import NAMESPACE_MAX_LEN
 from server.core.read_envelope import (
@@ -172,7 +173,7 @@ from server.memory.domain.rerank_names import RerankName
 from server.memory.domain.use_guidance import UseGuidance
 from server.operations.arguments import PerItemInput
 from server.operations.base import LEDGER_WITHHELD, MCP_HIDDEN
-from server.operations.read_projection import ProjectedRow, project
+from server.operations.read_projection import ProjectedRow, project, wire_names
 from server.operations.reply_shape import ReplyChars, ReplyResume
 from server.settings.catalog import DERIVED_FROM_CEILING, FETCH_ITEMS_CEILING, REPLACES_CEILING
 
@@ -432,6 +433,9 @@ class KnowledgeUpsertOutput(LabelReply, _TextWriteAnswer, AudienceEcho):
 
 # The hit fields only a search at a past record time carries.
 _PAST_TIME_HIT_FIELDS = ("doc_version", "recorded_at", "since", "superseded_at", "restored_since")
+# The information-flow label of a document a `knowledge.get` answer or item holds beside
+# its `source_class` (`server.core.ifc`), which only one that found a document carries.
+_LABEL_FIELDS = ("audience_label", "machine_authored", "_meta")
 # The fields of a `knowledge.get` answer only a read at a past record time or of a
 # revision carries.
 _PAST_TIME_GET_FIELDS = (
@@ -462,6 +466,8 @@ class DecisionChangeOut(BaseModel):
 
 
 class _SearchHit(Evidence):
+    model_config = ConfigDict(serialize_by_alias=True)
+
     @model_serializer(mode="wrap")
     def _omit_past_time(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         data: dict[str, Any] = handler(self)
@@ -485,6 +491,13 @@ class _SearchHit(Evidence):
         if self.facets is None:  # only a hit of a search whose `fields` names them
             data.pop("facets", None)
         return data
+
+    @field_serializer("meta")
+    def _label(self, _: ItemMeta | None) -> ItemMeta:
+        # Built from the label fields on every dump, so it never disagrees with them. The
+        # attribute stays None: a computed field would be missing from the validation
+        # schema the SDK types and the operation reference are generated from.
+        return ifc_of(self.source_class, self.audience_label, self.machine_authored)
 
     use_guidance: UseGuidance | None = None
     source_uri: str
@@ -646,6 +659,18 @@ class _SearchHit(Evidence):
     # for a field whose class your access does not include. Absent on every hit of a
     # search whose `fields` does not name it.
     facets: Annotated[dict[str, list[str]] | None, CONTENT] = None
+    # The audience the namespace that stores the hit's row declares, read from its reach
+    # settings: `public`, `internal`, `members`, `personal`, `restricted:<namespace>`,
+    # `item_access` or `labelled`; `unknown` when they could not be read.
+    audience_label: str = UNKNOWN
+    # True when the passage's stored author kind (`author_kind`) is a bot's or an agent's,
+    # or a turn of a meeting or chat the hit cites was written by a bot, an app or an
+    # agent, as its turn map stores the author; false when none was, or none is known.
+    machine_authored: bool = False
+    # `{"ifc": {source_class, audience_label, machine_authored}}`: the hit's
+    # information-flow label (`server.core.ifc`), `source_class` `unknown` when empty.
+    # Null only from a server that does not label.
+    meta: ItemMeta | None = Field(default=None, alias="_meta")
     # The chunk's context (title, description, breadcrumb), shown to a reranker; not served.
     _context: str = PrivateAttr(default="")
     # A mirrored chunk's stored document, `(mirror, source_uri)`; not served.
@@ -924,9 +949,10 @@ class KnowledgeSearchInput(ReplyChars, PerItemInput, AudienceInput):
     # knowledge_search_recheck_max_items); default 0.
     recheck_permissions: RecheckPermissions = 0
     # Only these hit fields, by name, beside those every hit keeps: its `source_class`, a
-    # document hit's `source_uri`, `namespace`, `ref` and `next`, a live result's `id`,
-    # `url` and `source`. An unknown name is refused (reason `unknown_field`). Unset =
-    # every field but a document hit's `facets`, which are read only when named.
+    # document hit's `source_uri`, `namespace`, `ref`, `next` and label
+    # (`audience_label`, `machine_authored`, `_meta`), a live result's `id`, `url` and
+    # `source`. An unknown name is refused (reason `unknown_field`). Unset = every field
+    # but a document hit's `facets`, which are read only when named.
     fields: list[FieldName] | None = Field(default=None, max_length=FIELDS_MAX)
     # table: `results` and `live.results` as `columns`, `rows` (one array per hit, null
     # where a hit lacks the field) and `constants` (the columns equal on every hit).
@@ -1231,10 +1257,10 @@ class KnowledgeSearchOutput(AudienceEcho):
 
 
 # The hits `fields` projects on `knowledge.search`: a document hit, and a live source's
-# result; the fields it may name are theirs.
+# result; the fields it may name are theirs, as they are served (`_meta`).
 KNOWLEDGE_HIT_MODELS: tuple[type[BaseModel], ...] = (_SearchHit, KnowledgeLiveHit)
 KNOWLEDGE_HIT_FIELDS: frozenset[str] = frozenset().union(
-    *(m.model_fields for m in KNOWLEDGE_HIT_MODELS)
+    *(wire_names(m) for m in KNOWLEDGE_HIT_MODELS)
 )
 
 
@@ -1504,15 +1530,16 @@ class KnowledgeGetInput(ReplyResume, PerItemInput, AudienceInput):
         default=None, json_schema_extra=MCP_HIDDEN
     )
     # Only these answer fields (of each item, with `items`), by name, beside `found`,
-    # `source_uri`, `namespace`, `source_class`, `deferred`, what says which answer it is
-    # (`replaced_by`, `your_draft`, `draft`, and at another time `as_recorded`, `since`,
-    # `history_coverage`) and what says which span the answer holds and how it continues
-    # (`range`, `complete`, `evidence`, `body_total`, `truncated`, `cut`, `set_changed`,
-    # and with `fresh` `fresh` and `fresh_unavailable`), the answer's `audience`, and with
-    # `links` the graph and how it was read (`applied`, `ignored_args`,
-    # `namespaces_unread_count`): a read with `links` that names `source_uri` alone reads
-    # the graph alone, and any other names read the document. An unknown name is refused
-    # (reason `unknown_field`). Unset = every field.
+    # `source_uri`, `namespace`, `source_class` and the rest of the document's label
+    # (`audience_label`, `machine_authored`, `_meta`), `deferred`, what says which answer
+    # it is (`replaced_by`, `your_draft`, `draft`, and at another time `as_recorded`,
+    # `since`, `history_coverage`) and what says which span the answer holds and how it
+    # continues (`range`, `complete`, `evidence`, `body_total`, `truncated`, `cut`,
+    # `set_changed`, and with `fresh` `fresh` and `fresh_unavailable`), the answer's
+    # `audience`, and with `links` the graph and how it was read (`applied`,
+    # `ignored_args`, `namespaces_unread_count`): a read with `links` that names
+    # `source_uri` alone reads the graph alone, and any other names read the document. An
+    # unknown name is refused (reason `unknown_field`). Unset = every field.
     fields: list[FieldName] | None = Field(default=None, max_length=FIELDS_MAX)
     # Also read each document served from its source now, answered in `fresh` or
     # `fresh_unavailable` and never stored; false serves the stored copy alone.
@@ -1872,6 +1899,8 @@ class DocumentAnswer(FetchEvidence):
     """One document as `knowledge.get` answers it: the answer of a read of one, and each
     item of a read of several."""
 
+    model_config = ConfigDict(serialize_by_alias=True)
+
     @model_serializer(mode="wrap")
     def _omit_past_time(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         # The fields of a read at a past time ride only on an answer to a request that
@@ -1879,6 +1908,9 @@ class DocumentAnswer(FetchEvidence):
         data: dict[str, Any] = handler(self)
         if self.history_coverage is None:
             for name in _PAST_TIME_GET_FIELDS:
+                data.pop(name, None)
+        if not self.found:  # no document, no label: a missing one and an unreadable one alike
+            for name in _LABEL_FIELDS:
                 data.pop(name, None)
         if not self.bidi_controls:
             data.pop("bidi_controls", None)
@@ -2116,6 +2148,26 @@ class DocumentAnswer(FetchEvidence):
     # With `explain: "facets"`: one entry per facet value, naming its rule and where it
     # came from. Absent otherwise.
     facet_explain: list[KnowledgeFacetExplain] | None = None
+
+    # The audience the namespace that stores the document's row declares, read from its
+    # reach settings: `public`, `internal`, `members`, `personal`,
+    # `restricted:<namespace>`, `item_access` or `labelled`; `unknown` when they could
+    # not be read.
+    audience_label: str = UNKNOWN
+    # True when the document's stored author kind is a bot's or an agent's, or a turn of a
+    # meeting or chat that shares a character with `range` was written by a bot, an app
+    # or an agent, as its turn map stores the author. Only a read with `include_turns`
+    # reads the turns' authors: without it, false means not known to be machine-authored.
+    machine_authored: bool = False
+    # `{"ifc": {source_class, audience_label, machine_authored}}`: the document's
+    # information-flow label (`server.core.ifc`), `source_class` `unknown` when empty.
+    # Null only from a server that does not label.
+    meta: ItemMeta | None = Field(default=None, alias="_meta")
+
+    @field_serializer("meta")
+    def _label(self, _: ItemMeta | None) -> ItemMeta:
+        # As a hit's: built from the label fields on every dump.
+        return ifc_of(self.source_class or "", self.audience_label, self.machine_authored)
 
 
 # What a deferred item of a read of several documents serves: its address alone.

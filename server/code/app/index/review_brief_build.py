@@ -19,6 +19,7 @@ from server.code.app.index.pr_overlay import (
     note_may_change,
 )
 from server.code.app.index.review_brief import (
+    CALLER,
     DRIFTED,
     EMPTY,
     FAILED,
@@ -1536,6 +1537,9 @@ async def _tracker_section(
     except Exception as e:  # noqa: BLE001 — the section reports its failure; the brief still serves
         degradations.partial("code.review_brief", "tracker_failed", e)
         return failed_section("tracker", e)
+    if status == CALLER:
+        # this caller's rows: served to it, and its read marked the brief unkeepable
+        status = SERVED if rows else EMPTY
     if status != SERVED:
         return section(
             status,
@@ -1658,7 +1662,7 @@ def mark_held_back(payload: dict[str, Any]) -> list[str]:
     if failed := failed_reads(payload.get("sections") or {}):
         why.append(f"failed reads {failed}")
     if not degradations.keepable():
-        why.append("a read fell back")
+        why.append("a read fell back or answers this call alone")
     if (payload.get("provenance") or {}).get("tracker") == FAILED:
         why.append("tracker failed")
     if note_may_change(str(payload.get("overlay_note") or "")):

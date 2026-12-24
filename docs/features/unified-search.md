@@ -146,7 +146,9 @@ that answered, and their matches stay.
 native search: Drive full-text, Notion titles and Linear documents in registered
 projects. It requires the existing session-protection contract and mirrored-source
 configuration. Another person's registration or a shared ingestion credential is
-never used for this leg.
+never used for this leg. The asker is a person's own sign-in session, or their personal
+agent token ("My coding agent") that carries `live_accounts` and that token's assistant
+answers ([whom a leg runs as](../architecture/live-broker.md#whom-a-leg-runs-as)).
 
 The optional `live` section contains hits marked `live=true`, with their provider,
 identifier, title and URL, and the connected source each came from (`source`: its
@@ -446,8 +448,8 @@ answer holds or their order:
   addresses it (a document's `source_uri`, a memory's `memory_key`, an issue's `kind`,
   `number` and `url`, a catalogue card's `type` and `name`, a connected source's result's
   `id` and `url`), its `namespace`, `ref`, `next` and `source_class` where it has them,
-  and a knowledge hit under `expand` its `linked` and `linked_cut`
-  ([linked items](#linked-items)). A name that no section's hits carry answers 422
+  a knowledge hit its label (`audience_label`, `machine_authored`, `_meta`) and, under
+  `expand`, its `linked` and `linked_cut` ([linked items](#linked-items)). A name that no section's hits carry answers 422
   `VALIDATION_FAILED` with reason `unknown_field`, before any section runs. Profile hits
   and the live section's `op_results` stay whole, and a field name only they carry is
   refused.

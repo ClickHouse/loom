@@ -2389,6 +2389,36 @@ Then:
 - With `fleet_unread`, read the heartbeat errors in the server log: the process reads the
   live replicas, and whether the record has begun, from the same store.
 
+## LoomOrgIdentityStale
+
+For 15 minutes, a source designated its org's identity source had no complete identity
+turn that started within its `permission_lag_bound_s`; a source that has ended none since
+it was designated counts from its designation. Group entries on the org's documents
+resolve through the org's flattened directory, and a membership older than the bound
+admits nobody
+([org identity evidence](../architecture/document-sources.md#org-identity-evidence)), so
+readers who reach a document only through such a group are shown nothing. After a
+replace, the previous source's memberships still admit until their own bound passes, and
+the new source counts as stale only once its bound has passed since its designation. The
+counter `loom.knowledge.identity.org_stale` says so: each `knowledge_source_retire` pass
+adds the designated sources it found stale, with no org, source or address.
+
+First step: as an org admin, `org.identity_source` (`loom call org.identity_source`)
+names the designated source and its `last_complete_turn_at`; none means no turn ended
+complete since it was designated.
+
+Then, for that source:
+
+- Check its worker's identity turns: `loom knowledge source inspect` shows the identity
+  block, whose `status` says how the last turn ended and `users_status` whether its pages
+  were recorded. `records_pending` means the erasure keep-out lists, or the user
+  records, could not be read or written during the turn, which a later turn retries.
+- A turn that never ends complete (`partial`, or a group past the bound on one source's
+  groups) leaves the clock where it was: give the worker the time or the rate it needs to
+  read the whole directory in one turn.
+- Designate another source with `org.set_identity_source` only if this one no longer
+  reads the directory; the new source's first complete turn replaces the evidence.
+
 ## Related
 
 - [Billing](billing.md)

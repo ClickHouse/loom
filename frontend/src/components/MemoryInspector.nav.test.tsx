@@ -560,7 +560,7 @@ describe("the drawer footer: one row, two on a narrow drawer", () => {
     ).toEqual([
       "Pin",
       "Remove verification",
-      "Stewardship…",
+      "Owners & review dates…",
       "Copy live to namespace…",
       "Propose to namespace…",
       "Lock…",

@@ -97,6 +97,17 @@ class SearchHit:
     # The read that opens more of the hit (`op`, `arguments`): on a cut hit, the
     # `knowledge.get` of the whole passage; None when the server sent none.
     next: dict[str, Any] | None = None
+    # Who the namespace that stores the chunk declares may read it: `public`, `internal`,
+    # `members`, `personal`, `restricted:<namespace>`, `item_access` or `labelled`;
+    # `unknown` when the server could not read it or does not label hits. Check it before
+    # repeating the hit to other people.
+    audience_label: str = "unknown"
+    # True when a program wrote a passage the hit cites; False when none did, or none is
+    # known.
+    machine_authored: bool = False
+    # How the writer came by the text: `asserted`, `derived`, `external` or `imported`;
+    # '' for a document stored before its class was kept.
+    source_class: str = ""
 
 
 @dataclass(frozen=True)
@@ -165,6 +176,9 @@ def _hit(payload: dict[str, Any]) -> SearchHit:
         snippet_truncated=bool(payload.get("snippet_truncated")),
         text_range=payload.get("text_range") or None,
         next=payload.get("next") or None,
+        audience_label=str(payload.get("audience_label") or "unknown"),
+        machine_authored=bool(payload.get("machine_authored")),
+        source_class=str(payload.get("source_class") or ""),
     )
 
 
@@ -293,8 +307,9 @@ def _join_pages(pages: list[dict[str, Any]]) -> dict[str, Any]:
     (`fields`), and `bidi_controls` when it is 0. The last page says whether the pages
     cover the whole text (`complete`) and how the read ended (`truncated`, `cut`);
     `set_changed` is true when any page read another version of the text than the
-    first. The first page's `fresh` or `fresh_unavailable` stands: a later page does not
-    read the source again."""
+    first, and `machine_authored`, in the answer and its `_meta` label, when a program
+    wrote text any page serves. The first page's `fresh` or `fresh_unavailable` stands: a
+    later page does not read the source again."""
     if len(pages) == 1:
         return pages[0]
     contents = [str(page.get("content") or "") for page in pages]
@@ -317,6 +332,10 @@ def _join_pages(pages: list[dict[str, Any]]) -> dict[str, Any]:
         joined["bidi_controls"] = controls
     if any(page.get("set_changed") for page in pages):
         joined["set_changed"] = True
+    if any(page.get("machine_authored") for page in pages):
+        joined["machine_authored"] = True
+        if meta := first.get("_meta"):
+            joined["_meta"] = {**meta, "ifc": {**meta["ifc"], "machine_authored": True}}
     start, end = first.get("range"), last.get("range")
     if start and end:
         joined["range"] = {

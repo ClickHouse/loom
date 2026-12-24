@@ -45,7 +45,7 @@ from server.memory.app.decision_trust import (
 from server.memory.app.event_ref_reads import guidance_event_flags
 from server.memory.app.instruction_hide import drop_stated_rows, present_refs
 from server.memory.app.read_receipts import note_selected
-from server.memory.app.search import user_contradicted
+from server.memory.app.search import dispute_mark, user_contradicted
 from server.memory.app.serve_line import (
     current_serve_line,
     drop_out_of_line,
@@ -434,13 +434,14 @@ def _body(
     one line, the text capped unless the row prints whole (`whole` lets a decision or
     constraint do so), and at `text_chars` whatever `whole` says when that is given
     (`listing_line`), a fix record's capped line behind its lead (`_fix_lead`); a
-    decision's source follows it whole, so the citation still resolves through
-    knowledge.get. The label, and after it what the row names of a replaced decision
-    (`replaced_names.lead`), are added after the cut, so no cut takes them. With `fence`, the
-    text of a row copied from outside Loom, and a decision's source after it, are fenced on
-    the line after the lead (`_fenced_on_line`), with what it names of a replaced decision
-    opening the fenced text: the mark quotes names that writers chose. At `text_chars` the
-    cut takes such a row's text and source together, which its writer sized."""
+    decision's source follows it, whole unless a listing cuts a copied row's (below), so
+    the citation still resolves through knowledge.get. The label, and after it what the
+    row names of a replaced decision (`replaced_names.lead`), are added after the cut, so
+    no cut takes them. With `fence`, the text of a row copied from outside Loom, and a
+    decision's source after it, are fenced on the line after the lead (`_fenced_on_line`),
+    with what it names of a replaced decision opening the fenced text: the mark quotes
+    names that writers chose. At `text_chars` the cut takes such a row's text and source
+    together, which its writer sized."""
     mtype = str(hit.get("memory_type") or "")
     value = served_label.text(value_text(hit), st.stage, mtype, json_text=False)
     # Only a line break would break the one-line-per-row layout; spaces stay as cited.
@@ -1707,6 +1708,7 @@ async def guided_file_rows(
     unchecked: frozenset[str] = frozenset(),
     want: frozenset[str] = GUIDANCE_WIRE,
     names: bool = False,
+    namespace: str = "",
 ) -> dict[str, TrustFields]:
     """Project guidance from visible memory revisions, independently of their path links,
     and set each out-of-date row's `event` (`guidance_event_flags`) and the newest
@@ -1715,10 +1717,20 @@ async def guided_file_rows(
     code state vouches for it. A decision's trust fields, the ones `want` names and
     those its guidance is decided with, are read beside the guidance reads: answered by
     memory_id. `names` also sets on each row its marks of a replaced decision
-    (`names_replaced`), which a listing of standing guidance has no legend for."""
+    (`names_replaced`), which a listing of standing guidance has no legend for.
+    `namespace` is the one the read addresses: a definition saved for the whole of it
+    reads its dispute as a search hit does (`dispute_mark.row_marks`), beside the other
+    reads. With none, as for rows read across namespaces, a definition reads `unknown`.
+    Under a caller's cut (a code answer's lessons read) the comparison takes at most
+    half of what is left (`dispute_mark.row_marks`), so one that is late reads `unknown`
+    and the rows are still served."""
     noted = {id(row): _noted(row) for row in rows} if names else {}
     # Nested: `gather` is typed for six awaitables at most.
-    (code_states, source_states, flags, upstream, trust, marked), _ = await asyncio.gather(
+    (
+        (code_states, source_states, flags, upstream, trust, replaced),
+        _,
+        marks,
+    ) = await asyncio.gather(
         asyncio.gather(
             guidance_code_states(org, rows),
             guidance_source_states(org, rows),
@@ -1730,9 +1742,10 @@ async def guided_file_rows(
             ),
         ),
         _set_procedure_fields(org, rows),
+        dispute_mark.row_marks(org, namespace, rows),
     )
-    for row, state, source_state, flag, (upstream_state, changed) in zip(
-        rows, code_states, source_states, flags, upstream, strict=True
+    for row, state, source_state, flag, (upstream_state, changed), mark in zip(
+        rows, code_states, source_states, flags, upstream, marks, strict=True
     ):
         if (
             local_code_changes
@@ -1745,8 +1758,8 @@ async def guided_file_rows(
         row["event"] = flag
         row["upstream_change"] = changed
         if named := noted.get(id(row)):
-            row["names_replaced"] = marked.get(named.ref)
-        row["use_guidance"] = guidance_for_row(
+            row["names_replaced"] = replaced.get(named.ref)
+        guidance = guidance_for_row(
             row,
             code_state=state,
             source_state=source_state,
@@ -1759,6 +1772,7 @@ async def guided_file_rows(
             ),
             discussion=facts_of(trust.get(str(row.get("memory_id")))),
         )
+        row["use_guidance"] = dispute_mark.marked(guidance, mark)
     return trust
 
 
@@ -1813,8 +1827,10 @@ async def listing_rows(
     is then missing). No undecided, refuted or set-aside row is listed, nor a row kept for
     one session, branch or person. Values are complete so the reader can apply its own
     output budget. `whole_only` keeps decisions and constraints (typed `decision`, or
-    tagged `decision` or `constraint`). `include_source_links` carries private checked link
-    metadata for callers that match the listing to retained source windows."""
+    tagged `decision` or `constraint`), for a reader that prints their lines and serves
+    no guidance: no definition among them is compared, and each reads `unknown`.
+    `include_source_links` carries private checked link metadata for callers that match
+    the listing to retained source windows."""
     path = repo_relative(input.path)
     rows, skipped, _dropped = await _merged_rows(
         input,
@@ -1831,7 +1847,7 @@ async def listing_rows(
         include_source_links=include_source_links,
     )
     rows = [r for r in rows if memory_stage.row_stage(r) != "undecided" and _standing(r)]
-    await guided_file_rows(input.org, rows)
+    await guided_file_rows(input.org, rows, namespace="" if whole_only else input.namespace)
     # A code answer prints its lessons from these rows: a lesson's receipt takes the
     # revision noted here. Each row carries its namespace.
     note_selected(input.namespace, rows)
@@ -1945,7 +1961,11 @@ async def handle_memory_for_file(input: MemoryForFileInput) -> MemoryForFileOutp
     notes, _stated = drop_stated_rows(notes, refs)
     served = rows + notes
     trust = await guided_file_rows(
-        input.org, served, want=declared_trust_fields(_MemoryForFileHit), names=True
+        input.org,
+        served,
+        want=declared_trust_fields(_MemoryForFileHit),
+        names=True,
+        namespace=input.namespace,
     )
     # The rows the answer carries, past the head filter (`current_file_rows`): a row it
     # dropped has no receipt. Each row carries its namespace.

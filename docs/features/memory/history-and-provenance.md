@@ -78,10 +78,10 @@ hold: the documents at the addresses of the passages that may be a copy in one r
 then the sync state of those copies' sources, and nothing when no passage is a copy. The
 value is derived on each read and stored nowhere.
 
-A `memory.search` hit that is a definition says whether another live definition of its
-namespace holds one of its names with different text. The hit must be a whole
-`definition` row under a `definition/` key in the namespace the search addresses, and
-governed, shared or saved for the whole namespace. Its `dispute` reads:
+A definition a read serves says whether another live definition of its namespace holds
+one of its names with different text. The definition must be a whole `definition` row
+under a `definition/` key in the namespace the read addresses, saved for the whole
+namespace; a search hit may also be its governed or shared copy. Its `dispute` reads:
 
 - `unresolved`: another definition of the name says something else and nothing
   separates the two. `next_step` is `clarify_dispute`.
@@ -89,50 +89,97 @@ governed, shared or saved for the whole namespace. Its `dispute` reads:
   does applies to another team, product or period or was recorded as applying too.
 - `unknown`: the comparison was not made or could not prove the answer.
 
-When another definition holds one of its names with different text, the hit also
+When another definition holds one of its names with different text, the guidance also
 carries `use_guidance.definition_dispute`:
 
-| Field        | Holds                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `state`      | `suspected`, `alternatives`, `allowed` or `confirmed`, as [`memory.definitions.disputes`](../../concepts/identities-and-namespaces.md#definitions-that-differ) reads it. A definition in several disputes carries the worst of their states.                                                                                                                                                                                                           |
-| `names`      | The names in dispute, folded and sorted, at most eight.                                                                                                                                                                                                                                                                                                                                                                                                |
-| `applies_to` | What the served definition declares it applies to: its team, product, period (`effective_from`, `effective_to`) and `note`.                                                                                                                                                                                                                                                                                                                            |
-| `others`     | At most three other definitions, by key: `memory_key`, `memory_id`, `version`, `content_sha256` (the hash `memory.promote` and `conflicts.resolve` take as an approved hash), `actor` (who wrote it), `term`, `applies_to` and `body`, cut at 600 characters and null when it is not text or when a search that keeps [reviewed rows only](search-and-ask.md#reviewed-rows-only) finds that no person other than its writer attested its current text. |
-| `incomplete` | True when more than three other definitions hold the names, a body was cut or left out (a response carries at most twenty, and a search that keeps reviewed rows only carries none that only its writer attested), the namespace holds more definitions than were compared, or a definition changed while it was read.                                                                                                                                 |
+| Field        | Holds                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `state`      | `suspected`, `alternatives`, `allowed` or `confirmed`, as [`memory.definitions.disputes`](../../concepts/identities-and-namespaces.md#definitions-that-differ) reads it. A definition in several disputes carries the worst of their states.                                                                                                                                                                                                         |
+| `names`      | The names in dispute, folded and sorted, at most eight.                                                                                                                                                                                                                                                                                                                                                                                              |
+| `applies_to` | What the served definition declares it applies to: its team, product, period (`effective_from`, `effective_to`) and `note`.                                                                                                                                                                                                                                                                                                                          |
+| `others`     | At most three other definitions, by key: `memory_key`, `memory_id`, `version`, `content_sha256` (the hash `memory.promote` and `conflicts.resolve` take as an approved hash), `actor` (who wrote it), `term`, `applies_to` and `body`, cut at 600 characters and null when it is not text, when a search that keeps [reviewed rows only](search-and-ask.md#reviewed-rows-only) finds that no person other than its writer attested its current text. |
+| `incomplete` | True when more than three other definitions hold the names, a definition or a body was cut or left out (one comparison carries at most twenty bodies, a search that keeps reviewed rows only carries none that only its writer attested, and a stack that leaves `medium` rows out of its recent entries lists no definition labelled `medium`), the namespace holds more definitions than were compared, or a definition changed while it was read. |
 
 The object prefers no definition: a later date does not make one replace another. Each
-definition listed in `others` is recorded as a row the read served. A hit reads
-`unknown`, with no object, when it is not such a definition (a definition saved for
-one agent, user or session, a hit of another namespace, a chunk), on a search with
-`as_of` or a replayed page, for a token bounded to one user or session, when the
-revision served is no longer the one that was compared, when the namespace holds more
-definitions than one read compares and the hit is in no dispute found, and when the
-comparison failed or took longer than 0.2 seconds. The response's `degraded` then names
-`dispute_mark_unread`. A hit served with another body than its guidance was built on
-carries no `use_guidance`.
+definition listed in `others` is recorded as a row the read served. A `memory.stack`
+answer, and the `memory_stack` section of a `context.pack`, lists rows labelled `medium`
+among its recent entries only when the question that seeds it (`seed_query`, or the
+pack's `situation` or `query`) asks for a contact detail or a bank account; on any other
+stack `others` lists no definition labelled `medium`, and the object reads `incomplete`.
 
-The comparison locates the definitions saved for the whole namespace, up to
-`memory_shared_definitions_max` of them, by key, id and version, with whether each is
-redacted, at every search: about 38 KiB at 500 definitions of 4 KB. A server process
+One revision of a definition reads the same `dispute`, step, reason and object on each
+of these reads:
+
+| Read                                                                                               | Definitions it compares                                                                                                                                                                                                                            |
+| -------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `memory.search`, `memory.ask`, the memory section of `search.query`, a `context.pack` with a query | Its hits. `memory.ask` returns them in `results`, `search.query` in its memory section, and the pack lists the guidance of each hit it printed in `use_guidance`.                                                                                  |
+| `memory.for_file`                                                                                  | The rows of the namespace the call names in `namespace`.                                                                                                                                                                                           |
+| The lessons a code answer lists for its files                                                      | The rows of the namespace each file's read addresses: the first of the one or two caller namespaces it reads beside the repository's trunk namespace. A lesson served for a branch its links were not checked on keeps its dispute and its object. |
+| `memory.stack`, and the `memory_stack` section of a `context.pack`                                 | Its pinned and recent entries. The stack lists the rows saved under the `agent`, `user_id` and `session_id` it is asked for, so it serves a definition saved for the whole namespace only when all three are `-`.                                  |
+| A `context.pack` with no query                                                                     | The rows its `memories` section lists.                                                                                                                                                                                                             |
+
+A definition reads `unknown`, with no object, on every read:
+
+- when it is saved for one agent, user or session, or is a chunk of a row;
+- when its row is in another namespace than the one the read addresses: a hit of
+  another namespace, a row `memory.for_file` or a file's lessons read from a second
+  namespace (`extra_namespaces`, the caller's other namespaces, a taken-up namespace,
+  the caller's private notes, a repository's trunk namespace read beside the caller's),
+  a pin a pack lists from another namespace, and a private note a pack lists;
+- among the lessons a code answer lists for a symbol, which are read across namespaces;
+- for a token bounded to one user or session, which is shown no other claim and for
+  which no comparison is made;
+- on a search with `as_of` or a replayed page;
+- when the revision served is not the one that was compared;
+- when the namespace holds more definitions than one read compares and the definition
+  is in no dispute found;
+- when the comparison failed or took longer than its bound: 0.2 seconds, or half of the
+  time left to a read that runs under its caller's deadline when that is less (a file's
+  lessons in a code answer, the `memory_stack` section and the no-query listing of a
+  `context.pack` with `deadline_ms`). The response's `degraded` then names
+  `use_guidance: dispute_mark_unread`.
+
+`procedure.match` and `knowledge.search` serve no such definition and compare nothing.
+A hit served with another body than its guidance was built on carries no `use_guidance`.
+
+A read that serves no definition saved for the whole of its namespace sends no
+statement for the comparison. One that does locates the definitions saved for the whole
+namespace, up to `memory_shared_definitions_max` of them, by key, id and version, with
+whether each is redacted: about 38 KiB at 500 definitions of 4 KB. A server process
 keeps the names it read for them, and reads them again only for a namespace one of whose
 definitions was written or redacted since: about 2.1 MiB at that size. Where ClickHouse
 is the memory authority it keeps the definitions it compared the same way; under the
 [Postgres authority](../../architecture/storage-authority.md) it reads them from Postgres
-at every search. A process keeps these for 256 namespaces, in memory only, so a restart
-or another process reads them once. The pairs recorded as applying together are read at
-every search. Searches of one namespace that run at once in one server process share
-the first read. On a server too busy to finish the comparison in its 0.2 seconds the hit
-reads `unknown`, never `none`.
+at every comparison. A process keeps these for 256 namespaces, in memory only, so a
+restart or another process reads them once. The decisions recorded for pairs of
+definitions are read at every comparison that finds a dispute: two definitions of one
+name with different text. Reads of one namespace that run at once in one server process
+under one read scope and one label scope share the first locate. On a server too busy to
+finish the comparison in its 0.2 seconds the definition reads `unknown`, never `none`.
 `pytest tests/integration/test_dispute_mark_search.py -m slow -s` prints, at that size
 and at one, two, five and fifty searches at once, how many hits read `unknown` and the
 time of each statement.
 
-The object travels with the search's hit. `memory.ask` returns the hits in `results`,
-`search.query` returns them in its memory section, and `context.pack` lists the guidance
-of each hit it printed in `use_guidance`, so all three carry the object. A read that
-builds its guidance from the rows it read and not from a search (`memory.stack`,
-`memory.for_file`, `procedure.match`, `knowledge.search`) carries none, and a definition
-reads `unknown` there.
+A search, a `memory.for_file` answer and a `memory.stack` answer each make one
+comparison, for all the definitions they serve, beside their other guidance reads or,
+in the stack, after its rows are read: it adds at most 0.2 seconds. A `context.pack`
+makes one for its memory search or its listing and one for its stack section, and a
+code answer one for each read of a file's lessons. Each comparison carries at most
+twenty bodies, so an answer made of several carries as many for each. A file's lessons
+read, and the `memory_stack` section and the no-query listing of a `context.pack` with
+`deadline_ms`, give their comparison at most half of the time they have left, which
+leaves the rest of the read the other half: a comparison that ends later reads
+`unknown`. The rows a code answer lists
+as the decisions about its paths (`code.why`, `code.catch_up`, `code.review_brief`)
+carry no guidance and are not compared. With `code_result_lessons_tokens` set, a
+lesson's tokens count its `use_guidance`: the lesson of a disputed definition costs up
+to about 850 tokens more, with three other definitions of 600 characters each, and the
+cap can leave it out.
+
+Under the Postgres authority the comparison locates the definitions in ClickHouse and
+waits for no publication, on every read alike: a definition committed and not yet
+published is not compared until it is, and a located definition is compared at the
+text its Postgres head holds.
 
 Hosts can validate leads against other sources and follow applicable instructions
 under their own policy. They choose the answer's audience before retrieval and enforce
@@ -761,9 +808,10 @@ every record of the decision in order: `action`, `via` (`memory.verify`,
 `stewardship.review`, `decision.review` or `upgrade`), `actor`, `at`, `participant`,
 `fields` (the names a correction changed) and, for a correction, `before` and `after`,
 the decision's text at those versions as `memory.history` serves them, `null` when that
-version is gone or the decision reads `high`. A reject's `reason` and a reviewer's
-`note` are served only to writers of the namespace. `loom review show <memory_id>
---history` prints the same list. The field is not listed on MCP tools.
+version is gone or the decision reads `high`, and `source_class`, `imported` or
+`external` when one of those versions was copied from outside Loom. A reject's `reason`
+and a reviewer's `note` are served only to writers of the namespace. `loom review show
+<memory_id> --history` prints the same list. The field is not listed on MCP tools.
 
 ### Reviewing a decision: `decision.review`
 
@@ -1368,7 +1416,7 @@ document takes no review until it is written again.
 
 When a document's text is stored again after its review and still has the reviewed
 hash, the review stays as it is and the item carries `rewritten_since_review: true`;
-the Stewardship tab marks it **Text stored again since the review**, with a link to the
+the **Owners & review dates** tab marks it **Text stored again since the review**, with a link to the
 document. The next review clears the mark
 ([what sets it](../../architecture/stewardship.md#text-stored-again-since-the-review)).
 

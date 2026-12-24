@@ -308,6 +308,23 @@ def _run_reads_gate_never_opened() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _person_identities_closed() -> Iterator[None]:
+    """The person identities' gate reads closed, with no fleet read: a turn-map write
+    stamps no participant's keys. A test of identification opens it with
+    `monkeypatch.setattr(person_identity, "identities_open", ...)`. (Not `monkeypatch`, as
+    `_no_usage_meter_state` says.)"""
+    from server.memory.app import person_identity
+
+    async def closed() -> bool:
+        return False
+
+    real = person_identity.identities_open
+    person_identity.identities_open = closed  # type: ignore[assignment]
+    yield
+    person_identity.identities_open = real  # type: ignore[assignment]
+
+
+@pytest.fixture(autouse=True)
 def _no_speaker_suppressions() -> Iterator[None]:
     """Every write reads its namespace's speaker suppressions; here a namespace has none,
     with no read. A test of suppression replaces them with
@@ -1402,8 +1419,9 @@ def stub_model_command(monkeypatch):
 
 
 class FakeAuthAttempts:
-    """loom.auth_attempts in memory: `insert` appends a row stamped `now`,
-    `query_one` counts a kind's rows for a key within the window."""
+    """loom.auth_attempts in memory on a server whose clock reads `now`: `insert` appends a
+    row stamped `now` unless it names its `at`, and `query_all` answers the count's one row,
+    the server's time and the counted pairs within the window."""
 
     def __init__(self) -> None:
         self.now = time.time()
@@ -1421,13 +1439,16 @@ class FakeAuthAttempts:
         return {"n": self._count(p["kind"], p["key"], p["window"])}
 
     async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+        from datetime import UTC, datetime
+
         assert "FROM loom.auth_attempts" in sql and "GROUP BY kind, key_sha256" in sql
         p = params or {}
-        return [
-            # bytes, as the driver returns the FixedString column
-            {"kind": kind, "key_sha256": key.encode(), "n": self._count(kind, key, p["window"])}
-            for kind, key in set(p["pairs"])
+        counted = [
+            (kind, key, self._count(kind, key, p["window"])) for kind, key in set(p["pairs"])
         ]
+        now = datetime.fromtimestamp(self.now, UTC).replace(tzinfo=None)
+        # bytes, as the driver returns the FixedString column
+        return [{"now": now, "tallies": [(k, key.encode(), n) for k, key, n in counted if n]}]
 
     def _count(self, kind: str, key: str, window: int) -> int:
         return sum(
@@ -2178,14 +2199,14 @@ def _no_label_state(request: pytest.FixtureRequest) -> Iterator[None]:
 
         namespace_labels._load = _none  # type: ignore[assignment]
         namespace_labels._load_removals = _no_removals  # type: ignore[assignment]
-    # A test that boots the token state installs the label scope loader; the next one
-    # starts without it.
-    loader = label_scope._loader
+    # A test that boots the token state installs the label scope loader and its bot
+    # resolver; the next one starts without them.
+    loader, bot_of = label_scope._loader, namespace_labels._bot_of
     yield
     namespace_labels._load = before  # type: ignore[assignment]
     namespace_labels._load_removals = removals  # type: ignore[assignment]
     namespace_labels._unread_at.clear()
-    label_scope._loader = loader
+    label_scope._loader, namespace_labels._bot_of = loader, bot_of
 
 
 @pytest.fixture(autouse=True)

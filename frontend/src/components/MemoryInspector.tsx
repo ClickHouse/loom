@@ -1806,7 +1806,7 @@ export function MemoryInspector({
             onSelect: onVerify,
           },
         !repository && {
-          label: "Stewardship…",
+          label: "Owners & review dates…",
           icon: "user",
           reason: stewardReason,
           onSelect: handOff(() => setStewardOf({ kind: "memory", key: memoryKey, agent: detail.agent || "-" })),

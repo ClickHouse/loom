@@ -4173,6 +4173,15 @@ class NamespaceOps:
             await self._agent.call("namespace.mark_seen", body, **options),
         )
 
+    async def ontology_verbs(
+        self, body: _ops.NamespaceOntologyVerbsBody | None = None, /, **options: Any
+    ) -> _ops.NamespaceOntologyVerbsOutput:
+        """`namespace.ontology_verbs`."""
+        return cast(
+            "_ops.NamespaceOntologyVerbsOutput",
+            await self._agent.call("namespace.ontology_verbs", body, **options),
+        )
+
     async def register(
         self, body: _ops.NamespaceRegisterBody | None = None, /, **options: Any
     ) -> _ops.NamespaceRegisterOutput:
@@ -4225,6 +4234,15 @@ class NamespaceOps:
         return cast(
             "_ops.NamespaceSearchCategoriesOutput",
             await self._agent.call("namespace.search_categories", body, **options),
+        )
+
+    async def set_inherited_ontology(
+        self, body: _ops.NamespaceSetInheritedOntologyBody | None = None, /, **options: Any
+    ) -> _ops.NamespaceSetInheritedOntologyOutput:
+        """`namespace.set_inherited_ontology`."""
+        return cast(
+            "_ops.NamespaceSetInheritedOntologyOutput",
+            await self._agent.call("namespace.set_inherited_ontology", body, **options),
         )
 
     async def snapshot(
@@ -4459,6 +4477,15 @@ class OrgOps:
         """`org.get`."""
         return cast("_ops.Org", await self._agent.call("org.get", body, **options))
 
+    async def identity_source(
+        self, body: _ops.OrgIdentitySourceBody | None = None, /, **options: Any
+    ) -> _ops.OrgIdentitySourceOutput:
+        """`org.identity_source`."""
+        return cast(
+            "_ops.OrgIdentitySourceOutput",
+            await self._agent.call("org.identity_source", body, **options),
+        )
+
     async def issuers_delete(
         self, body: _ops.OrgIssuersDeleteBody | None = None, /, **options: Any
     ) -> _ops.OrgIssuersDeleteOutput:
@@ -4520,6 +4547,15 @@ class OrgOps:
         """`org.scim.revoke`."""
         return cast(
             "_ops.OrgScimRevokeOutput", await self._agent.call("org.scim.revoke", body, **options)
+        )
+
+    async def set_identity_source(
+        self, body: _ops.OrgSetIdentitySourceBody | None = None, /, **options: Any
+    ) -> _ops.OrgIdentitySourceOutput:
+        """`org.set_identity_source`."""
+        return cast(
+            "_ops.OrgIdentitySourceOutput",
+            await self._agent.call("org.set_identity_source", body, **options),
         )
 
     async def set_model_calls(
@@ -5103,6 +5139,14 @@ class SkillOps:
     ) -> _ops.SkillListOutput:
         """`skill.list`."""
         return cast("_ops.SkillListOutput", await self._agent.call("skill.list", body, **options))
+
+    async def review(
+        self, body: _ops.SkillReviewBody | None = None, /, **options: Any
+    ) -> _ops.SkillReviewOutput:
+        """`skill.review`."""
+        return cast(
+            "_ops.SkillReviewOutput", await self._agent.call("skill.review", body, **options)
+        )
 
     async def save(
         self, body: _ops.SkillSaveBody | None = None, /, **options: Any

@@ -1117,3 +1117,23 @@ def test_policy_check_is_refused_to_a_narrowed_token() -> None:
 def test_a_narrowed_token_cannot_set_a_namespace_wide_rule(name: str) -> None:
     with pytest.raises(AuthInsufficientError):
         gates.read_scope(OPERATIONS_BY_NAME[name], PINNED, SimpleNamespace(user_id="u1"))
+
+
+@pytest.mark.parametrize(
+    "name",
+    sorted(
+        op.name
+        for op in ALL_OPERATIONS
+        if op.name.startswith(("knowledge.source.worker.", "knowledge.source.worker_"))
+    ),
+)
+@pytest.mark.parametrize(
+    "token", [PINNED, _auth(read_scope="own_user")], ids=["pinned", "own_user_ceiling"]
+)
+def test_a_narrowed_token_works_no_turn_of_a_source(name: str, token: AuthInfo) -> None:
+    """A worker turn and its setup read and write the whole namespace's copies, users and
+    group members, which no token bounded to one user may do: neither a token pinned to
+    a reader nor a service account's token whose read scope is narrowed with no pin."""
+    assert not honours_read_scope(name)
+    with pytest.raises(AuthInsufficientError):
+        gates.read_scope(OPERATIONS_BY_NAME[name], token, SimpleNamespace(user_id="u1"))

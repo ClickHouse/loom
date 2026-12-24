@@ -840,6 +840,32 @@ def test_a_turn_that_overflowed_the_groups_does_not_end_whole() -> None:
     assert (other.users, other.groups, other.overflow) == (1, 1, False)
 
 
+def test_only_a_whole_turn_under_the_orgs_key_sets_the_org_clock() -> None:
+    """Fails when a turn the source ran under its own key, or one that did not end whole,
+    shows as the org's last whole read, or when a designation keeps an earlier one or does
+    not record when it was made."""
+    own = _identities(_identity_end(_put(_claimed({}), kept_out=3)))
+    assert own.org_turn == schedule.OrgTurn()
+    counted = _put(_claimed({}), kept_out=2, depth_cut=1, cycle_cut=4)
+    partial = _identities(_identity_end(counted, complete=False, designated=True))
+    assert partial.org_turn == schedule.OrgTurn()
+    whole = _identity_end(counted, designated=True)
+    assert _identities(whole).org_turn == schedule.OrgTurn(
+        (NOW - timedelta(seconds=30)).isoformat(), 2, 1, 4
+    )
+    # The next turn's claim and pages keep it until that turn ends whole.
+    assert _identities(_put(_claimed(whole, turn="1.b"), turn="1.b")).org_turn == (
+        _identities(whole).org_turn
+    )
+    designated = schedule.org_designated(whole, NOW)
+    assert _identities(designated).org_turn == schedule.OrgTurn(designated_at=NOW.isoformat())
+    assert _identities(designated).read_at == _identities(whole).read_at
+    # The next whole turn under the org's key keeps when the source was designated.
+    again = _identity_end(_put(_claimed(designated, turn="1.b"), turn="1.b"), designated=True)
+    assert _identities(again).org_turn.designated_at == NOW.isoformat()
+    assert _identities(again).org_turn.read_at
+
+
 def test_a_turn_keeps_the_first_users_status_that_was_not_ok() -> None:
     """Fails when a later page's `ok` hides that the turn recorded no user, or when a
     claim keeps the last turn's status."""

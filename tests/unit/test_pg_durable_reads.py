@@ -137,9 +137,14 @@ _CALLERS = {
     "server/memory/app/decision_purge.py": "a decision purge deletes in Postgres before "
     "ClickHouse and sends ClickHouse only deletes; a head its residue check reads keeps "
     "its key unconfirmed for a later pass",
+    "server/memory/app/derived_erasure.py": "the heads a person erasure judges decide its "
+    "tombstones and redactions, which commit; its residue check counts what a key still "
+    "holds and sends nothing",
     "server/memory/app/curation.py": "scrubs delete; a row kept for a head a failover "
     "loses is residue the reconcile removes; the versions a history lists answer the "
     "caller and send nothing",
+    "server/memory/app/dedup.py": "the barrier only withholds a duplicate group's bulk "
+    "review while ClickHouse trails the heads; a preview to the caller, sends nothing",
     "server/memory/app/edge_links.py": "reads durably which rows are still 'high' before "
     "ClickHouse deletes their links",
     "server/memory/app/finding_evidence.py": "which samples a report lists; sends nothing",

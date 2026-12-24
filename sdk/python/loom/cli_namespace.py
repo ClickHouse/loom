@@ -19,9 +19,9 @@ of the org, for an org admin.
 
 `show` prints the settings a namespace's row holds, one line a field, each value as the
 token that sets it: the owner, the tags, the visibility, the retention, the review rule,
-the curator's mode, the reminder inbox, the proposal rule, the user-correction switch,
-the link-suggestion switch and the coverage sweep first, then every other field the
-server answers.
+the memory protection rule, the automatic clean-up, the curator's mode, the reminder
+inbox, the proposal rule, the user-correction switch, the link-suggestion switch and the
+coverage sweep first, then every other field the server answers.
 
 `set` changes settings of a registered namespace, written as `name=value` tokens. It
 reads the row and sends the stored owner and tags with only the fields that differ, so
@@ -245,10 +245,11 @@ it; the answer also holds fields no setting changes, such as `own` and `guide_re
 classification=restricted --apply` changes it, and never back. A text is printed as it
 is; an empty text, a number, a switch, a list, an object and `null` are printed as JSON,
 the form `name:=json` takes. First come the owner, the tags, the visibility, the
-retention, the review rule, the curator's mode, the reminder inbox, the proposal rule,
-the user-correction switch, the link-suggestion switch and the coverage sweep; then,
-after a blank line, every other field the server answers, in its order. A field the
-server does not serve prints no line.
+retention, the review rule, the memory protection rule, the automatic clean-up, the
+curator's mode, the reminder inbox, the proposal rule, the user-correction switch, the
+link-suggestion switch and the coverage sweep; then, after a blank line, every other
+field the server answers, in its order. A field the server does not serve prints no
+line.
 
 `--json` prints the operation's answer. The caller is a viewer of the namespace.
 

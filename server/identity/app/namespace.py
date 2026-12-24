@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple
 
 from clickhouse_connect.driver.exceptions import ClickHouseError
 
-from server.auth import fail_closed, identity_index, machines, namespace_rows
+from server.auth import fail_closed, identity_index, machines, namespace_labels, namespace_rows
 from server.auth.aliases import lowered, subject_aliases, verified_owner
 from server.auth.claim_codes import CLAIMED_TAG
 from server.auth.grant_claims import account_change, retention_clauses_change
@@ -1184,14 +1184,16 @@ async def handle_namespace_register(
 
         if existing is not None:
             # Only an admin reads the attribution opt-out list (`namespace.get`), so only
-            # an admin changes it: the owner completing the registration may not.
+            # an admin changes it, or whether people's writes here are labelled: the owner
+            # completing the registration may not.
             await require_admin_of_existing(
                 existing,
                 input.org,
                 input.namespace,
                 caller,
                 visibility=input.visibility,
-                owner_may_complete=not attribution_settings.changes(input),
+                owner_may_complete=not attribution_settings.changes(input)
+                and input.label_person_writes is None,
             )
             # The check admitted the caller on this namespace: its history rules judge the
             # update before a row is written, and the call's ledger row is filed there. A
@@ -1285,6 +1287,15 @@ async def handle_namespace_register(
                 or clean_up_was is not None
                 or opt_out is not None,
             )
+        if input.label_person_writes is not None:
+            # Its stored label settings with this one changed, every other kept; under the
+            # account lock, so two setting changes never drop each other's.
+            await namespace_labels.put_settings(
+                input.org,
+                input.namespace,
+                set_by=writer_actor(caller) or "",
+                label_person_writes=input.label_person_writes,
+            )
         await _record_rule_changes(
             input,
             existing,
@@ -1319,6 +1330,7 @@ async def handle_namespace_register(
         clean_up_auto=clean_up_auto_of(row["clean_up_auto"]),
         document_rules=await _document_rules_set(input, change, setter),
         attribution_preview=opt_out.preview() if opt_out is not None else None,
+        label_person_writes=input.label_person_writes,
     )
 
 
@@ -1383,6 +1395,7 @@ def _dry_run(
         memory_protection=review_policy.served(stored.get("memory_protection")),
         clean_up_auto=clean_up_auto_of(stored.get("clean_up_auto")),
         attribution_preview=opt_out.preview() if opt_out is not None else None,
+        label_person_writes=input.label_person_writes,
     )
 
 
@@ -2347,7 +2360,8 @@ async def handle_namespace_browse(
     index is joined, not inherited, so it must be findable even where an operator left the
     row private). A `closed` row is listed only with `include_closed`, and then only to a
     caller with a grant or request there (a delegated token's own or its creator's), a flat
-    admin or a caller with auth off, as `code.repos` lists one; a restricted
+    admin (a delegated token only where its creator holds an admin grant in the org) or a
+    caller with auth off, as `code.repos` lists one; a restricted
     namespace (by its directory row or its repository config) is not listed (its existence
     is part of what is kept), except a restricted repository (a `code` directory row) whose
     rule resolves to approval, which a person may find and ask for. Each row carries the
@@ -2359,6 +2373,7 @@ async def handle_namespace_browse(
     come from a LEFT JOIN against `namespace_grants FINAL`, so an empty namespace shows `0`
     rather than omitting the row.
     """
+    from server.auth.authz import lists_as_flat_admin
     from server.auth.context import current_auth
     from server.auth.directory import directory
     from server.code.domain.index.repos import RegistryUnread, derived_once, repo_for_namespace
@@ -2386,9 +2401,10 @@ async def handle_namespace_browse(
     # To a caller with no grant or request there, `namespace.join` answers a closed row as
     # an absent name, so it is kept in SQL, before the LIMIT, as a restricted one is: a
     # page's length must not tell one is there either. A flat admin sees them all (adopt),
-    # and so does a caller with auth off, as `code.repos` lists every entry to one.
+    # a delegated token only where its creator would (`lists_as_flat_admin`), and so does a
+    # caller with auth off, as `code.repos` lists every entry to one.
     closed_shown = None
-    if not (input.include_closed and (auth is None or auth.has_role(Role.ADMIN))):
+    if not (input.include_closed and (auth is None or await lists_as_flat_admin(auth, input.org))):
         closed_shown = (
             sorted(set(gate_standing) | set(own_standing)) if input.include_closed else []
         )

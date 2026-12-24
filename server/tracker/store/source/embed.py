@@ -11,6 +11,7 @@ from typing import Any
 
 from server.core.ttl_cache import TtlCache
 from server.settings import settings
+from server.tracker.domain.store_loom import ItemBound
 from server.tracker.store.embed import EmbedHit, TrackerEmbedRepo
 from server.tracker.store.source.base import SourceBase
 from server.tracker.store.source.rows import split_source, upstream_dt
@@ -105,6 +106,7 @@ class EmbedReads(SourceBase):
             cache_key=["embed_items_by_number", kind, body_chars, refs, stamp],
             budget_ms=int(settings.tracker_live_bisect_budget_ms),
             ttl_s=1.0,
+            bound=ItemBound(refs=tuple(refs)),
         )
         return [self._embed_item(kind, r) for r in rows]
 
@@ -249,16 +251,18 @@ class EmbedReads(SourceBase):
         the record's own bodies (`Code: 9. DB::Exception: … (NAME)`, the most
         frequent code per name). A draft that quotes `SIZES_OF_COLUMNS_DOESNT_MATCH`
         without `Code: 9` then matches the issues carrying code 9. Cached per
-        source for `tracker_error_names_ttl_s`; {} without repositories, and a failed
-        read raises `TrackerUnavailable`."""
-        key = (self.org, self.namespace, self.cfg.scope_key if self.cfg is not None else "")
+        source for `tracker_error_names_ttl_s`; {} without repositories and over Loom's
+        store, where it would scan every issue's body, and a failed read raises
+        `TrackerUnavailable`."""
+        repos = self.repos()
+        if not repos or self.on_loom:
+            return {}
+        assert self.cfg is not None
+        key = (self.org, self.namespace, self.cfg.scope_key)
         hit = _ERROR_NAMES.get(key)
         now = time.monotonic()
         if hit is not None and now - hit[0] < settings.tracker_error_names_ttl_s:
             return hit[1]
-        repos = self.repos()
-        if not repos:
-            return {}
         priv = self._item_scope()
         rows = await self._rows(
             "error_name_codes",
