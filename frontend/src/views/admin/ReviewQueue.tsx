@@ -78,6 +78,7 @@ import { ListState } from "../../components/ui/ListState";
 import { ListTime } from "../../components/ui/ListTime";
 import { ListToolbar } from "../../components/ui/ListToolbar";
 import { BusyButton } from "../../components/ui/BusyButton";
+import { healthProblems, JOB_KEY_MISSING, RESOLVER_OFF } from "../../components/ProblemsBanner";
 import { ScopeBadge } from "../../components/ScopeBadge";
 import { toast, toastError } from "../../components/Toast";
 import { confirmAction } from "../../components/ConfirmDialog";
@@ -90,7 +91,7 @@ import { callReason, type GatedNamespaceOp } from "../../lib/callReason";
 import { useOpReason } from "../../lib/useOpReason";
 import { GatedIconButton } from "../../components/ui/GatedIconButton";
 import { canCall } from "../../lib/canCall";
-import { forgetShared, readAfterDecision, shared } from "../../lib/sharedReads";
+import { forgetShared, readAfterDecision, shared, sharedHealth } from "../../lib/sharedReads";
 import { listReviewQueue } from "../../api/reviewQueue";
 import { memoryReadLimits } from "../../lib/readScope";
 import { useRowNav } from "../../lib/useRowNav";
@@ -2054,12 +2055,25 @@ function sourcesLine(c: ConflictSourceCounts): string {
   ].join(" · ");
 }
 
+/** Why the resolver judges nothing, by the code of the `/v1/health` problem that says so. A
+ *  reviewer who does not run the deployment never sees that problem on the banner. */
+const RESOLVER_STOPPED: Record<string, string> = {
+  [`${JOB_KEY_MISSING}conflict_resolver_model`]: ", which is off: its model has no key",
+  [RESOLVER_OFF]: ", which is off",
+};
+
 /** The memories in conflict by where they stand with the resolver and where they came from;
  *  nothing while every count is zero. */
 function BacklogSummary({ backlog }: { backlog: ConflictBacklog | null }) {
+  const [stopped, setStopped] = useState("");
+  useAbortableEffect(async (_signal, live) => {
+    const problems = healthProblems((await sharedHealth()) ?? {});
+    const problem = problems.find((p) => Object.hasOwn(RESOLVER_STOPPED, p.code));
+    if (live() && problem) setStopped(RESOLVER_STOPPED[problem.code]);
+  }, []);
   if (!backlog) return null;
   const states = [
-    ["Waiting for the resolver", backlog.pending_judgement],
+    [`Waiting for the resolver${stopped}`, backlog.pending_judgement],
     ["Judged by the resolver, still open", backlog.resolver_judged],
     ["Flagged by similarity alone", backlog.cosine_only],
   ] as const;

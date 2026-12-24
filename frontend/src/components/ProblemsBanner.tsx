@@ -12,7 +12,7 @@ import { IconButton } from "./IconButton";
 
 const STORAGE_KEY = "loom_problems_banner_v1_dismissed";
 
-interface HealthProblem {
+export interface HealthProblem {
   code: string;
   severity: "info" | "warn" | "error";
   message: string;
@@ -45,6 +45,11 @@ function isHealthProblem(p: unknown): p is HealthProblem {
   );
 }
 
+/** The code of a job whose own model has no key, before the job's model setting. */
+export const JOB_KEY_MISSING = "job_model_key_missing:";
+/** The code of a conflict resolver that an LLM saved in Models & keys left off. */
+export const RESOLVER_OFF = "conflict_resolver_off";
+
 /** The warn and error entries, errors first — the ones worth a banner. */
 function visibleProblems(all: HealthProblem[]): HealthProblem[] {
   const rank = { error: 0, warn: 1, info: 2 };
@@ -66,7 +71,7 @@ const OUTAGE_LINE = "Loom is degraded. Some requests may fail until its operator
 const useDrawnCodes = create<{ codes: readonly string[] }>(() => ({ codes: [] }));
 
 /** Whether the banner draws a problem of that code now. A page that points at the banner
- *  for one problem asks here: the banner reads health again only while it says degraded and
+ *  for one problem asks here: the banner reads health again only while it draws something and
  *  can be dismissed, so it may not list what the page's own read finds. */
 export function useProblemsNoticeShows(code: string): boolean {
   return useDrawnCodes((s) => s.codes.includes(code));
@@ -112,11 +117,11 @@ export function ProblemsBanner() {
     }
     read();
   }, []);
-  // A degraded answer is read again each minute, so an outage the page loaded during
-  // clears once it ends.
-  useVisiblePoll(read, 60_000, degraded && !dismissed);
 
   const problems = dismissed || !reported || !operator ? [] : visibleProblems(reported);
+  // Read again each minute while it draws something, so an outage the page loaded during
+  // clears once it ends, and a warning once its fix is in force.
+  useVisiblePoll(read, 60_000, !dismissed && (degraded || problems.length > 0));
   // Someone who cannot apply the fixes learns only that requests may fail.
   const outage = !operator && !!whoami && degraded && !dismissed;
   // The codes drawn, as one string: the effect runs when they change, not at each render.

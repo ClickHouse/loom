@@ -116,6 +116,7 @@ def apply_environment_configuration() -> None:
         setattr(settings, name, value)
     settings._dashboard_embedding = False
     settings._dashboard_local_llm_root = ""
+    settings._dashboard_llm_fields = frozenset()
     _follow_llm_configuration(environment["llm_provider"])
     install_provider_keys({})
     llm_client.reset()
@@ -187,6 +188,7 @@ def apply_configuration(setup: ProviderSetupInput) -> None:
     if llm is None:
         values = {name: environment[name] for name in _LLM_FIELDS}
         settings._llm_provider_source = environment["_llm_provider_source"]
+        settings._dashboard_llm_fields = frozenset()
     else:
         values = llm_setup_settings(
             llm.provider,
@@ -195,6 +197,7 @@ def apply_configuration(setup: ProviderSetupInput) -> None:
             llm.verification_models,
         )
         settings._llm_provider_source = "dashboard"
+        settings._dashboard_llm_fields = frozenset(values)
     settings._dashboard_local_llm_root = llm.base_url if llm else ""
     for name, value in values.items():
         setattr(settings, name, value)

@@ -87,12 +87,18 @@ your external agent's choice of provider is independent.
 As a platform administrator, open **Settings → Models & keys** (also available during Setup).
 Choose your LLM and embedding provider, enter their model IDs and API keys, then click
 **Test & apply**. With a local LLM, a blank list of verification models disables capture
-verification. The [conflict resolver](#keep-every-llm-job-on-your-chosen-provider) keeps its separate setting.
+verification. The [conflict resolver](#keep-every-llm-job-on-your-chosen-provider) runs on
+its own model, not on the LLM you save, and over an environment that names no real LLM, as
+the stock `.env` does, a save leaves it off and health says so.
 Saved dashboard settings override the environment and are encrypted in ClickHouse.
 **No Docker restart or Compose command is needed.** Key and LLM updates apply live;
 embedding changes start the rebuild described below. **Use environment
 configuration** removes those overrides and restores this server's startup settings;
 it does not reload an edited `.env` file. Changing the embedding space requires a rebuild.
+
+Saving an LLM there replaces the environment's per-job models: the durability check moves
+to the LLM you save, and every override left blank goes back to the main model or off. To
+add one provider's key and keep the environment's models, set the key in the environment.
 
 When the server starts with `LOOM_LLM_PROVIDER=local`, leave **LLM provider** on
 **local (server environment)** to change only the embedder. Loom checks the embedder
@@ -432,11 +438,10 @@ pricing and budget settings.
 
 Loom supports different models for different jobs, but you do not need accounts with
 multiple LLM providers. Add these settings **after** `LOOM_LLM_MODEL` to have the
-normally provider-specific jobs use your selected model:
+normally provider-specific jobs, except the conflict resolver, use your selected model:
 
 ```dotenv
 LOOM_MEMORY_EXTRACT_VERIFY_MODELS=${LOOM_LLM_MODEL}
-LOOM_CONFLICT_RESOLVER_MODEL=${LOOM_LLM_MODEL}
 LOOM_SESSION_BRIEF_LLM_MODEL=
 LOOM_CODE_BISECT_LLM_RERANK_MODEL=
 LOOM_TRACKER_DUPCHECK_RERANK_MODEL=
@@ -448,12 +453,27 @@ The empty values above inherit the main LLM. This keeps the capture verifier ena
 an empty verifier list would disable it. Remove any other cross-provider model overrides
 you added previously, including fallback, synthesis and reranking models.
 
-The conflict resolver can retire superseded memories. Validate a replacement judge
-against your own conflicts before automatic resolution; set
-`LOOM_MEMORY_CONFLICT_RESOLVER_ENABLED=false` while evaluating it.
+The conflict resolver can retire memories, and its confidence limits were set on its own
+model, `gpt-6.1-sol`:
+
+- **With an OpenAI key**, and the real provider set in the environment as this recipe does,
+  leave its two settings unset and it runs on that model.
+- **Without one** it does not run: writes stay marked for it, and health and the dashboard
+  say so. `LOOM_MEMORY_CONFLICT_RESOLVER_ENABLED=false` turns it off.
+- **With the LLM saved in Models & keys over the stock `LOOM_LLM_PROVIDER=fake`**, it is
+  off until `LOOM_MEMORY_CONFLICT_RESOLVER_ENABLED=true` is in the environment and the
+  server is restarted.
+
+To try another judge, first set `default_conflict_policy` to `manual_review`, and keep
+`captured_conflict_policy` at `manual_review`, in **every** namespace whose memories
+matter: the model setting is deployment-wide, and `auto_reinforce` and `newest_wins` let
+the resolver retire memories. Then name the model in `LOOM_CONFLICT_RESOLVER_MODEL`,
+read what it flags in the Review queue, and set the policies back. The marked writes of
+the last 30 days are judged, and billed, once the model can run.
 
 These settings matter: some shipped advanced defaults name Claude or OpenAI models
-explicitly, and an override with no provider key can fall back to the fake client.
+explicitly, and an override with no provider key can fall back to the fake client. Health
+lists each such job as `job_model_key_missing:<setting>`.
 Using one model across jobs is a convenience configuration, not the configuration behind
 every published benchmark. Tune individual jobs later using
 [models per job](../operations/deployment.md#models-per-job).
@@ -757,7 +777,8 @@ not run on the LLM you save: its model is `LOOM_CONFLICT_RESOLVER_MODEL` (`gpt-6
 OpenAI, by default), which Models & keys does not set. With that model's provider key,
 in the environment or saved in Models & keys, its worker starts sending the marked
 memories to that provider within a minute of the configuration being in force; without
-it, they stay marked and are judged once the key is set. To keep the resolver on the
+it, they stay marked and are judged once the key is set, and health lists the resolver as
+`job_model_key_missing:conflict_resolver_model`. To keep the resolver on the
 provider you save, set `LOOM_CONFLICT_RESOLVER_MODEL` to one of its models, after the
 check under [keep every LLM job on your chosen
 provider](#keep-every-llm-job-on-your-chosen-provider); to keep it off, set

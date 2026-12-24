@@ -2675,15 +2675,25 @@ def test_a_resolver_without_its_key_warns_once_at_boot(monkeypatch, caplog) -> N
     import server.llm.client as llm_client
     import server.settings as settings_mod
 
-    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-    monkeypatch.setattr(settings_mod, "settings", Settings(_env_file=None, llm_provider="openai"))
-    with caplog.at_level("WARNING"):
-        llm_client.log_conflict_resolver_resolution()
-    assert [r.message for r in caplog.records if "judged once the key is set" in r.message]
-    caplog.clear()
-    monkeypatch.setenv("OPENAI_API_KEY", "k")
-    with caplog.at_level("WARNING"):
-        llm_client.log_conflict_resolver_resolution()
+    def warnings(provider: str, *keys: str) -> list[str]:
+        for key in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY"):
+            monkeypatch.delenv(key, raising=False)
+        for key in keys:
+            monkeypatch.setenv(key, "k")
+        loaded = Settings(_env_file=None, llm_provider=provider)
+        monkeypatch.setattr(settings_mod, "settings", loaded)
+        caplog.clear()
+        with caplog.at_level("INFO"):
+            llm_client.log_job_problems()
+        return [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+
+    [line] = warnings("anthropic", "ANTHROPIC_API_KEY")
+    assert "LOOM_CONFLICT_RESOLVER_MODEL" in line
+    # The rankings that only order results are said below a warning.
+    assert {r.levelname for r in caplog.records} == {"WARNING", "INFO"}
+    assert warnings("anthropic", "ANTHROPIC_API_KEY", "OPENAI_API_KEY") == []
+    # Without the main model's key that comes first (`llm_key_missing`).
+    assert warnings("openai") == []
     assert caplog.records == []
 
 

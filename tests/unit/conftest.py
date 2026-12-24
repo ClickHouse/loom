@@ -1504,7 +1504,12 @@ def apply_saved_configuration(monkeypatch: pytest.MonkeyPatch) -> Iterator[Calla
     monkeypatch.setattr(provider_runtime, "_environment_settings", None)
     private = settings.__pydantic_private__
     assert private is not None
-    for name in ("_llm_provider_source", "_dashboard_embedding", "_dashboard_local_llm_root"):
+    for name in (
+        "_llm_provider_source",
+        "_dashboard_embedding",
+        "_dashboard_local_llm_root",
+        "_dashboard_llm_fields",
+    ):
         monkeypatch.setitem(private, name, private[name])
 
     def _apply(embedding: dict[str, Any], keys: dict[str, str], *, llm: bool = True) -> None:

@@ -457,6 +457,13 @@ Deciding that takes a strong model (`LOOM_CONFLICT_RESOLVER_MODEL`, `gpt-6.1-sol
 call per row with all its peers), and a call takes seconds, so it runs on the leader,
 after the write (`memory/workers/conflict_resolver.py`, `memory/app/conflict_resolver.py`).
 
+Loom never moves a job that can retire, hide or drop a memory to another model by itself:
+the job runs on its shipped default or on a model the operator names. The resolver's
+limits are cut-offs on the model's own stated confidence, which does not carry over between
+models, so they belong to the model they were measured on. Without that model's key the
+resolver judges nothing, and `/v1/health` lists it (`server/llm/job_models.py`). A job that
+only advises may fall back, as the session brief does.
+
 What the resolver keeps, whatever runs beside it
 (`tests/integration/test_conflict_resolver_invariants_ch.py` checks each under concurrent
 memory.set, memory.pin, memory.delete, Undo and erasure requests):
@@ -704,10 +711,10 @@ five minutes of a pass, instead of waiting the interval.
 the provider of `LOOM_CONFLICT_RESOLVER_MODEL` is `fake` or `none`, else on; an explicit
 value wins. Over `none` a Models & keys configuration resolves it again by the same rule,
 and the judge stays `LOOM_CONFLICT_RESOLVER_MODEL`, which that configuration does not set.
-Without the model's key (one boot warning), writes are still marked, and the judge never
-takes the fake client that stands in for the key: the pass reads nothing, the worker
-warns once (and logs once when the key is back), and the rows stay owed, so they are
-judged once the key is set, in the environment or the dashboard.
+Without the model's key (a boot warning and a `/v1/health` entry), writes are still
+marked, and the judge never takes the fake client that stands in for the key: the pass
+reads nothing, the worker warns once (and logs once when the key is back), and the rows
+stay owed, so they are judged once the key is set, in the environment or the dashboard.
 
 ## `memory.bulk_set` and `memory.set_from_messages`
 

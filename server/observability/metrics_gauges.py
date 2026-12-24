@@ -1677,14 +1677,17 @@ def _register_success_gauges(meter: Any) -> None:
 
 
 def health_problem_series(problems: list[dict[str, Any]]) -> list[tuple[int, dict[str, str]]]:
-    """One point per open `/v1/health` problem. `provider_failing:<name>`
-    splits into its code and a `provider` label, so every label stays bounded."""
+    """One point per open `/v1/health` problem, a code's `:<detail>` split into a label of
+    its own so every label stays bounded: `job`, a setting name, for
+    `job_model_key_missing`, and `provider`, cut, for any other."""
     out: list[tuple[int, dict[str, str]]] = []
     for p in problems:
-        code, _, provider = str(p.get("code", "")).partition(":")
+        code, _, detail = str(p.get("code", "")).partition(":")
         attrs = {"code": code, "severity": str(p.get("severity", ""))}
-        if provider:
-            attrs["provider"] = provider[:32]
+        if detail and code == "job_model_key_missing":
+            attrs["job"] = detail
+        elif detail:
+            attrs["provider"] = detail[:32]
         out.append((1, attrs))
     return out
 

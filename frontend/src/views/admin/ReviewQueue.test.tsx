@@ -14,7 +14,7 @@ import type {
 } from "../../api";
 import { resetNamespaceRoleCache } from "../../lib/namespaceRole";
 import { readReviewCounts, reviewDecided, useStore } from "../../lib/state";
-import { invalidateShared, resetReviewWork } from "../../lib/sharedReads";
+import { invalidateShared, resetReviewWork, sharedHealth } from "../../lib/sharedReads";
 import { axeViolations } from "../../test/axe";
 import { must } from "../../test/must";
 import { reviewDecision, type ReviewResult } from "../../api/decisionReview";
@@ -1875,6 +1875,37 @@ describe("ReviewQueue", () => {
       screen.getByText("These count memories, not conflicts: a memory can be in more than one conflict."),
     ).toBeVisible();
     expect(screen.queryByText(/caller-written|Cosine-only|backlog/i)).toBeNull();
+  });
+
+  // Fails when the card says memories wait for a resolver that is not running.
+  it.each([
+    ["job_model_key_missing:conflict_resolver_model", "Waiting for the resolver, which is off: its model has no key"],
+    ["conflict_resolver_off", "Waiting for the resolver, which is off"],
+    ["job_model_key_missing:memory_extract_verify_models", "Waiting for the resolver"],
+    ["", "Waiting for the resolver"], // health does not answer
+  ])("heads the waiting memories by what health says of the resolver: %s", async (code, label) => {
+    const one = { plugin_captured: 1, caller_written: 0, agent_written: 0, unknown: 0 };
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    vi.mocked(countReview).mockResolvedValue({
+      total: 1,
+      backlog: { pending_judgement: one, resolver_judged: one, cosine_only: one },
+    });
+    const problems = [{ code, severity: "warn", message: "It does not run.", fix: "Set the key." }];
+    invalidateShared("health");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(JSON.stringify({ problems }), { status: code ? 200 : 500 })),
+    );
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+      invalidateShared("health");
+    });
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    const card = await screen.findByRole("region", { name: label }, WAIT);
+    await act(async () => void (await sharedHealth()));
+    expect(within(card).getByRole("heading", { name: label })).toBeVisible();
+    expect(screen.getAllByRole("region", { name: /^Waiting for the resolver/ })).toHaveLength(1);
   });
 
   // Fails when a server one build behind, which sends no `agent_written` and counts those

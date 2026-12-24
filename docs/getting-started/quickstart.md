@@ -334,6 +334,13 @@ enter their API keys, then click **Test & apply**. One OpenAI API key can serve 
 LLM and embeddings. No Docker restart is needed; embedding changes trigger a verified
 rebuild, with progress and retry shown in the dashboard.
 
+Over the stock `.env`, an LLM saved there leaves the conflict resolver off, and health
+lists it as `conflict_resolver_off`. To turn it on, set
+`LOOM_MEMORY_CONFLICT_RESOLVER_ENABLED=true` in `.env` and recreate the server. Its default
+model needs an OpenAI key, and it can retire memories: read
+[which model judges your conflicts](./models-and-keys.md#keep-every-llm-job-on-your-chosen-provider)
+first.
+
 If you saved or reset a setup in **Models & keys**, change the embedder there.
 [Environment changes on one server](./models-and-keys.md#environment-changes-on-one-server)
 covers recovery if a later edit prevents startup.
