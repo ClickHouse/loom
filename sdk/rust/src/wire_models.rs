@@ -70520,6 +70520,10 @@ pub struct KnowledgeSourceRepositoryState {
     pub status: KnowledgeSourceRepositoryStateStatus,
     #[serde(default = "default_knowledge_source_repository_state_reason")]
     pub reason: String,
+    #[serde(default = "default_knowledge_source_repository_state_stuck_since")]
+    pub stuck_since: String,
+    #[serde(default = "default_knowledge_source_repository_state_stuck_size")]
+    pub stuck_size: Integer,
     #[serde(default = "default_knowledge_source_repository_state_reset_at")]
     pub reset_at: String,
     #[serde(default = "default_knowledge_source_repository_state_last_synced_at")]
@@ -158126,6 +158130,12 @@ fn default_knowledge_source_repository_state_status() -> KnowledgeSourceReposito
 }
 fn default_knowledge_source_repository_state_reason() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_repository_state_stuck_since() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_repository_state_stuck_size() -> Integer {
+    serde_json::from_str("0").expect("schema default")
 }
 fn default_knowledge_source_repository_state_reset_at() -> String {
     serde_json::from_str("\"\"").expect("schema default")
