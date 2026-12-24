@@ -11,6 +11,7 @@ from server.core.hashing import hash_text
 from server.core.vectors.private_first import each
 from server.memory.api.models_search import _MemorySearchHit
 from server.memory.app.search.context import SearchContext, entities_for
+from server.memory.app.search.filters import leg_input
 from server.memory.app.search.scoring import _anchor_rank_score
 from server.memory.app.search.sql import _anchor_pool_where, anchor_pool_sql
 from server.memory.app.search_tag_filter import stamp_row_tags as _stamp_row_tags
@@ -96,7 +97,7 @@ async def _run_anchor_pool(ctx: SearchContext) -> None:
             }
             # identity + `e.run_id = {run_id}` under a run
             label = await label_scope.scope(input.org, [ns])
-            where_parts = _anchor_pool_where(input, params, label)
+            where_parts = _anchor_pool_where(leg_input(input, ns), params, label)
             ents = [t.lower() for t in entities_for(ctx, ns)]
             if ents:
                 params["ents"] = ents

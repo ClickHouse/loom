@@ -437,6 +437,24 @@ async def test_a_move_is_told_of_the_commit_that_made_its_state(repo: _Repo) -> 
     assert moved is not None and moved.first.sha == moved.latest.sha == moved_at
 
 
+async def test_a_move_of_code_never_checked_reads_no_history(
+    monkeypatch: pytest.MonkeyPatch, repo: _Repo
+) -> None:
+    """A document that cites a file of a repository not indexed yet has no checked commit."""
+    head = repo.commit(_a(ROWS))
+    row: Any = {**await _anchor(head, A, "fetch_rows"), "state": "unresolved", "checked_commit": ""}
+    files, subject = _files(), _Anchors(row)
+    await anchor_follow.follow(subject, "o", CNS, "", head, files, _Result())
+    (move,) = subject.written
+    assert move.link is not None and move.link.state == "fresh"
+
+    async def read(*_: Any) -> Any:
+        raise AssertionError("the whole history")
+
+    monkeypatch.setattr(RepoReads, "path_commits", read)
+    assert await told_commits(files, [move], head) == [None]
+
+
 async def test_another_edit_of_changed_code_keeps_the_first_commit_and_tells_the_later(
     repo: _Repo,
 ) -> None:

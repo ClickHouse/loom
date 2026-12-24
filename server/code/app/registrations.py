@@ -78,6 +78,7 @@ class _Door(NamedTuple):
     key: str
     calls: Sequence[Row]
     registered: Sequence[Row]
+    common: bool = False  # too many rows share the key to link any
 
 
 class _Facts:
@@ -110,12 +111,13 @@ class _Facts:
         """The rows of `role` at `key`, `row`'s own when not given, in the language family of
         `row`: two languages can use one key and name an emitter alike. Of one `receiver` when
         given."""
-        at = (key or row["key"], role)
-        rows = self._at.get(at, [])
-        if receiver is None and at in self._cut:
-            return rows  # too common to link, also when few of those read are of the family
-        of = family(row["path"])
+        rows, of = self._at.get((key or row["key"], role), []), family(row["path"])
         return [r for r in rows if family(r["path"]) == of and receiver in (None, r["receiver"])]
+
+    def cut(self, row: Row, role: str, key: str = "") -> bool:
+        """Whether the read may have left out rows that `at` would give. Such a key is common,
+        also when few of the rows read are of the family or of files the request did not send."""
+        return (key or row["key"], role) in self._cut
 
     def member(self, row: Row) -> str:
         """The `T.f` that the entry `row` of a table fills; '' when its position is of a
@@ -165,11 +167,12 @@ def _any(member: str) -> str:
 
 
 def _event(row: Row, facts: _Facts) -> _Door:
-    """The two sides of an event: whole, for `_links` to leave out, when one is too common."""
+    """The two sides of an event, `common` when one has too many rows of any emitter."""
     calls, handlers = facts.at(row, "emit"), facts.at(row, "on")
-    if max(len(calls), len(handlers)) <= COMMON:
-        calls, handlers = _same_object(calls, row), _same_object(handlers, row)
-    return _Door(row, SAME_EVENT, row["key"], calls, handlers)
+    many = max(len(calls), len(handlers)) > COMMON
+    common = many or facts.cut(row, "emit") or facts.cut(row, "on")
+    calls, handlers = _same_object(calls, row), _same_object(handlers, row)
+    return _Door(row, SAME_EVENT, row["key"], calls, handlers, common)
 
 
 async def _calls_of(rows: list[Row], facts: _Facts) -> list[_Door]:
@@ -191,11 +194,13 @@ def _doors_to(row: Row, facts: _Facts) -> Iterator[_Door]:
         yield _event(row, facts)
     elif reason == SAME_FIELD:
         if member := facts.member(row):
-            calls, any_struct = facts.at(row, "field_call", member), _any(member)
+            called, any_struct = [member], _any(member)
             if len({f["container"] for f in facts.at(row, "field", any_struct)}) == 1:
-                calls = [*calls, *facts.at(row, "field_call", any_struct)]
+                called.append(any_struct)
+            calls = [c for k in called for c in facts.at(row, "field_call", k)]
             entries = [e for k in {key, member} for e in facts.at(row, "table", k)]
-            yield _Door(row, reason, member, calls, entries)
+            common = any(facts.cut(row, "field_call", k) for k in called)
+            yield _Door(row, reason, member, calls, entries, common)
     elif row["role"] == "on":
         handlers = _same_object(facts.at(row, "on"), row)
         for a in _same_object(facts.at(row, "list_add"), row):
@@ -221,9 +226,7 @@ def _links(doors: list[_Door], *, up: bool) -> tuple[list[dict[str, Any]], set[s
     common: set[str] = set()
     for d in doors:
         listed = d.calls if up else [e for e in d.registered if e["symbol"]]
-        if len(listed) > COMMON or (
-            d.reason == SAME_EVENT and max(len(d.calls), len(d.registered)) > COMMON
-        ):
+        if d.common or len(listed) > COMMON:
             common.add(d.reason)
             continue
         for other in listed:

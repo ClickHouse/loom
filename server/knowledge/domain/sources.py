@@ -1826,6 +1826,11 @@ SYNC_FIELDS: dict[str, type] = {
     "links_invalid": int,
     "links_capped": int,
     "links_refused": dict,
+    # The facet rows the last turn's writes stored, the facet values its rules dropped,
+    # and each facet rule's counts.
+    "facets_written": int,
+    "facets_dropped": int,
+    "facet_rules": dict,
     # A rolling source's: the copies derived again since it began rolling, and when its
     # window began to apply ('' while it is not rolling); the age of its oldest live copy
     # and the copies the governance pass removed at their window's end, none derived again.
@@ -1955,8 +1960,9 @@ def disabled_record(state: Mapping[str, Any]) -> dict[str, str] | None:
 
 
 # A github repository's status in its source's sync state: read, not readable (a refusal,
-# a private repository with no attestation), or paused by a rate limit.
-REPOSITORY_STATUSES = ("ok", "no_access", "rate_limited")
+# a private repository with no attestation, a rename), paused by a rate limit, or left out
+# of the installation (its issues are retired after the second complete list that lacks it).
+REPOSITORY_STATUSES = ("ok", "no_access", "rate_limited", "withdrawn_pending")
 
 
 def repositories_shown(state: Mapping[str, Any]) -> list[dict[str, Any]]:

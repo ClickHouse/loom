@@ -680,7 +680,9 @@ no part of its note says why.
 The rows of a renamed file are looked for in the text at its new path. A row found has the new
 path, and the callers and callees that moved with the file have the names of its new module.
 While the calls of the new path are not known, the old path keeps its rows. They are hidden
-when the file became one of another language that has no call list, such as a document.
+when the file became one of another language that has no call list, such as a document. When
+git cannot list the renames (`git_mirror: overlay_paths_unread`), any deleted file can be one
+that moved: each keeps its rows while the calls of a changed file are not known.
 
 A call that still names a definition the pull request removes or renames stays, with
 `resolved: false`. A compiler-tier definition counts as removed only with the parser-tier
@@ -1075,8 +1077,9 @@ which an agent gave from the source without the reason:
 | JavaScript, TypeScript | `same_event` | 51       | 48 (94%)   | yes    |
 | Python                 | `same_event` | 100      | 87 (87%)   | yes    |
 
-A function of a pair that is not served has its registrations alone. A change of one of
-these rules needs a new sample.
+A function of a pair that is not served has its registrations alone. Neither the JavaScript
+nor the Python sample has a `same_list` row: for a list of callbacks in these languages the
+pair is not measured, and so not served. A change of one of these rules needs a new sample.
 
 A function without a registration costs one statement, by the bloom filter on `symbol`; one
 with registrations at most four: the rows at its keys, and the definitions of its name when

@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+import ast
 from datetime import date
+from pathlib import Path
 
 import pytest
 
@@ -14,10 +16,10 @@ from server.core.yaml_shape import (
     load_mapping,
 )
 from server.knowledge.app import link_targets
+from server.knowledge.domain import frontmatter
 from server.knowledge.domain.frontmatter import (
     MULTILINE,
     NO_FRONTMATTER,
-    PROPERTIES_MAX,
     PROPERTY,
     PROPERTY_VALUE_CHARS_MAX,
     TOO_LARGE,
@@ -27,6 +29,7 @@ from server.knowledge.domain.frontmatter import (
     property_text,
     read_frontmatter,
 )
+from server.settings import settings
 
 
 def _fm(yaml: str, body: str = "body\n") -> str:
@@ -83,15 +86,50 @@ async def test_a_link_item_that_is_no_scalar_is_an_empty_entry_that_warns_bad_sy
     ]
 
 
-def test_properties_are_bounded_and_say_what_they_skipped() -> None:
-    many = "\n".join(f"k{i}: {i}" for i in range(PROPERTIES_MAX + 1))
+@pytest.mark.parametrize("limit", [32, 3])
+def test_properties_are_bounded_by_the_setting_and_say_what_they_skipped(
+    monkeypatch: pytest.MonkeyPatch, limit: int
+) -> None:
+    """Fails when the bound is a constant again: the setting is read at each read."""
+    monkeypatch.setattr(settings, "knowledge_frontmatter_properties_max", limit)
+    many = "\n".join(f"k{i}: {i}" for i in range(limit + 1))
     fm = read_frontmatter(
         _fm(f"{many}\nlist: [1, 2]\nlong: {'x' * (PROPERTY_VALUE_CHARS_MAX + 1)}")
     )
-    assert len(fm.properties) == PROPERTIES_MAX
-    assert f"k{PROPERTIES_MAX}: more than {PROPERTIES_MAX} properties" in fm.skipped
+    assert len(fm.properties) == limit
+    assert f"k{limit}: more than {limit} properties" in fm.skipped
     assert "list: not a single value" in fm.skipped
     assert f"long: value over {PROPERTY_VALUE_CHARS_MAX} characters" in fm.skipped
+
+
+SERVER = Path(__file__).resolve().parents[2] / "server"
+
+
+def _names(source: str) -> set[str]:
+    """Every name, attribute and imported name the module's code uses."""
+    out: set[str] = set()
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Name):
+            out.add(node.id)
+        elif isinstance(node, ast.Attribute):
+            out.add(node.attr)
+        elif isinstance(node, ast.alias):
+            out.add(node.name.rpartition(".")[2])
+    return out
+
+
+def test_the_property_bound_is_no_constant_anywhere() -> None:
+    """Fails when a module keeps its own copy of the bound the setting holds: a name
+    `PROPERTIES_MAX`, never one that merely contains it."""
+    assert not hasattr(frontmatter, "PROPERTIES_MAX")
+    named = [
+        str(p)
+        for p in SERVER.rglob("*.py")
+        if "PROPERTIES_MAX" in (text := p.read_text()) and "PROPERTIES_MAX" in _names(text)
+    ]
+    assert named == []
+    assert "PROPERTIES_MAX" not in _names("CARD_PROPERTIES_MAX = 4\nx = m.CARD_PROPERTIES_MAX")
+    assert "PROPERTIES_MAX" in _names("from m import PROPERTIES_MAX")
 
 
 def test_property_text_forms() -> None:

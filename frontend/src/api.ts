@@ -283,7 +283,8 @@ export interface MemoryListEntry extends FactScopeFields {
   // Last write to this memory_key.
   updated_at?: string | null;
   expires_at: string | null;
-  // When set, this row is soft-deleted (in 14-day grace window).
+  // When set, the row is deleted: a restore brings it back within 14 days, unless its text
+  // is refused.
   tombstoned_at?: string | null;
   pinned: boolean;
   tags: string[];

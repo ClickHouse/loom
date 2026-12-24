@@ -36,7 +36,7 @@ import {
   scheduleExit,
 } from "../lib/loom-client.mjs";
 import { acceptedSections, heldCommits, recallBody, recallPayload, recallSettings } from "../lib/prompt-recall.mjs";
-import { answeredCall, mayRecall, noteAdded, noteCall, recallHeaders } from "../lib/recall-gate.mjs";
+import { answeredCall, likelyUsedLib, mayRecall, noteAdded, noteCall, recallHeaders } from "../lib/recall-gate.mjs";
 import { addShown, shown } from "../lib/shown-records.mjs";
 
 /** When the hook gives up on git, inside the launcher's wait of 2 s. */
@@ -83,10 +83,14 @@ async function answer(wait) {
     holds: (commit) => held.has(commit),
     had: shown(session, agentId, { by: "error" }),
   });
+  if (!found) return undefined;
+  const likely = await likelyUsedLib();
   // An answer the launcher no longer waits for is never printed: git may have taken the rest.
-  if (!found || wait?.aborted) return undefined;
+  if (wait?.aborted) return undefined;
   addShown(session, agentId, [found.cite], { by: "error" });
   noteAdded(session, { kind: "error", notes: 1 });
+  const printed = [{ cite: found.cite, text: found.line }];
+  likely?.noteServed(session, agentId, likely.packRecords(printed, scope.namespace), { call: payload });
   return recallPayload(found.text, "PostToolUseFailure");
 }
 

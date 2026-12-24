@@ -222,6 +222,7 @@ class PrOverlay:
     registrations: dict[str, tuple[Registration, ...]] = field(default_factory=dict)
     # changed file that keeps its index rows -> why (`LANGUAGE` and the reasons below it)
     unused: dict[str, str] = field(default_factory=dict)
+    moves_known: bool = True  # False: git did not say which deleted files moved
     kind: Kind = "pr"
 
     @property
@@ -267,6 +268,16 @@ def symbols_named[S: Any](symbols: Collection[S], name: str) -> list[S]:
         if not out and "." in name:
             return symbols_named(symbols, name.replace(".", "::"))
     return out
+
+
+# The keys of `working_disclosure`, for a reader of an op's answer that imports no wire
+# model: the brief builder copies them from its impact read.
+WORKING_FIELDS = (
+    "overlay_unused",
+    "overlay_changes",
+    "overlay_changes_more",
+    "overlay_changes_known",
+)
 
 
 def working_disclosure(
@@ -832,11 +843,13 @@ async def _changed_in_mirror(ov: PrOverlay, git_dir: str) -> dict[str, str]:
     try:
         moves = await gitrepo.diff_paths_renamed(git_dir, ov.base_sha, ov.head_sha)
     except gitrepo.GitError as e:
-        # the hunks miss deleted, binary and cut files, and which files moved: noted, so the
-        # overlay is not cached
+        # the diff misses the files past its cut, and a moved one reads as deleted in it:
+        # noted, so the overlay is not cached
         degradations.partial("git_mirror", "overlay_paths_unread", e)
-        ov.changed_paths = list(ov.hunks)
-        return {}
+        ov.moves_known = False
+        deleted = deleted_paths(ov.diff)
+        ov.changed_paths = [*ov.hunks, *deleted]
+        return deleted
     ov.changed_paths = sorted({*moves, *filter(None, moves.values())})
     # a new path without a line in the diff is empty or binary: it has no calls
     return {
@@ -1322,11 +1335,17 @@ def _replaced_paths(
     ov: PrOverlay, sent: Mapping[str, _Sent], deleted: Mapping[str, str]
 ) -> frozenset[str]:
     """The sent files whose calls are all known, and the deleted ones but for the old path of
-    a file whose calls are not (`keeps_rows`)."""
+    a file whose calls are not (`keeps_rows`), which any deleted one can be while its move is
+    not known."""
+
+    def stays(path: str, moved_to: str) -> bool:
+        ends: Collection[str] = [moved_to] if ov.moves_known else ov.unused
+        return any(keeps_rows(path, end, ov.unused) for end in ends)
+
     return frozenset(
         [
             *(p for p in sent if p not in ov.unused),
-            *(p for p, moved_to in deleted.items() if not keeps_rows(p, moved_to, ov.unused)),
+            *(p for p, moved_to in deleted.items() if not stays(p, moved_to)),
         ]
     )
 

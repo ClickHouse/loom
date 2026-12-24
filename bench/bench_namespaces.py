@@ -280,10 +280,13 @@ def erase_bench_namespaces_sync(
     namespaces: list[str] | None = None,
     batch: int = ERASURE_BATCH,
     requester: str = BENCH_REQUESTER,
+    scope: ErasureScope = "namespace_list",
 ) -> int:
     """`erase_bench_namespaces` for a harness with a synchronous POST helper."""
     submitted = 0
-    for body in erasure_bodies(org, _names(org, namespaces), batch=batch, requester=requester):
+    for body in erasure_bodies(
+        org, _names(org, namespaces), batch=batch, requester=requester, scope=scope
+    ):
         chunk = _chunk_of(body)
         try:
             post("/v1/erasure.request", body)
@@ -291,7 +294,7 @@ def erase_bench_namespaces_sync(
         except Exception as e:  # noqa: BLE001 — cleanup, never the measurement
             _log_refusal(org, chunk, e)
     if submitted:
-        log.info("erased %d bench namespace(s) in %s", submitted, org)
+        log.info("erased %d bench namespace(s) in %s (scope=%s)", submitted, org, scope)
     return submitted
 
 
@@ -319,11 +322,15 @@ async def erase_on_exit(
 
 
 @contextlib.contextmanager
-def erase_on_exit_sync(post: SyncPost, *, org: str, keep: bool = False) -> Iterator[None]:
+def erase_on_exit_sync(
+    post: SyncPost, *, org: str, keep: bool = False, scope: ErasureScope = "namespace_list"
+) -> Iterator[None]:
     """`erase_on_exit` for a harness with a synchronous POST helper."""
     before = set(_MINTED)
     try:
         yield
     finally:
         if not keep:
-            erase_bench_namespaces_sync(post, org=org, namespaces=_minted_since(before, org))
+            erase_bench_namespaces_sync(
+                post, org=org, namespaces=_minted_since(before, org), scope=scope
+            )

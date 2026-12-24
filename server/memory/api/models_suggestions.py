@@ -29,7 +29,7 @@ from server.memory.domain.link_suggestions import (
     SuggestionType,
 )
 from server.operations.arguments import PerItemInput
-from server.operations.base import MCP_HIDDEN
+from server.operations.base import LEDGER_WITHHELD, MCP_HIDDEN
 from server.operations.reply_shape import ReplyResume
 
 
@@ -168,7 +168,7 @@ class MemorySuggestionDecideInput(BaseModel):
     )
     # Why, kept with each decided suggestion when the call names a person (a token, or the
     # local user on a server without sign-in); "" (the default) for no note.
-    note: str = Field(default="", max_length=NOTE_CHARS)
+    note: Annotated[str, LEDGER_WITHHELD] = Field(default="", max_length=NOTE_CHARS)
 
 
 class SuggestionEdge(BaseModel):

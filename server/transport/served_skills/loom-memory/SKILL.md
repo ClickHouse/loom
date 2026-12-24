@@ -6,8 +6,7 @@ description: "Loom memory, not code. Use before you write to Loom or explain a d
 # loom-memory — write facts a future session can trust
 
 This skill is about the facts only you can
-identify — a decision, a constraint, a correction — and about not poisoning
-the store with guesses.
+identify: a decision, a constraint, a correction.
 
 Not this skill: a code question is `loom-code`; "is this already reported?",
 a duplicate or a bisect check is a direct `loom_search` call with nothing
@@ -112,7 +111,8 @@ session's. Name `run_id` only for a run your `run.begin` returned.
   `target_kind: "memory"`, `target_key` and `target_version` (the
   `version_text` of your `memory.get`). The rest: "Reporting a problem with
   knowledge that is not yours to change" in `reference.md`.
+- If a Loom memory changed what you did or misled you, name its key in
+  `run.complete`, together with your last check; otherwise skip it.
 - Before you report done: one pass over what should outlive the session.
 
-Shape rules, receipts, a recorded choice, the end-of-task review and the
-verification gate: `reference.md` beside this file.
+All of this in full: `reference.md`.

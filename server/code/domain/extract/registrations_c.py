@@ -90,7 +90,12 @@ def _declared(node: Any, source: bytes, const: bool = False) -> _Declared:
             dims += 1
         elif kind == "function_declarator":
             function = True  # a `*` before it is of what the function returns
-            pointer = inner is not None and inner.type.endswith("parenthesized_declarator")
+            # `(*f)(int)` and `(&f)(int)` lead to a function, `(f)(int)` is one
+            pointer = (
+                inner is not None
+                and inner.type.endswith("parenthesized_declarator")
+                and not {"*", "&"}.isdisjoint(node_text(inner, source))
+            )
         elif kind == "pointer_declarator":
             pointer, const = True, "const" in _said(node, source)
         elif inner is None and node.named_children:

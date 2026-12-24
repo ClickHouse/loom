@@ -81,7 +81,7 @@ function writtenBy(line) {
 /** The words a record says: the string its value holds, or its line's text as printed. Of
  *  other JSON (an object, a list, a string with the server's mark behind it) the quote that
  *  opens it is none of them, and an escape (`\n`) is a space or the character it stands for. */
-function ownWords(line) {
+export function ownWords(line) {
   const text = line.slice(textAt(line));
   const words = storedText(text);
   if (words !== text || !/^[[{]*"/.test(text)) return words;

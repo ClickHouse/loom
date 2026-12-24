@@ -635,7 +635,8 @@ class RunClient:
         of `run_id` and `since`. Calling it twice cancels once. Returns
         {run_id, used_retracted, evidence_retracted, harm_retracted,
         misled_retracted, likely_used_retracted, events_written, more,
-        dry_run}; `more` means call again."""
+        dry_run}, and `private_retracted` when the run's report named private
+        notes of yours; `more` means call again."""
         payload: dict[str, Any] = {
             "org": self._agent.org,
             "namespace": self._agent.namespace,

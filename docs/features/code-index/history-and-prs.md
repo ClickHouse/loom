@@ -1341,7 +1341,7 @@ not be stored ([run reads](../runs.md#run-reads-and-parent-runs)) keeps none.
 | `already_past`     | your position here is past the newest pull request listed (a list from a date or a commit) and stays; nothing is written |
 | `receipts_off`     | `LOOM_READ_RECEIPTS_ENABLED` is off                                                                                      |
 | `replicas_behind`  | a replica one release behind cannot erase the receipt yet; run again in a minute                                         |
-| `write_failed`     | the receipt could not be written; the list is served all the same                                                        |
+| `write_failed`     | the position could not be confirmed and may have been kept; the list is served all the same                              |
 
 `coverage` holds `pr_history` (`off` while `LOOM_CODE_PR_HISTORY_ENABLED` is off, when
 nothing is listed), `indexed`, `pr_history_from` (the day of the PR history's oldest

@@ -404,6 +404,11 @@ def test_a_member_of_a_struct_with_a_base_has_no_position() -> None:
     assert [f.key for f in found] == ["*.run", "Ops#1"], "the base is the initialiser's first"
 
 
+def test_a_method_with_its_name_in_parentheses_takes_no_position() -> None:
+    source = b"struct Ops { int (size)(void); int (*run)(int); };\n"
+    assert _keys(_facts(source, "src/a.cpp"), "field") == [("Ops#0", "run"), ("*.run", "run")]
+
+
 def test_constants_and_the_locals_of_a_function_state_nothing() -> None:
     source = b"""enum color { red, green };
 static int limits[] = { 1 };
@@ -419,12 +424,17 @@ void f(int a) {
 
 def test_a_variable_of_the_file_is_no_function() -> None:
     source = b"""typedef int cmdProc(void);
+typedef int (rule)(void);
 static int timeout = 30, verbose;
 static void (*hook)(int) = on_hook;
 cmdProc declared;
 int prototype(void);
 char *text(void);
+int (wrapped)(void);
+char *((twice))(void);
+rule typed;
 struct opt o[] = { { &timeout }, { &verbose }, { &hook }, { declared }, { prototype }, { text } };
+struct opt w[] = { { wrapped }, { twice }, { typed } };
 void f(void) {
     static int calls;
     int other;
@@ -435,6 +445,9 @@ void f(void) {
         ("opt#0", "declared"),
         ("opt#0", "prototype"),
         ("opt#0", "text"),
+        ("opt#0", "wrapped"),
+        ("opt#0", "twice"),
+        ("opt#0", "typed"),
         ("opt#0", "other"),
     ], "a table that outlives the call cannot name the local `other`, so it is a function"
 
@@ -457,8 +470,9 @@ using proc_t = void(int);
 using ptr_t = proc_t *;
 hook_t hook;
 ptr_t pointer;
+void (&bound)(int) = on_bound;
 proc_t declared;
-Opt o[] = { { hook }, { pointer }, { declared } };
+Opt o[] = { { hook }, { pointer }, { bound }, { declared } };
 """
     assert _keys(_facts(source, "src/a.cpp"), "table") == [("Opt#0", "declared")]
 
