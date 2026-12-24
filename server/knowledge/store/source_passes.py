@@ -13,7 +13,7 @@ from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain.source_passes import PassRecord
 
 TABLE = "loom.knowledge_source_passes"
-PASSES_MIGRATION = 396  # the migration that creates the table
+PASSES_MIGRATION = 397  # the migration that creates the table
 # The columns `last_good` answers of each source's newest ok pass per namespace and engine.
 _LAST_GOOD = (
     "pass_id",

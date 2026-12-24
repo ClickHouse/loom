@@ -393,7 +393,7 @@ def test_the_journal_files() -> None:
         "332_label_state.sql",
         "358_run_reads.sql",
         "377_knowledge_source_card_owner.sql",
-        "396_knowledge_source_passes.sql",
+        "397_knowledge_source_passes.sql",
     ]
 
 

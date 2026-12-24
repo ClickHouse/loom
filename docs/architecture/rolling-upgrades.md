@@ -12982,9 +12982,9 @@ in ClickHouse as before.
      `audience: pending` while N-1 serves.
 
 595. **Every ingestion pass leaves a record once every replica runs the table**
-     (`loom.knowledge_source_passes`, migration `396_knowledge_source_passes.sql`): N
+     (`loom.knowledge_source_passes`, migration `397_knowledge_source_passes.sql`): N
      writes one row per sync turn, and per worker turn that ends or lapses, only once
-     every live replica runs migration 396 (`source_passes.record`,
+     every live replica runs migration 397 (`source_passes.record`,
      `machines.fleet_at_cached`): N-1's namespace erasure has no statement for the
      table, so a row written beside it could outlive the namespace's erasure. Reads wait
      for the same mark, so before it `knowledge.source.list` and
