@@ -36,6 +36,7 @@ from server.core.past_time import (
     build_coverage,
     kind_coverage,
 )
+from server.core.ifc import copied_class
 from server.core.read_envelope import Coverage
 from server.memory.api.models_records import (
     MemoryRecordQueryInput,
@@ -44,6 +45,7 @@ from server.memory.api.models_records import (
 )
 from server.memory.app import past_time
 from server.memory.app.past_time import Fence, HistoryStart
+from server.memory.domain.provenance import fenced_class
 from server.memory.store.record_query import (
     _build_record_query_at,
     record_field_states,
@@ -82,6 +84,9 @@ def _item(row: dict[str, Any], states: dict[str, dict[str, str]]) -> MemoryRecor
         valid_basis=row.get("valid_basis"),
         since=row["since"],
         superseded_at=version_time(later) if later else None,
+        # The class of the version served; one written before records stored a class is
+        # read as copied.
+        source_class=copied_class(fenced_class(str(row.get("source_class") or ""))),
     )
 
 

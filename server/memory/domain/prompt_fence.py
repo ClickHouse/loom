@@ -182,6 +182,9 @@ UNTRUSTED_TEXT_FIELDS: Final = (
     "speaker",
     "speakers",
     "facets",
+    # what a typed record write folded onto the record it superseded: the field names, and
+    # each changed field's value in both records (`MemoryRecordWriteOutput.fold`)
+    "fold",
 )
 # The fields of `UNTRUSTED_TEXT_FIELDS` that may hold a list of records Loom builds: such
 # a list is fenced record by record, as records inside the untrusted one, so their own text
@@ -280,7 +283,9 @@ _DECISION_TEXT: Final = frozenset(
 # row and the outcome an erasure preview's decisions quote, and of a question's answer a
 # copied decision settled or wrote (`QuestionAnswer`: its label, note and decision maker;
 # its `text` is one of `UNTRUSTED_TEXT_FIELDS`); the start of a copied row's text a chain
-# shows (`ChainRow.excerpt`, under `rows`); and of a copied memory, a model's correction of
+# shows (`ChainRow.excerpt`, under `rows`); a copied typed record's fields and a conflict's
+# two values (`MemoryRecordRow.record`, `MemoryRecordConflictRow.prior_value`,
+# `.incoming_value`, under `rows`); and of a copied memory, a model's correction of
 # its claim for the code a link names (`CodeLink.suggestion`, under `code` and a file
 # read's `code_moved`) and a decision's text before and after a review corrected it
 # (`ReviewEntry.before`, `.after`). The entries after `answer` say what each fences.
@@ -300,7 +305,9 @@ UNTRUSTED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     "decisions": _DECISION_TEXT,
     "precedents": _DECISION_TEXT,
     "seed_decision": _DECISION_TEXT,
-    "rows": frozenset({"scenario", "outcome", "excerpt"}),
+    "rows": frozenset(
+        {"scenario", "outcome", "excerpt", "record", "prior_value", "incoming_value"}
+    ),
     "code": frozenset({"suggestion"}),
     "code_moved": frozenset({"suggestion"}),
     "reviews": frozenset({"before", "after"}),

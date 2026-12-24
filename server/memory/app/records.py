@@ -20,6 +20,7 @@ from server.core import label_scope, pg, pg_lease
 from server.core.ch import caller_shaped, get_client
 from server.core.datetimes import naive_utc_now, utc_now
 from server.core.errors import PreconditionFailedError, ValidationError
+from server.core.ifc import copied_class
 from server.core.past_time import resolve_instants
 from server.knowledge.domain.findings import loads_link
 from server.memory.api.models_records import (
@@ -49,6 +50,7 @@ from server.memory.app import labels, record_publish
 from server.memory.app.decisions import parse_record_json
 from server.memory.app.past_time_records import query_at
 from server.memory.domain import record_constraints
+from server.memory.domain.provenance import fenced_class, source_class_for, strictest_class
 from server.memory.domain.record_kinds import (
     ASSESSED_FIELDS,
     ASSESSMENT,
@@ -405,6 +407,12 @@ class _RecordFold:
     filled_fields: list[str]
     # The superseded record's fields; None when there was none.
     prior_json: dict[str, Any] | None = None
+    # The class the record written stores: its writer's (`_record_class`), or the stricter
+    # of its writer's and the superseded record's when the fold keeps values of that record.
+    source_class: str = ""
+    # The class of the text `fold_out` and the conflict rows hold, which quote both
+    # records: the stricter of the two classes, the writer's when nothing was superseded.
+    fold_class: str = ""
 
 
 def _record_key(
@@ -486,6 +494,12 @@ def _with_assessment(
     return input.model_copy(update={"fields": {**input.fields, ASSESSMENT: assessed}})
 
 
+def _record_class(input: MemoryRecordWriteInput) -> str:
+    """The class a record of `input` stores, as memory.set decides a row's: the downgrade
+    its writer declared, else `asserted`."""
+    return source_class_for(default="asserted", requested=input.source_class)
+
+
 def _fold_onto_active_record(
     input: MemoryRecordWriteInput,
     memory_key: str,
@@ -501,9 +515,11 @@ def _fold_onto_active_record(
     real disagreement is recorded with both values before the incoming one wins. A record
     of a kind (decision, requirement, hypothesis, experiment) keeps nothing of the
     survivor, which for a requirement, hypothesis or experiment is its own writer's
-    record."""
+    record. A record that keeps a value of the survivor, and each conflict row, which
+    quotes both, take the stricter of the two records' classes."""
+    own = _record_class(input)
     if prior_row is None:
-        return _RecordFold(record_json, {}, "", [], [])
+        return _RecordFold(record_json, {}, "", [], [], source_class=own, fold_class=own)
     from server.memory.domain.record_fold import fold, restate
 
     try:
@@ -515,6 +531,7 @@ def _fold_onto_active_record(
     # emptied field could never clear.
     combine = restate if input.schema_name in KINDS else fold
     result = combine(prior_json, record_json)
+    both = strictest_class(own, prior_row.source_class)
     conflict_rows = [
         {
             "org": input.org,
@@ -532,9 +549,11 @@ def _fold_onto_active_record(
             "resolved_at": None,
             "version": version,
             "tombstoned_at": None,
+            "source_class": both,
         }
         for c in result.changed
     ]
+    kept = result.filled_from_prior or result.unioned
     return _RecordFold(
         result.merged,
         result.as_dict(),
@@ -542,6 +561,8 @@ def _fold_onto_active_record(
         conflict_rows,
         list(result.filled_from_prior),
         prior_json,
+        source_class=both if kept else own,
+        fold_class=both,
     )
 
 
@@ -821,6 +842,7 @@ async def _write_in_clickhouse(
                 status="active",
                 version=version,
                 now=now,
+                source_class=fold.source_class,
             )
         ],
     )
@@ -888,6 +910,7 @@ def _write_output(
         fold=fold.fold_out,
         superseded_record_id=fold.superseded_id,
         conflicts=len(fold.conflict_rows),
+        source_class=copied_class(fenced_class(fold.fold_class)),
     )
     out._fields, out._prior_fields = fold.record_json, fold.prior_json
     return out
@@ -953,7 +976,11 @@ async def _write_in_postgres(
         if prior is not None:
             held = prior.record
             survivor = ActiveRecord(
-                held["record_id"], held["memory_id"], held["record_json"], held["created_at"]
+                held["record_id"],
+                held["memory_id"],
+                held["record_json"],
+                held["created_at"],
+                source_class=held["source_class"],
             )
         given = _over_prior(input, survivor, field_map)
         fold = _fold_onto_active_record(
@@ -980,6 +1007,7 @@ async def _write_in_postgres(
             status="active",
             version=version,
             now=now,
+            source_class=fold.source_class,
         )
         return pg_records.Written(row, rows, fold.conflict_rows, fold)
 
@@ -1025,8 +1053,10 @@ def _record_row(
     status: Literal["active", "superseded"],
     version: int,
     now: datetime,
+    source_class: str,
 ) -> dict[str, Any]:
-    """The `memory_records` row of a new record of `input`, with its validity."""
+    """The `memory_records` row of a new record of `input`, with its validity and the
+    class its text takes (`_RecordFold.source_class`)."""
     return {
         "record_id": record_id,
         "org": input.org,
@@ -1046,6 +1076,7 @@ def _record_row(
         "created_at": now,
         "updated_at": now,
         "tombstoned_at": None,
+        "source_class": source_class,
     }
 
 
@@ -1072,6 +1103,7 @@ async def write_closed_record(input: MemoryRecordWriteInput) -> str:
         status="superseded",
         version=version,
         now=now,
+        source_class=_record_class(input),
     )
     await get_client().insert("loom.memory_records", [row])
     rows = _record_field_rows(input, field_map, record_id=record_id, version=version, now=now)
@@ -1370,7 +1402,7 @@ async def _records_by_ids(
         f"""
         SELECT toString(record_id) AS rid, memory_key,
                toString(memory_id) AS mid, record_json, status, valid_at, valid_to,
-               toString(version) AS version
+               toString(version) AS version, source_class
         FROM {source}
         WHERE org = {{org:String}}
           AND {names}
@@ -1406,11 +1438,12 @@ async def _records_by_ids(
 # inner read selects while the condition reads them (`/*label_columns*/`):
 # `label_scope.fill` renders all three.
 _ANONYMOUS_RECORDS = """
-SELECT rid, memory_key, mid, record_json, status, valid_at, valid_to, updated_at, version
+SELECT rid, memory_key, mid, record_json, status, valid_at, valid_to, updated_at, version,
+       source_class
 FROM (
     SELECT toString(record_id) AS rid, memory_key, toString(memory_id) AS mid, record_json,
            status, valid_at, valid_to, updated_at, toString(version) AS version,
-           namespace/*label_columns*/
+           source_class, namespace/*label_columns*/
     FROM loom.memory_records
     WHERE org = {org:String} AND /*key*/ AND schema_name = {schema:String}
       AND memory_key = '' AND record_id IN {ids:Array(UUID)}
@@ -1456,6 +1489,8 @@ async def _heads_by_ids(
 
 
 def _record_out(row: Mapping[str, Any], states: Mapping[str, dict[str, str]]) -> MemoryRecordRow:
+    """A record as its reads serve it, named by the class it stores (`fenced_class`: a
+    record written before records stored one is copied)."""
     try:
         record = json.loads(str(row.get("record_json") or "{}"))
     except json.JSONDecodeError:
@@ -1471,6 +1506,7 @@ def _record_out(row: Mapping[str, Any], states: Mapping[str, dict[str, str]]) ->
         valid_at=row.get("valid_at"),
         valid_to=row.get("valid_to"),
         version=None if row.get("version") is None else str(row["version"]),
+        source_class=copied_class(fenced_class(str(row.get("source_class") or ""))),
     )
 
 
@@ -1522,7 +1558,7 @@ async def handle_memory_record_conflicts(
         SELECT schema_name, memory_key, field_name, prior_value, incoming_value,
                toString(prior_record_id) AS prid, toString(incoming_record_id) AS irid,
                toString(prior_memory_id) AS pmid, toString(incoming_memory_id) AS imid,
-               detected_at, resolved_at
+               detected_at, resolved_at, source_class
         FROM loom.memory_record_conflicts FINAL
         WHERE {" AND ".join(where)}
         ORDER BY detected_at DESC, schema_name, memory_key, field_name
@@ -1550,6 +1586,7 @@ async def handle_memory_record_conflicts(
             incoming_memory_id=str(r.get("imid") or ""),
             detected_at=r.get("detected_at"),
             resolved_at=r.get("resolved_at"),
+            source_class=copied_class(fenced_class(str(r.get("source_class") or ""))),
         )
         for r in rows[: input.limit]
     ]

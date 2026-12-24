@@ -760,8 +760,8 @@ async def evidence_page(
     score first then newest (`relevance`, paged by `offset`), or newest first (`recent`,
     paged by the keyset `cursor`, the last row's (observed_at, evidence_id)). Each turn is
     one row however many extraction windows kept it: its first copy written, chosen before
-    the page is cut, so a turn never shows on two pages. `matched` is how many of `counted`
-    it holds. The copies are collapsed over every candidate, so the sort is not a top-N."""
+    the page is cut, so a turn never shows on two pages, with that copy's `source_class`.
+    `matched` is how many of `counted` it holds. The copies are collapsed over every candidate, so the sort is not a top-N."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"lim": int(limit), "off": int(offset) if order == "relevance" else 0}
     terms = where(f, params, table=EVIDENCE)
@@ -777,11 +777,11 @@ async def evidence_page(
     return await ch.query_all(
         f"""
         SELECT toString(evidence_id) AS eid, session_id, said, actor,
-               toString(observed_at) AS observed, content, matched
+               toString(observed_at) AS observed, content, matched, source_class
         FROM (
             {words}
             SELECT evidence_id, namespace, session_id, role, content_sha256,
-                   toString(role) AS said, actor, observed_at, content,
+                   toString(role) AS said, actor, observed_at, content, source_class,
                    {score} AS lexical, {matched} AS matched
             FROM loom.memory_evidence
             WHERE {" AND ".join(terms)}

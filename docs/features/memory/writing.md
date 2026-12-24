@@ -1950,6 +1950,10 @@ They answer predicate questions without parsing text.
   their other characters share one key. Any other field with no letter or digit
   (punctuation, symbols or marks alone) is refused with 400 `MISSING_IDENTITY_FIELD`.
 - Each field value carries a `state` (`value`, `unknown`, `rejected`, `absent`).
+- A record stores where its text came from (`source_class`): `asserted`, or the `derived`,
+  `external` or `imported` the write declares. A read names the class of a copied record,
+  whose text the fence passes to a model as data
+  ([provenance](../provenance.md#copied-text-reaching-a-model)).
 - `memory.set_from_messages` with `record_schema` and `memory_key` extracts one record.
 
 ### Findings as links

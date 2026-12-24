@@ -49,6 +49,7 @@ def _record(rid: str, *, user_id: str = "u1", version: int = 2, **over: Any) -> 
         "created_at": NOW,
         "updated_at": NOW,
         "tombstoned_at": None,
+        "source_class": "asserted",
     }
     return row | over
 

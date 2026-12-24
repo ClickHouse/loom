@@ -374,7 +374,8 @@ async def writer_head_keys(
 # whoever wrote it (`records_one_a_key`, schemas/pg_migrations/130_record_writer_heads.sql).
 PER_WRITER = frozenset(KINDS[kind].schema for kind in NON_DECISION_KINDS)
 
-# A head's columns, as a write binds them and a read selects them.
+# A head's columns, as a write binds them and a read selects them; `source_class` is ''
+# on a head a build before schemas/pg_migrations/161_record_source_class.sql wrote.
 _HEAD = (
     "org",
     "namespace",
@@ -392,6 +393,7 @@ _HEAD = (
     "created_at",
     "updated_at",
     "version",
+    "source_class",
 )
 _IDS = frozenset({"record_id", "schema_id", "memory_id", "evidence_id"})
 _HEAD_TIMES = ("valid_at", "valid_to", "created_at", "updated_at")
@@ -919,8 +921,8 @@ async def heads_by_ids(
         return [], {}
     rows = await pg.fetch(
         "SELECT record_id::text AS rid, memory_key, memory_id::text AS mid, record_json, "
-        "valid_at, valid_to, updated_at, version::text AS version FROM loom.records "
-        "WHERE org = $1 AND namespace = $2 AND record_id = ANY($3::uuid[]) "
+        "valid_at, valid_to, updated_at, version::text AS version, source_class "
+        "FROM loom.records WHERE org = $1 AND namespace = $2 AND record_id = ANY($3::uuid[]) "
         "ORDER BY updated_at DESC",
         org,
         namespace,

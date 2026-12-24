@@ -51,6 +51,7 @@ def _row(rid: str, version: int, status: str = "active") -> dict[str, Any]:
         "created_at": NOW,
         "updated_at": NOW,
         "tombstoned_at": None,
+        "source_class": "asserted",
     }
 
 

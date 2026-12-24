@@ -85,7 +85,8 @@ INSERT INTO loom.memory_records
     (record_id, org, namespace, schema_id, schema_name, memory_key,
      memory_id, identity_agent, user_id, session_id, record_json,
      status, valid_at, valid_to, version, created_at, updated_at,
-     tombstoned_at, input_namespaces, label_set_id, reach_removed, derived_from_run)
+     tombstoned_at, input_namespaces, label_set_id, reach_removed, derived_from_run,
+     source_class)
 SELECT
     record_id, org, namespace, schema_id, schema_name, memory_key,
     memory_id, identity_agent, user_id, session_id, record_json,
@@ -94,7 +95,7 @@ SELECT
     greatest(version + 1, {{ver:UInt64}}) AS new_version, created_at,
     greatest(updated_at, {{now:DateTime}}) AS new_updated_at,
     {{tombstoned_at:Nullable(DateTime)}} AS new_tombstoned_at, input_namespaces, label_set_id,
-    reach_removed, derived_from_run
+    reach_removed, derived_from_run, source_class
 FROM loom.memory_records FINAL
 WHERE {_ACTIVE}"""
 
@@ -444,7 +445,8 @@ LIMIT {lim:UInt32}"""
 class ActiveRecord(NamedTuple):
     """The key's newest active record, as the record write's fold reads it; read under a
     target and its derived shadow (`active_records_of_key`), with the name it is stored
-    under, its version and the label columns a request's label scope tests it by."""
+    under, its version, the label columns a request's label scope tests it by and the
+    class it stores ('' for none, which the fold reads as copied)."""
 
     record_id: str
     memory_id: str | None
@@ -455,6 +457,7 @@ class ActiveRecord(NamedTuple):
     input_namespaces: tuple[str, ...] = ()
     label_set_id: int = 0
     reach_removed: tuple[str, ...] = ()
+    source_class: str = ""
 
 
 class DecisionRecord(NamedTuple):
@@ -695,7 +698,7 @@ async def key_heads(
 # supersedes across both names.
 _ACTIVE_RECORDS_OF_KEY = f"""
 SELECT namespace, toString(record_id) AS rid, toString(memory_id) AS mid, record_json,
-       created_at, version, input_namespaces, label_set_id, reach_removed
+       created_at, version, input_namespaces, label_set_id, reach_removed, source_class
 FROM loom.memory_records FINAL
 WHERE org = {{org:String}}
   AND namespace IN {{names:Array(String)}}
@@ -740,6 +743,7 @@ def _active(row: Mapping[str, Any]) -> ActiveRecord:
         input_namespaces=tuple(str(e) for e in row.get("input_namespaces") or ()),
         label_set_id=int(row.get("label_set_id") or 0),
         reach_removed=tuple(str(e) for e in row.get("reach_removed") or ()),
+        source_class=str(row.get("source_class") or ""),
     )
 
 
