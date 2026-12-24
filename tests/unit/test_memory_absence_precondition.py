@@ -145,6 +145,26 @@ async def test_absent_set_keeps_expired_physical_head_for_admission(observed: li
         recheck(vars(_row(expired=True, version=2)))
 
 
+@pytest.mark.parametrize("own", [None, "expired"])
+async def test_absent_set_stored_apart_is_refused_over_the_targets_live_head(
+    observed: list[Any], own: str | None
+) -> None:
+    # A reader of both names is served the shadow's row in place of the target's live
+    # head: `absent` fails over that head, with its hash, whatever the shadow holds.
+    target = _row()
+    w = _state(_row(expired=True) if own else None)
+    before, w.target_head = w.existing, target
+    with pytest.raises(HTTPException) as exc:
+        await write._set_check_if_match(w)
+    assert exc.value.status_code == 409
+    assert exc.value.detail["current_sha256"] == write.served_sha256(target)
+    assert w.existing is before
+    # A target head that expired holds no key either.
+    w.target_head = _row(expired=True)
+    await write._set_check_if_match(w)
+    assert w.existing is before and observed == []
+
+
 async def test_absent_set_treats_expiry_boundary_as_absent(observed: list[Any]) -> None:
     row = _row(expired=True)
     row = row.model_copy(update={"expires_at": _NOW})

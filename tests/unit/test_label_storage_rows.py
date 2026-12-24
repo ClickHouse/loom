@@ -561,10 +561,10 @@ async def test_only_a_write_stored_apart_reads_the_targets_head_too(
 ) -> None:
     target = _other_head(label_set_id=0)
     reads = _over_target(monkeypatch, target)
-    _task, head, _holder, beside = await memory_write._set_fetch_existing(_body(label), None)
+    got = await memory_write._set_fetch_existing(_body(label), None)
     assert reads == read
     # An unlabelled write continues the target's head itself, and reads no second one.
-    assert (head, beside) == ((None, target) if label else (target, None))
+    assert (got.head, got.target_head) == ((None, target) if label else (target, None))
 
 
 @pytest.mark.parametrize("mode", ["read_only", "no_delete"])
@@ -590,6 +590,50 @@ async def test_a_labelled_write_over_a_code_members_key_of_its_target_is_refused
         await memory_write._memory_set_once(_body(LABELLED))
     assert refused.value.status_code == 403 and refused.value.detail["memory_key"] == "k"
     assert "ana" not in json.dumps(refused.value.detail)
+
+
+@pytest.mark.parametrize("label", [LABELLED, None])
+async def test_a_create_only_write_over_a_live_key_of_its_target_is_refused(
+    monkeypatch: pytest.MonkeyPatch, label: LabelSet | None
+) -> None:
+    """A reader of both names is served a row stored apart in place of the target's live
+    head: `absent` fails over that head for a labelled write as it does unlabelled, with
+    the head's hash."""
+    import server.memory.store as memory_repo
+
+    target = memory_repo.MemoryRow(
+        memory_id="m-target",
+        org="acme",
+        namespace="c",
+        agent="a",
+        user_id="-",
+        session_id="-",
+        memory_key="k",
+        memory_type="semantic",
+        value="ours",
+        confidence=1.0,
+        created_at=NOW,
+        version=1,
+        expires_at=None,
+        pinned=False,
+        status="active",
+    )
+    _over_target(monkeypatch, target)
+
+    async def unset(*_: Any, **__: Any) -> None:
+        return None
+
+    async def decided(w: _SetWrite, *_: Any, **__: Any) -> None:
+        await memory_write._set_check_if_match(w)
+
+    monkeypatch.setattr(memory_write, "_set_expiry", unset)
+    monkeypatch.setattr(memory_write, "_evidence_class", unset)
+    monkeypatch.setattr(memory_write, "_review_outcome", unset)
+    monkeypatch.setattr(memory_write, "_set_decided", decided)
+    with pytest.raises(HTTPException) as refused:
+        await memory_write._memory_set_once(_body(label, if_match_sha256="absent"))
+    assert refused.value.status_code == 409
+    assert refused.value.detail["current_sha256"] == memory_write.served_sha256(target)
 
 
 @pytest.mark.parametrize("own", [True, False])
@@ -660,7 +704,8 @@ MINE, THEIRS = _peer("m1", "c~derived"), _peer("m2", "c")
 def test_a_labelled_write_disputes_the_rows_of_its_own_set_alone(verdict: str) -> None:
     """A write stored apart flags and retires the rows stored beside it, of its own label
     set, never the target's: their marks would show a reader of the target alone a change
-    made from what it may not read. With none of its own left, the write is clear."""
+    made from what it may not read. With none of its own left, the write is clear. It owes
+    the conflict resolver nothing, since the resolver reads no shadow row."""
     from server.memory.app.set_commit import _within_shadow
 
     def result(*peers: ConflictPeer) -> ConflictResult:
@@ -670,12 +715,13 @@ def test_a_labelled_write_disputes_the_rows_of_its_own_set_alone(verdict: str) -
         )
 
     kept = _within_shadow(result(MINE, THEIRS), "c~derived")
-    assert (kept.verdict, kept.peers) == (verdict, [MINE])
+    assert (kept.verdict, kept.peers, kept.review) == (verdict, [MINE], False)
     assert kept.refined_peers == ([MINE] if verdict == "refines" else [])
     cleared = _within_shadow(result(THEIRS), "c~derived")
     assert (cleared.verdict, cleared.peers, cleared.refined_peers) == ("clear", [], [])
-    # What the check owed the conflict resolver it still owes.
-    assert cleared.review is True
+    assert cleared.review is False
+    near = ConflictResult(verdict="clear", peers=[], review=True)  # a peer under the threshold
+    assert _within_shadow(near, "c~derived").review is False
     merge = ConflictResult(verdict="merge", peers=[THEIRS], existing_memory_id="m2")
     assert _within_shadow(merge, "c~derived") is merge
 
@@ -696,10 +742,14 @@ async def test_two_contradicting_writes_of_one_label_set_surface_a_conflict(
         return SimpleNamespace(check_kwargs=dict, policy="")
 
     marked: list[tuple[str, list[str]]] = []
+    owed_in: list[str] = []
 
     async def mark(*, new_memory_id: str, peer_ids: list[str], namespace: str, **_: Any) -> str:
         marked.append((namespace, peer_ids))
         return "conflict"
+
+    async def owed(result: ConflictResult, *, namespace: str, **_: Any) -> None:
+        owed_in.append(namespace)
 
     async def nothing(*_: Any, **__: Any) -> None:
         return None
@@ -710,7 +760,7 @@ async def test_two_contradicting_writes_of_one_label_set_surface_a_conflict(
     monkeypatch.setattr(set_commit, "_insert_row_and_vector", nothing)
     monkeypatch.setattr(set_commit.after_write, "index_late_rows", lambda *a, **k: None)
     monkeypatch.setattr(conflicts, "check_on_commit", check)
-    monkeypatch.setattr(conflicts, "same_key_mark", nothing)
+    monkeypatch.setattr(conflicts, "same_key_mark", owed)
     monkeypatch.setattr(conflicts, "mark_peers_conflicted", mark)
     w = _SetWrite(
         input=_body(LABELLED),
@@ -728,6 +778,8 @@ async def test_two_contradicting_writes_of_one_label_set_surface_a_conflict(
     assert [p.memory_id for p in peers] == ["m1"]
     landed = await set_commit._set_dual_write(w, None, cfg, result)
     assert landed.verdict == "conflict" and marked == [("c~derived", ["m1"])]
+    # Whether the row is owed the resolver is asked where it is stored.
+    assert owed_in == ["c~derived"]
 
 
 # --- the key lock and the label state of a memory write -----------------------------------

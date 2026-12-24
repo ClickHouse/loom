@@ -527,7 +527,10 @@ never drains, and its latest writes are the ones reads need judged), the re-chec
 oldest. A row still owed after `LOOM_MEMORY_CONFLICT_RESOLVER_MAX_OWED_AGE_DAYS` (30) days
 is no longer judged; it stays as it was written. The age is its vector row's, the write
 time of the revision owed. Neither reads a namespace that
-`namespace.delete` soft-deleted; its rows are judged if it is registered again.
+`namespace.delete` soft-deleted; its rows are judged if it is registered again. Neither
+reads a derived shadow: it holds rows of several label sets under no policy of its own,
+so a pair a labelled write flags there waits for a person
+([labels](labels.md#storing-a-labelled-write)).
 
 **The cluster.** A row is judged against up to `LOOM_MEMORY_CONFLICT_RESOLVER_MAX_PEERS`
 (8) live peers of its `memory_type`, nearest first, at cosine

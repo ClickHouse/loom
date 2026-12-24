@@ -42,7 +42,7 @@ from server.core import label_scope, pg
 from server.core.ch import get_client
 from server.core.errors import AuthInsufficientError, IdentityIncompleteError
 from server.core.hashing import sha256_value_json
-from server.core.naming import is_anonymous_user
+from server.core.naming import is_anonymous_user, is_shadow
 from server.core.vectors.index import methods
 from server.core.vectors.index.classes import Method
 from server.identity.app.request_scope import request_narrowed, request_scope
@@ -236,10 +236,14 @@ async def same_key_mark(
     retires the older row itself, nor `append_only`, nor for the anonymous user
     (`keys_held_elsewhere`), nor for a row judged alone (a definition, requirement,
     hypothesis or experiment), whose key is its identity, nor for an undecided row or a
-    distilled event, which disputes nothing. One query; fail-open."""
+    distilled event, which disputes nothing. `namespace`: where the row is stored; a row
+    in a derived shadow, whose rows the resolver never reads, is owed nothing. One query;
+    fail-open."""
     from server.memory.app.key_supersession import keys_held_elsewhere
     from server.memory.store.conflict_resolver import OWED_MARK
 
+    if is_shadow(namespace):
+        return None
     mark = resolver_mark(result)
     if mark is not None or not settings.memory_conflict_resolver_enabled:
         return mark

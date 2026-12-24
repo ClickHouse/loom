@@ -190,8 +190,8 @@ class Served:
 @pytest.fixture
 async def served(monkeypatch: pytest.MonkeyPatch, mint_test_token: Any) -> AsyncIterator[Served]:
     """The real operations, gates and handlers over HTTP and MCP in this process, on a
-    server that requires a token. This process sends no heartbeat, so the fleet is what the test sets,
-    and records no read: each write here declares its label."""
+    server that requires a token. This process sends no heartbeat, so the fleet is what the
+    test sets, and records no read: each write here declares its label."""
     os.environ.get("LOOM_CH_HOST") or pytest.skip("LOOM_CH_HOST not set")
     from fastapi import FastAPI
 

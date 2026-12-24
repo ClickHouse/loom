@@ -1159,6 +1159,29 @@ async def test_a_definition_is_never_owed_for_a_key_another_session_holds(monkey
     assert mark is None
 
 
+@pytest.mark.parametrize("review", [True, False])
+async def test_a_row_in_a_derived_shadow_is_never_owed(monkeypatch, review: bool) -> None:
+    # The resolver reads no shadow row: neither the check's ask nor a key another session
+    # holds marks one owed.
+    from server.memory.app import conflicts, key_supersession
+    from server.memory.domain.conflicts import ConflictResult
+    from server.settings import settings
+
+    async def keys_held_elsewhere(**kw: Any) -> set[str]:
+        raise AssertionError("a row in a shadow reads no other session's rows")
+
+    monkeypatch.setattr(settings, "memory_conflict_resolver_enabled", True)
+    monkeypatch.setattr(key_supersession, "keys_held_elsewhere", keys_held_elsewhere)
+    mark = await conflicts.same_key_mark(
+        ConflictResult(verdict="conflict" if review else "clear", peers=[], review=review),
+        org="o",
+        namespace="ns~derived",
+        memory_row=_live("n1"),
+        policy="auto_reinforce",
+    )
+    assert mark is None
+
+
 async def test_a_record_that_fails_is_owed_to_the_repair(monkeypatch) -> None:
     """Every path that records a retirement (value updates, bulk writes, the triples
     repair, point writes) goes through record_or_owe: a failed record is an intent."""

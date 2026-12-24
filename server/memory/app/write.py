@@ -8,7 +8,7 @@ import logging
 import time
 from collections.abc import Awaitable, Iterable
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, NamedTuple
 
 from fastapi import HTTPException
 
@@ -274,13 +274,21 @@ async def _guard_heads(
     holder: PinnedHolder | None,
 ) -> tuple[bool, MemorySetOutput | None]:
     """`_guard_existing_row` over the write's own live head (`existing`), then
-    `_guard_other_head` over each head of `others`: the key's head of another label set
-    where the row lands, and for a write stored apart the target's own head."""
+    `_guard_other_head` over each head of `others` (`_served_in_place_of`) until one
+    refuses."""
     restated, refusal = await _guard_existing_row(existing, input, retyped_from, holder)
     for head in others:
-        if refusal is None:
-            refusal = _guard_other_head(head, input, retyped_from)
+        if refusal is not None:
+            break
+        refusal = _guard_other_head(head, input, retyped_from)
     return restated, refusal
+
+
+def _served_in_place_of(own: Any, head: Any, target_head: Any) -> tuple[Any, ...]:
+    """The heads a reader is served the write's row in place of, though the write does not
+    continue them: the key's head where the row lands when another label set wrote it
+    (`own` is None), and for a write stored apart the target's own head."""
+    return (target_head,) if own is not None else (head, target_head)
 
 
 def _guard_other_head(
@@ -523,22 +531,31 @@ async def _set_resolve_type(input: MemorySetInput) -> tuple[MemorySetInput, str,
     return input, resolved_memory_type, retyped_from
 
 
-async def _set_fetch_existing(
-    input: MemorySetInput, ch: Any
-) -> tuple[Any, Any, PinnedHolder | None, Any]:
+class _KeyReads(NamedTuple):
+    """What phase 2 of memory.set read (`_set_fetch_existing`)."""
+
+    # The scheduled write-config prefetch.
+    cfg_task: Any
+    # The key's live head where the row lands, or under Postgres its deleted head too.
+    head: Any
+    # The pinned row that holds the key and scope under any identity.
+    holder: PinnedHolder | None
+    # The target's live head, read for a write stored apart alone.
+    target_head: Any
+
+
+async def _set_fetch_existing(input: MemorySetInput, ch: Any) -> _KeyReads:
     """Phase 2 of memory.set: the row under this key, the pinned row that holds the key and
     scope under any identity, the target's head for a write stored apart, and the
     write-config prefetch.
 
-    Returns (the scheduled write-config task, the key's head or None, that pinned row or
-    None, the target's live head or None): the key's live head where the row lands, or
-    under Postgres its deleted head too. Read whatever the caller's label scope leaves out,
-    on either authority: the write goes above the head, keeps its memory_id and label
-    columns, and answers to its lock and pin. A write stored apart (`_stored_in`) is served
-    in place of the target's head to a reader of both names, so it answers to that head's
-    lock, pin and writer too (`_guard_other_head`); any other write reads no second head. A
-    write that pins asks for no pinned row, but for an agent's, which may stand beside no
-    protected one.
+    The heads are read whatever the caller's label scope leaves out, on either authority:
+    the write goes above the head, keeps its memory_id and label columns, and answers to
+    its lock and pin. A write stored apart (`_stored_in`) is served in place of the
+    target's head to a reader of both names, so it answers to that head's lock, pin, writer
+    and `absent` precondition too (`_guard_other_head`, `_set_check_if_match`); any other
+    write reads no second head. A write that pins asks for no pinned row, but for an
+    agent's, which may stand beside no protected one.
     """
     # Fetch existing up front to preserve fields that survive an update
     # (created_at, expires_at). Single read, reused below. The namespace's
@@ -575,7 +592,7 @@ async def _set_fetch_existing(
                 )
             )
         head, holder, *target = await gather_or_cancel(*reads)
-    return _cfg_task, head, holder, target[0] if target else None
+    return _KeyReads(_cfg_task, head, holder, target[0] if target else None)
 
 
 async def _set_expiry(
@@ -757,16 +774,19 @@ async def _set_check_if_match(w: _SetWrite) -> None:
     Under Postgres a hash is checked against the strong head the guards checked, which the
     commit holds the write to (`commit_set_rows`); on ClickHouse it re-reads strongly under
     the key lock. Absence uses the head the guards checked, keeping an expired physical row
-    for exact commit admission. A live head the caller's label scope leaves out meets no
-    precondition, `absent` included, since the write would go above it: its 409 names none
-    of the head and says no hash holds (`hidden_head_refusal`).
+    for exact commit admission, and for a write stored apart the target's live head too,
+    which a reader of both names would no longer meet. A live head the caller's label scope
+    leaves out meets no precondition, `absent` included, since the write would go above it:
+    its 409 names none of the head and says no hash holds (`hidden_head_refusal`).
     """
     input, existing = w.input, w.existing
     if not input.if_match_sha256:
         return
     if input.if_match_sha256 == "absent":
         if _absent(existing):
-            return
+            existing = w.target_head
+            if _absent(existing):
+                return
     elif not pg.enabled():
         import server.memory.store as memory_repo
 
@@ -1145,10 +1165,10 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
     # holds the write to.
     policy = await pg_memory.policy_generations(input.org) if pg.enabled() else {}
     # Same key, same bytes → a reinforcement. A lock or a pin refuses a changed value before
-    # anything is embedded, and a head the row is served in place of (another label set's,
-    # or the target's for a write stored apart) any write that replaces it.
-    others = (target_head,) if own is not None else (head, target_head)
-    _restated, _pin_refusal = await _guard_heads(existing, others, input, retyped_from, holder)
+    # anything is embedded, and one on a head the row is served in place of any write.
+    _restated, _pin_refusal = await _guard_heads(
+        existing, _served_in_place_of(own, head, target_head), input, retyped_from, holder
+    )
     held = _restated and protection_gate.holds(existing)
     if held and existing is not None:
         resolved_memory_type = existing.memory_type  # `_as_held` keeps it
@@ -1184,6 +1204,7 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
         persons_pin=persons_pin,
         hold_mark=await _pin_maker(input),
         head=head,
+        target_head=target_head,
         evidence_class=await _evidence_class(input, existing if _restated else None),
         policy=policy,
     )

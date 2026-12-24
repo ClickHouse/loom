@@ -545,9 +545,11 @@ target's own tables is not written: a row in a shadow flags, retires and refines
 the target, projects no entity edge or stated relation, and runs no restate probe. Its
 `conflict` and `refines` verdicts keep the shadow rows of its own label set alone, which it
 flags and retires in the shadow as any write does, and with none of them left the write is
-clear (`set_commit._within_shadow`). A
-labelled write that merges into a target row adds that row no evidence and links none of
-its relations to it, since the row's readers may not read what the write was derived from.
+clear (`set_commit._within_shadow`). The conflict resolver judges no shadow row: a shadow
+holds rows of several label sets under no policy of its own, so a pair a labelled write
+flags there waits for a person, and its row is owed no judgement. A labelled write that
+merges into a target row adds that row no evidence and links none of its relations to it,
+since the row's readers may not read what the write was derived from.
 
 A shadow holds one row per key or address, of whichever label set wrote it last. A write
 reads that head in the shadow alone, and continues it only when its own label set wrote it
@@ -562,14 +564,16 @@ document that drops a held source tag, each refusal naming only the key or addre
 caller sent (`write._guard_other_head`). The target's own live head at the key holds the
 same way: a reader of both names is served the shadow's row in place of it, so a
 `memory.set` stored apart reads it beside the shadow's head and meets its lock, pin and
-code-namespace writer as it would another set's. The reply's `chunks_superseded` counts the chunks
-of the write's own label set alone. A conditional `memory.set` compares its hash against
-the head it would continue. A document stored in a shadow keeps its claim, head and own
-effects there; a `derived_from` entry that names no namespace still names the target; a
-write that sends `replaces` is refused 422, and a write the review would hold as a draft is
-refused 403 `review_required`, since no reviewer of the target reads a draft stored apart.
-A labelled `memory.set` the review rule would hold as a proposal, or that sends `proposed`,
-is refused 403 `review_required` for the same reason.
+code-namespace writer as it would another set's. The reply's `chunks_superseded` counts
+the chunks of the write's own label set alone. A conditional `memory.set` compares its
+hash against the head it would continue; its `absent` fails over the target's live head
+too, as the same write unlabelled does (409 `PRECONDITION_FAILED` with that head's hash).
+A document stored in a shadow keeps its claim, head and own effects there; a
+`derived_from` entry that names no namespace still names the target; a write that sends
+`replaces` is refused 422, and a write the review would hold as a draft is refused 403
+`review_required`, since no reviewer of the target reads a draft stored apart. A labelled
+`memory.set` the review rule would hold as a proposal, or that sends `proposed`, is
+refused 403 `review_required` for the same reason.
 No index is built, and no method, cluster or copy kept, for a shadow: `state.write_build`,
 `write_method` and `write_slot` refuse one, a chunk write takes no copy row of a shadow's
 chunk (`vector_copy.holds`) and the copy back-fill walks no shadow, so no index, cluster

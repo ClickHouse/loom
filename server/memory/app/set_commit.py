@@ -51,7 +51,7 @@ from server.memory.app.set_entities import declared_entities
 from server.memory.app.triple_projections import project_stated_relations
 from server.memory.app.write_fence import lift_after_insert, lift_before_insert
 from server.memory.domain import fact_scope, memory_stage, protection
-from server.memory.domain.conflicts import conflict_date, pinned_peer_text
+from server.memory.domain.conflicts import ConflictResult, conflict_date, pinned_peer_text
 from server.memory.domain.embed_text import embedding_texts
 from server.memory.domain.memory_types import judged_alone
 from server.memory.domain.record_kinds import carry_state
@@ -336,6 +336,9 @@ class _SetWrite:
     # Postgres a deleted head too: what the version is drawn above and the commit holds
     # the write to (`commit_set_rows`). `existing` is the live head the write continues.
     head: Any = None
+    # For a write stored apart, the target's live head at the key, which a reader of both
+    # names is served the new row in place of.
+    target_head: Any = None
     writer_actor: str = ""
     source_class: str = ""
     # The evidence class the row stores: the caller's once every live process stores it,
@@ -1033,16 +1036,20 @@ async def _pg_peer_rows(w: _SetWrite, cfg: Any) -> str:
     return str(policy)
 
 
-def _within_shadow(result: Any, shadow: str) -> Any:
+def _within_shadow(result: ConflictResult, shadow: str) -> ConflictResult:
     """`result` for a write stored in `shadow`: a `conflict` or `refines` verdict over the
     peers stored there alone, the rows of the write's own label set, which have its readers.
     A mark or a retirement of a row of the target would show a reader of the target alone
-    a change made from what it may not read. With no such peer left the write is clear."""
+    a change made from what it may not read. With no such peer left the write is clear. It
+    owes the conflict resolver nothing, since the resolver reads no shadow row."""
+    if result.review:
+        result = replace(result, review=False)
     if result.verdict not in ("conflict", "refines"):
         return result
     peers = [p for p in result.peers if p.namespace == shadow]
     refined = [p for p in result.refined_peers if p.namespace == shadow]
-    if refined if result.verdict == "refines" else peers:
+    kept = refined if result.verdict == "refines" else peers
+    if kept:
         return replace(result, peers=peers, refined_peers=refined)
     return replace(result, verdict="clear", peers=[], refined_peers=[])
 
@@ -1326,11 +1333,11 @@ async def _set_dual_write(w: _SetWrite, ch: Any, _cfg: Any, conflict_result: Any
     embedder, excerpt, embedding = w.embedder, w.excerpt, w.embedding
     key_embedding, key_text = w.key_embedding, w.key_text
     # Owed a judgement when the check asks the conflict resolver to look, or another
-    # session holds this key.
+    # session holds this key where the row lands.
     mark = await same_key_mark(
         conflict_result,
         org=input.org,
-        namespace=input.namespace,
+        namespace=w.stored_in,
         memory_row=memory_row,
         policy=_cfg.policy,
     )
