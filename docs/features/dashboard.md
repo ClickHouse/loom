@@ -3057,7 +3057,9 @@ selected** count the ones ticked. Accept sends the draft's own
 `namespace.register_ontology` write, one draft at a time, and then shows "customer:
 Accepted" in place of the buttons; a bulk accept says "Accepted 1 of 2…" as it goes,
 keeps each draft it has still to send out of the selection with its buttons locked, and
-names each draft that failed. Reject shows "customer: Rejected" at once and raises a notice
+names each draft that failed. An accept or a reject of a name the namespace stored after
+the drafts were read is refused: the draft shows who changed it and when, and **Refresh
+drafts**. Reject shows "customer: Rejected" at once and raises a notice
 with **Undo**, which has no clock: the rejects are held while it shows, and Undo sends
 nothing and gives the drafts their buttons back. They are sent when the notice leaves (its
 close button, or pushed off by later notices), before the card is read again (the card
