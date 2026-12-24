@@ -70,7 +70,7 @@ import shlex
 import sys
 import unicodedata
 from collections.abc import Callable, Mapping, Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, tzinfo
 from http import HTTPStatus
 from pathlib import Path
 from typing import Any, Literal, get_args, get_origin
@@ -2020,14 +2020,16 @@ def _tags_pending_lines(out: dict[str, Any]) -> list[str]:
     return _source_lines(out, lines_of)
 
 
-def _utc_minute(raw: Any) -> str:
-    """An ISO time of an answer as `2026-12-13 15:05 UTC`; as sent when it does not read."""
+def _minute(raw: Any, zone: tzinfo | None = UTC) -> str:
+    """An ISO time of an answer to the minute in `zone`, the local zone for None, as
+    `2026-12-13 15:05 UTC`: UTC when it names no offset, and as sent when it does not
+    read."""
     try:
         at = datetime.fromisoformat(str(raw))
     except ValueError:
         return _one_line(str(raw))
-    at = at.replace(tzinfo=UTC) if at.tzinfo is None else at.astimezone(UTC)
-    return at.strftime("%Y-%m-%d %H:%M UTC")
+    at = at if at.tzinfo is not None else at.replace(tzinfo=UTC)
+    return at.astimezone(zone).strftime("%Y-%m-%d %H:%M %Z")
 
 
 def _cancel_command(args: argparse.Namespace, name: str, change: dict[str, Any]) -> str:
@@ -2069,7 +2071,7 @@ def _governance_lines(args: argparse.Namespace, out: dict[str, Any]) -> list[str
                 continue
             line = (
                 f"{name}: {change.get('documents', 0)} documents will be deleted at "
-                f"{_utc_minute(change.get('deletes_at'))} ({_one_line(str(change.get('id')))})."
+                f"{_minute(change.get('deletes_at'))} ({_one_line(str(change.get('id')))})."
             )
             stop = _cancel_command(args, stored_name, change)
             if change.get("confirmed_by") is not None and stop:

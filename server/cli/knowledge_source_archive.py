@@ -28,7 +28,6 @@ import hashlib
 import json
 import math
 import os
-import re
 import sys
 import zipfile
 from collections.abc import Mapping, Sequence
@@ -54,7 +53,7 @@ from server.cli._client import (
     stored_without,
     unapplied,
 )
-from server.cli.knowledge_source import _common, _one_line, _phrase, _principal
+from server.cli.knowledge_source import _common, _minute, _one_line, _phrase, _principal
 
 # not a setting: half the 64 MiB knowledge_upload_max_bytes default, so a part fits under it
 ARCHIVE_PART_BYTES: Final = 32 * 2**20
@@ -63,14 +62,13 @@ UPLOAD_TRIES: Final = 5  # not a setting: sends of one part on no answer, a 429 
 # The waits between those sends when the answer names none.
 UPLOAD_BACKOFF_S: Final = (2.0, 5.0, 15.0, 30.0)
 UPLOAD_TIMEOUT_S: Final = 300.0  # not a setting: one part's send over a slow link
-# A channel id as the export and the op hold it; any other `--channel` value is a name.
-CHANNEL_ID: Final = re.compile(r"[CG][A-Z0-9]{8,}")
 NAMES_SHOWN: Final = 10  # the export's channel names a `--channel` refusal lists
 # The states whose counts rise while the job is followed; a queued job still holds its
 # preview's.
 RISING: Final = frozenset({"previewing", "running", "cancelling", "undo_queued", "undoing"})
-# The states a job's figures come from its preview in.
-PLANNED: Final = frozenset({"previewed", "expired", "superseded", "queued"})
+# The states whose job is yet to write what its figures count; a job that ended unconfirmed
+# would have written them.
+TO_WRITE: Final = frozenset({"previewing", "previewed", "queued"})
 # Answers after which a part is sent again: no answer (a dropped connection, a timeout), a
 # rate limit or an overloaded server.
 RESENT: Final = frozenset({0, 429, 503})
@@ -258,7 +256,7 @@ def _channel_ids(f: IO[bytes], path: Path, values: Sequence[str]) -> tuple[str, 
     """The `--channel` values as channel ids, in the order given and each once: an id as
     given, a name, with or without its `#`, looked up in the export's channel lists. None
     once a name the export does not hold, or lists that cannot be read, are printed."""
-    names = [v.removeprefix("#") for v in values if not CHANNEL_ID.fullmatch(v)]
+    names = [v.removeprefix("#") for v in values if not _is_channel_id(v)]
     held = _export_channels(f, path) if names else {}
     if held is None:
         return None
@@ -269,8 +267,17 @@ def _channel_ids(f: IO[bytes], path: Path, values: Sequence[str]) -> tuple[str, 
             file=sys.stderr,
         )
         return None
-    ids = [v if CHANNEL_ID.fullmatch(v) else held[v.removeprefix("#")] for v in values]
+    ids = [v if _is_channel_id(v) else held[v.removeprefix("#")] for v in values]
     return tuple(dict.fromkeys(ids))
+
+
+def _is_channel_id(value: str) -> bool:
+    """Whether a `--channel` value is a channel's or a private group's id, by the rule the
+    export's channel lists are read with (a direct message is never imported); any other
+    value is a name."""
+    from server.knowledge.domain.slack import CONVERSATION_RE
+
+    return not value.startswith("D") and CONVERSATION_RE.fullmatch(value) is not None
 
 
 def _export_channels(f: IO[bytes], path: Path) -> dict[str, str] | None:
@@ -449,10 +456,10 @@ class _Run:
         limits = self.limits()
         if limits is None:
             return 1
-        self.name_preview(jobs, export)
         parts = self.parts(export, *limits)
         if parts is None:
             return 1
+        self.name_preview(jobs, export)
         try:
             ids = self.upload(export, parts)
         except KeyboardInterrupt:
@@ -521,8 +528,8 @@ class _Run:
         return False
 
     def name_preview(self, jobs: Sequence[Mapping[str, Any]], export: _Export) -> None:
-        """A preview waiting for its confirm, named with the command that confirms it before
-        the upload replaces it."""
+        """A preview waiting for its confirm, named with the command that confirms it once
+        the export is within the limits, before the upload replaces it."""
         for job in jobs:
             if _text(job, "state") == "previewed":
                 job_id, documents = _text(job, "job_id"), _planned(job)
@@ -603,10 +610,12 @@ class _Run:
                 {"part": i, "upload_id": upload_id, "sha256": sha}
             )
             return upload_id
-        # A part not stored is kept too, so a script that reads the document after exit 1
-        # sees which part failed and why.
-        self.doc.setdefault(UPLOAD, []).append({"part": i, "sha256": sha, **_kept(status, out)})
+        # A part not stored as sent is kept too, so a script that reads the document after
+        # exit 1 sees which part failed and why.
+        failed: dict[str, Any] = {"part": i, "sha256": sha, **_kept(status, out)}
         if status == 201:
+            # The id and the hash the server stored the part under.
+            failed |= {"upload_id": upload_id, "stored_sha256": out.get("sha256")}
             line = f"Part {i} of {parts} was stored under another hash. {_EXPIRE}"
         elif status == 413:
             line = (
@@ -620,7 +629,8 @@ class _Run:
             )
         else:
             self.refused(UPLOAD, status, out)
-            return None
+            line = _EXPIRE
+        self.doc.setdefault(UPLOAD, []).append(failed)
         print(line, file=sys.stderr)
         return None
 
@@ -880,15 +890,19 @@ def _stale_undo(status: int, out: Mapping[str, Any]) -> str | None:
 
 
 def _count_lines(job: Mapping[str, Any]) -> list[str]:
-    """A job's figures: from its preview until its import starts, else its own. Channels,
-    messages, threads and documents; the messages skipped per reason and the day files
-    never read per reason, most first, each in the dashboard's words with its code; the
-    live status of each channel the source does not read live; and the setting behind a
-    count that has one. None for counts with nothing in them yet."""
+    """A job's figures, as the dashboard's Jobs section reads them. Only a confirmed import
+    writes, so until its import starts they are its preview's (its counts so far before
+    there is one): to write, or, for a job that ended unconfirmed, what would have been
+    written. Channels, messages, threads and documents; the messages skipped per reason
+    and the day files never read per reason, most first, each in the dashboard's words
+    with its code; the live status of each channel the source does not read live; and the
+    setting behind a count that has one. None for counts with nothing in them yet."""
     from server.knowledge.domain.archive_jobs import ARCHIVE_SETTINGS
 
-    planned = _text(job, "state") in PLANNED and isinstance(job.get("preview"), dict)
-    held = _object(job.get("preview") if planned else job.get("counts"))
+    state, preview = _text(job, "state"), job.get("preview")
+    # A queued import has written nothing yet: its own counts are zero.
+    written = bool(_text(job, "confirmed_at")) and state != "queued"
+    held = _object(preview if not written and isinstance(preview, dict) else job.get("counts"))
     n = {key: _whole(value) for key, value in held.items()}
     if not (n.get("channels_found") or n.get("messages") or n.get("days_total")):
         return []
@@ -897,13 +911,14 @@ def _count_lines(job: Mapping[str, Any]) -> list[str]:
         f"{n.get('channels_importable', 0):,} importable",
         f"messages: {n.get('messages', 0):,} read, in {n.get('threads', 0):,} threads",
     ]
-    if planned:
+    if written:
+        lines.append(f"documents: {n.get('documents', 0):,} written")
+    else:
+        planned = "to write" if state in TO_WRITE else "would have been written"
         lines.append(
-            f"documents: {n.get('documents', 0):,} to write, "
+            f"documents: {n.get('documents', 0):,} {planned}, "
             f"{n.get('documents_held_live', 0):,} already held by live sync"
         )
-    else:
-        lines.append(f"documents: {n.get('documents', 0):,} written")
     for title, key, unit in (
         ("skipped", "skipped", "messages"),
         ("not read", "not_read", "day files"),
@@ -1076,13 +1091,8 @@ def _starting(out: Mapping[str, Any]) -> str:
 
 
 def _local(text: str) -> str:
-    """An ISO time in the local zone to the minute; a text that is no time as it is."""
-    try:
-        when = datetime.fromisoformat(text)
-    except ValueError:
-        return text
-    when = when if when.tzinfo is not None else when.replace(tzinfo=UTC)
-    return when.astimezone().strftime("%Y-%m-%d %H:%M %Z")
+    """An ISO time to the minute in the zone of the person who runs the command."""
+    return _minute(text, None)
 
 
 def _mib(n: int) -> str:

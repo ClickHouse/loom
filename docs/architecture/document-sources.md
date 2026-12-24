@@ -4209,7 +4209,8 @@ and jobs from `knowledge.source.inspect` and stops on the source's open job, as 
 run checks it before the org's job cap that the job counts toward, then reads the limits
 and that cap from the op's probe, all before it uploads anything; it then uploads the
 export in 32 MiB parts, sends the dry run, follows the preview, and confirms it by the
-source's name with the job's own `preview_sha256`. Its `--job`, `--cancel` and `--undo` pick up, stop and undo a job.
+source's name with the job's own `preview_sha256`. Its `--job`, `--cancel` and `--undo`
+pick up, stop and undo a job.
 
 **The op.** `server/knowledge/app/archive_import.py` serves four modes, `dry_run` with
 `upload_ids`, `confirm` with `preview_sha256`, `cancel_job`, and `undo_job` with `dry_run`

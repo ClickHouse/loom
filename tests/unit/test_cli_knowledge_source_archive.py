@@ -287,6 +287,8 @@ def test_an_export_over_the_servers_limits_uploads_nothing(
 ) -> None:
     detail = {"code": "MODE_REQUIRED", "message": "a dry run needs upload_ids", **limits}
     importing(server)
+    # A preview waiting for its confirm is named only before an upload that replaces it.
+    server.inspects = [listing(previewed())]
     server.replies["probe"] = [(422, {"detail": detail})]
     assert run(str(export)) == 1
     assert server.parts == [] and server.ops() == ["inspect", "probe"]
@@ -431,9 +433,10 @@ def test_channel_names_resolve_from_the_export(
         archive.writestr("general/2026-01-02.json", "[]")
     importing(server, listing(previewed()))
     argv = ["--channel", "general", "--channel", "#ops", "--channel", "C0ABCDEF12"]
-    assert run(str(path), *argv, "--channel", "leads", "--dry-run") == 0
+    assert run(str(path), *argv, "--channel", "C0SHORT", "--channel", "leads", "--dry-run") == 0
     [dry_run] = server.sent("dry_run")
-    assert dry_run["channels"] == ["C0GENERAL1", "C0OPS00001", "C0ABCDEF12", "G0LEADS001"]
+    ids = ["C0GENERAL1", "C0OPS00001", "C0ABCDEF12", "C0SHORT", "G0LEADS001"]
+    assert dry_run["channels"] == ids
     server.calls.clear()
     capsys.readouterr()
     assert run(str(path), "--channel", "random") == 2
@@ -474,6 +477,18 @@ def test_a_413_names_the_upload_limit(
         "Part 1 of 3 (0.0 MiB) is over the server's upload limit (knowledge_upload_max_bytes); "
         "ask an operator to raise it."
     )
+
+
+def test_any_other_refusal_of_a_part_says_the_parts_expire(
+    server: Server, export: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    importing(server)
+    server.uploads = [(422, {"detail": {"code": "BAD_REQUEST", "message": "bad sha256"}})]
+    assert run(str(export)) == 1
+    assert len(server.parts) == 1 and "dry_run" not in server.ops()
+    refusal, expire = capsys.readouterr().err.strip().splitlines()
+    assert refusal.startswith("knowledge.upload → ") and "bad sha256" in refusal
+    assert expire == "Parts already uploaded expire on their own; run the command again."
 
 
 def test_a_429_is_retried_after_its_wait(server: Server, export: Path) -> None:
@@ -544,12 +559,24 @@ def test_a_part_stored_under_another_hash_records_nothing(
     importing(server)
     other = {"upload_id": "00000001-0000-4000-8000-000000000000", "sha256": "0" * 64}
     server.uploads = [(201, other)]
-    assert run(str(export)) == 1
+    assert run(str(export), "--json") == 1
     assert len(server.parts) == 1 and "dry_run" not in server.ops()
-    assert capsys.readouterr().err.strip() == (
+    printed = capsys.readouterr()
+    assert printed.err.strip() == (
         "Part 1 of 3 was stored under another hash. "
         "Parts already uploaded expire on their own; run the command again."
     )
+    # The id and the hash the server stored the part under, beside the hash it was sent with.
+    assert json.loads(printed.out)["knowledge.upload"] == [
+        {
+            "part": 1,
+            "sha256": server.parts[0]["sha"],
+            "status": 201,
+            "detail": None,
+            "upload_id": other["upload_id"],
+            "stored_sha256": other["sha256"],
+        }
+    ]
 
 
 def test_ctrl_c_during_the_upload_records_nothing(
@@ -924,8 +951,8 @@ def test_a_confirmed_import_is_followed_with_wait(
     server.replies["confirm"] = [answered(job("queued", preview=COUNTS), STARTS)]
     written = COUNTS | {"documents": 58}
     server.inspects += [
-        listing(job("running", counts=written)),
-        listing(job("done", counts=written, preview=COUNTS)),
+        listing(job("running", confirmed_at=STARTS, counts=written)),
+        listing(job("done", confirmed_at=STARTS, counts=written, preview=COUNTS)),
     ]
     assert run(str(export), "--confirm", "chat", "--wait") == 0
     printed = capsys.readouterr()
@@ -952,7 +979,8 @@ def test_job_picks_up_a_preview(server: Server, capsys: pytest.CaptureFixture[st
     assert "documents: 60 to write" in capsys.readouterr().out
 
     server.calls.clear()
-    server.inspects = [listing(job("running", counts=COUNTS | {"documents": 12}))]
+    running = job("running", confirmed_at=STARTS, counts=COUNTS | {"documents": 12})
+    server.inspects = [listing(running)]
     assert run("--job", JOB) == 0
     assert server.ops() == ["inspect"]
     out = capsys.readouterr().out
@@ -964,6 +992,35 @@ def test_job_picks_up_a_preview(server: Server, capsys: pytest.CaptureFixture[st
     assert capsys.readouterr().err.strip() == (
         f"Job {JOB} is not among the jobs inspect lists on chat; list them with: {INSPECT_CMD}"
     )
+
+
+_PLANNED = "would have been written, 5 already held by live sync"
+
+
+@pytest.mark.parametrize(
+    ("jobs", "documents"),
+    [
+        # A preview stopped once it was ready: its counts are its preview's.
+        ([job("cancelled", preview=COUNTS, counts=COUNTS)], f"60 {_PLANNED}"),
+        # A preview that failed or was stopped before it was ready: its counts so far.
+        ([job("failed", error="leg_failed", counts=COUNTS | {"documents": 12})], f"12 {_PLANNED}"),
+        ([job("cancelling", counts=COUNTS), job("cancelled", counts=COUNTS)], f"60 {_PLANNED}"),
+        # A confirmed import stopped during its run wrote its own counts.
+        ([job("cancelled", confirmed_at=STARTS, preview=COUNTS, counts=COUNTS)], "60 written"),
+    ],
+    ids=["cancelled_preview", "failed_preview", "cancelling_preview", "cancelled_import"],
+)
+def test_only_a_confirmed_job_has_written(
+    server: Server,
+    capsys: pytest.CaptureFixture[str],
+    jobs: list[dict[str, Any]],
+    documents: str,
+) -> None:
+    """Fails when a job that ended before a confirm prints its counts as written: it wrote
+    nothing, and the dashboard's Jobs section shows what it would have written."""
+    server.inspects = [listing(j) for j in jobs]
+    assert run("--job", JOB, *(["--wait"] if len(jobs) > 1 else [])) == 1
+    assert f"documents: {documents}" in capsys.readouterr().out.splitlines()
 
 
 def test_job_follows_a_state_this_build_does_not_know(
@@ -979,7 +1036,7 @@ def test_job_follows_a_state_this_build_does_not_know(
     server.inspects = [
         listing(job("reindexing")),
         listing(job("reindexing")),
-        listing(job("done", counts=COUNTS)),
+        listing(job("done", confirmed_at=STARTS, counts=COUNTS)),
     ]
     assert run("--job", JOB, "--wait") == 0
     assert server.ops() == ["inspect"] * 3 and len(server.waits) == 2
