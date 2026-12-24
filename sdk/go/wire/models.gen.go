@@ -9146,6 +9146,10 @@ type ErasureSpeakerPreviewOutput struct {
 	UncheckedNamespaces *[]string                 `json:"unchecked_namespaces,omitempty"`
 	SearchForms         *[]string                 `json:"search_forms,omitempty"`
 	DerivedLine         *string                   `json:"derived_line,omitempty"`
+	DecisionsReach      *string                   `json:"decisions_reach,omitempty"`
+	OutsideRows         *[]SpeakerOutsideRow      `json:"outside_rows,omitempty"`
+	OutsideRowsMore     *int64                    `json:"outside_rows_more,omitempty"`
+	OutsideLine         *string                   `json:"outside_line,omitempty"`
 }
 
 // ErasureStatusInput is the request to erasure.status.
@@ -9215,6 +9219,9 @@ type ErasureStatusOutput struct {
 	HeldDerived                   Optional[[]HeldDerived]          `json:"held_derived,omitempty"`
 	HeldSentence                  Optional[string]                 `json:"held_sentence,omitempty"`
 	DerivedLine                   Optional[string]                 `json:"derived_line,omitempty"`
+	ReachedNamespaces             Optional[[]string]               `json:"reached_namespaces,omitempty"`
+	OutsideLeft                   Optional[int64]                  `json:"outside_left,omitempty"`
+	OutsideLine                   Optional[string]                 `json:"outside_line,omitempty"`
 }
 
 // ErasureStepResult is a model used by Loom operations.
@@ -27835,6 +27842,17 @@ type SpeakerNamingDecision struct {
 	SourceClass *string `json:"source_class,omitempty"`
 }
 
+// SpeakerOutsideRow is a model used by Loom operations.
+type SpeakerOutsideRow struct {
+	Kind      string  `json:"kind"`
+	Namespace string  `json:"namespace"`
+	Key       string  `json:"key"`
+	Agent     *string `json:"agent,omitempty"`
+	UserID    *string `json:"user_id,omitempty"`
+	SessionID *string `json:"session_id,omitempty"`
+	Basis     string  `json:"basis"`
+}
+
 // SpeakerPreviewDocument is a model used by Loom operations.
 type SpeakerPreviewDocument struct {
 	SourceURI       string           `json:"source_uri"`
@@ -28149,6 +28167,15 @@ type StoreCheck struct {
 	FinishedAt     Optional[string] `json:"finished_at,omitempty"`
 	UsableUntil    Optional[string] `json:"usable_until,omitempty"`
 	Error          *string          `json:"error,omitempty"`
+}
+
+// StoreHealth is a model used by Loom operations.
+type StoreHealth struct {
+	Items                Optional[map[string]int64]   `json:"items,omitempty"`
+	IdsFollowAddresses   Optional[int64]              `json:"ids_follow_addresses,omitempty"`
+	Columns              Optional[map[string]float64] `json:"columns,omitempty"`
+	Links                Optional[map[string]int64]   `json:"links,omitempty"`
+	UnreadableNamespaces *int64                       `json:"unreadable_namespaces,omitempty"`
 }
 
 // StoreSpec is a model used by Loom operations.
@@ -29335,6 +29362,7 @@ type TrackerLinksOutput struct {
 	Record             *map[string]json.RawMessage   `json:"record,omitempty"`
 	ComputedAt         *string                       `json:"computed_at,omitempty"`
 	TrackerUnavailable *bool                         `json:"tracker_unavailable,omitempty"`
+	Edges              Optional[[]GraphEdge]         `json:"edges,omitempty"`
 }
 
 // TrackerReleaseInput is the request to tracker.release.
@@ -29462,6 +29490,7 @@ type TrackerSourceCheckOutput struct {
 	IDNote        *string                     `json:"id_note,omitempty"`
 	DanglingEdges Optional[DanglingEdges]     `json:"dangling_edges,omitempty"`
 	Store         *string                     `json:"store,omitempty"`
+	Health        Optional[StoreHealth]       `json:"health,omitempty"`
 }
 
 // TrackerSourceInspectInput is the request to tracker.source.inspect.

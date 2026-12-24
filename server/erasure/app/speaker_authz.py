@@ -34,59 +34,85 @@ def across_namespaces(org: str) -> str:
 class SagaScope(NamedTuple):
     """A speaker saga's stored scope as `saga_visible` decides it: the namespaces the
     parser reads, or for a scope it refuses (`refused`) those its `namespaces` key holds
-    (`scopes.held_speaker_namespaces`), none when they cannot be read."""
+    (`scopes.held_speaker_namespaces`), none when they cannot be read; and the namespaces
+    past them where it erased or scrubbed a decision or derived row (`reached`, its
+    receipt's), whose admins are admitted as its scope's are."""
 
     namespaces: tuple[str, ...]
     refused: bool = False
+    reached: tuple[str, ...] = ()
 
 
 async def saga_visible(
-    auth: AuthInfo, org: str, namespaces: Sequence[str], *, refused: bool = False
+    auth: AuthInfo,
+    org: str,
+    namespaces: Sequence[str],
+    *,
+    refused: bool = False,
+    reached: Sequence[str] = (),
 ) -> bool:
     """Whether the caller may read a speaker saga whose stored scope names `namespaces`,
     in `erasure.status` and `erasure.list` alike: an org-wide admin, or an admin of one of
-    its namespaces, whose view reaches every one of them. An org-wide admin is decided by
-    its view alone: its org role passes `row_in_scope` on every ordinary namespace, which
-    would serve a scope that also names a hidden one. A scope the parser refuses
-    (`refused`, `namespaces` those it holds) goes to an org-wide admin alone
+    its namespaces or of one past them where it erased or scrubbed a decision or derived
+    row (`reached`), whose view reaches every namespace of its scope. An org-wide admin is
+    decided by its view alone: its org role passes `row_in_scope` on every ordinary
+    namespace, which would serve a scope that also names a hidden one. A scope the parser
+    refuses (`refused`, `namespaces` those it holds) goes to an org-wide admin alone
     (`visible_scopes`)."""
-    scope = SagaScope(tuple(namespaces), refused)
-    return scope in await visible_scopes(auth, org, [scope])
+    scope = SagaScope(tuple(namespaces), refused, tuple(reached))
+    return await saga_view(auth, org, scope) is not None
+
+
+async def saga_view(auth: AuthInfo, org: str, scope: SagaScope) -> OrgWideView | None:
+    """The caller's view of the org when it may read a speaker saga of `scope` by
+    `saga_visible`'s rule, else None: read once, and only once the admin test passed, so
+    `erasure.status` decides who reads the saga and which namespaces past its scope its
+    receipt names on the same view."""
+    admitted = await _admitted(auth, org, [scope])
+    view = await _whole_view(auth, org) if admitted else None
+    return view if view is not None and _shown(scope, view) else None
 
 
 async def visible_scopes(auth: AuthInfo, org: str, scopes: Collection[SagaScope]) -> set[SagaScope]:
     """The scopes of `scopes` whose sagas the caller may read by `saga_visible`'s rule,
     decided together for a page of sagas: at most one `row_in_scope` per namespace, each
     scope stopping at the first namespace it administers, and one view read, none when no
-    scope passed the admin test. A view a failed read cut (`org_view.org_wide_view_read`)
-    shows no scope, as a view that cannot be told does, and marks the answer the server's:
-    what it leaves out may be a namespace the caller reads. A scope the parser refuses goes
-    to an org-wide admin alone, whose view reaches every namespace the scope holds; when
-    those cannot be read, there is nothing to check against the view, so only a view that
-    hides nothing shows it. `erasure.list` lists a speaker saga exactly where this serves
-    it."""
-    org_wide = authz.org_wide_admin(auth, org)
+    scope passed the admin test. A scope the parser refuses goes to an org-wide admin
+    alone, whose view reaches every namespace the scope holds; when those cannot be read,
+    there is nothing to check against the view, so only a view that hides nothing shows
+    it. `erasure.list` lists a speaker saga exactly where this serves it."""
+    admitted = await _admitted(auth, org, scopes)
+    view = await _whole_view(auth, org) if admitted else None
+    return set() if view is None else {s for s in admitted if _shown(s, view)}
+
+
+async def _admitted(auth: AuthInfo, org: str, scopes: Collection[SagaScope]) -> list[SagaScope]:
+    """The scopes the caller passes the admin test for: all of them for an org-wide admin,
+    else those the parser reads with a namespace, of the scope or reached, it
+    administers."""
+    if authz.org_wide_admin(auth, org):
+        return list(scopes)
     admin_of: dict[str, bool] = {}
 
-    async def administers(scope: tuple[str, ...]) -> bool:
-        for ns in scope:
+    async def administers(scope: SagaScope) -> bool:
+        for ns in (*scope.namespaces, *scope.reached):
             if ns not in admin_of:
                 admin_of[ns] = await authz.row_in_scope(org, ns, Role.ADMIN)
             if admin_of[ns]:
                 return True
         return False
 
-    admitted = [
-        s for s in scopes if org_wide or (not s.refused and await administers(s.namespaces))
-    ]
-    if not admitted:
-        return set()
+    return [s for s in scopes if not s.refused and await administers(s)]
+
+
+async def _whole_view(auth: AuthInfo, org: str) -> OrgWideView | None:
+    """The caller's view of the org, None when it cannot be told. A view a failed read cut
+    (`org_view.org_wide_view_read`) is None too, as it shows no scope, and marks the answer
+    the server's: what it leaves out may be a namespace the caller reads."""
     view, cut = await org_wide_view_read(auth, org)
     if cut:
         note_answered_unverified()
-    if view is None or cut:
-        return set()
-    return {s for s in admitted if _shown(s, view)}
+    return None if cut else view
 
 
 def _shown(scope: SagaScope, view: OrgWideView) -> bool:
@@ -100,6 +126,7 @@ def _shown(scope: SagaScope, view: OrgWideView) -> bool:
 __all__ = [
     "SagaScope",
     "across_namespaces",
+    "saga_view",
     "saga_visible",
     "visible_scopes",
 ]

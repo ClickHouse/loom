@@ -312,7 +312,7 @@ def test_a_hidden_fetch_option_is_served_on_context(monkeypatch: pytest.MonkeyPa
 
     async def _handler(inp: Any) -> Any:
         seen.append(inp)
-        return base.output_model.model_construct()
+        return base.output_model(found=False, source_uri=inp.source_uri)
 
     served = dataclasses.replace(base, handler=_handler)
     monkeypatch.setitem(mcp_call.TOOLS_BY_NAME, base.mcp_tool_name, served)

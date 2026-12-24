@@ -4202,7 +4202,15 @@ A previewed job writes nothing until a namespace admin confirms its preview; the
 turns then import it, writing each planned document at the address live sync writes. The
 op writes a job, and a turn reads one, only once every live process runs the migration
 that brings the job table, the rule that reads a job's state, the hold on a job's upload
-parts and the guard that keeps live sync off an imported copy.
+parts and the guard that keeps live sync off an imported copy. The server CLI's
+`loom knowledge source import-archive` runs the whole flow for a person
+([guide](../guides/slack-channels.md#import-older-history)): it reads the source's kind
+and jobs from `knowledge.source.inspect` and stops on the source's open job, as the dry
+run checks it before the org's job cap that the job counts toward, then reads the limits
+and that cap from the op's probe, all before it uploads anything; it then uploads the
+export in 32 MiB parts, sends the dry run, follows the preview, and confirms it by the
+source's name with the job's own `preview_sha256`. Its `--job`, `--cancel` and `--undo`
+pick up, stop and undo a job.
 
 **The op.** `server/knowledge/app/archive_import.py` serves four modes, `dry_run` with
 `upload_ids`, `confirm` with `preview_sha256`, `cancel_job`, and `undo_job` with `dry_run`
@@ -4248,13 +4256,18 @@ principal and the hash, asks the source for a turn and audits
 `knowledge.source.archive_import.confirm` with the preview's documents and messages. The
 job reads `queued`, and the answer carries `confirmed_by` and `confirmed_at`. A confirm of
 a hash already confirmed, two sent at once included, answers the job again with no row,
-turn or audit. `knowledge.source.inspect` lists a chat source's newest five jobs in
-`archive_imports` to the namespace's admins, and `[]` to anyone else. A source's removal
-writes a `cancel` with reason `source_removed` on each of its open and previewed jobs
-under the sources lease. A job in a state this build knows then reads ended at once and
-frees its parts (a job whose undo waits or runs reads the ended state under the undo); a
-job in a later build's state is ended by that build. A failure there is logged and the
-removal goes on, and a job it left open stalls after seven days.
+turn or audit. `knowledge.source.inspect` lists up to five of a chat source's jobs in
+`archive_imports`, newest first, to the namespace's admins, and `[]` to anyone else: of
+the 20 newest, which the open-job check reads too, its open job, a preview waiting for its
+confirm and those that last moved (their row, a confirm or an undo). An older job an undo
+moves stays listed while the undo runs and once it ends, so whoever follows it, and an
+import that checks for an open job before it uploads, finds it; undos of older jobs never
+push out a preview that can still be confirmed. A source's removal writes a `cancel` with
+reason `source_removed` on each of its open and previewed jobs under the sources lease. A
+job in a state this build knows then reads ended at once and frees its parts (a job whose
+undo waits or runs reads the ended state under the undo); a job in a later build's state
+is ended by that build. A failure there is logged and the removal goes on, and a job it
+left open stalls after seven days.
 
 **The preview.** After its live legs, a source's turn runs the archive leg
 (`server/knowledge/app/archive_leg.py`) on the source's oldest `previewing` job, with the
@@ -5759,9 +5772,10 @@ suppression first:
   `copy_counts.withheld_sources`
   ([copies of a connection nobody verified](#copies-of-a-connection-nobody-verified)).
   `knowledge.source.import_archive` records a chat source's archive import as a dry run
-  job, confirms its preview, cancels one or undoes one, for a namespace admin over HTTP or
-  an SDK, and `inspect` lists the source's jobs to its admins
-  ([archive import](#archive-import)).
+  job, confirms its preview, cancels one or undoes one, for a namespace admin over HTTP, an
+  SDK or the server CLI's `loom knowledge source import-archive`, and `inspect` lists the
+  source's jobs to its admins ([archive import](#archive-import)), which
+  `loom knowledge source inspect` prints.
   Python and TypeScript SDKs are regenerated.
 - **CLI.** `loom knowledge source add|update|list --namespace <ns> --link <url>...`
   (`--credential-file`, `--connected`), `loom knowledge source assign` (`--dry-run`

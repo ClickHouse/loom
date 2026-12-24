@@ -532,6 +532,55 @@ def test_a_registry_row_on_loom_s_store_is_a_source_without_an_endpoint(monkeypa
         qs.reset_for_tests()
 
 
+@pytest.mark.asyncio
+async def test_the_check_of_a_binding_on_loom_s_store_reports_its_health(monkeypatch) -> None:
+    """`health` counts the binding under the caller's reach, in bounded statements run
+    side by side, and names no namespace the caller cannot read; a count that cannot be read
+    leaves it null and the report stands."""
+    from server.observability import degradations
+    from server.tracker.api.models import TrackerSourceCheckInput
+    from server.tracker.app import loom_gate, registry_sources
+    from server.tracker.app.sources import handle_tracker_source_check
+    from server.tracker.domain import store_loom
+    from tests.unit import _tracker_loom as tl
+
+    spec = store_loom.default_spec(["team", "hidden-team"])
+    tl.bind(monkeypatch, tl.loom_row(spec=spec))
+    tl.reach(monkeypatch, {"team": True})
+    statements: list[tuple[str, str]] = []
+
+    async def query_rows(sql: str, params: Any, *, scope: Any, tag: str, **kw: Any) -> Any:
+        statements.append((sql, tag))
+        assert scope.namespaces == ("team",)
+        unkeyed = "uniqExactIf(source_uri, host_document_id = '')" in sql
+        return [{"family": "issue", "n": 5, "unkeyed": 2}] if unkeyed else []
+
+    monkeypatch.setattr(loom_gate, "query_rows", query_rows)
+    check = TrackerSourceCheckInput(org=tl.ORG, name=tl.NAME)
+    try:
+        out = await handle_tracker_source_check(check)
+        assert out.store == "loom" and out.contract["ok"]
+        assert out.health is not None
+        assert (out.health.ids_follow_addresses, out.health.unreadable_namespaces) == (2, 1)
+        assert "hidden-team" not in out.model_dump_json()
+        tags = sorted(tag for _, tag in statements)
+        assert tags == ["health_columns", "health_items", "health_links"]
+        assert sum("host_document_id = ''" in sql for sql, _ in statements) == 1
+        # no signed-in caller where auth is required, or tracker reads switched off: no
+        # count, and the report stands
+        for switch, value in (("auth_required", True), ("tracker_live_serve", False)):
+            statements.clear()
+            with monkeypatch.context() as m:
+                m.setattr(settings, switch, value)
+                degradations.begin()
+                out = await handle_tracker_source_check(check)
+            assert out.health is None and out.contract["ok"] and statements == []
+            assert degradations.current() == ["tracker: loom_health_unread (TrackerUnavailable)"]
+    finally:
+        registry_sources.reset_for_tests()
+        qs.reset_for_tests()
+
+
 def test_the_operator_s_json_declares_external_sources_only(monkeypatch) -> None:
     """A source the operator's JSON marks `store: loom` still needs a host and a
     database: no deployment setting binds Loom's store."""

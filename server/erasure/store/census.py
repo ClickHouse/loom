@@ -72,6 +72,7 @@ from server.erasure.store.predicates import (
     NS_EQ,
     ORG_IDENTITY_MEMBERS,
     ORPHAN_LEARNINGS,
+    OUTSIDE_ROW_USER,
     PAYLOAD_UID,
     PERSON_TASKS,
     PROPOSAL_NS_EQ,
@@ -1076,6 +1077,18 @@ _CENSUS: tuple[Substrate, ...] = (
         user_pred=None,
         ns_step="speaker_suppressions.delete",
         user_step=None,
+    ),
+    # The rows a person erasure left outside its reach: keys, bases and org-salted person
+    # and run hashes, no text. A decision's or memory's key holds its agent, user and
+    # session: a user erasure deletes the rows whose key names the user, as it deletes the
+    # user's memories, and a session erasure, which keeps the memories written in the
+    # session, keeps them. A namespace erasure deletes them; a speaker census does not
+    # count them (a record, not content).
+    Substrate(
+        "loom.speaker_outside_rows",
+        OUTSIDE_ROW_USER,
+        "speaker_outside_rows.delete",
+        "speaker_outside_rows.delete",
     ),
     # The marks of sections that may be stale: their parts hold declarations (document
     # text) and commit authors. A user's open keys and episodes go whole; the events hold

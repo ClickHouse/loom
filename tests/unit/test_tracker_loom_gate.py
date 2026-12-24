@@ -289,6 +289,52 @@ async def test_a_document_every_read_withholds_is_read_by_no_statement(
     assert seen[0][1]["wh_tagged"] == [("vault", "source:gh")]
 
 
+async def test_a_withhold_state_that_was_not_read_leaves_out_what_it_could_not_judge(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Copy stamps that were not read leave out every copy address of the read namespaces,
+    and withhold cards that were not read every document there with a `source:` tag: the
+    scope's condition carries each term and its values, neither refuses the read, and only
+    the second, a native withhold, makes the statements decision statements."""
+    plain = await loom_gate.read_scope(_cfg())
+    stamps = copy_freshness.Withheld(unread=frozenset({"team", "vault"}))
+    tl.reach(monkeypatch, {"team": True, "vault": True}, restricted=("vault",), held=stamps)
+    copies = await loom_gate.read_scope(_cfg())
+    assert not copies.decides and copies.digest != plain.digest
+    assert copies.label_sql.startswith(f"({plain.label_sql}) AND NOT (")
+    assert "namespace IN {wh_unread:Array(String)}" in copies.label_sql
+    assert copies.params["wh_unread"] == ["team", "vault"]
+    cards = copy_freshness.Withheld(org=tl.ORG, unread_native=frozenset({"vault"}))
+    tl.reach(monkeypatch, {"team": True, "vault": True}, restricted=("vault",), held=cards)
+    native = await asyncio.create_task(loom_gate.read_scope(_cfg()))
+    assert native.decides and native.digest not in {plain.digest, copies.digest}
+    assert "NOT (namespace, source_uri) IN (SELECT" in native.label_sql
+    assert native.params["wh_unread_native"] == ["vault"]
+    assert native.params["wh_tagged"] == [] and "wh_unread" not in native.params
+
+
+async def test_the_withhold_is_asked_of_the_read_namespaces_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A derived shadow's name is reserved, so no withhold is read for it: the gate asks
+    `copy_freshness.withheld` of the read namespaces the caller may view, not of their
+    shadows."""
+    asked: list[list[str]] = []
+
+    async def withheld(org: str, namespaces: list[str]) -> copy_freshness.Withheld:
+        asked.append(list(namespaces))
+        return copy_freshness.Withheld()
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, shadows={naming.shadow_of("team"): (3,)})
+
+    monkeypatch.setattr(copy_freshness, "withheld", withheld)
+    monkeypatch.setattr(label_scope, "_loader", load)
+    scope = await loom_gate.read_scope(_cfg())
+    assert scope.shadows == (naming.shadow_of("team"),)
+    assert asked == [["team", "vault"]]
+
+
 async def test_an_unparsed_spec_is_not_configured(monkeypatch: pytest.MonkeyPatch) -> None:
     tl.bind(monkeypatch, tl.loom_row(raw_spec='{"read_namespaces": []}'))
     cfg = _cfg()

@@ -18964,9 +18964,10 @@ in ClickHouse as before.
      a token's admin call on a restricted namespace succeeds on an N-1 replica and is
      refused on an N replica, and a listing can show it at `admin` on one poll and
      `writer` on the next; what an N-1 replica admitted stands, as any admin's act does. A
-     token with no creator (a sign-in, a token `loom mint-token` mints, a trusted caller
-     that is not strict) is admitted the same on both builds. Nothing is stored, so a
-     rollback needs no step: N-1 admits those acts again. The mixed-version gate does not
+     token with no creator (a sign-in, a token `loom mint-token` mints) is admitted the
+     same on both builds, and so is a trusted caller that is not strict on such a token,
+     since it gets no creator from the header. Nothing is stored, so a rollback needs no
+     step: N-1 admits those acts again. The mixed-version gate does not
      check this rule;
      `tests/unit/test_delegation.py`, `tests/unit/test_grants_pending_for_me.py`,
      `tests/unit/test_delegated_role.py` and `tests/unit/test_tracker_source_add.py` check
@@ -19040,6 +19041,28 @@ in ClickHouse as before.
      rows of one form.
      `tests/unit/test_erasure_late_steps.py` and `tests/unit/test_erasure_step_order.py`
      check N's side; the mixed-version gate does not check this rule.
+
+796. **A person erasure records the copies it leaves outside its reach, with no gate**
+     (`403_speaker_outside_rows.sql`). N's `speaker.decisions` and `speaker.derived` record
+     each decision and derived row they leave outside the erasure's reach in
+     `loom.speaker_outside_rows`, judge and mark the rows earlier erasures left that their
+     reach holds, and N's preview lists them; the receipt's `detail` gains `reached`, the
+     namespaces past its scope where it erased or scrubbed a row, which N's status and list
+     read to show the receipt to their admins, and `outside_recorded`, the rows each step
+     recorded, which N's status sums into `outside_left`. N's preview record adds to each
+     decision the keyed hashes of its quotes of the person's turns (`quotes`), and N's saga
+     adds the item kinds `outside_left` and `outside_judged`; N-1 reads none of them. N-1
+     knows no such table and no such key: it records nothing, lists nothing, and shows a
+     receipt by its scope alone, which fails closed. A saga N started and N-1 resumes
+     leaves the rows N recorded unjudged, and a later preview on N lists them again; a step
+     N-1 runs adds nothing to `outside_recorded` and keeps what N noted there, and a saga
+     N-1 started records none, as before. N-1's namespace and user erasures have no
+     `speaker_outside_rows.delete` step and leave the namespace's rows, or those whose key
+     names the user (keys, document addresses, person hashes), which N's later previews
+     keep listing: run the erasure again once N serves, as for rule 212. The new answer and
+     status fields are additions an N-1 client ignores; an N dashboard or CLI reading an
+     N-1 preview, which answers no `decisions_reach` or `outside_line`, promises no later
+     preview. A rollback leaves the table in place for N to read again.
 
 ## What checks them
 
