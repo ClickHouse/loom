@@ -1,9 +1,11 @@
 """memory.changes with a stubbed store: the bounds, the cursor, the erasure fence, and
 that a statement, a barrier or a ledger that fails fails the request with no partial
-answer. Each case names the defect that fails it."""
+answer. One case runs the store's statements on clickhouse-local: a key stored again
+as it was. Each case names the defect that fails it."""
 
 from __future__ import annotations
 
+import hashlib
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -15,10 +17,12 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.label_scope import LabelScope
+from server.core.past_time import record_bound_ns
 from server.memory.api.models_temporal import MemoryChange, MemoryChangesInput
 from server.memory.app import changes
 from server.memory.app.past_time import Fence, HistoryStart
 from server.memory.store.past_time import ChangedKey, ChangedPage, ChangeQuery
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
 SINCE = datetime(2020, 5, 1, 12, 0, tzinfo=UTC)
 UNTIL = SINCE + timedelta(hours=3)
@@ -753,6 +757,57 @@ async def test_a_page_reads_up_to_the_key_that_ends_it() -> None:
     assert full.statements("AS kind")[0].params["page"] == 3
     assert len(full.statements("LIMIT 1 OFFSET")) == len(full.statements("AS kind")) == 1
     assert full.statements("AS kind")[0].params["kinds"] == ["added"]
+
+
+def _stored(name: str, at: datetime, text: str) -> str:
+    """One active version of key `name` that holds `text`, stamped at `at`, in a life
+    begun before the window."""
+    born = SINCE - timedelta(days=1)
+    return (
+        "INSERT INTO loom.memory_versions (org, namespace, agent, user_id, session_id,"
+        " memory_key, memory_type, value, content_sha256, version, created_at, actor) VALUES"
+        f" ('o', 'ns', 'a', '-', '-', '{name}', 'semantic', '{text}',"
+        f" '{hashlib.sha256(text.encode()).hexdigest()}', {record_bound_ns(at)},"
+        f" '{born:%Y-%m-%d %H:%M:%S}', 'svc')"
+    )
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_key_stored_again_as_it_was_is_revised_with_its_text_unchanged() -> None:
+    """A key stored again with the text and status it had has a newer version, so the
+    statement lists it as `revised`, and its two versions hold one content hash, so
+    `text_changed` is false: the entry a client marks `text unchanged`. A key stored
+    with another text is `revised` with the flag set. Run on clickhouse-local against
+    the production table. Fails when a key stored again is not listed, is of another
+    kind, or reads as a change of its text."""
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.store import past_time as store
+
+    earlier, inside = SINCE - timedelta(hours=1), SINCE + timedelta(hours=1)
+    ch = LocalCH(
+        ddl("memory_versions"),
+        _stored("rewritten", earlier, "old text"),
+        _stored("rewritten", inside, "new text"),
+        _stored("stored-again", earlier, "same text"),
+        _stored("stored-again", inside, "same text"),
+    )
+    query = ChangeQuery(
+        org="o",
+        namespace="ns",
+        agent=None,
+        user_id=None,
+        session_id=None,
+        since_ns=record_bound_ns(SINCE),
+        until_ns=record_bound_ns(UNTIL),
+    )
+    got = await store.changed_keys(
+        query, scope=WHOLE_NAMESPACE, kinds=[], after=None, limit=10, ch=ch
+    )
+    assert got is not None
+    assert [(k.key[3], k.kind, k.text_changed) for k in got.keys] == [
+        ("rewritten", "revised", True),
+        ("stored-again", "revised", False),
+    ]
 
 
 def _real_page(monkeypatch: pytest.MonkeyPatch, ch: Any, counted: int) -> _Store:

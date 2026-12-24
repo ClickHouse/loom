@@ -82,6 +82,7 @@ from server.knowledge.domain.archive_jobs import (
     ARCHIVE_PREVIEW_TTL,
     ENDED,
     KNOWN,
+    LEG_FAILURES_MAX,
     UNDOING,
     JobView,
     UndoCounts,
@@ -139,11 +140,10 @@ log = logging.getLogger(__name__)
 
 CHECKPOINT_S: Final = 10.0  # not a setting: the most preview work a crash repeats
 CANCEL_CHECK_S: Final = 5.0  # not a setting: how stale a cancel may be when the leg reads it
-# not a setting: parsed day files kept for gathering replies, each charged PARSED_FACTOR
-# times its bytes, about what its parse tree takes (archive_parts).
+# not a setting: what the parsed day files a walk keeps are charged in all (_parse_charged)
 REPLY_CACHE_BYTES: Final = 64 * 2**20
-PARSED_FACTOR: Final = 8
-LEG_FAILURES_MAX: Final = 5  # not a setting: failing turns in a row before a job ends failed
+# not a setting: measured; what a kept day file holds beside the values it kept
+PARSED_FILE_BYTES: Final = 1024
 # not a setting: the documents one turn's leg may try to write, its own allowance beside
 # the leg time. The leg never charges the pass's document bound, which the live legs and
 # the prompt turns share.
@@ -677,9 +677,18 @@ class _Figures:
         return _Figures.of(counts)
 
 
+def _parse_charged(raw: bytes) -> tuple[list[dict[str, Any]], int]:
+    """A day file's messages and its charge in the parsed files kept: its parse bound
+    (`archive_parts.parse_bound`), of which `parse_day` keeps a part, and PARSED_FILE_BYTES
+    for its `_DayFile`, their containers, a one-day `flat` table and its entry in the
+    window, which a file of a few bytes holds beyond its values. What a kept file holds
+    stays within its charge (tests/unit/test_archive_import_preview.py)."""
+    return parse_day(raw), archive_parts.parse_bound(raw) + PARSED_FILE_BYTES
+
+
 class _Parsed:
-    """Parsed day files, least recently used out first, within REPLY_CACHE_BYTES at
-    PARSED_FACTOR times each file's bytes."""
+    """Parsed day files, least recently used out first, their charges (`_parse_charged`)
+    within REPLY_CACHE_BYTES. A file charged more is not kept."""
 
     def __init__(self) -> None:
         self._held: OrderedDict[str, tuple[_DayFile, int]] = OrderedDict()
@@ -692,8 +701,7 @@ class _Parsed:
         self._held.move_to_end(name)
         return hit[0]
 
-    def put(self, name: str, parsed: _DayFile, size: int) -> None:
-        weight = PARSED_FACTOR * size
+    def put(self, name: str, parsed: _DayFile, weight: int) -> None:
         if weight > REPLY_CACHE_BYTES:
             return
         while self._held and self._weight + weight > REPLY_CACHE_BYTES:
@@ -1018,12 +1026,12 @@ class _Walk:
         if member is None:
             return None
         try:
-            messages = await self.reader.read_json(member, parse_day)
+            messages, weight = await self.reader.read_json(member, _parse_charged)
         except MemberTooLarge:
             return None
         self.members += 1
         parsed = _DayFile(messages, replies_by_thread(messages), flat_by_day(messages))
-        self.parsed.put(name, parsed, member.size)
+        self.parsed.put(name, parsed, weight)
         return parsed
 
     async def _stopping(self) -> bool:

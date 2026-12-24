@@ -282,19 +282,29 @@ async def test_a_discussion_read_is_priced_as_its_own_shape(
     assert await priced(plain, include_turns=True) == ("", None)  # no map: the op's budget
     assert await priced(_row()) == (discussion_hits.DISCUSSION_SHAPE, 0)
     assert await priced(_row(), include_turns=True) == (discussion_hits.TURNS_SHAPE, 200)
+    links_read = AsyncMock(return_value=item_links_read.LinkWalk(seeds=[]))
+    monkeypatch.setattr(item_links_read, "read_links", links_read)
+    assert await priced(_row(), links={}) == (item_links_read.LINKS_SHAPE, 0)
     assert looked_up["calls"] == []
     # participants that hold person keys add their lookup, which outweighs a page of turns
     _people(stored, ADA, BEN)
     assert await priced(_row()) == (discussion_hits.PERSONS_SHAPE, 0)
     assert await priced(_row(), include_turns=True) == (discussion_hits.PERSONS_SHAPE, 200)
     assert len(looked_up["calls"]) == 2
+    # with `links` too, noted after the lookup, the read is held to the larger budget
+    assert await priced(_row(), links={}) == (discussion_hits.PERSONS_SHAPE, 0)
+    links_read.return_value = item_links_read.LinkWalk(seeds=[], depth=2)
+    assert await priced(_row(), links={"depth": 2}) == (item_links_read.WALK_SHAPE, 0)
+    assert len(looked_up["calls"]) == 4
     # `fields` that leave the discussion out look up no person
     assert await priced(_row(), fields=["content"]) == (discussion_hits.DISCUSSION_SHAPE, 0)
-    assert len(looked_up["calls"]) == 2
-    # a read with `fresh` waits on its source, and keeps that shape beside its lookup
+    assert len(looked_up["calls"]) == 4
+    # a read with `fresh` waits on its source, and keeps that shape beside its lookup and
+    # its links
     monkeypatch.setattr(fresh_reads, "verify", AsyncMock(return_value=True))
     assert await priced(_row(), fresh=True) == (fresh_reads.FRESH_SHAPE, 0)
-    assert len(looked_up["calls"]) == 3
+    assert await priced(_row(), fresh=True, links={"depth": 2}) == (fresh_reads.FRESH_SHAPE, 0)
+    assert len(looked_up["calls"]) == 6
 
 
 async def test_an_items_call_whose_reads_look_up_persons_is_priced_as_its_own_shape(
@@ -395,7 +405,7 @@ def looked_up(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     address each key set answers."""
     state: dict[str, Any] = {"calls": [], "answers": {}, "fail": None}
 
-    async def addresses(org: str, identities: Any) -> list[str | None]:
+    async def addresses(org: str, identities: Any, **_: Any) -> list[str | None]:
         state["calls"].append([i.keys for i in identities])
         if state["fail"] is not None:
             raise state["fail"]
@@ -456,7 +466,7 @@ def test_a_failed_link_check_cancels_the_lookup_beside_it(
     started = asyncio.Event()
     cancelled: list[bool] = []
 
-    async def addresses(org: str, identities: Any) -> list[str | None]:
+    async def addresses(org: str, identities: Any, **_: Any) -> list[str | None]:
         started.set()
         try:
             await asyncio.Event().wait()  # nothing sets it: only a cancel ends the lookup
@@ -520,3 +530,56 @@ def test_three_stamped_participants_cost_two_statements(
     # one hop on, so there is no second holders read
     assert [len(people.holders_reads()), len(people.decisions_reads())] == [1, 1]
     assert len(people.ch.calls) == 2
+
+
+DAN = Participant("Dan", "", "U04", person_keys=("k-dan",))
+
+
+async def test_a_call_of_meetings_reads_each_key_s_holders_once(
+    stored: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when each item's lookup reads again the holders of keys another item of the
+    call read, or when an item is served a person its read alone would not serve: the
+    holders of a key do not depend on the item, the address an item serves does."""
+    people = install(monkeypatch)
+    people.ch.strict = False  # the read's other statements find no row
+    people.kinds = [("people", "person")]
+    people.reach = {"people": True}
+    people.records += [
+        Rec("people", "u01", "stream:chat", 0, ("k-ada",)),
+        Rec("people", "u03", "stream:chat", 1, ("k-cy", "k-cy2")),
+        Rec("people", "u04", "stream:chat", 2, ("k-dan",)),
+    ]
+    # two meetings of one key set, a third of another that shares Ada's key
+    met = {"zoom://m/1": (ADA, BEN, CY), "zoom://m/2": (ADA, CY), "zoom://m/3": (ADA, DAN)}
+    rows = {uri: _row(source_uri=uri) for uri in met}
+    for uri, participants in met.items():
+        stored["maps"][("team", uri, 2)] = dataclasses.replace(_map(20), participants=participants)
+    _plain_get(monkeypatch, _row())
+    monkeypatch.setattr(documents, "get_one", AsyncMock(side_effect=lambda *a, **_: rows[a[2]]))
+
+    async def discussions(**over: Any) -> list[dict[str, Any]]:
+        """Each document's discussion: read in one call of the three, else each alone."""
+        body = KnowledgeGetInput(org="acme", namespace="team", **over)
+        out = await document_reads.handle_knowledge_get(body)
+        found = out.items if out.items is not None else [out]
+        return [i.discussion.model_dump() for i in found]
+
+    with acting_as(principal("viewer", namespaces=("team", "people"))):
+        alone = [(await discussions(source_uri=uri))[0] for uri in met]
+        alone_reads = people.holders_reads()
+        people.ch.calls.clear()
+        called = await discussions(items=[{"source_uri": uri} for uri in met])
+    assert called == alone
+    assert [[p["person"] for p in d["participants"]] for d in called] == [
+        ["entity:person/u01", None, "entity:person/u03"],
+        ["entity:person/u01", "entity:person/u03"],
+        ["entity:person/u01", "entity:person/u04"],
+    ]
+    assert len(alone_reads) == 3  # each read alone reads its own keys' holders
+    # one holders statement for each key set, binding each key once, whichever item asks
+    # first; the decisions between each item's holders are still its own
+    reads = people.holders_reads()
+    bound = sorted(k for read in reads for k in read["keys"])
+    assert (len(reads), bound) == (2, ["k-ada", "k-cy", "k-cy2", "k-dan"])
+    assert len(people.decisions_reads()) == 3

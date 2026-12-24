@@ -60,12 +60,31 @@ curl -s 'http://localhost:7777/v1/health?include=workers' | jq '.workers_leader'
   does, and readiness on `/v1/health/ready`
   ([probes](./deployment.md#n-identical-replicas)). Keep `/v1/health` for alerting: a
   monitor that reads only the status code then sees an outage instead of a 200 whose
-  body it never parses.
+  body it never parses. The ping waits at most `LOOM_READINESS_CHECK_TIMEOUT_S` (2 s),
+  so a ClickHouse that stops answering turns the status 503 within that bound.
 - **`status`** is `degraded` when ClickHouse is down or any entry in `problems` has
   severity `error` other than `code_tier_failing`, which is about a repository's index,
   not the deployment; otherwise `ok`. A deploy gate should also require `schema.pending`
   to be empty, as the zero-downtime pair's swap does; `/v1/health/ready` already holds a
   starting replica until the migrations pass.
+- **`readiness`** is the answer `/v1/health/ready` gives, with each check's reason. A
+  check listed with `required: false` is reported and takes no replica out of rotation.
+  Past its cache time a probe still shows such a check's last answer while one read
+  replaces it. It waits for the read, within `LOOM_READINESS_CHECK_TIMEOUT_S`, only when
+  there is no answer yet or the last one is more than 60 s past that time, so it shows no
+  older answer. Each web process keeps its own answers and takes its share of the
+  probes, so one that a prober reaches less often than that waits at each of its probes.
+  A check's statements carry the query tag `readiness.<name>`, whichever probe or op
+  started them.
+  `keeper` is one such check: it reads one KeeperMap key, at most every 5 s in each
+  process, since `SELECT 1` needs no ClickHouse Keeper and the status stays 200 when the
+  Keeper is lost. Any failure of that read
+  fails it, so it also fails while ClickHouse does not answer, when `ch_ok` is false as
+  well; its `reason` names the error's kind, or the bound the read ran past. While it
+  fails,
+  [`ops.incidents`](#opsincidents) lists a `readiness`/`keeper` warn; what a lost Keeper
+  stops depends on the table engines
+  ([when a dependency is down](../architecture/failure-and-recovery.md#when-a-dependency-is-down)).
 - **`problems`** is a list of `{code, severity, message, fix, source}`, worst first. The
   dashboard banner shows it to a platform admin, and to the one user of a server with
   auth off: the fixes name settings only they change. Anyone else sees only that Loom is

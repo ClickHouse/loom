@@ -9,9 +9,11 @@ job pauses, fails, ends or is left alone."""
 from __future__ import annotations
 
 import asyncio
+import gc
 import io
 import json
 import logging
+import tracemalloc
 import zipfile
 from collections.abc import Iterator
 from dataclasses import dataclass, field, replace
@@ -29,6 +31,7 @@ from server.knowledge.domain.archive_jobs import (
     ARCHIVE_IMPORT_MIGRATION,
     ARCHIVE_PREVIEW_TTL,
     JOB_STALL,
+    LEG_FAILURES_MAX,
     DecisionRow,
     JobRow,
     new_job_id,
@@ -607,6 +610,127 @@ async def test_a_day_file_too_large_to_keep_is_read_once_for_every_thread_of_a_d
     assert planned[thread_address(TEAM, DESIGN, second)] == ["the other plan", "also"]
 
 
+# ---- the parsed day files kept ----------------------------------------------------------
+
+
+def test_the_parsed_files_drop_the_least_recently_used_and_keep_none_charged_past_the_bound(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(archive_leg, "REPLY_CACHE_BYTES", 100)
+    files = {name: archive_leg._DayFile([], {}, {}) for name in "abcde"}
+    parsed = archive_leg._Parsed()
+    parsed.put("a", files["a"], 40)
+    parsed.put("b", files["b"], 40)
+    assert parsed.get("a") is files["a"]  # b is now the least recently used
+    # c takes the room b and its charge leave, so a stays.
+    parsed.put("c", files["c"], 40)
+    assert list(parsed._held) == ["a", "c"]
+    parsed.put("d", files["d"], 20)
+    assert list(parsed._held) == ["a", "c", "d"]
+    # A file charged past the bound is not kept and drops none.
+    parsed.put("e", files["e"], 101)
+    assert list(parsed._held) == ["a", "c", "d"]
+    assert parsed.get("b") is None and parsed.get("e") is None
+    # One file can drop every file kept, and one charged the whole bound is kept.
+    parsed.put("f", files["a"], 90)
+    assert list(parsed._held) == ["f"]
+    parsed.put("g", files["b"], 100)
+    assert list(parsed._held) == ["g"]
+
+
+def _day_file(messages: list[str]) -> bytes:
+    return ("[" + ",".join(messages) + "]").encode()
+
+
+_TS = '"ts":"1772366400.000100"'
+_KEPT_SHAPES = {
+    "empty_day": b"[]",
+    # parse_day rebuilds each `{}` as a new empty dict, far more than its three bytes
+    "empty_reactions": _day_file(
+        [f'{{"type":"message",{_TS},"reactions":[{"{}," * 20_000}{{}}]}}']
+    ),
+    "bare_messages": _day_file([f'{{"ts":"1772366400.{i:06d}"}}' for i in range(10_000)]),
+    # each message outside a thread on its own UTC day: one `flat` list a message
+    "one_day_each": _day_file(
+        [f'{{"ts":"{1772366400 + 86400 * i}.000100"}}' for i in range(2_000)]
+    ),
+    # each reply to a thread of its own: one `replies` list a message
+    "one_thread_each": _day_file(
+        [f'{{"ts":"1772366400.{i:06d}","thread_ts":"1772300000.{i:06d}"}}' for i in range(5_000)]
+    ),
+    "object_text": _day_file(
+        [f'{{{_TS},"text":{{' + ",".join(f'"k{i}":{{}}' for i in range(10_000)) + "}}"]
+    ),
+    "wide_text": _day_file(
+        [f'{{"type":"message",{_TS},"text":"' + "a" * 200 + '\\ud83d\\ude00"}'] * 2_000
+    ),
+    "reply_user_ids": _day_file(
+        [f'{{{_TS},"reply_users":[' + ",".join(f'"U{i:08d}"' for i in range(10_000)) + "]}"]
+    ),
+    "nested_lists": _day_file([f'{{{_TS},"reply_users":' + "[" * 50 + "0" + "]" * 50 + "}"] * 400),
+}
+
+
+class _DayFiles:
+    """A reader of day files held as bytes, by member name."""
+
+    def __init__(self, files: dict[str, bytes]) -> None:
+        self.files = files
+
+    def member(self, name: str) -> str:
+        return name
+
+    async def read_json(self, member: str, parse: Any) -> Any:
+        return parse(self.files[member])
+
+
+@dataclass
+class _DayWalk:
+    """What `_Walk._day` reads of its walk."""
+
+    reader: _DayFiles
+    parsed: archive_leg._Parsed = field(default_factory=archive_leg._Parsed)
+    members: int = 0
+
+
+async def _kept(walk: _DayWalk, names: list[str]) -> int:
+    """The memory the walk's parsed files hold once `names` are read, in order."""
+    gc.collect()
+    tracemalloc.start()
+    try:
+        for name in names:
+            await archive_leg._Walk._day(walk, name)  # type: ignore[arg-type]
+        gc.collect()
+        held, _ = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    return held
+
+
+@pytest.mark.parametrize("raw", list(_KEPT_SHAPES.values()), ids=list(_KEPT_SHAPES))
+async def test_a_kept_day_file_holds_no_more_memory_than_its_charge(raw: bytes) -> None:
+    name = "general/2026-03-01.json"
+    walk = _DayWalk(_DayFiles({name: raw}))
+    held = await _kept(walk, [name])
+    assert list(walk.parsed._held) == [name]
+    assert held <= walk.parsed._held[name][1]
+
+
+async def test_a_window_of_small_day_files_holds_no_more_memory_than_its_bound(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Files of a few bytes each, empty or one message, many more than the bound keeps.
+    monkeypatch.setattr(archive_leg, "REPLY_CACHE_BYTES", 2**20)
+    files = {
+        f"c{i:05d}/2026-03-01.json": b'[{"ts":"1772366400.%06d"}]' % i if i % 2 else b"[]"
+        for i in range(4_000)
+    }
+    walk = _DayWalk(_DayFiles(files))
+    held = await _kept(walk, list(files))
+    assert 0 < len(walk.parsed._held) < len(files)
+    assert held <= archive_leg.REPLY_CACHE_BYTES
+
+
 # ---- stops, checkpoints and resumes -----------------------------------------------------
 
 
@@ -862,7 +986,7 @@ async def test_a_job_fails_after_five_failing_turns_in_a_row(w: World) -> None:
         raise RuntimeError("the judge broke")
 
     w.turn.judge = broken  # type: ignore[method-assign]
-    for n in range(1, archive_leg.LEG_FAILURES_MAX):
+    for n in range(1, LEG_FAILURES_MAX):
         await _leg(w)
         row = w.row(job)
         assert row.state == "previewing" and json.loads(row.checkpoint)["failures"] == n

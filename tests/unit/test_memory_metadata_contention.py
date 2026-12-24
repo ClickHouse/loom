@@ -611,7 +611,7 @@ def revising(
     monkeypatch.setattr(update, "get_client", lambda: race.updater)
     monkeypatch.setattr(verify, "get_client", lambda: race.verifier)
 
-    async def holders(org: str, memory_id: str, *, strong: bool) -> list[str]:
+    async def holders(org: str, memory_id: str, *, strong: bool, own_actor: str = "") -> list[str]:
         return [race.source.namespace]
 
     async def reach(*args: Any, **kw: Any) -> bool:

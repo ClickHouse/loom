@@ -2404,7 +2404,7 @@ Process shape, deployment, event stream and cost budgets.
 | `LOOM_WORKER_BACKOFF_BASE_S` | `float` | `1.0` | live | First wait, in seconds, after a worker's pass fails; it doubles per failure up to worker_backoff_cap_s. |
 | `LOOM_WORKER_BACKOFF_CAP_S` | `float` | `60.0` | live | Longest wait, in seconds, between a failing worker's passes (the wait doubles from worker_backoff_base_s). |
 | `LOOM_WORKER_PARTIAL_RETRY_S` | `float` | `3600.0` | live | A pass with a failed leg on a worker whose interval is longer than this retries after this long, doubling with each further failing pass in a row, up to the interval: a weekly pass must not leave one namespace's transient failure standing for a week. |
-| `LOOM_READINESS_CHECK_TIMEOUT_S` | `float` | `2.0` | live | Seconds one readiness check may take; a slower check fails. |
+| `LOOM_READINESS_CHECK_TIMEOUT_S` | `float` | `2.0` | live | Seconds one readiness check may take; a slower check fails. Also how long the `/v1/health` ping waits for ClickHouse. A readiness prober's own timeout must be longer than this value, or a check that takes its whole bound counts as a failed probe on every replica at once. |
 
 ## Storage
 
@@ -2617,7 +2617,7 @@ The tracker plane: records, duplicate checks, bisect.
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
 | `LOOM_TRACKER_SOURCES_JSON` | `str` | `''` |  | Every tracker source and the namespaces that read them: {"sources": {"&lt;name>": {"host": "x.clickhouse.cloud", "port": 8443, "secure": true, "database": "loom_tracker"}}, "namespaces": {"qa-&lt;team>": {"org": "&lt;org>", "source": "&lt;name>", "repos": ["Org/repo"], "restricted": false}}}. Each namespace belongs to its "org", and a source serves the one org its namespaces name. A restricted namespace adds "audience": {"containers": ["Org/repo"], "values": ["&lt;value>"]}, the restricted rows it reads, and serves nothing without one. A namespace naming no org or an unknown source, and a source named by namespaces of two orgs, do not serve (one error line, never a guess). |
-| `LOOM_TRACKER_SOURCE_CHECK_TIMEOUT_S` | `float` | `8.0` | live | Seconds tracker.source_check waits for a source's contract check. |
+| `LOOM_TRACKER_SOURCE_CHECK_TIMEOUT_S` | `float` | `8.0` | live | Seconds tracker.source_check waits for a source's contract check, and on a binding over Loom's store for each of its health statements. |
 | `LOOM_TRACKER_SOURCE_CONNECT_TIMEOUT_S` | `float` | `5.0` |  | Seconds Loom waits to connect to a tracker source's ClickHouse. Read when a source's client is built, which is kept per credential. |
 | `LOOM_TRACKER_RESTRICTED_REPOS_JSON` | `str` | `''` |  | The repositories whose numbers name a restricted namespace's escalations and core incidents, as `Org/repo`: {"escalation": "Org/escalations", "incident": "Org/incidents"}. `escalation_context` / `incident_context` read the record `Org/repo#<number>`; a kind with no repository here reads no record by number. A restricted namespace whose audience names the incident repository also reads the incident lifecycle table. |
 | `LOOM_TRACKER_CREDENTIALS_JSON` | `str` | *(unset)* |  | Credentials per tracker source, kept apart from `tracker_sources_json`: {"&lt;name>": {"user": "...", "password": "..."}}. |

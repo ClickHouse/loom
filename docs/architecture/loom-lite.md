@@ -82,8 +82,14 @@ partial copy and starts again.
   copy cannot block it, even on Windows where the host supplies no retirement proof.
 
 Each connection takes a server's `mutations_sync = 0`, where chDB's default of 1 would
-hold every `ALTER … UPDATE` or `DELETE` until its mutation ends. `/v1/admin/schema.status` does not expect the
-analyst user's event views on Lite, which has no analyst user.
+hold every `ALTER … UPDATE` or `DELETE` until its mutation ends. `/v1/admin/schema.status`
+does not expect the analyst user's event views on Lite, which has no analyst user. Each
+connection also reports the rows and bytes a statement wrote, as a server's summary does.
+The chDB driver maps only the engine's read counts for a query or command, and counts an
+insert sent as data as writing the rows it read, so Loom replaces the driver's private
+`ChdbBackend._summary` and `_insert_summary` (`server.core.chdb`). A driver release that
+lacks either, or the `ChdbClient._backend` it reaches them through, fails at the first
+connection, naming what it lacks.
 
 chDB has no request body, so two statements a server reads from one are run another way,
 each on a single connection. External data becomes temporary tables of the files' names

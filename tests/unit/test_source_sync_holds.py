@@ -229,7 +229,7 @@ def test_a_deferred_document_held_by_another_source_tag_is_never_looked_up(
     records.add("kb://eng/held.md", "store_retired")
     heads: list[list[str]] = []
 
-    async def source_tags_of(org: str, ns: str, uris: list[str]) -> dict[str, Any]:
+    async def source_tags_of(org: str, ns: str, uris: list[str], **_: Any) -> dict[str, Any]:
         heads.append(list(uris))
         names = {"kb://eng/held.md": {"weekly", "board"}, "kb://eng/free.md": {"weekly"}}
         return {u: (frozenset(names[u]), "") for u in uris}

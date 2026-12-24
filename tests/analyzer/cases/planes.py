@@ -3539,6 +3539,24 @@ async def _memory_evidence_turns(ch: RecordingCH, c: dict[str, Any]) -> None:
     await evidence_turns.evidence_rows(ch, inp, [_UUID], scope)
 
 
+async def _memory_evidence_memories(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The memory rows `memory.evidence` reads with their class: the key's head under a
+    `*` user or session, and the source memories a derived row's links cite."""
+    from server.memory.api.models_lifecycle import MemoryEvidenceInput
+    from server.memory.app import evidence_reads
+
+    scope = (
+        WHOLE_NAMESPACE
+        if c["scope"] == "namespace"
+        else ReadFilters(scope="own_session", user_id="u1", session_id="s1")
+    )
+    inp = MemoryEvidenceInput(
+        org=ORG, namespace=NS, agent=AGENT, user_id="*", session_id="*", memory_key="k1"
+    )
+    await evidence_reads._key_head(ch, inp, scope)
+    await evidence_reads._source_memories(ch, inp, [_UUID], scope)
+
+
 _EVIDENCE_TURN_ROWS = rows_by_substring(
     {
         "FROM loom.memory_evidence": [
@@ -4030,6 +4048,14 @@ def cases() -> list[Case]:
             _memory_evidence_turns,
             {"scope": ("namespace", "own_session")},
             rows=_EVIDENCE_TURN_ROWS,
+        )
+    )
+    out.append(
+        Case(
+            "memory_evidence_memories",
+            "server.memory.app.evidence_reads",
+            _memory_evidence_memories,
+            {"scope": ("namespace", "own_session")},
         )
     )
     out.append(

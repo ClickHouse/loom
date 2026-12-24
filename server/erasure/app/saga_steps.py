@@ -59,7 +59,7 @@ from server.erasure.domain.receipts import NONCURRENT_RESIDUE
 from server.erasure.domain.step_claims import StepClaimBusy
 from server.erasure.store import census as erasure_census
 from server.erasure.store import hold_waits as wait_store
-from server.erasure.store import memory_names, speaker_suppressions
+from server.erasure.store import memory_names, outside_rows, speaker_suppressions
 from server.erasure.store import pg_ledger as erasure_pg_ledger
 from server.erasure.store import refusals as refusal_steps
 from server.erasure.store import steps_archive_imports as archive_steps
@@ -2151,6 +2151,7 @@ _LATE_STEPS_NS: tuple[NamespaceStep, ...] = (
     ("knowledge_gaps.delete", ledger_steps.delete_knowledge_gaps_by_namespace),
     ("knowledge_reports.delete", ledger_steps.delete_knowledge_reports_by_namespace),
     ("speaker_suppressions.delete", speaker_suppressions.delete_entries_by_namespace),
+    ("speaker_outside_rows.delete", outside_rows.delete_namespace),
     ("corrections.delete", ledger_steps.delete_corrections_by_namespace),
     # Under the Postgres authority, the reports' and the corrections' heads.
     ("pg_reports.delete", pg_steps.delete_pg_reports_by_namespace),
@@ -2193,6 +2194,7 @@ _LATE_STEPS_USER: tuple[UserStep, ...] = (
     ("live_handles.delete", _step_delete_live_handles_by_user),
     ("search_misses.delete", _step_delete_search_misses_by_user),
     ("knowledge_reports.delete", _step_delete_knowledge_reports_by_user),
+    ("speaker_outside_rows.delete", outside_rows.delete_user),
     ("corrections.delete", _step_delete_corrections_by_user),
     ("pg_reports.delete", _step_delete_pg_reports_by_user),
     ("pg_corrections.delete", _step_delete_pg_corrections_by_user),
@@ -2592,6 +2594,9 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     # After every step that removes memory content: the pre-copy's next pass copies the
     # namespace again from what they left.
     ("authority_copy.forget", forget_copy_by_ns),
+    # Before the catalogue lines' delete, so a refresh that read an approved version
+    # before this step leaves no composite line behind.
+    ("knowledge_composites.delete", ledger_steps.delete_composites_by_namespace),
     ("knowledge_source_listings.delete", ledger_steps.delete_source_listings_by_namespace),
     ("knowledge_source_stats.delete", ledger_steps.delete_source_stats_by_namespace),
     ("knowledge_catalog_index.delete", _step_delete_catalog_index_by_ns),
@@ -2614,9 +2619,10 @@ async def _step_drop_transfers_of_session(org: str, namespace: str, session_id: 
 # names are those the namespace and user scopes use for the same tables, so a census row
 # has one owner name in every scope. A session's raw turns are ClickHouse's under either
 # authority, but for its deferred extraction requests, which under the Postgres authority
-# are jobs. That authority's own steps come first: the jobs' fences them, so no run of the
-# session's requests writes after it, and the thread and message heads' wait out the
-# heads' publications, so `conversations.tombstone` finds every row they land.
+# are jobs. Only that authority's fencing steps, of the jobs, the thread heads and the
+# message heads, come first: the jobs' step fences the session's requests, so no run of
+# them writes after it, and the heads' steps wait out the heads' publications, so
+# `conversations.tombstone` finds every row they land.
 SESSION_STEPS: tuple[SessionStep, ...] = (
     ("pg_cell_jobs.delete", pg_steps.delete_pg_cell_jobs_by_session),
     ("pg_threads.delete", pg_steps.delete_pg_threads_by_session),

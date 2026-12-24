@@ -15,7 +15,7 @@ from typing import Any
 import pytest
 
 from server.auth import authz
-from server.core import ch_params, leases, pg
+from server.core import ch_params, leases, naming, pg
 from server.core.errors import HoldsUnreadableError, LegalHoldError, error_class
 from server.core.pg_lease import PublicationPending
 from server.knowledge.api.models_knowledge import (
@@ -470,6 +470,28 @@ def test_the_funnel_reads_the_holds_of_each_namespace_it_tombstones_in(
             )
         )
     assert e.value.extra["held"] == ["docs://o/1"]
+    assert no_publish == []
+
+
+@pytest.mark.parametrize("uri", ["docs://s/1", "docs://contract.pdf"], ids=["tag", "address"])
+def test_the_funnel_refuses_a_shadow_tombstone_under_its_targets_holds(
+    held: HoldsWorld, no_publish: list[Any], uri: str
+) -> None:
+    """Fails when a tombstone stored in the target's derived shadow is checked against the
+    shadow's holds, which are never placed: a hold of the target placed after the caller's
+    own check, on a source tag of the shadow's head or on the address, would not keep the
+    document. The refusal names the target, never the shadow."""
+    shadow = naming.shadow_of(NS)
+    held.doc("docs://s/1", "a", ns=shadow)
+    with pytest.raises(LegalHoldError) as e:
+        asyncio.run(
+            documents.insert_many(
+                [_tombstone(uri, ns=shadow)],
+                admission=_Admits(),  # type: ignore[arg-type]
+                over={},
+            )
+        )
+    assert (e.value.extra["namespace"], e.value.extra["held"]) == (NS, [uri])
     assert no_publish == []
 
 

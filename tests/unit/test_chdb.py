@@ -770,6 +770,158 @@ async def test_async_client_round_trips_through_the_engine(engine: Path) -> None
         await client.close()
 
 
+def test_every_client_counts_what_it_wrote_and_one_whose_driver_cannot_is_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without chDB: `sync_client` replaces each client's query and insert summaries, and
+    closes a client whose driver lacks one before refusing it. Fails when `sync_client`
+    stops replacing them, which brings back 0 written rows on Lite, or leaves the refused
+    client holding the engine open."""
+
+    class _Result:
+        def rows_written(self) -> int:
+            return 7
+
+        def bytes_written(self) -> int:
+            return 56
+
+    class _Client:
+        def __init__(self, backend: Any) -> None:
+            self._backend = backend
+            self.closed = False
+
+        def close(self) -> None:
+            self.closed = True
+
+    def driver_summary(result: Any) -> dict[str, str]:
+        return {"read_rows": "0"}
+
+    with_summaries = types.SimpleNamespace(_summary=driver_summary, _insert_summary=driver_summary)
+    backends = iter([with_summaries, types.SimpleNamespace()])
+    made: list[_Client] = []
+
+    def connect(**_: Any) -> _Client:
+        made.append(_Client(next(backends)))
+        return made[-1]
+
+    monkeypatch.setitem(sys.modules, "chdb", types.ModuleType("chdb"))
+    monkeypatch.setattr(chdb.settings, "chdb_path", str(tmp_path))
+    monkeypatch.setattr(clickhouse_connect, "get_client", connect)
+    monkeypatch.setattr(chdb, "_keep_temporary_files_in", lambda path: None)
+    client = chdb.sync_client()
+    assert client._backend._summary(_Result())["written_rows"] == "7"
+    assert client._backend._insert_summary(_Result())["written_rows"] == "7"
+    assert not made[-1].closed
+    with pytest.raises(chdb.ChdbUnavailable, match="clickhouse-connect=="):
+        chdb.sync_client()
+    assert made[-1].closed
+
+
+def _summarize(result: Any) -> dict[str, Any]:
+    return {"read_rows": "0"}
+
+
+@pytest.mark.parametrize(
+    ("client", "lacks"),
+    [
+        (
+            types.SimpleNamespace(_backend=types.SimpleNamespace(_summary=_summarize)),
+            "ChdbBackend._insert_summary",
+        ),
+        (
+            types.SimpleNamespace(_backend=types.SimpleNamespace(_insert_summary=_summarize)),
+            "ChdbBackend._summary",
+        ),
+        (
+            types.SimpleNamespace(_backend=types.SimpleNamespace()),
+            "ChdbBackend._summary and ChdbBackend._insert_summary",
+        ),
+        (types.SimpleNamespace(), "ChdbClient._backend"),
+    ],
+    ids=["no insert summary", "no summary", "neither summary", "no backend"],
+)
+def test_a_driver_without_the_summaries_lite_replaces_is_refused_naming_the_release(
+    client: Any, lacks: str
+) -> None:
+    """Fails when a clickhouse-connect release whose chDB client lacks a summary Loom
+    replaces, or the `_backend` it reaches them through, stops Lite with a bare
+    AttributeError, which the preflight does not catch, starts it with one of the driver's
+    counts left in place, or is refused without naming what it lacks or the release to
+    install."""
+    with pytest.raises(chdb.ChdbUnavailable) as refused:
+        chdb._count_rows_written(client)
+    assert str(refused.value) == (
+        f"this clickhouse-connect's chDB client lacks {lacks}, which Loom uses to count the "
+        "rows a statement wrote: "
+        f"pip install 'clickhouse-connect=={chdb.LOCKED_CLICKHOUSE_CONNECT}'"
+    )
+
+
+def test_the_replaced_summaries_keep_the_drivers_read_keys_and_add_what_was_written() -> None:
+    """Without chDB: a query's and an insert's summary keep what the driver's query summary
+    maps and add the result's `rows_written()` and `bytes_written()` as a server's summary
+    carries them, strings. Fails when the wrap drops the read counts, reads the written
+    counts from anything but the result, or leaves an insert's summary to the driver,
+    which counts the rows it read."""
+
+    class _Backend:
+        @staticmethod
+        def _summary(result: Any) -> dict[str, Any]:
+            return {"read_rows": str(result.read), "elapsed_ns": "5"}
+
+        @staticmethod
+        def _insert_summary(result: Any) -> dict[str, Any]:
+            return {"written_rows": str(result.read)}
+
+    class _Result:
+        read = 3
+
+        def rows_written(self) -> int:
+            return 7
+
+        def bytes_written(self) -> int:
+            return 56
+
+    client = types.SimpleNamespace(_backend=_Backend())
+    chdb._count_rows_written(client)
+    expected = {"read_rows": "3", "elapsed_ns": "5", "written_rows": "7", "written_bytes": "56"}
+    assert client._backend._summary(_Result()) == expected
+    assert client._backend._insert_summary(_Result()) == expected
+
+
+@_REAL_ENGINE
+async def test_execute_returns_the_rows_a_statement_wrote_on_the_engine(engine: Path) -> None:
+    """`CHClient.execute` on Lite returns the rows a statement wrote, its materialized
+    views' rows included, as a server's summary counts them: a retraction sizes its next
+    page from that count (`item_links.next_page`). An insert sent as data reports the rows
+    it wrote too."""
+    sync = chdb.sync_client()
+    sync.command("CREATE DATABASE IF NOT EXISTS loom")
+    client = ch.CHClient()
+    await client.connect()
+    tables = ["loom.written_mv", "loom.written", "loom.written_copy"]
+    try:
+        for table in ("loom.written", "loom.written_copy"):
+            await client.execute(f"CREATE TABLE {table} (k UInt64) ENGINE = MergeTree ORDER BY k")
+        insert = "INSERT INTO loom.written SELECT number FROM numbers({n:UInt64})"
+        assert await client.execute(insert, {"n": 7}, dedup=False) == 7
+        assert await client.execute(insert, {"n": 0}, dedup=False) == 0
+        sent = sync.insert("loom.written", [[1], [2]], column_names=["k"])
+        assert (sent.written_rows, sent.written_bytes()) == (2, 16)
+        await client.execute(
+            "CREATE MATERIALIZED VIEW loom.written_mv TO loom.written_copy "
+            "AS SELECT k FROM loom.written"
+        )
+        assert await client.execute(insert, {"n": 5}, dedup=False) == 10
+        assert await client.execute("INSERT INTO loom.written VALUES (1), (2)") == 4
+        assert await client.execute("ALTER TABLE loom.written DELETE WHERE k = 1") == 0
+    finally:
+        for table in tables:
+            await client.execute(f"DROP TABLE IF EXISTS {table} SYNC")
+        await client.disconnect()
+        sync.close()
+
+
 @pytest.mark.parametrize("storage", ["clickhouse", "chdb"])
 def test_a_late_send_is_a_backend_unavailable_error_of_its_own_type(
     storage: str, monkeypatch: pytest.MonkeyPatch
@@ -1363,10 +1515,9 @@ def test_the_integrity_census_walks_every_org_on_the_engine(
 async def test_a_receipt_step_marks_what_it_deletes_through_the_servers_client(
     engine: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Loom Lite runs an erasure's receipt step through `CHClient` on the engine, whose
-    summary of a command counts no rows written: a read of the markers finds the receipt
-    that inserts never mark and stops the step before its delete, and the step run again
-    marks every receipt it deletes and deletes them."""
+    """Loom Lite runs an erasure's receipt step through `CHClient` on the engine: a read
+    of the markers finds the receipt that inserts never mark and stops the step before
+    its delete, and the step run again marks every receipt it deletes and deletes them."""
     from server.erasure.store import removal_markers, steps_ledgers
     from server.insights.domain.audit_chain import AUDIT_CHAIN_MIGRATION, MARKERS, RECEIPT_TABLES
     from tests.unit.clickhouse_local import ddl, migration
