@@ -9,9 +9,17 @@ from typing import Any
 
 import pytest
 
+from server.core.label_scope import LabelScope
 from server.memory.app.retrieval import fact_sql, vector_search
 from server.memory.domain.search_types import SearchQuery
-from tests.unit.clickhouse_local import CLICKHOUSE, EMBEDDINGS, FACT_READ, RecordedCH, ddl
+from tests.unit.clickhouse_local import (
+    CLICKHOUSE,
+    EMBEDDINGS,
+    FACT_READ,
+    LocalCH,
+    RecordedCH,
+    ddl,
+)
 
 _DAY = datetime(2025, 1, 1, tzinfo=UTC)
 # The columns of a row's identity, without the alias.
@@ -74,6 +82,7 @@ def _head_set_prewhere(sql: str) -> str:
     return sql[sql.index("PREWHERE", start) : sql.index("GROUP BY", start)]
 
 
+_MODEL = "e.embedding_model = {model:String}"
 _NARROWED = [
     pytest.param(
         {"user_id": "u", "session_id": "s"},
@@ -81,17 +90,24 @@ _NARROWED = [
             "e.agent = {agent:String}",
             "e.user_id = {user_id:String}",
             "e.session_id = {session_id:String}",
+            _MODEL,
         ),
         id="agent, user and session",
     ),
-    pytest.param({"session_id": "s"}, ("e.session_id = {session_id:String}",), id="session"),
+    pytest.param({"session_id": "s"}, ("e.session_id = {session_id:String}", _MODEL), id="session"),
     pytest.param(
         {"session_ids": ["s1", "s2"]},
-        ("e.session_id IN {session_ids:Array(String)}",),
+        ("e.session_id IN {session_ids:Array(String)}", _MODEL),
         id="session set",
     ),
 ]
-_WHOLE = pytest.param({"agent": "*"}, (), id="whole namespace")
+_WHOLE = pytest.param({"agent": "*"}, (_MODEL,), id="whole namespace")
+# A label scope whose condition reads the label columns: the set takes the names alone.
+_LABELLED = pytest.param(
+    {"label": LabelScope(targets=("n",), unheld={"n": ("x",)})},
+    ("e.agent = {agent:String}", _MODEL),
+    id="label scope with a removal",
+)
 # The read's other filters, on a row's state or on other tables
 _FILTERED = pytest.param(
     {
@@ -103,32 +119,20 @@ _FILTERED = pytest.param(
         "reviewed_only": True,
         "category": "c",
     },
-    ("e.agent = {agent:String}",),
+    ("e.agent = {agent:String}", _MODEL),
     id="every other filter",
 )
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("narrowed", "tests"), _NARROWED)
-async def test_a_narrowed_read_builds_the_head_set_of_its_own_rows(
-    narrowed: dict[str, Any], tests: tuple[str, ...]
-) -> None:
-    """The set tests the read's agent, user, session and model, the same for every version
-    of a row, so a read narrowed to them groups its own rows, not the namespace's."""
-    ch = _CH()
-    await vector_search(_q(**narrowed), ch=ch)  # type: ignore[arg-type]
-    head_set = _head_set_prewhere(_fact_leg(ch))
-    for test in (*tests, "e.embedding_model = {model:String}"):
-        assert test in head_set
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(("narrowed", "tests"), [_WHOLE, *_NARROWED, _FILTERED])
+@pytest.mark.parametrize(("narrowed", "tests"), [_WHOLE, *_NARROWED, _FILTERED, _LABELLED])
 async def test_the_head_set_tests_identity_columns_alone(
     narrowed: dict[str, Any], tests: tuple[str, ...]
 ) -> None:
-    """A test of a row's state in the set would make an older version the head. The org is
-    not in the row identity, so the set's own org test keeps it to one tenant."""
+    """The set tests the read's agent, user, session and model, the same for every version
+    of a row, so a narrowed read groups its own rows; a test of a row's state there would
+    make an older version the head. The org is not in the row identity, so the set's own
+    org test keeps it to one tenant."""
     ch = _CH()
     await vector_search(_q(**narrowed), ch=ch)  # type: ignore[arg-type]
     head_set = _head_set_prewhere(_fact_leg(ch))
@@ -137,7 +141,7 @@ async def test_the_head_set_tests_identity_columns_alone(
     assert all(test in head_set for test in tests)
     columns = set(re.findall(r"\be\.(\w+)", head_set))
     assert columns <= {"org", *_IDENTITY}, columns - {"org", *_IDENTITY}
-    if not tests:
+    if narrowed.get("agent") == "*":
         assert "agent" not in columns
 
 
@@ -216,7 +220,7 @@ async def test_of_two_identities_with_one_hash_the_one_with_the_newer_head_is_re
     """Here every row of the namespace takes one hash: the identity whose newest version is
     the highest is read, and no version of the other, its head or one it superseded."""
     monkeypatch.setattr(fact_sql, "_ROW_IDENTITY", "e.namespace")
-    ch = RecordedCH(
+    ch = LocalCH(
         *EMBEDDINGS,
         "SYSTEM STOP MERGES loom.memory_embeddings",
         _version("older", 1),

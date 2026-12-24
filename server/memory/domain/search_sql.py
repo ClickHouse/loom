@@ -123,8 +123,8 @@ def label_of(q: SearchQuery) -> LabelScope:
 def names_sql(q: SearchQuery, params: dict[str, Any], alias: str = "e") -> str:
     """`q`'s namespace condition over a table of memory rows (`alias.` on each column; ""
     for none), its values bound in `params` (`label_scope.namespaces_sql`). It decides which
-    rows a read serves, so it goes where versions are resolved: a FINAL read's WHERE, never
-    its PREWHERE."""
+    rows a read serves, so it goes where versions are resolved: a FINAL read's WHERE, or the
+    WHERE beside the fact leg's head test; never a PREWHERE, which the head set also takes."""
     return label_scope.namespaces_sql(label_of(q), params, alias=alias)
 
 
@@ -179,8 +179,9 @@ _MODEL_TEST = "e.embedding_model = {model:String}"
 
 
 def identity_tests(q: SearchQuery) -> set[str]:
-    """The terms of `_build_where` that test columns of a row's identity, the same for
-    every version of it: those the fact leg's head set takes (`fact_sql.head_test_sql`)."""
+    """The agent, model, user and session terms `_build_where` may emit, each a test of a
+    row's identity, the same for every version of it: those the fact leg's head set takes
+    beside the org, namespace and scope terms (`fact_sql.head_test_sql`)."""
     return {_AGENT_TEST, _MODEL_TEST, *identity_bounds(q, {})}
 
 

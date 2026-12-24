@@ -79,9 +79,10 @@ def head_test_sql(tests: list[str]) -> str:
     select: the row FINAL would keep. They test identity columns alone, the same for every
     version, so the set holds each identity's whole history. A statement that uses it sends
     `enable_shared_storage_snapshot_in_query = 1`, so the set and the read see the same
-    parts, and `use_query_condition_cache = 0`. Rows that tie on the highest version all
-    pass, and the leg keeps the better ranked hit of the row (`search._merge_leg_hits`). How
-    this differs from FINAL: docs/architecture/clickhouse.md, "The fact leg's head test"."""
+    parts, and `use_query_condition_cache = 0` (tests/analyzer/test_corpus.py checks both).
+    Rows that tie on the highest version all pass, and the leg keeps the better ranked hit
+    of the row (`search._merge_leg_hits`). How this differs from FINAL:
+    docs/architecture/clickhouse.md, "The fact leg's head test"."""
     return f"""(sipHash128({_ROW_IDENTITY}), e.version) IN (
             SELECT sipHash128({_ROW_IDENTITY}) AS identity_hash, max(e.version)
             FROM loom.memory_embeddings AS e
@@ -210,8 +211,8 @@ async def _fact_leg_sql(
     prewhere_keys = {"e.org = {org:String}", "e.scope = {scope:String}"}
     prewhere_clauses = [w for w in where if w in prewhere_keys]
     prewhere_clauses.insert(1, names_key_sql(q, params))
-    narrowing = identity_tests(q)
-    rest_clauses = [head_test_sql(prewhere_clauses + [w for w in where if w in narrowing])]
+    identity = [w for w in where if w in identity_tests(q)]
+    rest_clauses = [head_test_sql(prewhere_clauses + identity)]
     rest_clauses += [w for w in where if w not in prewhere_keys]
 
     from server.settings import settings as _vs_settings
@@ -245,16 +246,12 @@ async def _fact_leg_sql(
             _nearest_within_sql(prewhere_clauses, scope_clauses)
         )
 
-    from_sql = "FROM loom.memory_embeddings AS e"
-    prewhere_sql = " PREWHERE " + " AND ".join(prewhere_clauses) if prewhere_clauses else ""
-    where_sql = " WHERE " + " AND ".join(rest_clauses) if rest_clauses else ""
-
     select_from = f"""
         SELECT
 {fact_columns(t, key_axis)}
-        {from_sql}
-        {prewhere_sql}
-        {where_sql}
+        FROM loom.memory_embeddings AS e
+        PREWHERE {" AND ".join(prewhere_clauses)}
+        WHERE {" AND ".join(rest_clauses)}
     """
     settings_head = f"{codes_sql}," if codes_sql else "SETTINGS"
     main_threads_sql = _main_leg_threads_sql(_vs_settings)
@@ -271,8 +268,9 @@ async def _fact_leg_sql(
             -- revision written meanwhile is in both or in neither. The default, sent so a
             -- profile cannot turn it off.
             enable_shared_storage_snapshot_in_query = 1,
-            -- The filter holds sets a subquery builds (the head test, the neighbour test),
-            -- whose rows change while the parts the read took do not.
+            -- The cache skips granules by part name, and the filter holds sets that
+            -- subqueries build (the head test among them), whose rows change while the
+            -- parts do not.
             use_query_condition_cache = 0,
             use_statistics_cache = 1,
             allow_statistics_optimize = 1,

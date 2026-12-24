@@ -966,18 +966,18 @@ stays as it is, under a step that builds the set. The statement sends
 `enable_shared_storage_snapshot_in_query = 1`, so the set and the read take one snapshot of
 the table's parts, and a revision written meanwhile is in both or in neither.
 
-The statement sends `use_query_condition_cache = 0`. The cache keeps granules by part name,
-and the filter holds sets a subquery builds (the head test, bm25_hybrid's neighbour test),
-whose rows change while the parts the read took do not. On 26.12 the reduced read below read
-the same rows with the cache off as with it on, and its median was at most 4 ms higher, on
-every layout of the table but the 63-part one; the table was measured with the cache on.
+The statement sends `use_query_condition_cache = 0`. The cache skips granules by part name,
+and the filter holds sets that subqueries build (the head test among them), whose rows
+change while the parts do not. On 26.12 the reduced read below returned the same rows with
+the cache off as with it on, and its median was at most 4 ms higher, on every layout of the
+table but the 63-part one; the table was measured with the cache on.
 
 Two cases differ from `FINAL`:
 
 - Of two identities with one hash, only the one with the higher newest version is read: the
-  other drops out of the leg, and no superseded row passes. The set holds one namespace's
-  rows, so a writer that writes two such identities hides only a row of its own; to hide
-  another writer's row it needs an identity with that row's hash.
+  other drops out of the leg, and no superseded row passes. The set holds the rows of the
+  namespace and its readable shadows, so a writer that writes two such identities hides only
+  a row of its own; to hide another writer's row it needs an identity with that row's hash.
 - Rows that tie on the newest version all pass until a merge folds them, where `FINAL`
   keeps the later insert. The `WHERE` tests each copy, and the leg keeps the better ranked
   hit. Two metadata copies of one read row written at once tie, and so can a status mirror
