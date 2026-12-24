@@ -266,6 +266,30 @@ async def test_a_head_written_as_the_rewrite_ran_that_a_hold_covers_waits(
     assert loads_at_each_read == [1, 2]
 
 
+async def test_a_head_written_as_the_rewrite_ran_with_nothing_to_change_that_a_hold_covers_waits(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The second try reads the holds before it judges the head written since: one under a
+    held source that holds nothing of the person is left waiting, with the row below it kept."""
+    _entry(monkeypatch, sw.entry_of(_scope()))
+    first = sw.meeting(PLANNING, [("Ana Ruiz", SHIP), ("Ben Ode", DEMO)])
+    world.add(first)
+    written = sw.meeting(PLANNING, [("Ben Ode", DEMO)], (BEN,), revision=3, source="plans")
+    _written_as_the_rewrite_runs(world, monkeypatch, first, written)
+
+    async def held_documents(
+        org: str, ns: str, uris: Sequence[str], **kw: Any
+    ) -> dict[str, tuple[int, ...]]:
+        heads = {u: world.live.get((ns, u)) for u in uris}
+        return {u: (7,) for u, d in heads.items() if d is not None and "plans" in d.source_names}
+
+    monkeypatch.setattr(legal_holds, "held_documents", held_documents)
+    assert await _release(world, PLANNING) == [PLANNING]
+    assert world.head(PLANNING) == written
+    assert world.below[(NS, PLANNING)] == 1
+    assert not [c for c in world.calls if c.startswith("purge_below:") and PLANNING in c]
+
+
 async def test_holds_that_cannot_be_read_at_the_second_try_leave_the_page_unfinished(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
