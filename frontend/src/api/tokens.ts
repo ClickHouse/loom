@@ -45,6 +45,9 @@ export async function createToken(opts: {
     saves_to: r.saves_to ?? null,
     mcp_url: r.mcp_url ?? `${window.location.origin}/mcp`,
     ...(personal ? { personal: true } : {}),
+    // The previous build mints a personal token without the claim and echoes none: asked
+    // off, that is what was asked; asked on, it stays absent and the dialog says so.
+    ...(personal && live_accounts === false && r.live_accounts === undefined ? { live_accounts: false } : {}),
   };
 }
 

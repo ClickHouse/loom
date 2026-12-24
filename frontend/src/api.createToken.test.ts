@@ -65,6 +65,15 @@ describe("createToken", () => {
     expect(out.live_accounts).toBe(false);
   });
 
+  it("reads a previous build's answer without live accounts as off only when off was asked", async () => {
+    answer({ token: "tok", name: "laptop", namespaces: ["*"] });
+    const off = await createToken({ namespaces: ["*"], ttl_days: 90, personal: true, live_accounts: false });
+    expect(off.live_accounts).toBe(false);
+    answer({ token: "tok", name: "laptop", namespaces: ["*"] });
+    const on = await createToken({ namespaces: ["*"], ttl_days: 90, personal: true, live_accounts: true });
+    expect(on.live_accounts).toBeUndefined();
+  });
+
   it("sends no live accounts choice to the general route", async () => {
     const fetch = answer({ token: "tok", name: "ci", namespaces: ["*"] });
     await createToken({ namespaces: ["*"], ttl_days: 90, live_accounts: true });

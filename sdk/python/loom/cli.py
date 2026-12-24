@@ -597,20 +597,33 @@ async def _token(args: argparse.Namespace) -> Any:
             saves_to=saves_to,
             toolset=args.toolset,
             personal=args.personal,
-            live_accounts=False if args.no_live_accounts else None,
+            # Sent either way, so an answer that drops it says the token reads none.
+            live_accounts=not args.no_live_accounts if args.personal else None,
         )
     finally:
         await agent.close()
 
 
-# A minted token stands, and is shown once, whatever the server did with `--toolset`.
-_TOKEN_THEN = "the token was made without it; add ?toolset=<name> to the MCP URL above"
+# A minted token stands, and is shown once, whatever the server did with `--toolset` or
+# with a personal token's live accounts: what each field missing means for it.
+_TOKEN_THEN = {
+    "toolset": "add ?toolset=<name> to the MCP URL above",
+    "live_accounts": "it searches no connected account live until you make another",
+}
+
+
+def _token_then(fields: tuple[str, ...]) -> str:
+    """What a token minted without `fields` means, after the line that names them."""
+    said = "; ".join(_TOKEN_THEN[f] for f in fields if f in _TOKEN_THEN)
+    made = f"the token was made without {'them' if len(fields) > 1 else 'it'}"
+    return f"{made}; {said}" if said else made
 
 
 def _run_token(args: argparse.Namespace) -> int:
-    """`loom token`: the answer as JSON. A token minted without `--toolset` is printed all
-    the same, before the line that says so; a `--personal` mint refused for how its
-    caller signed in says which credential it needs."""
+    """`loom token`: the answer as JSON. A token minted without `--toolset`, or a
+    `--personal` one without live accounts, is printed all the same, before the line that
+    says so; a `--personal` mint refused for how its caller signed in says which
+    credential it needs."""
     try:
         answer = asyncio.run(_token(args))
     except NotAppliedError as e:
@@ -618,7 +631,7 @@ def _run_token(args: argparse.Namespace) -> int:
             raise
         print(json.dumps(e.answer, indent=2, default=str))
         sys.stdout.flush()
-        print(cli_output.not_applied_line(e.fields, _TOKEN_THEN), file=sys.stderr)
+        print(cli_output.not_applied_line(e.fields, _token_then(e.fields)), file=sys.stderr)
         return 1
     except AuthInsufficient as e:
         if e.detail.get("reason") != "sign_in_required":

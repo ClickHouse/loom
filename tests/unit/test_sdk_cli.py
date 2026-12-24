@@ -1002,11 +1002,26 @@ def test_token_create_sends_the_toolset_and_prints_the_setups_that_mount_it(wire
 
 
 def test_token_create_personal_posts_to_the_personal_route(wire) -> None:
+    wire.body = {"token": "jwt", "live_accounts": True}
     argv = ["token", "create", "--personal", "--namespace", "app", "--namespace", "app-notes"]
     assert cli.main(argv) == 0
     assert wire.seen[0][1:] == (
         "/v1/me/personal_tokens.create",
-        {"namespaces": ["app", "app-notes"], "ttl_days": None},
+        {"namespaces": ["app", "app-notes"], "ttl_days": None, "live_accounts": True},
+    )
+
+
+def test_a_personal_mint_without_live_accounts_prints_the_token_then_says_so(wire, capsys) -> None:
+    """Fails when a personal token a server a release behind minted without the claim
+    (its answer has no `live_accounts`) is not printed, or nothing says it searches no
+    connected account live: the token list does not show the claim."""
+    wire.body = {"token": "jwt", "name": "laptop"}
+    assert cli.main(["token", "create", "--personal"]) == 1
+    out, err = capsys.readouterr()
+    assert json.loads(out) == wire.body
+    assert err == (
+        "not applied by this server: live_accounts; the token was made without it; "
+        "it searches no connected account live until you make another\n"
     )
 
 

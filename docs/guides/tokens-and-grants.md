@@ -848,8 +848,11 @@ and reads the live sources that read upstream as a person
 any token: name namespaces and a role for each, set an expiry, and turn off **Search my
 connected accounts live** (`--no-live-accounts`, `live_accounts: false`). A token minted
 with live accounts off, or by a server that does not sign the claim, reads no connected
-account live. The token list does not show which one a token is: to change it, make a new
-token and revoke the old one.
+account live. A server a release behind answers no `live_accounts`: the dashboard says so
+beside the new token, `loom token create --personal` prints the token, then
+`not applied by this server: live_accounts`, and exits 1, and the SDKs raise
+`NotAppliedError` when it was asked on. The token list does not show which one a token
+is: to change it, make a new token and revoke the old one.
 
 Unless you are an org or platform admin, it administers nothing you did not name. To let
 it manage a namespace's members, settings or erasure, name that namespace at `admin`

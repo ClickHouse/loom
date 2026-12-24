@@ -426,10 +426,10 @@ A person's own agent reads their accounts too. The personal agent token they min
 `live_accounts` claim unless they turned it off at mint, and
 `reader_identity.live_accounts_subject` names its creator: a token that reads as its
 creator (`reads_as_creator`), made from another token, of one org, with an issue time, and
-no delegation token. `ReachView.creator` holds that creator's login handle, and the rule
-runs the token's `connected` legs as the owner and its `obo` legs as the person with the
-token as the bot (the bot `agents.bot_of` names it by, the hop grant's `bot`). Missing
-means false: a personal token minted with the option off or by a server that does not
+no delegation token. `ReachView.live_creator` holds that creator's login handle, and the
+rule runs the token's `connected` legs as the owner and its `obo` legs as the person with
+the token as the bot (the bot `agents.bot_of` names it by, the hop grant's `bot`).
+Missing means false: a personal token minted with the option off or by a server that does not
 sign the claim, a Standard token, a token a personal token delegated and a token that
 carries the claim without `reads_as_creator` name nobody, so the rule skips them. The
 claim reads the same accounts the session does, through
