@@ -322,19 +322,28 @@ def _speaker_lines(s: Mapping[str, Any]) -> list[str]:
 
 
 def _left_how(s: Mapping[str, Any], verb: str) -> str:
-    """What becomes of the copies the erasure left outside its reach: recorded for a later
-    preview when the receipt counts them in `outside_left`, else left for an org admin's
-    erasure (a receipt whose saga recorded none, or a server a release behind)."""
+    """What becomes of the copies the erasure counted outside its reach: left, on a
+    receipt that says how many of them it recorded for a later preview (`_outside_lines`),
+    else left for an org admin's erasure (a receipt whose steps ran on a build that
+    records no copies, or from a server a release behind)."""
     if s.get("outside_left") is not None:
-        return "left, and recorded for a later preview"
+        return "left"
     return f"an org admin's erasure {verb} them"
 
 
 def _outside_lines(s: Mapping[str, Any]) -> list[str]:
-    """Who erases the copies the erasure left outside its reach: the receipt's line, shown
-    when it left one. Nothing from a server a release behind."""
-    line = s.get("outside_line")
-    return [_line(line)] if line and int(s.get("outside_left") or 0) else []
+    """How many of the copies the erasure left outside its reach it recorded for a later
+    preview, which may be fewer than it counted (a decision found by its key alone is
+    counted, not recorded), and who erases those: the receipt's line, when it recorded
+    any. Nothing from a receipt that records no copies (`outside_left` None)."""
+    if s.get("outside_left") is None:
+        return []
+    recorded = int(s["outside_left"])
+    counted = int(s.get("decisions_outside_scope") or 0) + int(s.get("derived_outside_scope") or 0)
+    lines = [f"Copies recorded for a later preview: {recorded:,}"] if recorded or counted else []
+    if recorded and (line := s.get("outside_line")):
+        lines.append(_line(line))
+    return lines
 
 
 # A derived row's kind -> its noun, one and many, in the order the CLI lists the kinds.

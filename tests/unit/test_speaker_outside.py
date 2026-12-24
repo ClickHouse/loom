@@ -8,8 +8,10 @@ judged on the runs the preview recorded.
 
 A defect these fail on: an outside row left unrecorded (no later preview finds it), a
 record without its runs (a later confirmation keeps a row whose source was rewritten), a
-decision whose quote of the person's turn is shorter than a run recorded or judged
-without it, a row recorded on its names alone kept by a confirmation that includes them,
+decision found through an included mirror or a document past the preview's list recorded
+without the runs it was found by, a decision recorded as quoting the person with no hash
+a later judgement could meet, a decision whose quote of the person's turn is shorter than
+a run recorded or judged without it, a row recorded on its names alone kept by a confirmation that includes them,
 a held row erased by a confirmation that does not reach it, a judged row left unmarked (a
 later preview lists it again), a resume that writes a row above a later erasure's mark,
 a record a replay after a restore does not write again, a
@@ -17,7 +19,7 @@ decision whose source was removed kept, a record that keeps every run of a long 
 rather than those the row holds, a shadow row recorded without its label, a preview that
 looks the person up by other hashes than a record keeps, a row left on a name alone found
 by a request for someone else of that name, a previewed decision the current words found
-read and recorded again, a receipt that names a namespace the reader may not see or
+read, its sources' runs loaded or recorded again, a receipt that names a namespace the reader may not see or
 counts copies as recorded by a step that recorded none, or a confirmation that reads the
 runs of the left decisions' sources once a decision, or a namespace's preview list again
 when nothing needs it."""
@@ -54,6 +56,8 @@ from tests.unit.speaker_world import NS, ORG, SHIP, World
 PLANNING = "zoom://acme/meetings/planning"
 EARLIER = "9b0e4c1d-2a3f-4b5c-8d6e-7f8091a2b3c4"  # the erasure that left a row
 LATER = "5d6e7f80-91a2-4b3c-8d4e-5f60718293a4"  # a later erasure of the same person
+REVIEW = "zoom://acme/meetings/review"
+MIRROR = "acl-0123456789abcdef0123abcd"
 REPO = "repo"
 SHORT = "Ship it Friday."  # a quote of the person's turn, shorter than a run
 
@@ -182,6 +186,52 @@ async def test_a_decision_left_by_a_short_quote_is_recorded_and_purged_later_on_
     assert [r.removed_by for r in world.outside.values()] == [LATER]
 
 
+@pytest.mark.parametrize("where", ["mirror", "unlisted"])
+async def test_a_decision_found_past_the_preview_is_recorded_with_the_runs_it_was_found_by(
+    world: World, where: str
+) -> None:
+    """The decision cites a document whose runs no preview recorded: one in an included
+    mirror, or one of the scope's namespace the preview did not list, found by a stored
+    version naming the person. Its record keeps the runs of the person's words it was
+    found by, and the admin of its namespace, confirming later, purges it on them."""
+    ns = MIRROR if where == "mirror" else NS
+    world.add(_planning(), sw.meeting(REVIEW, [("Ana Ruiz", SHIP)], ns=ns))
+    there = dataclasses.replace(
+        sw.decision("k2", REVIEW, ns=REPO), sources=(REVIEW,), runs=frozenset(sm.quote_runs([SHIP]))
+    )
+    world.quoting[REVIEW] = [there]
+    world.stored_keys.add(there.key)
+    world.decision_texts[there.key] = [f"Decided: {SHIP}"]
+    mirrors = {MIRROR: "include"} if where == "mirror" else None
+    run = _run(selection={NS: {PLANNING: ["Ana Ruiz"]}}, mirrors=mirrors)
+    await speaker_saga.step_decisions(run)
+    [row] = world.outside.values()
+    assert (row.namespace, row.row_key, row.basis) == (REPO, key_text(there.key), "quotes")
+    assert set(row.runs_sha256) == sm.text_run_hashes(ORG, [SHIP])
+    later = dataclasses.replace(_run(namespaces=(REPO,)), erasure_id=LATER)
+    assert await speaker_saga.step_decisions(later) == 1
+    assert world.purged_keys == [[there.key]]
+    assert [r.removed_by for r in world.outside.values()] == [LATER]
+
+
+async def test_a_left_decision_whose_texts_no_longer_hold_what_found_it_is_counted_only(
+    world: World,
+) -> None:
+    """The decision's texts changed between the judgement that found it quoting the
+    person and the read of its texts to record it: no hash it was found by is left in
+    them, so nothing could judge it later. It is counted outside the reach, never listed
+    as quoting the person."""
+    world.add(_planning())
+    there = dataclasses.replace(_quoting("k2", REPO), runs=frozenset(sm.quote_runs([SHIP])))
+    world.quoting[PLANNING] = [there]
+    world.decision_texts[there.key] = ["The export ships after review"]
+    run = _run(selection={NS: {PLANNING: ["Ana Ruiz"]}})
+    await speaker_saga.step_decisions(run)
+    assert world.outside == {}
+    assert run.counts["decisions_outside_scope"] == 1
+    assert run.detail[OUTSIDE_RECORDED] == {"speaker.decisions": 0}
+
+
 async def test_a_later_confirmation_that_reaches_it_purges_it_after_its_source_was_rewritten(
     world: World,
 ) -> None:
@@ -256,7 +306,8 @@ async def test_a_previewed_decision_the_current_words_found_is_not_judged_again(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The person's current words found the decision in reach and recorded it for the
-    purge: the preview record's entry for it is neither read nor recorded again."""
+    purge: the preview record's entry for it is not judged again, neither its sources'
+    runs nor its texts read."""
     world.add(_planning())
     here = _quoting("k1", NS)
     world.quoting[PLANNING] = [here]
@@ -271,10 +322,19 @@ async def test_a_previewed_decision_the_current_words_found_is_not_judged_again(
         asked.extend(keys)
         return await texts_of(org, keys)
 
+    loaded: list[Any] = []
+    load = speaker_saga.Runs.load
+
+    async def spy_load(self: speaker_saga.Runs, sources: Any) -> None:
+        wanted = list(sources)
+        loaded.extend(wanted)
+        await load(self, wanted)
+
     monkeypatch.setattr(speaker_decisions, "texts_of", spy)
+    monkeypatch.setattr(speaker_saga.Runs, "load", spy_load)
     await speaker_saga.step_decisions(_run(selection={NS: {PLANNING: ["Ana Ruiz"]}}))
     assert world.purged_keys == [[here.key]]
-    assert asked == []
+    assert (asked, loaded) == ([], [])
 
 
 async def test_a_replay_records_no_outside_row(world: World) -> None:
@@ -291,11 +351,13 @@ async def test_a_replay_after_a_restore_records_the_rows_left_again_at_their_ver
     """The restore lost the table's rows; the saga's items, which both stores keep, write
     each again at the version it was first written at, so a later mark still wins."""
     world.add(_planning())
-    world.quoting[PLANNING] = [_quoting("k2", REPO)]
+    there = _quoting("k2", REPO)
+    world.quoting[PLANNING] = [there]
+    world.decision_texts[there.key] = [f"Decided: {SHIP}"]
     scope = sw.stored(sw.request(selection={NS: {PLANNING: ["Ana Ruiz"]}}))
     await speaker_saga.step_decisions(sw.run_of(scope))
     first, version = dict(world.outside), dict(world.outside_versions)
-    assert all(version.values())
+    assert len(version) == 1 and all(version.values())
     world.outside.clear()
     world.outside_versions.clear()
     await speaker_saga.step_decisions(sw.run_of(scope, replay=True))
@@ -340,9 +402,8 @@ async def test_the_left_decisions_read_their_sources_runs_once_a_namespace(
 ) -> None:
     """Two decisions left outside the reach, each citing a meeting of its own: the runs
     of both meetings are read together, one read for their namespace."""
-    review = "zoom://acme/meetings/review"
-    world.add(_planning(), sw.meeting(review, [("Ana Ruiz", SHIP)]))
-    for key, uri in (("k2", PLANNING), ("k3", review)):
+    world.add(_planning(), sw.meeting(REVIEW, [("Ana Ruiz", SHIP)]))
+    for key, uri in (("k2", PLANNING), ("k3", REVIEW)):
         there = dataclasses.replace(sw.decision(key, uri, ns=REPO), sources=(uri,))
         world.quoting[uri] = [there]
         world.decision_texts[there.key] = [f"Decided: {SHIP}"]
@@ -354,10 +415,10 @@ async def test_the_left_decisions_read_their_sources_runs_once_a_namespace(
         await read(self, ns, uris, *rest)
 
     monkeypatch.setattr(speaker_saga.Runs, "_read", spy)
-    selection = {NS: {PLANNING: ["Ana Ruiz"], review: ["Ana Ruiz"]}}
+    selection = {NS: {PLANNING: ["Ana Ruiz"], REVIEW: ["Ana Ruiz"]}}
     await speaker_saga.step_decisions(_run(selection=selection))
     assert len(world.outside) == 2
-    assert reads == [(NS, [PLANNING, review])]
+    assert reads == [(NS, [PLANNING, REVIEW])]
 
 
 async def test_a_confirmation_with_nothing_outside_reads_each_preview_list_once(

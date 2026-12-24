@@ -22,7 +22,6 @@ the confirmation still decides the decisions quoting it.
 
 from __future__ import annotations
 
-import json
 import time
 from collections import defaultdict
 from collections.abc import (
@@ -40,6 +39,7 @@ from typing import TYPE_CHECKING, Final, cast, get_args
 from server.auth import context as auth_context
 from server.core import label_scope
 from server.core.background import bounded_gather
+from server.core.ch import decision_reads
 from server.core.naming import is_shadow, shadow_of, target_of
 from server.erasure.api.models_speaker import OutsideKind, SpeakerOutsideRow
 from server.erasure.domain import speaker_match as sm
@@ -49,7 +49,7 @@ from server.erasure.domain.scopes import identifier_hashes, in_reach
 from server.erasure.domain.speaker_match import Basis, HashedPerson
 from server.erasure.store import derived_rows, outside_rows, speaker_items
 from server.erasure.store.outside_rows import Left, OutsideRow
-from server.erasure.store.speaker_items import decision_item, dumps, key_of, key_text
+from server.erasure.store.speaker_items import decision_item, dumps, key_of, key_text, loads
 from server.memory.app import speaker_decisions
 from server.memory.app.speaker_decisions import FoundDecision
 from server.memory.domain.lineage import MemoryKey
@@ -154,7 +154,7 @@ async def _recorded_versions(
         ordered = sorted(keys)
         for i in range(0, len(ordered), PAGE):
             for key, value in (await run.values(LEFT, ns, ordered[i : i + PAGE])).items():
-                out[(ns, key)] = int(json.loads(value)["version"])
+                out[(ns, key)] = int(loads(value)["version"])
     return out
 
 
@@ -182,26 +182,31 @@ def _left_value(r: Left, version: int) -> str:
 
 async def note_recorded(run: saga.SpeakerRun, step: str, kinds: Collection[str]) -> None:
     """The rows of `kinds` this saga recorded as left (`LEFT` items) counted into its
-    detail under `step`, which the receipt reports (`receipts.outside_left`)."""
+    detail under `step`, which the receipt reports (`receipts.outside_left`). Decision
+    statements: a short read reports fewer copies recorded than a later preview lists."""
     rows = 0
-    async for items in run.recorded(LEFT, None, limit=PAGE):
-        rows += sum(1 for *_item, value in items if json.loads(value or "{}").get("kind") in kinds)
+    with decision_reads():
+        async for items in run.recorded(LEFT, None, limit=PAGE):
+            rows += sum(1 for *_i, value in items if loads(value).get("kind") in kinds)
     note_outside_recorded(run.detail, step, rows)
 
 
 async def restore(run: saga.SpeakerRun, kinds: Collection[str]) -> None:
     """Under replay only, after a restore of ClickHouse: the rows of `kinds` this saga
     left written again from its items, each at the version it was first written at, so a
-    later erasure's mark of it still wins."""
-    async for items in run.recorded(LEFT, None, limit=PAGE):
-        rows: list[tuple[Left, int]] = []
-        for _k, ns, key, value in items:
-            v = json.loads(value or "{}")
-            if v.get("kind") in kinds:
-                runs = frozenset(str(h) for h in v.get("runs") or ())
-                basis, label = str(v.get("basis") or ""), int(v.get("label_set_id") or 0)
-                rows.append((Left(ns, key, str(v["kind"]), basis, runs, label), int(v["version"])))
-        await _write(run, rows)
+    later erasure's mark of it still wins. Decision statements: a short read leaves a row
+    no later preview finds."""
+    with decision_reads():
+        async for items in run.recorded(LEFT, None, limit=PAGE):
+            rows: list[tuple[Left, int]] = []
+            for _k, ns, key, value in items:
+                v = loads(value)
+                if v.get("kind") in kinds:
+                    runs = frozenset(str(h) for h in v.get("runs") or ())
+                    basis, label = str(v.get("basis") or ""), int(v.get("label_set_id") or 0)
+                    left = Left(ns, key, str(v["kind"]), basis, runs, label)
+                    rows.append((left, int(v["version"])))
+            await _write(run, rows)
 
 
 async def held(run: saga.SpeakerRun, kinds: Collection[str]) -> AsyncIterator[list[OutsideRow]]:
@@ -231,14 +236,16 @@ async def held(run: saga.SpeakerRun, kinds: Collection[str]) -> AsyncIterator[li
 
 async def mark(run: saga.SpeakerRun, kinds: Collection[str]) -> None:
     """Every recorded row of `kinds` this saga judged marked removed by it: called once
-    its step's writes are done, so no later preview lists a row it erased or kept."""
-    async for rows in run.recorded(JUDGED, None, limit=PAGE):
-        keys = [
-            (ns, *outside_rows.parse_judged_item_key(key))
-            for _k, ns, key, value in rows
-            if json.loads(value or "{}").get("kind") in kinds
-        ]
-        await outside_rows.mark_removed(run.org, keys, run.erasure_id)
+    its step's writes are done, so no later preview lists a row it erased or kept.
+    Decision statements: a short read leaves a judged row for a later preview to list."""
+    with decision_reads():
+        async for rows in run.recorded(JUDGED, None, limit=PAGE):
+            keys = [
+                (ns, *outside_rows.parse_judged_item_key(key))
+                for _k, ns, key, value in rows
+                if loads(value).get("kind") in kinds
+            ]
+            await outside_rows.mark_removed(run.org, keys, run.erasure_id)
 
 
 # ============================================================
@@ -249,8 +256,9 @@ async def mark(run: saga.SpeakerRun, kinds: Collection[str]) -> None:
 @dataclass
 class _LeftDecision:
     """A decision this confirmation leaves: whether any judgement found it quoting, its
-    erased sources, and the hashes of its whole quotes of the person's turns, which no
-    later read of those sources gives back."""
+    erased sources, and the hashes of the person's words it was found by (its whole quotes
+    of their turns, its runs of their words), which no read of its sources gives back: the
+    preview recorded no runs for a document past its list, or in an included mirror."""
 
     quoting: bool = False
     sources: set[tuple[str, str]] = field(default_factory=set)
@@ -267,22 +275,26 @@ async def judge_decisions(
     current words recorded for its purge: each decision of the preview record judged
     against the recorded runs of its erased sources, and each decision earlier erasures
     left that its reach holds judged against the runs they recorded. `found`: the
-    (document namespace, decision) pairs the step found outside the reach; `runs`: a
-    page's reader of the runs of the person's words in its erased items. Answers the keys
-    of the decisions left. Never under replay: a recompute cannot see purged rows."""
+    (document namespace, decision) pairs the step found outside the reach, each with the
+    person's words it was found by; `runs`: a page's reader of the runs of the person's
+    words in its erased items. Answers the keys of the decisions left. Never under replay:
+    a recompute cannot see purged rows. Decision statements: the step purges, keeps and
+    records what they answer."""
     left: dict[MemoryKey, _LeftDecision] = defaultdict(_LeftDecision)
     for ns, f in found:
         one = left[f.key]
         one.quoting |= f.quoting
         one.sources.update((ns, u) for u in f.sources)
         one.hashes |= sm.quote_hashes(run.org, [text for _uri, text in f.turn_quotes])
+        one.hashes |= sm.quote_run_hashes(run.org, f.runs)
     test = decision_test(run)
-    for ns in run.scope.namespaces:
-        async for rows in run.recorded(speaker_items.PREVIEW_DERIVED, ns):
-            await _judge_recorded(run, ns, rows, runs(), test, left)
-    async for outside in held(run, (DECISION,)):
-        await _judge_held(run, outside, test)
-    await record(run, await _left_decisions(run, left, runs))
+    with decision_reads():
+        for ns in run.scope.namespaces:
+            async for rows in run.recorded(speaker_items.PREVIEW_DERIVED, ns):
+                await _judge_recorded(run, ns, rows, runs(), test, left)
+        async for outside in held(run, (DECISION,)):
+            await _judge_held(run, outside, test)
+        await record(run, await _left_decisions(run, left, runs))
     return set(left)
 
 
@@ -290,8 +302,10 @@ async def _left_decisions(
     run: saga.SpeakerRun, left: Mapping[MemoryKey, _LeftDecision], runs: Callable[[], saga.Runs]
 ) -> list[Left]:
     """The decisions left, each with the hashes of the person's words its texts hold, of
-    those its erased sources and whole quotes give: a page of texts and of their sources'
-    runs read at a time."""
+    those it was found by and its erased sources give: a page of texts and of their
+    sources' runs read at a time. One that quotes the person by none of them now (its
+    texts changed since) is not recorded: as one found by its key alone, it is counted
+    only, never listed as quoting them with nothing a later judgement could meet."""
     out: list[Left] = []
     keys = sorted(left)
     for i in range(0, len(keys), PAGE):
@@ -301,16 +315,13 @@ async def _left_decisions(
         await sources.load(s for k in page for s in left[k].sources)
         for k in page:
             one = left[k]
-            hashes = one.hashes | sources.of(one.sources)
-            out.append(
-                Left(
-                    namespace=k[0],
-                    row_key=key_text(k),
-                    kind=DECISION,
-                    basis="quotes" if one.quoting else "names",
-                    runs_sha256=sm.matched_hashes(run.org, texts.get(k, []), hashes),
-                )
+            hashes = sm.matched_hashes(
+                run.org, texts.get(k, []), one.hashes | sources.of(one.sources)
             )
+            if one.quoting and not hashes:
+                continue
+            basis: Basis = "quotes" if one.quoting else "names"
+            out.append(Left(k[0], key_text(k), DECISION, basis, hashes))
     return out
 
 
@@ -326,22 +337,25 @@ async def _judge_recorded(
     judged on that source's runs and the recorded hashes of its quotes of the person's
     turns there: those that quote the person (or name them, with the option) recorded for
     the purge in reach, the others noted left. One the person's current words found in
-    reach is recorded for the purge already, and is neither read nor recorded again."""
+    reach is recorded for the purge already: neither its sources nor its texts are read,
+    nor is it recorded again."""
     cited: dict[MemoryKey, tuple[list[saga.Source], dict[str, list[str]]]] = {}
     for _k, _ns, key, value in rows:
-        v = json.loads(value or "{}")
+        v = loads(value)
         if v.get("kind") == DECISION:
             quotes: dict[str, list[str]] = v.get("quotes") or {}
             of = [(ns, str(s)) for s in (*(v.get("source_keys") or ()), *quotes)]
             cited[key_of(key)] = (of, quotes)
+    for k in await _recorded_for_purge(run, [k for k in cited if in_reach(run.scope, k[0])]):
+        del cited[k]
+    if not cited:
+        return
     await runs.load(s for of, _quotes in cited.values() for s in of)
     sources: dict[MemoryKey, tuple[list[saga.Source], set[str]]] = {}
     for k, (of, quotes) in cited.items():
         if erased := runs.erased(of):
             quoted = {str(h) for _ns, uri in erased for h in quotes.get(uri) or ()}
             sources[k] = (erased, quoted)
-    for k in await _recorded_for_purge(run, [k for k in sources if in_reach(run.scope, k[0])]):
-        del sources[k]
     if not sources:
         return
     texts = await speaker_decisions.texts_of(run.org, list(sources))

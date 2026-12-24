@@ -885,7 +885,8 @@ async def _served(scope: Any, reached: list[str] | None = None) -> bool:
     row = {"org": "dev", "scope_type": "speaker", "scope_value": _speaker_value(scope)}
     if reached:
         row["detail"] = json.dumps({"reached": reached})
-    return await h._authorize_status_read(row)
+    # A speaker saga served answers the view its read was decided on.
+    return bool(await h._authorize_status_read(row))
 
 
 # What erasure.status serves each caller, per scope of `_SPEAKER_SCOPES`: an org-wide admin

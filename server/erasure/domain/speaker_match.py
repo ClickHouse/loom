@@ -622,11 +622,14 @@ def quote_hashes(org: str, texts: Iterable[str]) -> frozenset[str]:
     )
 
 
-def quotes_person(texts: Sequence[str], runs: Collection[tuple[str, ...]]) -> bool:
-    """Whether a text holds one of the person's runs of QUOTE_RUN words."""
+def quoted_runs(
+    texts: Sequence[str], runs: Collection[tuple[str, ...]]
+) -> frozenset[tuple[str, ...]]:
+    """The person's runs of QUOTE_RUN words (`runs`) the texts hold: a decision quotes
+    them when it holds any."""
     if not runs:
-        return False
-    return any(w in runs for t in texts for w in _windows(refusals.tokens(t)))
+        return frozenset()
+    return frozenset(w for t in texts for w in _windows(refusals.tokens(t)) if w in runs)
 
 
 def names_person(texts: Sequence[str], needles: Needles) -> bool:
@@ -1115,7 +1118,7 @@ __all__ = [
     "quote_hashes",
     "quote_run_hashes",
     "quote_runs",
-    "quotes_person",
+    "quoted_runs",
     "removed_turn_keys",
     "resembles",
     "resolve",

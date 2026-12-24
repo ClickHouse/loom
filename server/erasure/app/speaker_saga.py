@@ -109,6 +109,7 @@ from server.erasure.store.speaker_items import (
     decision_item,
     key_of,
     key_text,
+    loads,
     outside_item,
 )
 from server.insights.domain.audit_chain import RECEIPT_TABLES
@@ -1225,7 +1226,7 @@ class Runs:
             )
             for uri in page:
                 hashes = set(
-                    sm.selected_runs(_value(listed.get(uri)), _value(recorded.get(uri)), sel[uri])
+                    sm.selected_runs(loads(listed.get(uri)), loads(recorded.get(uri)), sel[uri])
                 )
                 d = loaded.get(uri)
                 p = plan_document(run, ns, d, sel) if d is not None else None
@@ -1245,18 +1246,9 @@ def _selected(
     `ns` (`listed`, the preview record's rows) or the stored narrowing names, by the rule
     `SpeakerRun.selection` reads the whole namespace by (`narrowed`), for these addresses
     alone."""
-    shown = {u: tuple(_value(v).get("matched") or ()) for u, v in listed.items()}
+    shown = {u: tuple(loads(v).get("matched") or ()) for u, v in listed.items()}
     narrowing = run.scope.selection.get(ns, {})
     return narrowed(shown, {u: narrowing[u] for u in uris if u in narrowing})
-
-
-def _value(raw: str | None) -> dict[str, Any]:
-    """A recorded item's value, {} for one unreadable."""
-    try:
-        v = json.loads(raw or "{}")
-    except ValueError:
-        return {}
-    return v if isinstance(v, dict) else {}
 
 
 def _by_key(rows: Sequence[Item]) -> dict[str, dict[str, Any]]:

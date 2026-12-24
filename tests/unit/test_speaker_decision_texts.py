@@ -1,12 +1,13 @@
 """What a person erasure reads of a decision to judge it again (`speaker_decisions`), over
 fake store reads: `texts_of` answers each served decision's record fields and the quotes
 of its served edges, under the record of the decision's own identity; `find_decisions`
-answers the quotes that are the person's turns, which a record keeps whole.
+answers the quotes that are the person's turns, which a record keeps whole, and the runs
+of the person's words a decision holds.
 
 A defect these fail on: a tombstoned decision judged, a deleted edge's quote read as the
 decision's, another identity's record read for a key, one record read per key rather
-than per namespace, or a quote of the person's turn shorter than a run left out of
-`turn_quotes`."""
+than per namespace, a quote of the person's turn shorter than a run left out of
+`turn_quotes`, or a run of the person's words a decision holds left out of its `runs`."""
 
 from __future__ import annotations
 
@@ -16,6 +17,7 @@ from typing import Any
 
 import pytest
 
+from server.erasure.domain import speaker_match as sm
 from server.memory.app import speaker_decisions
 from server.memory.domain.lineage import LineageEdge, MemoryKey, Quote
 from server.memory.store import decision_sources, records
@@ -184,3 +186,25 @@ async def test_a_found_decision_keeps_its_quotes_of_the_persons_turns(store: _St
     assert found.quoting
     assert found.turn_quotes == ((DOC, "Agreed."), (DOC, "Ship it Friday."))
     assert found.sources == (DOC, "zoom://old")
+
+
+async def test_a_found_decision_keeps_the_runs_of_the_persons_words_its_texts_hold(
+    store: _Store,
+) -> None:
+    """A decision that quotes no turn of the person's but holds a run of their words keeps
+    the runs it holds, of those it was judged against, and no other."""
+    store.rows = {K1: _row(K1)}
+    store.edges = [_edge(K1, (_quote("Ship it."),))]
+    store.records = {"eng": [_record(K1, "We will ship the export on Friday after the review")]}
+    said = sm.quote_runs(["We will ship the export on Friday after the security review"])
+    [found] = await speaker_decisions.find_decisions(
+        "acme",
+        "eng",
+        {DOC: said},
+        person_labels={},
+        person_turn_ids={},
+        needles=frozenset(),
+        include_naming=False,
+    )
+    assert (found.quoting, found.turn_quotes) == (True, ())
+    assert found.runs == sm.quote_runs(["We will ship the export on Friday after the"])

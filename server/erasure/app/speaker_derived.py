@@ -36,7 +36,6 @@ for its hold: a wait row (`speaker_derived` with the judged revision, or
 from __future__ import annotations
 
 import dataclasses
-import json
 import logging
 from collections import defaultdict
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
@@ -56,7 +55,7 @@ from server.erasure.domain.speaker_match import Basis, DerivedKind
 from server.erasure.store import derived_rows, outside_rows, speaker_items
 from server.erasure.store import hold_waits as waits_store
 from server.erasure.store.derived_rows import MemoryHead
-from server.erasure.store.speaker_items import Item, dumps, key_text
+from server.erasure.store.speaker_items import Item, dumps, key_text, loads
 from server.knowledge.app import legal_holds
 from server.knowledge.app import speaker_documents as docs
 from server.knowledge.domain.legal_holds import HeldSet
@@ -398,14 +397,6 @@ async def holds_derived(org: str, preview_id: str, namespaces: Sequence[str]) ->
         )
 
 
-def _value(raw: str | None) -> dict[str, Any]:
-    try:
-        v = json.loads(raw or "{}")
-    except ValueError:
-        return {}
-    return v if isinstance(v, dict) else {}
-
-
 # ============================================================
 # speaker.derived
 # ============================================================
@@ -430,7 +421,7 @@ def _pending(rows: Iterable[Item]) -> dict[str, list[_Pending]]:
     the decisions left out."""
     out: dict[str, list[_Pending]] = defaultdict(list)
     for _k, _ns, key, value in rows:
-        v = _value(value)
+        v = loads(value)
         kind = str(v.get("kind") or "")
         if kind not in sm.DERIVED_KINDS:
             continue
@@ -745,7 +736,7 @@ async def _apply(run: saga.SpeakerRun) -> tuple[set[str], int]:
     async for rows in run.recorded(ITEM, None, limit=BATCH):
         by_ns: dict[str, list[tuple[str, dict[str, Any]]]] = defaultdict(list)
         for _k, ns, key, value in rows:
-            by_ns[ns].append((key, _value(value)))
+            by_ns[ns].append((key, loads(value)))
         for ns, items in sorted(by_ns.items()):
             changed, left = await _apply_judged(run, ns, items)
             if changed:
@@ -794,7 +785,7 @@ async def _rejudge(
     await sources.load(s for p in pending for s in p.sources)
     items, _left = await _judged(run, ns, pending, sources, speaker_outside.basis_test(run))
     await run.record(items)
-    return [(key, _value(value)) for _k, _ns, key, value in items]
+    return [(key, loads(value)) for _k, _ns, key, value in items]
 
 
 async def _apply_namespace(
@@ -987,7 +978,7 @@ async def _counts(run: saga.SpeakerRun) -> tuple[dict[str, int], set[str]]:
     reached: set[str] = set()
     async for rows in run.recorded(ITEM, None, limit=BATCH):
         for _k, ns, _key, value in rows:
-            v = _value(value)
+            v = loads(value)
             action, kind = v.get("action"), str(v.get("kind") or "")
             if action == "outside":
                 out["derived_outside_scope"] += 1
@@ -1019,7 +1010,7 @@ async def residue(run: saga.SpeakerRun) -> dict[str, int]:
         ends: list[tuple[MemoryKey, int]] = []
         scrubbed: list[tuple[MemoryKey, str, int]] = []
         for _k, ns, key, value in rows:
-            v = _value(value)
+            v = loads(value)
             action = v.get("action")
             if action not in ("erase", "scrub") or v.get("held"):
                 continue

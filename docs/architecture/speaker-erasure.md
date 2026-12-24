@@ -891,7 +891,9 @@ id), and the keyed hashes of the person's words the row holds
 was judged against, that its texts hold: runs of the person's words from the row's own
 sources that the confirmation erases, as the preview recorded them and as they read at the
 confirmation, and for a decision its whole quotes of the person's turns
-(`speaker_match.quote_hashes`), since such a quote may hold fewer words than a run. A row
+(`speaker_match.quote_hashes`), since such a quote may hold fewer words than a run, and the
+runs of the person's words it was found by (`FoundDecision.runs`), since a document the
+preview did not list, or one in an included mirror, has no runs recorded. A row
 keeps the few hashes its texts hold, never every run of a long source; a row rewritten
 after it was left is judged on the words it held then. The table holds keys, bases, label
 set ids and hashes, never text, and keeps no TTL: a row stays findable until a later
@@ -947,18 +949,21 @@ preview recorded for its erased sources and the hashes of its quotes of the pers
 turns there (the record's `quotes`), so a source removed between the preview and the
 confirmation still decides the decisions quoting it, as it decides its derived rows.
 
-A person receipt whose saga recorded its copies counts them in `outside_left` and carries
-`outside_line`. `detail.outside_recorded` holds the rows each step recorded
-(`speaker.decisions`, `speaker.derived`), read from its `outside_left` items once its
-records are in and never below what an earlier run noted, and `outside_left` sums them, so
-a step a build without the table ran adds none. A decision outside the reach found by a
-key alone (mined late, read back from a change's description, or found by a later step
-below a purged head) is counted in `decisions_outside_scope` and not recorded. The line is
-the same words on every preview answer and such receipt (`scope_sentences.OUTSIDE_LINE`):
-an org-wide admin's confirmation erases these copies; otherwise they stay until an admin
-of their namespace or an org-wide admin previews the person again and confirms. A receipt
-whose saga recorded none answers neither, and the CLI and the dashboard say an org
-admin's erasure deletes its copies, as no later preview lists them. On a preview they say
+A person receipt whose steps ran on a build that records copies counts those it recorded
+in `outside_left`, 0 when it recorded none, and carries `outside_line`.
+`detail.outside_recorded` holds the rows each step recorded (`speaker.decisions`,
+`speaker.derived`), read from its `outside_left` items once its records are in and never
+below what an earlier run noted, and `outside_left` sums them, so a step a build without
+the table ran adds none. A decision outside the reach found by a key alone (mined late,
+read back from a change's description, or found by a later step below a purged head), or
+one that quotes the person by none of the hashes it was found by once its texts are read
+again, is counted in `decisions_outside_scope` and not recorded, so `outside_left` may be
+below the counts outside: the CLI and the dashboard print it on a line of its own. The
+line is the same words on every preview answer and such receipt (`scope_sentences.OUTSIDE_LINE`): an org-wide admin's confirmation erases these
+copies; otherwise they stay until an admin of their namespace or an org-wide admin
+previews the person again and confirms. A receipt whose steps ran on a build that records
+no copies answers neither, and the CLI and the dashboard say an org admin's erasure
+deletes its copies, as no later preview lists them. On a preview they say
 what its confirmation does with the rows counted outside by `decisions_reach`: an
 org-wide admin's reaches them; another's leaves those outside its namespaces and records
 each it would erase; an answer without the field, from a build that records none,

@@ -1153,12 +1153,10 @@ def test_status_prints_the_derived_counts_the_held_ones_and_the_fixed_lines() ->
         "Held derived documents are cleared when the hold is released.",
         "A derived record is judged against the person's words in its sources.",
     ]
-    # A receipt that recorded the rows it left says so.
+    # A receipt that records the rows it left counts them as left, and says how many it
+    # recorded on a line of its own.
     recorded = cli_erasure_saga._derived_lines({**status, "outside_left": 1})
-    assert recorded[2] == (
-        "Derived records in namespaces this erasure could not reach: 1 (left, and recorded "
-        "for a later preview)"
-    )
+    assert recorded[2] == "Derived records in namespaces this erasure could not reach: 1 (left)"
     assert cli_erasure_saga._derived_lines({"scope_type": "speaker"}) == []
 
 
@@ -1289,27 +1287,30 @@ def test_preview_lines_say_what_the_confirmation_does_with_what_is_outside_by_it
 
 
 def test_status_prints_the_namespaces_reached_and_who_erases_what_was_left() -> None:
-    """Fails when a person receipt drops its namespaces reached or its line on the copies
-    left outside, prints the line when nothing was left, or says a copy is recorded for a
-    later preview on a receipt that recorded none."""
+    """Fails when a person receipt drops its namespaces reached, the copies it recorded
+    or its line on them, prints the line when it recorded none, or counts a copy found by
+    its key alone, which it does not record, as recorded for a later preview."""
     from loom import cli_erasure_saga
 
     status = {
         "scope_type": "speaker",
-        "decisions_outside_scope": 1,
+        "decisions_outside_scope": 2,
+        "derived_outside_scope": 1,
         "reached_namespaces": ["eng", "ops"],
-        "outside_left": 1,
+        "outside_left": 2,
         "outside_line": _OUTSIDE_LINE,
     }
     lines = cli_erasure_saga._speaker_lines(status)
     assert "Namespaces reached: eng, ops" in lines
-    assert (
-        "Decisions in namespaces this erasure could not reach: 1 (left, and recorded for a "
-        "later preview)"
-    ) in lines
-    assert lines[-1] == _OUTSIDE_LINE
-    status |= {"decisions_outside_scope": 0, "outside_left": 0}
-    assert _OUTSIDE_LINE not in cli_erasure_saga._speaker_lines(status)
+    assert "Decisions in namespaces this erasure could not reach: 2 (left)" in lines
+    assert lines[-2:] == ["Copies recorded for a later preview: 2", _OUTSIDE_LINE]
+    # Both decisions found by their keys alone: counted and left, none recorded.
+    status |= {"derived_outside_scope": 0, "outside_left": 0}
+    lines = cli_erasure_saga._speaker_lines(status)
+    assert lines[-1] == "Copies recorded for a later preview: 0"
+    assert _OUTSIDE_LINE not in lines
+    status |= {"decisions_outside_scope": 0}
+    assert not any("later preview" in line for line in cli_erasure_saga._speaker_lines(status))
 
 
 def test_status_of_a_hashed_requester_reads_the_person(

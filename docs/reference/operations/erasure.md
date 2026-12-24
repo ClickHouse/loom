@@ -210,7 +210,7 @@ Check the status of an in-flight erasure request (queued, running, completed, fa
 | `held_sentence` | `str \| None` | What a legal hold keeps of the derived documents and when the census covers them: the same words on every person receipt. |
 | `derived_line` | `str \| None` | How the erasure judges derived rows: the same words on every person preview and receipt. |
 | `reached_namespaces` | `list[str] \| None` | A `speaker` erasure's namespaces reached (None for other scopes): those its scope names, and each other one in your view where it erased or scrubbed a decision or derived row. |
-| `outside_left` | `int \| None` | The decisions and derived rows it found quoting or naming the person outside its reach and left, each recorded so a later preview lists it (None for other scopes and for a `speaker` erasure that recorded none). |
+| `outside_left` | `int \| None` | The decisions and derived rows it found quoting or naming the person outside its reach, left and recorded so a later preview lists them (a decision found there by its key alone is counted in `decisions_outside_scope` only): 0 when it… |
 | `outside_line` | `str \| None` | Who erases those rows: the same words on every person receipt that answers `outside_left`. |
 
 ## `erasure.suppressions_list`

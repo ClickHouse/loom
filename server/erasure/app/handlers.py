@@ -819,8 +819,10 @@ async def _reads_unnamed(auth: AuthInfo | None, row_org: str, namespace: str) ->
     return bool(shown)
 
 
-async def _authorize_status_read(row: RequestStatusRow) -> bool:
-    """Whether the current principal may read this saga's status.
+async def _authorize_status_read(row: RequestStatusRow) -> bool | OrgWideView:
+    """Whether the current principal may read this saga's status: for a speaker saga read
+    by a principal, the caller's view of the org it was decided on (`_status_view`), which
+    names the namespaces past its scope the receipt shows, or False.
 
     The op is addressed by erasure_id alone — no org in the body for the transport authz to
     scope — so the saga row itself is the authority. Namespace-scoped sagas require the
@@ -875,7 +877,7 @@ async def _authorize_status_read(row: RequestStatusRow) -> bool:
     if auth is None:
         return True
     if scope_type == "speaker":
-        return await _status_view(auth, row, _detail_reached(_detail_of(row))) is not None
+        return await _status_view(auth, row, _detail_reached(_detail_of(row))) or False
     if scope_type == "user_id":
         return auth.org in ("*", row_org) and authz.org_wide_admin(auth, row_org)
     # A namespace list spans namespaces, and a scoped token's authority is its
@@ -938,21 +940,17 @@ async def _erasure_status(input: ErasureStatusInput) -> ErasureStatusOutput:
     row = await erasure_ledger.fetch_request_status(input.erasure_id)
     if row is None:
         return ErasureStatusOutput(found=False, erasure_id=input.erasure_id)
-    # Each read once for the whole answer: a speaker scope can name many addresses.
-    detail = _detail_of(row)
-    auth = auth_context.current_auth()
-    # A speaker saga read by a principal is decided on the caller's view, which then
-    # names the namespaces past its scope its receipt shows: read once for both.
-    view = None
-    if auth is not None and str(row["scope_type"]) == "speaker":
-        view = await _status_view(auth, row, _detail_reached(detail))
-        allowed = view is not None
-    else:
-        allowed = await _authorize_status_read(row)
+    allowed = await _authorize_status_read(row)
     if not allowed:
         return ErasureStatusOutput(found=False, erasure_id=input.erasure_id)
+    # A speaker saga read by a principal names the namespaces past its scope its receipt
+    # shows by the view its read was decided on.
+    view = allowed if isinstance(allowed, OrgWideView) else None
     await gate_row("erasure.status")
+    auth = auth_context.current_auth()
     scope_type, scope_value = str(row["scope_type"]), str(row["scope_value"])
+    # Each read once for the whole answer: a speaker scope can name many addresses.
+    detail = _detail_of(row)
     speaker = read_speaker_scope(scope_value) if scope_type == "speaker" else None
     out = ErasureStatusOutput(
         found=True,

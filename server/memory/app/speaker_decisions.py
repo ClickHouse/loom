@@ -4,7 +4,7 @@ speaker preview lists (docs/architecture/speaker-erasure.md).
 A decision quotes the person when one of its quotes is a turn of theirs in the map of the
 revision its edge cites (the head's, or a version below the head a speaker erasure reads),
 a quote names one of their labels as its speaker, or any of its texts holds a run of the
-person's words (`speaker_match.quotes_person`). It names the person when, not quoting, a
+person's words (`speaker_match.quoted_runs`). It names the person when, not quoting, a
 text names them (`speaker_match.names_person`). Decisions copied into other namespaces are
 found too: the caller decides which it may list.
 """
@@ -22,7 +22,7 @@ from typing import Final
 from server.core import pg
 from server.core.ifc import copied_class
 from server.erasure.domain.person_hash import Needles
-from server.erasure.domain.speaker_match import names_person, quotes_person
+from server.erasure.domain.speaker_match import names_person, quoted_runs
 from server.knowledge.domain.discussion import normalize_name
 from server.memory.app import decision_purge
 from server.memory.app.decision_lineage import frozen_by, served
@@ -55,6 +55,9 @@ class FoundDecision:
     # (address, text) of each of its quotes that is the person's turn or names their
     # label, which may hold fewer words than a run: what a record of it keeps of them.
     turn_quotes: tuple[tuple[str, str], ...] = ()
+    # The person's runs of words its texts hold: what a record of it keeps of them beside
+    # `turn_quotes`, as no preview may have recorded its sources' runs.
+    runs: frozenset[tuple[str, ...]] = frozenset()
 
 
 def _texts(record: dict[str, object], edges: Sequence[LineageEdge]) -> list[str]:
@@ -172,7 +175,8 @@ def _judged(
     texts = _texts(record, edges)
     person_runs = set().union(*(runs.get(e.source_uri, set()) for e in edges))
     turn_quotes = _turn_quotes(edges, person_labels, person_turn_ids)
-    quoting = bool(turn_quotes) or quotes_person(texts, person_runs)
+    quoted = quoted_runs(texts, person_runs)
+    quoting = bool(turn_quotes or quoted)
     naming = not quoting and include_naming and names_person(texts, needles)
     if not (quoting or naming):
         return []
@@ -190,6 +194,7 @@ def _judged(
             source_class=copied_class(row.source_class),
             sources=tuple(sorted({e.source_uri for e in edges})),
             turn_quotes=turn_quotes,
+            runs=quoted,
         )
     ]
 

@@ -522,8 +522,10 @@ class ErasureStatusOutput(BaseModel):
     # may read this receipt.
     reached_namespaces: list[str] | None = None
     # The decisions and derived rows it found quoting or naming the person outside its
-    # reach and left, each recorded so a later preview lists it (None for other scopes and
-    # for a `speaker` erasure that recorded none).
+    # reach, left and recorded so a later preview lists them (a decision found there by its
+    # key alone is counted in `decisions_outside_scope` only): 0 when it recorded none;
+    # None for other scopes and for a `speaker` erasure whose steps ran on a build that
+    # records no copies.
     outside_left: int | None = None
     # Who erases those rows: the same words on every person receipt that answers
     # `outside_left`.

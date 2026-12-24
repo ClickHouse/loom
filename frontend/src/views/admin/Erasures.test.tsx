@@ -1130,16 +1130,31 @@ describe("ErasuresPanel", () => {
         ...userStatus(),
         scope_type: "speaker",
         scope_value: scope,
-        decisions_outside_scope: 1,
+        decisions_outside_scope: 2,
         reached_namespaces: ["eng", "ops"],
         outside_left: 1,
         outside_line: line,
       });
       expect(within(dialog).getByText("eng, ops")).toBeInTheDocument();
       expect(within(dialog).getByText(line)).toBeInTheDocument();
-      expect(within(dialog).getByText(/1 decision that quotes this person is in namespaces/)).toHaveTextContent(
-        "recorded for a later preview",
+      // Two counted outside, one recorded: the other was found by its key alone.
+      expect(within(dialog).getByText(/2 decisions that quote this person are in namespaces/)).toHaveTextContent(
+        /could not reach$/,
       );
+      expect(within(dialog).getByText("Recorded for a later preview").nextSibling).toHaveTextContent(/^1$/);
+    });
+
+    it("says a speaker erasure recorded none of the copies it found by their keys alone", async () => {
+      const dialog = await openDetails(SPEAKER_ROW, {
+        ...userStatus(),
+        scope_type: "speaker",
+        scope_value: scope,
+        decisions_outside_scope: 1,
+        outside_left: 0,
+        outside_line: "An org-wide admin's confirmation erases these.",
+      });
+      expect(within(dialog).getByText("Recorded for a later preview").nextSibling).toHaveTextContent(/^0$/);
+      expect(within(dialog).queryByText("Left outside")).not.toBeInTheDocument();
     });
 
     it("leaves a speaker erasure that recorded no copies to an org admin's erasure", async () => {
