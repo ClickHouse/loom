@@ -1288,11 +1288,33 @@ A snapshot is not a deployment backup; see
 
 ## Stewardship
 
-A shared memory or a document can have a steward: the account or group that answers for
-it, and an interval in days at which it is reviewed. A namespace admin assigns one, a
-person who can write the namespace records a review of the content they read, and every
-viewer reads who maintains what. A state says whether an item's review is current; it
-changes nothing about how the memory or the document is served, ranked or expired.
+Use a recurring review for information that people still act on and that can go out of
+date. For example, a support team might check its refund policy every 90 days. A summary
+of one support call rarely needs another review.
+
+In **Review queue → Browse → Owners & review dates**, a namespace admin selects **Add for review**,
+finds the shared memory or document and chooses the owner and interval. The same settings
+are in the item's **Owners & review dates** menu. Saving an interval adds that item to
+the queue. Age, use and conflicts never add items automatically. A backup owner covers
+items already on the list when their owner cannot act.
+
+Search by any part of a document's path, in any case, or by words in the document.
+For a memory, check the writer and preview before choosing. A default writer and an
+unnamed writer can hold different memories with the same key.
+
+The first review is due immediately. A signed-in writer or admin selects **Review** to
+read the content and confirm it, request a correction or ask for evidence. Confirmation
+starts the interval. A content change calls for another review. **Review history** shows
+who reviewed the item and when. It shows a document's revision or the time a memory
+version was written. Expand that time for the exact version number. The reviewer can differ
+from the owner. The review state changes nothing about how Loom serves, ranks or expires
+the item.
+
+An agent can call `stewardship.list` to find work and `stewardship.get` to read its history.
+For a memory, carry both the key and the writing agent into `memory.get`. For a document,
+use the source URI with `knowledge.get`. Compare the content with its source and show the
+person what needs checking. Only a person can record the review. An agent with admin
+access can preview an assignment with `stewardship.assign` and `dry_run: true`.
 
 | Operation            | Role   | Answers                                                                             |
 | -------------------- | ------ | ----------------------------------------------------------------------------------- |
@@ -1319,16 +1341,18 @@ files the report a correction request needs.
 A memory target is addressed by the row's agent and key: `agent` is the agent that wrote
 the memory, as `memory.list` returns it. `loom call`, the Python SDK and MCP send the
 caller's own agent on a call that leaves `agent` out, which names another row, and an
-assignment of a key that agent does not hold answers 404. The namespace target is one
-row whatever `agent` the call carries.
+assignment of a key that agent does not hold answers 404. If `loom stewardship list`
+shows `''` in the writer column, pass `--agent ''` to open that memory. In a report
+command, keep the empty `agent=` field. A dash names a different writer. The namespace
+target is one row whatever `agent` the call carries.
 
 A document target is `target_kind=document` with the document's `source_uri` as
 `target_key`; `agent` is not read. It names a document of the namespace itself, the kind
 every reader of the namespace sees. A document that belongs to one user takes no steward
-and answers 404, as a missing one does. A copy of a
-[connected source](../knowledge.md#document-sources) takes no steward either and answers
-the same 404: `knowledge.list` shows it among the namespace's documents, and Loom stores
-it apart from them.
+and answers 404, as a missing one does. A shared copy from a
+[connected source](../knowledge.md#document-sources) can have an owner when the namespace
+stores the copy. A copy stored only in a source mirror can appear in `knowledge.list` but
+answers 404 on assignment. Edit a synced document at its source.
 
 ```bash
 loom call stewardship.assign namespace=<ns> target_kind=document \
@@ -1336,7 +1360,11 @@ loom call stewardship.assign namespace=<ns> target_kind=document \
 ```
 
 A steward is a Loom account that holds a direct grant of writer or above on the
-namespace, or `group:<id>` of a live group with a member. A role carried only by a token
+namespace, or `group:<id>` of a live group with a member. The picker lists people
+from Members. For a team that rotates reviews, enter the ID of an existing group
+provisioned through SCIM, for example `group:support`. A group names the team.
+Members need their own access to review from the full list. Only the backup owner
+sees the group’s items under Mine. A role carried only by a token
 is not a grant: give the account one with `grants.create` first. `target_kind=namespace`
 names the fallback steward, a person who answers for every item whose own steward cannot
 act. The interval is 30 to 730 days; `review_every_days:=0` ends stewardship of the
