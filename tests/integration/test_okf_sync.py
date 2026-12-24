@@ -11,7 +11,9 @@ another agent stay); every namespace into one folder and back under each row's w
 coming home to the namespace it was exported from; a row that names a source resource, which a
 second import leaves at its version and reinforcement count; a pinned row with files and an older
 row of its key, copied to another namespace, one beside its duplicates, one beside another
-user's row with its text, and one retired by a decision at the source; a copy deleted at
+user's row with its text, and one retired by a decision at the source; two concepts the
+target merges into rows of its own, one with a row's text and one that differs from a row
+in case and punctuation, which reinforce those rows once over three imports; a copy deleted at
 the target, which stays deleted and fails no run, beside one marked wrong there, which
 stays rejected until its content changes at the source; a copy a prune removed, whose text
 is written again when its concept returns or its key is renamed at the source, and which
@@ -42,6 +44,7 @@ from server.memory.domain import okf_evidence as okf_ev
 from server.memory.domain import okf_lint
 from server.memory.domain.procedural_contract import RETYPE_TAG
 from server.memory.domain.record_kinds import is_reserved
+from tests.integration._eventually import wait_until
 from tests.integration._resources import unique_org
 
 SRC_ORG, DST_ORG = unique_org("okfsrc"), unique_org("okfdst")
@@ -693,6 +696,63 @@ def test_a_text_two_users_hold_is_copied_with_its_pin(
         ("notes/staging", True),
         ("notes/billing", True),
     }
+
+
+def test_a_merge_made_by_an_import_reinforces_its_row_once(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, tmp_path: Path
+) -> None:
+    """The target holds two rows of its own. The bundle holds the first row's text and the
+    second's in another case and punctuation, each under another key, so every import
+    sends both concepts and the target merges both. Three imports leave one `evidence`
+    event of the import's agent on each row, while a writer of the target that says the
+    first row's text again after each import reinforces it every time."""
+    url = control_plane_url
+    ns = f"okf-once-{uuid.uuid4().hex[:6]}"
+    seed = mint_test_token(org=SRC_ORG, namespaces=[ns], subject="seeder")
+    writer = mint_test_token(org=DST_ORG, namespaces=[ns], subject="okf-sync-writer")
+    local = mint_test_token(org=DST_ORG, namespaces=[ns], subject="local-writer")
+    exact = "The billing export runs once a day, after the ledger closes."
+    near = "The cache for the search service is flushed after each deploy."
+    reworded = "the cache for the search service is flushed, after each deploy"
+    held: dict[str, str] = {}
+    for key, value in (("rules/billing-export", exact), ("rules/cache-flush", near)):
+        row = {"namespace": ns, "agent": "local", "memory_key": key, "value": value}
+        held[key] = str(_op(url, local, DST_ORG, "memory.set", row)["memory_id"])
+    billing, cache = held["rules/billing-export"], held["rules/cache-flush"]
+    for key, value in (("notes/billing-export", exact), ("notes/cache-flush", reworded)):
+        row = {"namespace": ns, "agent": "writer-a", "memory_key": key, "value": value}
+        _op(url, seed, SRC_ORG, "memory.set", row)
+    bundle = str(tmp_path / "bundle")
+    exp = ["export", "--org", SRC_ORG, "--namespace", ns, "--no-evidence"]
+    _loom(url, seed, *exp, "--out", bundle)
+
+    def evidence() -> dict[tuple[str, str], int]:
+        """The `evidence` events the target holds, per (row, agent)."""
+        rows = ch_client.query(
+            "SELECT toString(memory_id), agent, sum(event_count) FROM loom.memory_usage_events"
+            " WHERE org = {org:String} AND namespace = {ns:String} AND event_type = 'evidence'"
+            " GROUP BY memory_id, agent",
+            parameters={"org": DST_ORG, "ns": ns},
+        ).result_rows
+        return {(str(mid), str(agent)): int(n) for mid, agent, n in rows}
+
+    imp = ["import", bundle, "--org", DST_ORG, "--namespace", ns, "--agent", "okf-sync"]
+    said = {"namespace": ns, "agent": "local", "memory_key": "notes/said-again", "value": exact}
+    for run in (1, 2, 3):
+        ran = _loom(url, writer, *imp)
+        assert "0 written, 0 unchanged, 0 failed, 2 merged into another key" in ran
+        # The server buffers a usage event before it stores it. This write's event is
+        # recorded after the import's, so once it is stored the import's are too.
+        assert _op(url, local, DST_ORG, "memory.set", said)["conflict_verdict"] == "merge"
+        wait_until(
+            lambda run=run: evidence().get((billing, "local")) == run,
+            description=f"the target's own restatement {run} to be stored",
+        )
+        assert evidence() == {
+            (billing, "okf-sync"): 1,
+            (cache, "okf-sync"): 1,
+            (billing, "local"): run,
+        }
 
 
 def test_a_conflict_settled_at_the_source_fails_no_copy_and_carries_no_retired_pin(

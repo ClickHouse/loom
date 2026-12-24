@@ -3,8 +3,9 @@ normalised, which section or fence it reads, and the values a block facet takes 
 item's counted block. A defect these fail on: two traces that differ only in addresses,
 line numbers or template arguments signed apart, a frame index or `at` read as part of
 the frame, a fence of another info string read, a frame filter ignored, a frame read
-from a passage the text hides, a normaliser that is not linear in its input, and a block
-by an unlisted author setting a facet."""
+from a passage the text hides, a signature dropped for a passage cut out beside its
+frames or given across one cut out between them, a normaliser that is not linear in its
+input, and a block by an unlisted author setting a facet."""
 
 from __future__ import annotations
 
@@ -117,6 +118,47 @@ def test_a_line_the_text_hides_is_no_frame() -> None:
     (read,) = extract(item, [rule], limit=64).values
     assert read.value != shown.value  # its top frame is the load one now
     assert read.value == stack_signature(facets.stack_frames(["#1 0x0a in load(y) l.cc:8"], 1))
+
+
+def _cut_at(rule: FacetRule, *joins: int) -> facets.FacetResult:
+    """TRACE's values under `rule` with a passage cut out at each of `joins`."""
+    item = FacetInput("t", TRACE, {}, detect_sections(TRACE), (), joins=joins)
+    pattern = patterned(rule)
+    compiled = {rule.id: re2.compile(pattern)} if pattern is not None else None
+    return extract(item, [rule], limit=64, compiled=compiled)
+
+
+def test_a_passage_cut_out_beside_the_frames_keeps_the_signature() -> None:
+    """A defect: the signature's span was its whole section's, so a passage cut out
+    anywhere in it (a comment above the trace, a hidden element after it) dropped the
+    value, though no hidden text gives it, and the item stopped matching a facet filter
+    on its signature, which reads stored values with no span check. The span runs from
+    the first frame line read to the last."""
+    fenced = _rule("sig", {"kind": "stack_signature", "fence": "trace", "frames": 1})
+    (whole,) = _cut_at(fenced).values
+    first = TRACE.index("#0 0x09")
+    assert whole.explain["span"] == [first, TRACE.index("\n", first)]
+    (after,) = _cut_at(fenced, TRACE.index("#1 0x0a"), TRACE.index("```", first)).values
+    assert after.value == whole.value and after.explain == whole.explain
+    inner = {"kind": "stack_signature", "heading": "Stack trace", "frames": 2}
+    titled = _rule("sig", {**inner, "frame_pattern": "^#"})
+    (shown,) = _cut_at(titled).values
+    (above,) = _cut_at(titled, TRACE.index("Thread 1"), TRACE.index("#2 0x03")).values
+    assert above.value == shown.value and above.explain == shown.explain
+    start, end = above.explain["span"]
+    assert TRACE[start:end] == "#0 0x01 in parse(a) p.cc:1\n#1 0x02 in load(b) l.cc:2"
+
+
+def test_a_passage_cut_out_between_frames_signs_nothing() -> None:
+    """The span of a signature whose frames a cut lies between would cover the cut
+    passage once stored, and `knowledge.get` serves no value whose span covers a
+    passage its answer leaves out, so the derive gives none."""
+    fenced = _rule("sig", {"kind": "stack_signature", "fence": "trace", "frames": 2})
+    res = _cut_at(fenced, TRACE.index("#1 0x0a"))
+    assert res.values == [] and res.unmatched == {"sig": 1}
+    titled = _rule("sig", {"kind": "stack_signature", "heading": "Stack trace", "frames": 3})
+    assert _cut_at(titled, TRACE.index("#1 0x02") - 1).values == []
+    assert len(_cut_at(titled, TRACE.index("#2 0x03")).values) == 1
 
 
 def test_a_mebibyte_of_nested_brackets_normalises_in_linear_time() -> None:

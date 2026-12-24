@@ -20,10 +20,11 @@ failure that leaves a record `current` over tombstoned links; a record statement
 retracts an item whose rows landed after the tombstones read; a retry that leaves the end
 rows of a cut attempt's tombstone live; a retry that writes again a page a cut attempt
 finished. A source's pending items are those whose newest record reads pending, and it
-holds items while one reads pending or current. The facet reads answer the newest
-version of each key for the owners asked, an item's live values by field and value, and
-items' values of one field, a list of items longer than one form field read in parts.
-Skips without the clickhouse binary."""
+holds items while one reads pending or current; the items with a record version it wrote
+past a bound that reads current without a digest part are read with no FINAL. The facet
+reads answer the newest version of each key for the owners asked, an item's live values
+by field and value, and items' values of one field, a list of items longer than one form
+field read in parts. Skips without the clickhouse binary."""
 
 from __future__ import annotations
 
@@ -53,6 +54,7 @@ from server.knowledge.store.item_links import (
     live_owned,
     pending_items,
     retract_source_rows,
+    unstamped_since,
 )
 from tests.unit import item_link_rows
 from tests.unit.clickhouse_local import CLICKHOUSE, FieldBoundCH, KeptCH, ddl, view
@@ -739,3 +741,49 @@ async def test_a_sources_pending_items_and_its_hold_read_the_newest_record(
     await _retract(ch)
     assert not await holds_items(ORG, "pub", "docs", ch=ch)
     assert await pending("docs", 10, failed_since=6) == []
+
+
+async def test_the_records_written_since_a_version_without_a_part_read_with_no_final(
+    tmp_path: Path,
+) -> None:
+    """The record versions the source wrote past a (version, address) position that read
+    `current` without the part, by position, a version a later one replaced included,
+    since the read has no FINAL and the caller reads each item's newest record; not one
+    at the position or before it, a pending one, one holding the part before another
+    class's, or another source's, namespace's or org's. Versions one wave wrote alike
+    page by address, a position with no address reads its version, and the limit bounds
+    the answer."""
+    ch = item_link_rows.kept(tmp_path)
+    part = "text=served"
+
+    def record(uri: str, digest: str, version: int, **kw: Any) -> dict[str, Any]:
+        row = derivation(uri, version=version, **{"source_name": "docs", **kw})
+        return {**row, "profile_digest": digest}
+
+    await _seed(
+        ch,
+        "item_derivations",
+        [
+            record("kb://docs/a.md", "links=a1", 5),
+            record("kb://docs/b.md", "links=a1", 5),
+            record("kb://docs/b.md", f"links=a1;{part}", 6),
+            record("kb://docs/c.md", "links=a1", 3),
+            record("kb://docs/d.md", f"{part};zz=b2", 5),
+            record("kb://docs/e.md", "links=a1", 5, state="pending"),
+            record("kb://docs/f.md", "links=a1", 5, source_name="other"),
+            record("kb://docs/g.md", "links=a1", 5, ns="team"),
+            {**record("kb://docs/h.md", "links=a1", 5), "org": "globex"},
+            record("kb://docs/i.md", "links=a1", 4),
+        ],
+    )
+
+    async def since(after: tuple[int, str], limit: int = 10) -> list[tuple[str, int]]:
+        return await unstamped_since(ORG, "pub", "docs", part, after, limit=limit, ch=ch)
+
+    a, b = ("kb://docs/a.md", 5), ("kb://docs/b.md", 5)
+    c, i = ("kb://docs/c.md", 3), ("kb://docs/i.md", 4)
+    assert await since((3, "")) == [c, i, a, b]
+    assert await since(c[::-1]) == [i, a, b]
+    assert await since(a[::-1]) == [b]
+    assert await since(b[::-1]) == []
+    assert await since((3, ""), limit=2) == [c, i]

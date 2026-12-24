@@ -1,8 +1,8 @@
 """`loom lookup`: where a name is defined, what calls it and what a file declares, read
 from the code index and printed one `path:line` a line.
 
-  loom lookup def parse_args --namespace code-api
-  loom lookup callers Parser.parse_args --namespace code-api
+  loom lookup def parse_args
+  loom lookup callers Parser.parse_args
   loom lookup outline src/cli/parser.py --namespace code-api
 
 `def NAME` asks `code.symbol` for the definitions of NAME, at most 10 and without their
@@ -13,13 +13,26 @@ definition than the one named (the base declaration an override stands for, a me
 a class) and where the walk started from more than one definition. NAME is a bare or
 qualified name, or the `path:line` of a line inside the definition. `outline PATH` asks
 `code.outline` for the declarations of a file that the operation lists by default
-(functions, methods, classes and structs among them), by its path in the repository, and
-prints each as `path:line  kind  name(parameters)`.
+(functions, methods, classes and structs among them), and prints each as
+`path:line  kind  name(parameters)`.
 
-`--namespace` names the repository's code namespace; without it the server reads its
-default one, and refuses the request when it has none. `--json` prints the server's
-answer in place of the lines. Without it, what the server did not apply or could not read
-is printed on standard error, after the lines.
+In a checkout the repository is the one its origin names, and PATH is read from the
+current directory, as is the path of a `path:line` that is a file there. `--namespace`
+names the repository by its code namespace instead, and a path is then the file's path in
+it. Outside a checkout, and in one without an origin, the server reads its default
+repository, and refuses the request when it has none. In a checkout whose repository the
+server does not index, or could not look up, the default answers too, a path is then the
+file's path in it, and standard error says so.
+
+Every line is of the commit the server indexed, the line of a `path:line` too. In a
+checkout that holds that commit, standard error names the printed files, and the file of
+a `path:line`, that have another version there and, for `callers`, the other changed
+source files, since a call in them may be missing. Git compares them on this machine,
+after the answer is printed, and nothing of a file is sent.
+
+`--json` prints the server's answer in place of the lines; what is said of the checkout
+is on standard error with it too. Without it, what the server did not apply or could not
+read is printed on standard error, after the lines.
 
 Exit 0 for an answer. Exit 3 for an ambiguous name. `def` prints each definition and
 exits 3 when they hold more than one qualified name; overloads of one name exit 0.
@@ -33,37 +46,65 @@ database of its own name is spelled the same way. A `path:line` is never ambiguo
 a line inside a nested function the walk starts from that function and the one around
 it, and each line names the one it calls. Exit 4 when the
 index holds nothing to print, whatever the name: no definition of it, no recorded
-caller, or none of those declarations in the file. For a name no definition holds,
+caller, or none of those declarations in the file. A function with no recorded caller that
+a table, an event or a list registers exits 4 too: it can be called indirectly, and
+standard error lists where it is registered. For a name no definition holds,
 `callers` prints the server's refusal on standard error, with `--json` too, and `def`
 names the namespaces the repository depends on that define it. Recorded callers are a
 floor: a call bound at run time is in no index, and `callers` says on standard error
 when call sites that name the definition were left unbound, when files changed since
 their calls were read, and when calls of a constructor through a factory may be missing.
 Exit 1 when the server refuses the request, an unknown branch included, and 2 for a
-usage error and for no stored session and no `--org`.
+usage error, a PATH outside the checkout included, and for no stored session and no
+`--org`.
 """
 
 from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import json
+import os
 import re
 import sys
-from collections.abc import Callable, Mapping
-from typing import Any
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
 
-from loom import cli_output
+from loom import _checkout, cli_output
 from loom.cli_curator import _line, _session_options
 from loom.cli_default_namespace import code_agent
+from loom.cli_docs import checkout_repository, in_repository_org
 from loom.cli_repo_groups import _mappings
 from loom.errors import NotFound
 
+if TYPE_CHECKING:
+    from loom.agent import Agent
+
 AMBIGUOUS, NOTHING = 3, 4
 # A `path:line` target, as the server reads one (`resolve._parse_location`; a test holds
-# `_at_line` to it): the path ends in a file extension.
+# `_file_at_line` to it): the path ends in a file extension.
 _AT_LINE = re.compile(r"[\w./+@()\[\]-]+\.[A-Za-z0-9]+:\d+")
 _NAME_HELP = "a bare or qualified name, or the path:line of a line inside the definition"
+_PATH_HELP = (
+    "the file: from the current directory in a checkout whose repository is indexed, from the "
+    "repository's root elsewhere and with --namespace"
+)
+_DEFAULT_ANSWERED = (
+    "answered from the server's default repository: this checkout's is not indexed here, or "
+    "could not be read. Name one with --namespace"
+)
+# The files whose calls the index reads: a changed one may hold a call that a list of
+# callers lacks. tests/unit/test_plugin_source_extensions.py holds them to the server's
+# parsers.
+SOURCE_EXTENSIONS = tuple(
+    ".c .h .cc .cpp .cxx .hpp .hxx .inl .ipp .py .pyi .pyw .ipynb .js .jsx .mjs .cjs .ts .tsx "
+    ".mts .cts .vue .svelte .astro .component.html .go .rs .java .kt .kts .cs .php .rb .rake "
+    ".gemspec .swift .scala .sc .lua .jsonnet .libsonnet .tpl .tmpl .gotmpl .sh .sh.in .bash "
+    ".bats .command .dash .ksh .mksh .tmux .tool .zsh .proto".split()
+)
+_PATHS_SHOWN = 6
 # Why the callers printed are a floor, by the answer's cause.
 _FLOOR = {
     "scip_stale_files": "files changed since their calls were read: a caller in them may be "
@@ -102,12 +143,15 @@ def add_parser(sub: Any) -> None:
     for name, target, what, text in (
         ("def", "NAME", _NAME_HELP, "print where NAME is defined"),
         ("callers", "NAME", _NAME_HELP, "print the call sites of NAME"),
-        ("outline", "PATH", "the file's path in the repository", "print the file's declarations"),
+        ("outline", "PATH", _PATH_HELP, "print the file's declarations"),
     ):
         k = kinds.add_parser(name, help=text, description=text)
         k.add_argument("target", metavar=target, help=what)
         k.add_argument(
-            "--namespace", default="", metavar="NS", help="the repository's code namespace"
+            "--namespace",
+            default="",
+            metavar="NS",
+            help="the repository's code namespace (default: this checkout's repository)",
         )
         k.add_argument("--json", action="store_true", help="print the server's answer")
         _session_options(k)
@@ -153,7 +197,7 @@ def _definitions(answer: Mapping[str, Any], target: str) -> tuple[list[str], lis
         one = answer.get("resolved_by") == "registration"
         several = len(_distinct([str(d.get("symbol")) for d in found])) > 1 and not one
         return lines, [], AMBIGUOUS if answer.get("ambiguous") and several else 0
-    where = "at that line" if _at_line(target) else "of that name"
+    where = "at that line" if _file_at_line(target) else "of that name"
     notes = [f"no definition {where} in the index"]
     summary = answer.get("summary")
     present = summary.get("present") if isinstance(summary, Mapping) else None
@@ -162,13 +206,15 @@ def _definitions(answer: Mapping[str, Any], target: str) -> tuple[list[str], lis
     return [], notes, NOTHING
 
 
-def _at_line(target: str) -> bool:
-    """Whether the server reads `target` as a `path:line`, which it does after it trims
-    the target and turns each backslash into a slash."""
+def _file_at_line(target: str) -> str:
+    """The file of a `target` the server reads as a `path:line`, spelled as the index has
+    it: the server trims the target, turns each backslash into a slash and drops a leading
+    `./` or `/`. '' for a name."""
     path = target.strip().replace("\\", "/")
     while path.startswith("./"):
         path = path[2:]
-    return bool(_AT_LINE.fullmatch(path.lstrip("/")))
+    path = path.lstrip("/")
+    return path.rpartition(":")[0] if _AT_LINE.fullmatch(path) else ""
 
 
 def _callers(answer: Mapping[str, Any], target: str) -> tuple[list[str], list[str], int]:
@@ -179,7 +225,7 @@ def _callers(answer: Mapping[str, Any], target: str) -> tuple[list[str], list[st
     seeds = list(dict.fromkeys(str(s) for s in answer.get("seed_symbols") or []))
     # A name bound through a registration seeds the methods of the one class behind it,
     # and a `path:line` seeds the innermost definition and the one around it.
-    one = answer.get("resolved_by") == "registration" or _at_line(target)
+    one = answer.get("resolved_by") == "registration" or _file_at_line(target)
     several = len(_distinct(seeds)) > 1 and not one
     lines = [
         f"{e.get('path')}:{e.get('line')}  {e.get('from_symbol') or '-'}"
@@ -198,9 +244,19 @@ def _callers(answer: Mapping[str, Any], target: str) -> tuple[list[str], list[st
     notes += [text for cause, text in _FLOOR.items() if cause in (causes or [])]
     if several:
         notes += ["ambiguous: the callers of", *(f"  {s}" for s in _distinct(seeds))]
-    if not lines:
-        return [], [*notes, "no caller recorded in the index"], NOTHING
-    return lines, notes, AMBIGUOUS if several else 0
+    registered = [f"  {r.get('text')}" for r in _mappings(answer.get("registrations"))]
+    if more := answer.get("registrations_more"):
+        registered.append(f"  and {more} more")
+    if lines and registered:
+        notes.append("also registered, so it can be called indirectly:")
+    elif registered:
+        notes.append(
+            "no direct call recorded; the function is registered, so it can be called indirectly:"
+        )
+    elif not lines:
+        notes.append("no caller recorded in the index")
+    code = AMBIGUOUS if several else 0
+    return lines, [*notes, *registered], code if lines else NOTHING
 
 
 def _outline(answer: Mapping[str, Any], _target: str) -> tuple[list[str], list[str], int]:
@@ -228,31 +284,133 @@ _LOOKUPS: dict[str, tuple[str, Callable[[str], dict[str, Any]], _Render]] = {
 }
 
 
+@dataclass(frozen=True, slots=True)
+class _Source:
+    """The repository a lookup reads."""
+
+    namespace: str = ""  # '' for the server's default
+    # The checkout the repository is of, and the commit of it the server indexed; None for
+    # a repository no checkout named.
+    checkout: _checkout.Checkout | None = None
+    commit: str = ""
+    # The server's default stands in for the checkout's repository.
+    stands_in: bool = False
+
+
+async def _source(agent: Agent, namespace: str) -> _Source:
+    """The repository `namespace` names, else the current checkout's, else the server's
+    default. The agent acts in the org of the checkout's."""
+    checkout = None if namespace else _checkout.find()
+    if checkout is None or not checkout.origin:
+        return _Source(namespace)
+    row = await checkout_repository(agent, checkout.origin)
+    if row is None:
+        return _Source(stands_in=True)
+    in_repository_org(agent, row)
+    return _Source(row["namespace"], checkout, str(row.get("git_head") or ""))
+
+
+def _from_root(checkout: _checkout.Checkout, lookup: str, target: str) -> str:
+    """`target` with its path, typed from the current directory, as one from the checkout's
+    root. ValueError for the PATH of an outline outside the checkout. A `path:line` that
+    names no file of the checkout is as typed: a path from the root already."""
+    if lookup == "outline":
+        return _checkout.relative_path(checkout, target)
+    path, _, line = target.rpartition(":")
+    if _file_at_line(target) and os.path.isfile(path):
+        with contextlib.suppress(ValueError):
+            return f"{_checkout.relative_path(checkout, path)}:{line}"
+    return target
+
+
+def _cited_paths(lookup: str, target: str, answer: Mapping[str, Any]) -> list[str]:
+    """The file of a `path:line` target and those whose lines the answer prints, each once."""
+    if lookup == "outline":
+        return [str(answer.get("path"))] if answer.get("entries") else []
+    blocks = ("definitions",) if lookup == "def" else ("edges", "registrations")
+    rows = [row for block in blocks for row in _mappings(answer.get(block))]
+    asked = [path] if (path := _file_at_line(target)) else []
+    return list(dict.fromkeys([*asked, *(str(row.get("path")) for row in rows)]))
+
+
+def _listed(paths: Sequence[str]) -> str:
+    shown, more = ", ".join(paths[:_PATHS_SHOWN]), len(paths) - _PATHS_SHOWN
+    return f"{shown} and {more} more" if more > 0 else shown
+
+
+def _of_checkout(source: _Source, lookup: str, target: str, answer: Mapping[str, Any]) -> list[str]:
+    """What the checkout the command runs in says of the answer: that another repository
+    gave it, else the files whose lines moved since the indexed commit and those whose
+    calls a list of callers may lack."""
+    if source.stands_in:
+        return [_DEFAULT_ANSWERED]
+    # git would read a served commit that starts with '-' as an option
+    if source.checkout is None or not _checkout.COMMIT.fullmatch(source.commit):
+        return []
+    cited = _cited_paths(lookup, target, answer)
+    notes = []
+    moved = _checkout.differing(source.checkout, cited, source.commit)
+    if moved:
+        notes.append(
+            f"the lines for {_listed(moved)} are from the indexed commit {source.commit[:10]}; "
+            "this checkout has another version"
+        )
+    if lookup != "callers" or answer.get("ambiguous"):  # a name to choose: no calls were read
+        return notes
+    changed = _checkout.changed_files(source.checkout.root, source.commit) or []
+    # not `cited`: the comparison names no untracked file, and none at all when it times out
+    unread = [p for p in changed if p.lower().endswith(SOURCE_EXTENSIONS) and p not in moved]
+    if unread:
+        files = "1 file" if len(unread) == 1 else f"{len(unread)} files"
+        notes.append(
+            f"calls in {files} changed since the indexed commit may be missing or listed at "
+            f"an old line: {_listed(unread)}"
+        )
+    return notes
+
+
 async def _run(args: argparse.Namespace, base_url: str | None) -> int:
     op, request, render = _LOOKUPS[args.lookup]
+    target = args.target
     async with code_agent(args, base_url) as agent:
         if not args.org and not agent.transport.has_credential:
             hint = cli_output.sign_in(args)
             print(f"loom lookup: not signed in; {hint}, or pass --org", file=sys.stderr)
             return 2
+        source = await _source(agent, args.namespace)
+        if source.checkout is not None:
+            try:
+                target = _from_root(source.checkout, args.lookup, target)
+            except ValueError:
+                print(
+                    f"loom lookup: {_line(target)} is outside this checkout; name its "
+                    "repository with --namespace",
+                    file=sys.stderr,
+                )
+                return 2
         try:
-            answer = await agent.call(op, {"namespace": args.namespace, **request(args.target)})
+            answer = await agent.call(op, {"namespace": source.namespace, **request(target)})
         except NotFound as e:
             # code.callers refuses a name no definition holds, where code.symbol answers
             # an empty list: both are nothing to print. Any other 404 (an unknown branch,
             # an address that serves no op) is a refusal.
             if args.lookup != "callers" or e.detail.get("code") != "RESOURCE_NOT_FOUND":
                 raise
+            cli_output.print_note_lines(map(_line, _of_checkout(source, args.lookup, target, {})))
             cli_output.report("lookup", e, args)
             return NOTHING
-    lines, notes, code = render(answer, args.target)
+    lines, notes, code = render(answer, target)
     if args.json:
         print(json.dumps(answer, indent=2, default=str))
-        return code
-    for text in lines:
-        print(_line(text))
-    cli_output.print_note_lines(_line(n) for n in notes)
-    cli_output.print_notes(answer)
+    else:
+        for text in lines:
+            print(_line(text))
+    # Git can take a minute to compare a large checkout: a pipe has the answer before it.
+    sys.stdout.flush()
+    cli_output.print_note_lines(map(_line, _of_checkout(source, args.lookup, target, answer)))
+    if not args.json:
+        cli_output.print_note_lines(map(_line, notes))
+        cli_output.print_notes(answer)
     return code
 
 

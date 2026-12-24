@@ -199,6 +199,36 @@ def test_unused_refuted_by_recorded_caller() -> None:
     assert out.evidence[0]["from"] == "DB::X::x"
 
 
+def test_unused_says_where_the_subject_is_registered(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.code.app import registrations
+
+    row = {"role": "table", "key": "Command.run", "container": "commands", "receiver": ""}
+    rows: list[dict[str, Any]] = []
+
+    async def of(self, org, ns, symbols, roles, first):
+        return [r for r in rows if r["symbol"] in symbols]
+
+    async def at(self, org, ns, keys):
+        return []
+
+    monkeypatch.setattr(registrations, "repo_for_namespace", lambda org, ns: None)
+    monkeypatch.setattr(_FakeRepo, "registrations_of", of, raising=False)
+    monkeypatch.setattr(_FakeRepo, "registrations_at", at, raising=False)
+    plain = _run("unused", "DB::C::h").model_dump()
+    assert "registrations" not in plain
+    rows.append({**row, "symbol": "src/C.cpp::DB::C::h", "path": "src/C.cpp", "line": 9})
+    listed = _run("unused", "DB::C::h").model_dump()
+    [registration] = listed.pop("registrations")
+    assert "`commands`" in registration["text"] and registration["line"] == 9
+    assert listed.pop("explanation") == (
+        f"{plain.pop('explanation')} The function is registered, so it can be called "
+        "indirectly: see `registrations`."
+    )
+    assert (listed["verdict"], listed["reason"]) == ("not_established", "no_caller_edges")
+    del plain["trace_run_id"], listed["trace_run_id"]
+    assert listed == plain
+
+
 def test_unused_is_never_confirmable() -> None:
     out = _run("unused", "DB::C::h")  # zero callers in the graph
     assert out.verdict == "not_established"

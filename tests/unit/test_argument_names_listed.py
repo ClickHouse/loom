@@ -598,7 +598,7 @@ def test_every_op_refuses_names_that_cannot_be_listed(names: str) -> None:
 # Each function that reads or echoes a call's unknown keys, with why the keys it reads
 # can be listed.
 _ECHO_SITES: dict[str, str] = {
-    "transport/arg_check.py::unknown_args": "sorts `_unknown` for the callers below",
+    "transport/arg_check.py::unknown_args": "sorts `unread_keys` for the callers below",
     "transport/arg_check.py::unlisted_names_refusal": "the check itself",
     "transport/arg_check.py::ignored_block": "called after `named_argument_error`",
     "transport/arg_check.py::search_ignored_block": "called after `named_argument_error`",
@@ -611,11 +611,12 @@ _ECHO_SITES: dict[str, str] = {
     "transport/http.py::_validate_payload": "a dict body passed `_checked_body`; another reads none",
     "transport/lean_results.py::_with_ignored_args": "a served call passed the check",
     "transport/mcp_outcome.py::_search_answer": "a served call passed the check",
+    "knowledge/app/composites.py::_unread": "names a part's keys only when `names_fit` holds",
 }
 _ECHO_CALLS = frozenset(
     {
         "unknown_args",
-        "_unknown",
+        "unread_keys",
         "_unknown_nested_keys",
         "ignored_block",
         "search_ignored_block",
@@ -626,16 +627,19 @@ _ECHO_CALLS = frozenset(
 
 
 _ECHO_MODULES = ("arg_check", "arg_feedback")
+# What a module that reads a call's unknown keys names: one of the two, or the reader
+# `server.operations.arguments` holds for the modules that may not import the transport.
+_ECHO_NAMES = (*_ECHO_MODULES, "unread_keys")
 
 
 def _echo_sites() -> set[str]:
     """`path::function` of every function under `server/` that calls one of
     `_ECHO_CALLS`, in the two modules that define them and each module that names one of
-    the two."""
+    `_ECHO_NAMES`."""
     found: set[str] = set()
     for path in sorted(_SERVER.rglob("*.py")):
         source = path.read_text()
-        if path.stem not in _ECHO_MODULES and not any(m in source for m in _ECHO_MODULES):
+        if path.stem not in _ECHO_MODULES and not any(m in source for m in _ECHO_NAMES):
             continue
         for scope in ast.walk(ast.parse(source)):
             if not isinstance(scope, ast.FunctionDef | ast.AsyncFunctionDef):

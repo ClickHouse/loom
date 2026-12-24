@@ -549,7 +549,8 @@ def test_nothing_runs_or_installs_pg_repack() -> None:
     paths = [
         *(ROOT / "server").rglob("*.py"),
         *(ROOT / "scripts").rglob("*.py"),
-        *(p for p in (ROOT / "dev").rglob("*") if p.is_file()),
+        # Source files: a test that imports a script under `dev/` leaves its bytecode there.
+        *(p for p in (ROOT / "dev").rglob("*") if p.is_file() and "__pycache__" not in p.parts),
         ROOT / "Dockerfile",
         *(ROOT / ".github/workflows").glob("*.yml"),
     ]

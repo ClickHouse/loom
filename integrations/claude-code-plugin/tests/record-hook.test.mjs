@@ -18,7 +18,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { assertMode, hostEnv, withTmpdir } from "./host-env.mjs";
 import { removeSandbox } from "./hook-sandbox.mjs";
-import { PROMPT_HOOK_ANSWER_MS, RECORDERS, WAITED, mergedAnswer } from "../hooks/loom-record.mjs";
+import { PROMPT_HOOK_ANSWER_MS, RECORDERS, WAITED, mergedAnswer, waitedScripts } from "../hooks/loom-record.mjs";
 import { codeStashPath } from "../lib/after-tool.mjs";
 import { placeCache, seedCache } from "./seeded-cache.mjs";
 import { readRunState, recalledStashPath, writeRunBegun } from "../lib/run-hook.mjs";
@@ -958,6 +958,35 @@ test("after a shell command one hook prints the file's memory and its test line,
       loom.ops.slice(quietFrom).filter((op) => op !== "observe.record"),
       [],
     );
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
+test("after a loom_op call the hook compares a code answer with the checkout, and starts nothing for a memory op", async () => {
+  const box = sandbox();
+  changedCheckout(box);
+  indexed(box);
+  const loom = await heldLoom();
+  loom.release();
+  const commit = execFileSync("git", ["rev-parse", "--short", "HEAD"], { cwd: box.cwd }).toString().trim();
+  const answer = { as_of: { commit }, citations: [{ path: "src/app.py", line: 1 }] };
+  const call = (op) => ({
+    tool_name: `${LOOM_TOOL}loom_op`,
+    tool_input: { op, arguments: {} },
+    tool_response: { structuredContent: answer },
+  });
+  const run = (op) => runLauncher(["PostToolUse"], env(box, loom.url), payload("PostToolUse", box, call(op)));
+  const started = (op) => waitedScripts("PostToolUse", call(op), { LOOM_MODE: "both" });
+  try {
+    assert.deepEqual(started("code.verify_citations"), ["loom-mentor-hint", "loom-code-note"]);
+    assert.deepEqual(started("memory.search"), ["loom-mentor-hint"]);
+    const cited = await run("code.verify_citations");
+    assert.equal(cited.stderr, "");
+    assert.match(context(cited), /^Loom: the lines for src\/app\.py are from the indexed commit; [^\n]*$/);
+    assert.deepEqual(await run("memory.search"), { code: 0, stdout: "", stderr: "" });
+    assert.ok(await quiet(box), `left behind: ${fs.readdirSync(box.tmp)}`);
   } finally {
     await loom.close();
     await removeSandbox(box);

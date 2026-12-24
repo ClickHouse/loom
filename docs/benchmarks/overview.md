@@ -29,7 +29,7 @@ test runner.
 | Document parsing         | Does the extractor read a document's text, headings, tables and pages, and lose nothing?                 | `docparse/` (offline)                                                                                                                                                          |
 | Speech to text           | Does the transcriber meet its word, speaker and word-time floors on held-out recordings in real time?    | `transcriber.py` (offline)                                                                                                                                                     |
 | Tracker                  | Does `tracker.similar` find the older duplicate an issue was closed against?                             | `tracker_similar_bench.py`                                                                                                                                                     |
-| Latency and index health | Where does search time go; would a vector index return what brute force does?                            | `search_latency.py`, `vector_tenant_recall.py`, `ann_final_staleness.py`, `vector_index_vs_exact.py`, `vector_loaded_bytes.py`, `scripts/ops/benchmark.py`                     |
+| Latency and index health | Where does search time go; would a vector index return what brute force does?                            | `search_latency.py`, `search_speed.py`, `vector_tenant_recall.py`, `ann_final_staleness.py`, `vector_index_vs_exact.py`, `vector_loaded_bytes.py`, `scripts/ops/benchmark.py`  |
 | Write load               | What latency and how many ClickHouse parts does a sustained write rate cost?                             | `write_rate.py`                                                                                                                                                                |
 | Write contention         | Do concurrent writes to one namespace over several processes answer without 503s or long lock waits?     | `write_contention.py`                                                                                                                                                          |
 | Fence admission          | Do concurrent extractions with a slow model get their writes and forgets admitted without long waits?    | `fence_admission.py`                                                                                                                                                           |
@@ -141,9 +141,10 @@ The server's defaults are the ones these benches chose. Changing the `LOOM_LLM_M
   the columns needed to place them beside published tables. The repository compares Loom
   with its own builds and arms only.
 - **No hardware record or capacity model.** No harness records the host.
-  `scripts/ops/benchmark.py` measures one op at one concurrency; `search_latency.py`
-  breaks a `memory.search` into stages by namespace size. Neither models a real agent mix
-  or multi-tenant contention.
+  `scripts/ops/benchmark.py` measures one op at one concurrency; `search_latency.py` breaks
+  a `memory.search` into stages by namespace size; `search_speed.py` compares the stages and
+  statement chains of two builds behind one simulated network round trip. None models a real
+  agent mix or multi-tenant contention.
 - **The skill eval grades shapes, not recall** ([skill eval](./skill-eval.md#what-this-does-not-measure)).
 
 ### What a pass does not prove

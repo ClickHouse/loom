@@ -41,6 +41,7 @@ from server.knowledge.app.item_links_write import (
 )
 from server.knowledge.app.item_links_write import links_open as gate_of_the_build
 from server.knowledge.app.item_links_write import may_hold_rows as rows_of_the_build
+from server.knowledge.app.item_links_write import served_open as served_text_of_the_build
 from server.knowledge.app.source_governance import PassReads
 from server.knowledge.domain.addresses import key
 from server.knowledge.domain.assigned_source import assigned_uri
@@ -50,6 +51,7 @@ from server.knowledge.domain.item_links import (
     FAILED_ALONE,
     LINK_STORE_MIGRATION,
     LINK_WRITE_MIGRATION,
+    SERVED_TEXT_MIGRATION,
     AliasAssertion,
     AliasReason,
     Authority,
@@ -762,6 +764,24 @@ async def test_gate_is_the_writer_marker(monkeypatch: pytest.MonkeyPatch) -> Non
         if line.strip() and not line.startswith("--")
     ]
     assert statements == []
+
+
+async def test_the_served_text_gate_is_its_marker(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a renumbered migration leaves the re-derive waiting on another file, or
+    when the marker holds a statement."""
+    asked: list[int] = []
+
+    async def fleet(migration: int) -> bool:
+        asked.append(migration)
+        return False
+
+    monkeypatch.setattr(item_links_write, "fleet_at_cached", fleet)
+    assert await served_text_of_the_build() is False
+    assert asked == [SERVED_TEXT_MIGRATION]
+    [marker] = MIGRATIONS_DIR.glob("*_served_text_derive_gate.sql")
+    assert marker.name == f"{SERVED_TEXT_MIGRATION:03d}_served_text_derive_gate.sql"
+    lines = marker.read_text().splitlines()
+    assert [line for line in lines if line.strip() and not line.startswith("--")] == []
 
 
 async def test_gate_read_error_counts_as_closed(monkeypatch: pytest.MonkeyPatch) -> None:

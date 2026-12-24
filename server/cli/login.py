@@ -83,7 +83,7 @@ SDK_COMMANDS = {
     "rename-plan": "Print the code index's plan to rename a definition, or with `--patch` "
     "the whole diff for `git apply` (`loom rename-plan --help`).",
     "lookup": "Print where a name is defined, what calls it, or what a file declares, from the "
-    "code index, one place a line (`loom lookup --help`).",
+    "code index of this checkout's repository, one place a line (`loom lookup --help`).",
     "suites": "List and read a namespace's regression suites, publish one from a file, retire "
     "one, dismiss draft cases, and read or record the results of its cases "
     "(`loom suites --help`).",

@@ -683,8 +683,8 @@ generated from the same schemas.
   | `no_match`          | nothing resolved and the index cannot say why                            | true      |
 
   The first three are answers; no fallback grep is needed. `no_static_callers` does not mean
-  unused: `registrations` on `code.symbol` and `code.callers` says whether a table, an event
-  or a list holds the function.
+  unused: `registrations` beside it on `code.impact`, and on `code.symbol` and
+  `code.callers`, says whether a table, an event or a list holds the function.
 
 - **`epistemic`.** `code.callers` and `code.impact` answer `exact` when the compiler
   tier covers every seed file, no call site named like a seed was declined, no
@@ -707,7 +707,8 @@ generated from the same schemas.
   file that is read at the pull request's head. No static index sees dispatch through
   function pointers.
 - **A function without a caller can still be called.** One that only a table, an event or a
-  list holds has no edge. `registrations` on `code.symbol` and `code.callers` says where it
+  list holds has no edge. `registrations` on `code.symbol` and `code.callers`, and on
+  `code.impact`, `code.verify` and `code.edit_context` when they find no caller, says where it
   is registered, and, for an event or a signal in JavaScript, TypeScript and Python,
   `candidate_sites` says which calls may reach it
   ([structure and change](operations.md#structure-and-change)).
