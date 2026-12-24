@@ -558,6 +558,14 @@ class CodeOps:
             await self._agent.call("code.repo.add_branch", body, **options),
         )
 
+    async def repo_pin(
+        self, body: _ops.CodeRepoPinBody | None = None, /, **options: Any
+    ) -> _ops.CodeRepoPinOutput:
+        """`code.repo.pin`."""
+        return cast(
+            "_ops.CodeRepoPinOutput", await self._agent.call("code.repo.pin", body, **options)
+        )
+
     async def repo_remote_branches(
         self, body: _ops.CodeRepoRemoteBranchesBody | None = None, /, **options: Any
     ) -> _ops.CodeRepoRemoteBranchesOutput:

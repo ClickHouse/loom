@@ -154,8 +154,22 @@ def test_code_embed_recovery_scans_no_repository_of_a_switched_off_org(monkeypat
         return 0
 
     repos = [
-        SimpleNamespace(org="acme", namespace="code-a"),
-        SimpleNamespace(org="beta", namespace="code-b"),
+        SimpleNamespace(
+            org="acme",
+            namespace="code-a",
+            repo="r/x",
+            content_store="",
+            pinned=False,
+            classification="standard",
+        ),
+        SimpleNamespace(
+            org="beta",
+            namespace="code-b",
+            repo="r/x",
+            content_store="",
+            pinned=False,
+            classification="standard",
+        ),
     ]
     monkeypatch.setattr("server.code.domain.index.repos.configured_repos", lambda: repos)
     monkeypatch.setattr(w, "_recover_table", recover)
@@ -750,10 +764,25 @@ def test_code_ingest_runs_no_repository_of_a_switched_off_org(monkeypatch) -> No
         synced.append(ns)
 
     # acme's restricted page branch: its maintainers are synced though its org is off.
-    page = {"source": "registry", "classification": "restricted", "repo": "Org/a"}
+    page = {
+        "source": "registry",
+        "classification": "restricted",
+        "repo": "Org/a",
+        "content_store": "",
+        "pinned": False,
+    }
     repos = [
         SimpleNamespace(org="acme", namespace="code-a", label="a", **page),
-        SimpleNamespace(org="beta", namespace="code-b", label="b", source="config"),
+        SimpleNamespace(
+            org="beta",
+            namespace="code-b",
+            label="b",
+            source="config",
+            repo="r/x",
+            content_store="",
+            pinned=False,
+            classification="standard",
+        ),
     ]
     monkeypatch.setattr("server.code.app.index.maintainers.sync_quietly", sync)
 
@@ -763,6 +792,8 @@ def test_code_ingest_runs_no_repository_of_a_switched_off_org(monkeypatch) -> No
     monkeypatch.setattr("server.identity.app.registration.classifications", no_rows)
     monkeypatch.setattr("server.code.domain.index.repos.configured_repos", lambda: repos)
     monkeypatch.setattr("server.code.app.index.repo_registry.refresh_db_repos", nothing)
+    # the entries route their chunk rows as they stand: no store is read for them
+    monkeypatch.setattr("server.code.domain.index.repos.route_undecided", lambda *_: False)
     monkeypatch.setattr(ip, "_inactive_namespaces", nothing)
     monkeypatch.setattr(ip, "selected_repos", lambda org, ns: repos)
     monkeypatch.setattr(ip, "_without_unsandboxed", lambda repos, result: repos)

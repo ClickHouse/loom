@@ -178,6 +178,7 @@ def _stub_code_add(monkeypatch: pytest.MonkeyPatch) -> dict[str, AsyncMock]:
         "server.erasure.app.ledger_reads.unfinished_reaching", AsyncMock(return_value=[])
     )
     monkeypatch.setattr(repo_admin, "_empty_tracker_links", AsyncMock())
+    monkeypatch.setattr(repo_admin.machines, "require_fleet", AsyncMock())
     monkeypatch.setattr(repo_admin, "current_caller", lambda: ("alice", None))
     monkeypatch.setattr("server.identity.app.registration.grant_self_admin", AsyncMock())
     # The registry reads, and lists no index of acme/p @ master.

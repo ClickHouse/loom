@@ -74,6 +74,26 @@ CODE_CHUNK_COLS: dict[str, Any] = {
 }
 
 
+# loom.code_chunk_members: the columns of a chunk row that belong to a shared branch and not
+# to the content (`content_store.MEMBER_COLUMNS`), under the chunk's key.
+CODE_CHUNK_MEMBER_COLS: dict[str, Any] = {
+    "org": "",
+    "namespace": "",
+    "embedding_model": "",
+    "path": "",
+    "chunk_id": "",
+    "kind": "other",
+    "start_line": 0,
+    "end_line": 0,
+    "doc_lines": [],
+    "symbol_ids": [],
+    "indexed_commit": "",
+    "tombstoned_at": None,
+    "created_at": None,
+    "version": 0,
+}
+
+
 CODE_SYMBOL_COLS: dict[str, Any] = {
     "org": "",
     "namespace": "",
@@ -408,6 +428,7 @@ _TABLE_COLS: dict[str, dict[str, Any]] = {
     "code_registrations": CODE_REGISTRATIONS_COLS,
     "code_files": CODE_FILE_COLS,
     "code_chunks": CODE_CHUNK_COLS,
+    "code_chunk_members": CODE_CHUNK_MEMBER_COLS,
     "code_symbols": CODE_SYMBOL_COLS,
     "code_edges": CODE_EDGE_COLS,
     "code_call_sites_unresolved": CODE_CALL_MISS_COLS,

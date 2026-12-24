@@ -90,6 +90,11 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         ),
         CODE_QUESTION,
     ),
+    # ---- a repository's chunk store: a maintainer's call, the Repositories page names no control
+    dict.fromkeys(
+        ("code.repo.pin",),
+        "a maintainer's call from the SDK or HTTP; the Repositories page has no control for it",
+    ),
     # ---- tracker questions
     dict.fromkeys(
         (

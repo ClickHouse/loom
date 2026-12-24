@@ -118,6 +118,7 @@ OpName = Literal[
     "code.rename_plan",
     "code.repo.add",
     "code.repo.add_branch",
+    "code.repo.pin",
     "code.repo.remote_branches",
     "code.repo.remove",
     "code.repo.remove_all",
@@ -726,6 +727,7 @@ OP_NAMES: tuple[str, ...] = (
     "code.rename_plan",
     "code.repo.add",
     "code.repo.add_branch",
+    "code.repo.pin",
     "code.repo.remote_branches",
     "code.repo.remove",
     "code.repo.remove_all",
@@ -1974,6 +1976,19 @@ OPS: dict[str, OpSpec] = {
         30000,
         True,
         False,
+    ),
+    "code.repo.pin": OpSpec(
+        "code.repo.pin",
+        "CodeRepoPinInput",
+        "CodeRepoPinBody",
+        "CodeRepoPinOutput",
+        True,
+        "admin",
+        "experimental",
+        120000,
+        True,
+        False,
+        client_timeout_s=300,
     ),
     "code.repo.remote_branches": OpSpec(
         "code.repo.remote_branches",
@@ -9865,6 +9880,7 @@ NO_DEFAULT_NAMESPACE_OPS: frozenset[str] = frozenset(
         "code.rename_plan",
         "code.repo.add",
         "code.repo.add_branch",
+        "code.repo.pin",
         "code.repo.remote_branches",
         "code.repo.remove",
         "code.repo.remove_all",
@@ -13444,6 +13460,8 @@ class CodeIndexStatusOutput(TypedDict, total=False):
     scip_py_lag: NotRequired[int]
     last_refresh_at: NotRequired[str]
     last_refresh_detail: NotRequired[str]
+    refresh_held_by: NotRequired[str]
+    refresh_held_since: NotRequired[str]
     org_readable: NotRequired[bool]
     path_prefixes: NotRequired[list[str]]
     counts: NotRequired[dict[str, int]]
@@ -14234,6 +14252,7 @@ class CodeRepoAddInput(TypedDict, total=False):
     include_contrib_paths: NotRequired[list[str]]
     ignore_file: NotRequired[Optional[str]]
     branches: NotRequired[list[str]]
+    pinned: NotRequired[bool]
     indexer: NotRequired[Literal["local", "external"]]
     index_namespace: NotRequired[str]
 
@@ -14258,6 +14277,7 @@ class CodeRepoAddBody(TypedDict, total=False):
     include_contrib_paths: NotRequired[list[str]]
     ignore_file: NotRequired[Optional[str]]
     branches: NotRequired[list[str]]
+    pinned: NotRequired[bool]
     indexer: NotRequired[Literal["local", "external"]]
     index_namespace: NotRequired[str]
 
@@ -14284,6 +14304,7 @@ class CodeRepoAddBranchInput(TypedDict, total=False):
     org: Required[str]
     namespace: Required[str]
     branch: Required[str]
+    pinned: NotRequired[bool]
     inherits_trunk_access: NotRequired[bool]
 
 
@@ -14293,7 +14314,29 @@ class CodeRepoAddBranchBody(TypedDict, total=False):
     org: NotRequired[str]
     namespace: NotRequired[str]
     branch: Required[str]
+    pinned: NotRequired[bool]
     inherits_trunk_access: NotRequired[bool]
+
+
+class CodeRepoPinInput(TypedDict, total=False):
+    "Give a branch that shares its repository's chunk content chunk rows of its own:"
+
+    org: Required[str]
+    namespace: Required[str]
+
+
+class CodeRepoPinBody(TypedDict, total=False):
+    "Give a branch that shares its repository's chunk content chunk rows of its own:"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+
+
+class CodeRepoPinOutput(TypedDict, total=False):
+    org: Required[str]
+    namespace: Required[str]
+    store: Required[str]
+    chunks: Required[int]
 
 
 class CodeRepoRemoteBranchesInput(TypedDict, total=False):

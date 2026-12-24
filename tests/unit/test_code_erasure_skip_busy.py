@@ -60,6 +60,8 @@ class _World:
         )
 
     async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+        if "^crs-" in sql or "system.columns" in sql or "loom.code_repos" in sql:
+            return []  # the tables and stores the purge then frees: none
         assert "code_index_state" in sql and "code_paths_batches" in sql
         asked = params["ns"]
         return [{"namespace": ns, "held": "state"} for ns in self.indexed if ns in asked] + [
@@ -579,4 +581,18 @@ async def test_a_split_deployment_holds_the_purge_on_a_remote_workers_restart(
     assert await _purge(world) == 7
     monkeypatch.setattr(settings, "storage", "chdb")  # nothing runs outside this process
     world.recorded = datetime.now(UTC) - timedelta(seconds=30)
+    assert await _purge(world) == 7
+
+
+async def test_a_copy_into_the_store_holds_the_purge_until_its_claim_is_released(
+    world: _World,
+) -> None:
+    from server.code.app.index.entry_lock import copy_lease_name
+
+    world.held.add(copy_lease_name("o", "code-a"))
+    with pytest.raises(OverloadedError) as refused:
+        await _purge(world)
+    assert "being copied" in refused.value.message
+    assert world.purged == []
+    world.held.clear()  # the claim is released, or lapsed
     assert await _purge(world) == 7

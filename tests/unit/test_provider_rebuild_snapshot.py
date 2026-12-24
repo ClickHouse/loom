@@ -81,3 +81,16 @@ async def test_bad_policy_is_rejected_before_preflight(backend):
     preflight.assert_not_awaited()
     sources.assert_not_awaited()
     targets.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_switch_goes_on_while_shared_branches_name_chunks_of_a_store(backend):
+    """A member row names a chunk for every model, so a store's rows are rebuilt as any
+    namespace's are: every table is snapshot, whatever any count of member rows says."""
+    *_, sources, targets = backend
+    ch = AsyncMock()
+    ch.query_one.side_effect = lambda sql, *a, **k: (
+        {"n": 2} if "code_chunk_members" in sql else None
+    )
+    await snapshot.snapshot_rebuild_manifest(uuid4(), "b" * 64, prefix_dimensions=(), ch=ch)
+    assert sources.await_count == targets.await_count == len(REBUILD_TABLES)

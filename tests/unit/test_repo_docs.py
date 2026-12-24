@@ -24,12 +24,13 @@ from server.knowledge.api.models_knowledge import (
 )
 from server.knowledge.app import hit_copies
 from server.observability import degradations
+from tests.unit.code_fixtures import repo_config
 
 ORG = "acme"
 
 
 def _cfg(ns: str, repo: str, branch: str) -> Any:
-    return SimpleNamespace(org=ORG, namespace=ns, repo=repo, git_branch=branch)
+    return repo_config(org=ORG, namespace=ns, repo=repo, git_branch=branch)
 
 
 def _docs_namespace(repo: str) -> str:

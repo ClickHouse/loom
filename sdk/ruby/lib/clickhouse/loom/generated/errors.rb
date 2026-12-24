@@ -20,6 +20,11 @@ module ClickHouse
       CODE = "ADMISSION_CONTENDED"
     end
 
+    # `ALREADY_PINNED`: Server code
+    class AlreadyPinned < Error
+      CODE = "ALREADY_PINNED"
+    end
+
     # `ALREADY_REDIRECTED`: Server code
     class AlreadyRedirected < Error
       CODE = "ALREADY_REDIRECTED"
@@ -253,6 +258,11 @@ module ClickHouse
     # `BRIEF_SELECTOR_REQUIRED`: Server code
     class BriefSelectorRequired < Error
       CODE = "BRIEF_SELECTOR_REQUIRED"
+    end
+
+    # `BUSY`: Server code
+    class Busy < Error
+      CODE = "BUSY"
     end
 
     # `CATEGORY_NOT_FOUND`: Server code
@@ -870,6 +880,11 @@ module ClickHouse
       CODE = "NOT_A_WORKSTREAM"
     end
 
+    # `NOT_BUILT`: Server code
+    class NotBuilt < Error
+      CODE = "NOT_BUILT"
+    end
+
     # `NOT_EXTERNAL`: Server code
     class NotExternal < Error
       CODE = "NOT_EXTERNAL"
@@ -1038,6 +1053,11 @@ module ClickHouse
     # `PINNED_CONFLICT`: Server code
     class PinnedConflict < Error
       CODE = "PINNED_CONFLICT"
+    end
+
+    # `PIN_FIRST`: Server code
+    class PinFirst < Error
+      CODE = "PIN_FIRST"
     end
 
     # `POLICY_FORBIDDEN`: HTTP 403. 403 with the decision attached: which rules denied, per-leaf values, and any evaluation errors — "denied by policy" and "denied because the check could not run" are distinguishable by `errors`.
@@ -1635,6 +1655,7 @@ module ClickHouse
       "ACTIVITY_UNAVAILABLE" => ActivityUnavailable,
       "ADMINISTRATION_UNPROVISIONED" => AdministrationUnprovisioned,
       "ADMISSION_CONTENDED" => AdmissionContended,
+      "ALREADY_PINNED" => AlreadyPinned,
       "ALREADY_REDIRECTED" => AlreadyRedirected,
       "AMBIGUOUS_KEY" => AmbiguousKey,
       "ANALYSIS_UNAVAILABLE" => AnalysisUnavailable,
@@ -1682,6 +1703,7 @@ module ClickHouse
       "BRIEF_KEY_REQUIRED" => BriefKeyRequired,
       "BRIEF_REVISION_MISMATCH" => BriefRevisionMismatch,
       "BRIEF_SELECTOR_REQUIRED" => BriefSelectorRequired,
+      "BUSY" => Busy,
       "CATEGORY_NOT_FOUND" => CategoryNotFound,
       "CELL_FULL" => CellFull,
       "CELL_NOT_READY" => CellNotReady,
@@ -1805,6 +1827,7 @@ module ClickHouse
       "NOT_A_SOURCE" => NotASource,
       "NOT_A_TRACKER_NAMESPACE" => NotATrackerNamespace,
       "NOT_A_WORKSTREAM" => NotAWorkstream,
+      "NOT_BUILT" => NotBuilt,
       "NOT_EXTERNAL" => NotExternal,
       "NOT_FOUND" => NotFound,
       "NOT_IN_LEDGER" => NotInLedger,
@@ -1839,6 +1862,7 @@ module ClickHouse
       "PAYLOAD_TOO_LARGE" => PayloadTooLarge,
       "PERSONAL_NAMESPACE" => PersonalNamespace,
       "PINNED_CONFLICT" => PinnedConflict,
+      "PIN_FIRST" => PinFirst,
       "POLICY_FORBIDDEN" => PolicyForbidden,
       "POSTGRES_REFUSED" => PostgresRefused,
       "POSTGRES_UNAVAILABLE" => PostgresUnavailable,

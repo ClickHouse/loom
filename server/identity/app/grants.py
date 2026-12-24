@@ -215,6 +215,33 @@ def enforce_principal_target(namespace: str, subject: str, *, public_grant: bool
         raise ValidationError("groups, agents and everyone hold grants on collections only")
 
 
+async def _refuse_outside_org_rule(org: str, namespace: str, subject: str) -> None:
+    """A branch that shares its repository's chunk content is read by the org's own principals
+    and nobody else (`authz._standard_code_read`: a service's end user is no member of the
+    org's code): a grant for one is refused until the branch is pinned, and while the route of a
+    configuration entry is not decided."""
+    from server.code.app.index.grants import grant_route
+    from server.core.ch import sequential_reads
+    from server.core.principals import USER, principal_id
+
+    if not principal_id(subject, USER):
+        return
+    with sequential_reads():  # a branch added a moment ago on another server counts
+        shared = await grant_route(org, namespace)
+    if shared is None:
+        raise ValidationError(
+            f"where {quoted_name(namespace)} reads its chunk content is not decided yet; retry "
+            "shortly",
+            code="BUSY",
+        )
+    if shared:
+        raise ValidationError(
+            f"{quoted_name(namespace)} shares its repository's chunk content with its other "
+            "branches: pin it first (code.repo.pin) to grant it to a service's end user",
+            code="PIN_FIRST",
+        )
+
+
 async def listed_subject(org: str, person: str) -> str | None:
     """The owner of an active row of `org`, or the subject of a live grant there, that is
     `person` in any case, as stored and as `admin.users` lists it; None when neither is."""
@@ -289,6 +316,7 @@ async def store_grant(
 
     await _enforce_code_ceiling(input.org, input.namespace, input.role)
     enforce_principal_target(input.namespace, input.subject, public_grant=public_grant)
+    await _refuse_outside_org_rule(input.org, input.namespace, input.subject)
     # A grant names a namespace without storing anything in it, so it never starts one of
     # another alphabet than the rule's.
     await refuse_new_name(input.org, input.namespace)
@@ -997,6 +1025,8 @@ async def handle_grants_approve(input: GrantsApproveInput) -> GrantsApproveOutpu
     if input.decision == "approve" or not is_public(input.subject):
         # A reject writes no grant, so it clears a pending request under `public` too.
         enforce_principal_target(input.namespace, input.subject)
+    if input.decision == "approve":
+        await _refuse_outside_org_rule(input.org, input.namespace, input.subject)
     async with grant_change(input.org, input.namespace, input.subject):
         out = await _decide_request(input)
     if out.decision == "approve" and out.role == "admin":

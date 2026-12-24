@@ -46,6 +46,7 @@ SITES = {
     "server/code/store/index/code_repos.py::registry_rows": "ch_only",
     "server/code/store/index/code_repos.py::active_code_repo_counts": "ch_only",
     "server/code/store/index/code_repos.py::code_repo_row": "ch_only",
+    "server/code/store/index/code_repos.py::content_store_of": "ch_only",
     "server/code/store/index/code_repos.py::is_registered_repository": "ch_only",
     "server/code/store/index/code_repos.py::registered_repository_namespaces": "ch_only",
     "server/code/store/index/code_repos.py::insert_code_repo_row": "journal",

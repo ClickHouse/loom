@@ -29,6 +29,7 @@ from server.code.domain.contracts import (
     PKG_IMPORT,
 )
 from server.code.domain.index.grep_plan import GREP_FINAL_SETTINGS, content_predicate
+from server.code.store.index import content_store
 from server.code.store.index.base import CodeRepoBase
 from server.code.store.index.sql import EXACT_OFF, _batched
 from server.core.ch_params import chunks
@@ -187,7 +188,9 @@ class ContractsMixin(CodeRepoBase):
         at most 200. The name's `lower(content) LIKE` term lets the n-gram index skip the
         chunks without it; the caller passes a name of at least `MIN_LITERAL_BYTES`."""
         guard, params = content_predicate(name, regex=False, case_sensitive=True, param="name")
-        return await self._ch.query_all(
+        return await self.chunk_query_all(
+            org,
+            ns,
             f"""
             SELECT path, start_line, end_line, content, kind
             FROM loom.code_chunks FINAL
@@ -270,7 +273,30 @@ class ContractsMixin(CodeRepoBase):
         """The chunks (namespace, path, start_line, end_line, content, kind) that cover
         one of `sites` (namespace, path, line), smallest first per path, at most 300: one
         read for the line text of every site shown."""
-        return await self._ch.query_all(
+        by_ns: dict[str, list[tuple[str, str, int]]] = {}
+        for site in sites:
+            by_ns.setdefault(site[0], []).append(site)
+        # One read of the namespaces that hold their own rows, as before; one for each
+        # shared branch, which reads its repository's store.
+        shared = {n for n in by_ns if content_store.chunk_source(org, n).shared}
+        reads = [[s for n, group in by_ns.items() if n not in shared for s in group]]
+        reads += [by_ns[n] for n in sorted(shared)]
+        rows: list[dict[str, Any]] = []
+        for group in reads:
+            if group:
+                rows += await self._site_lines(org, model, group)
+        if len(reads) == 1:
+            return rows
+        rows.sort(key=lambda r: (r["namespace"], r["path"], r["end_line"] - r["start_line"]))
+        return rows[:300]
+
+    async def _site_lines(
+        self, org: str, model: str, sites: Sequence[tuple[str, str, int]]
+    ) -> list[dict[str, Any]]:
+        ns = sites[0][0]
+        return await self.chunk_query_all(
+            org,
+            ns,
             """
             SELECT namespace, path, start_line, end_line, content, kind
             FROM loom.code_chunks FINAL

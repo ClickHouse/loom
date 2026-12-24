@@ -236,6 +236,8 @@ class RoundReads:
         flush: its rows and the tables behind it are dropped and counted in `unwritten`."""
         async with self._flush_lock:
             pending, self._pending = self._pending, {}
+            # A shared branch's member rows go in before its store rows (`content_store`).
+            pending = dict(sorted(pending.items(), key=lambda t: t[0] != "code_chunk_members"))
             self._inflight_paths, self._pending_paths = self._pending_paths, set()
             self._inflight_keys, self._pending_keys = self._pending_keys, _BufferedKeys()
             self._pending_rows = 0

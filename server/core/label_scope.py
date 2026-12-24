@@ -1113,6 +1113,7 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
                 "loom.code_answers",
                 "loom.code_call_sites_unresolved",
                 "loom.code_caller_guards",
+                "loom.code_chunk_members",
                 "loom.code_chunks",
                 "loom.code_chunks_prefix",
                 "loom.code_context_packs",

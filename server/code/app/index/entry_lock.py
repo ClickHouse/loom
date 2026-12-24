@@ -56,6 +56,7 @@ from server.code.app.index.repo_modes import open_lock_file, prepare_lock_file
 from server.code.store.index.base import write_fence
 from server.core import leases
 from server.core.file_lock import lock_exclusive
+from server.core.listed_names import quoted_name
 from server.settings import settings
 
 # The shortest TTL of an entry lease (`entry_lease_ttl_s`).
@@ -77,13 +78,15 @@ def entry_lease_ttl_s() -> float:
 
 
 class EntryLockHeld(Exception):
-    """Another pass holds this entry's lock (non-blocking mode only)."""
+    """Another pass holds this entry's lock (non-blocking mode only). `holder`: who held its
+    lease when the last attempt read it ('' when unknown, or for the host's file)."""
 
-    def __init__(self, org: str, namespace: str, path: Path | str) -> None:
+    def __init__(self, org: str, namespace: str, path: Path | str, *, holder: str = "") -> None:
         super().__init__(f"{org}/{namespace}: entry lock held ({path})")
         self.org = org
         self.namespace = namespace
         self.path = path
+        self.holder = holder
 
 
 class EntryLockUnavailable(Exception):
@@ -98,9 +101,22 @@ class EntryLockLost(Exception):
 
 
 def lease_lost() -> bool:
-    """The enclosing fenced block's lease was lost (False outside one)."""
-    lease = _current.get()
-    return lease is not None and not lease.held
+    """A lease of the enclosing fenced blocks was lost (False outside one): every lease the
+    operation holds counts, not only the innermost."""
+    innermost = _current.get()
+    return any(
+        not lease.held for lease in (*_all.get(), *(() if innermost is None else (innermost,)))
+    )
+
+
+def holds(name: str) -> bool:
+    """Whether a lease of the enclosing fenced blocks is `name` and still held (False outside
+    one): what an operation that must run under a lease the caller took checks."""
+    innermost = _current.get()
+    return any(
+        lease.name == name and lease.held
+        for lease in (*_all.get(), *(() if innermost is None else (innermost,)))
+    )
 
 
 def current_holder() -> str:
@@ -110,9 +126,8 @@ def current_holder() -> str:
 
 
 def check_held() -> None:
-    """Raise `EntryLockLost` when the entry lease of the enclosing fenced block
-    (`entry_lock`, `pass_lease`, `fenced`) was lost. No store call; outside a block,
-    nothing."""
+    """Raise `EntryLockLost` when a lease of the enclosing fenced blocks (`entry_lock`,
+    `pass_lease`, `fenced`, a grant) was lost. No store call; outside a block, nothing."""
     if lease_lost():
         raise EntryLockLost("entry lease lost")
 
@@ -129,6 +144,44 @@ def entry_lock_path(org: str, namespace: str) -> Path:
 
 def entry_lease_name(org: str, namespace: str) -> str:
     return f"scip_entry:{_part(org)}/{_part(namespace)}"
+
+
+def copy_lease_name(org: str, namespace: str) -> str:
+    """The claim on an index while it is copied into its repository's store."""
+    return f"code_store_copy:{_part(org)}/{_part(namespace)}"
+
+
+async def take_claim(org: str, namespace: str, name: str, *, wait_s: float = 0.0) -> leases.Lease:
+    """The lease `name`, waiting `wait_s` for its holder and without renewal (`EntryLockHeld`
+    while another holds it, `EntryLockUnavailable` when it could not be asked): what
+    `grants.granted` takes."""
+    return await _take_lease(org, namespace, wait=False, name=name, wait_s=wait_s)
+
+
+def refresh_busy(namespace: str, holder: str = "") -> Exception:
+    """The refusal of an operation that found the entry's refresh lease held past its wait,
+    naming the holder its last attempt read (`holder`, '' when it read none)."""
+    from server.core.errors import ValidationError
+
+    by = f" ({holder} holds it)" if holder else ""
+    return ValidationError(
+        f"{quoted_name(namespace)} is being indexed or changed by another operation{by}; "
+        "retry shortly",
+        code="BUSY",
+        holder=holder,
+    )
+
+
+def copy_busy(namespace: str, holder: str = "") -> Exception:
+    """The refusal of an operation that found the index's claim held, naming its holder."""
+    from server.core.errors import ValidationError
+
+    by = f" ({holder} holds it)" if holder else ""
+    return ValidationError(
+        f"{quoted_name(namespace)} is being copied into its repository's store{by}; retry shortly",
+        code="BUSY",
+        holder=holder,
+    )
 
 
 async def _acquire(path: Path, *, wait: bool) -> int | None:
@@ -151,13 +204,19 @@ async def _acquire(path: Path, *, wait: bool) -> int | None:
         raise
 
 
-# The lease of the fenced block the current task is in (`fenced`).
+# The lease of the innermost fenced block the current task is in (`fenced`), and every lease
+# of the enclosing ones.
 _current: contextvars.ContextVar[leases.Lease | None] = contextvars.ContextVar(
     "loom_entry_lease", default=None
 )
+_all: contextvars.ContextVar[tuple[leases.Lease, ...]] = contextvars.ContextVar(
+    "loom_entry_leases", default=()
+)
 
 
-async def _take_lease(org: str, namespace: str, *, wait: bool, name: str = "") -> leases.Lease:
+async def _take_lease(
+    org: str, namespace: str, *, wait: bool, name: str = "", wait_s: float = 0.0
+) -> leases.Lease:
     """The entry's deployment-wide lease (`name`, by default its `scip_entry:` lease).
     `EntryLockHeld` when another process holds it, `EntryLockUnavailable` when it could
     not be taken."""
@@ -166,45 +225,50 @@ async def _take_lease(org: str, namespace: str, *, wait: bool, name: str = "") -
         lease = await leases.take(
             name,
             ttl_s=entry_lease_ttl_s(),
-            wait_s=settings.code_entry_lock_wait_s if wait else 0.0,
+            wait_s=settings.code_entry_lock_wait_s if wait else wait_s,
             poll_s=2.0,
             poll_max_s=30.0,
+            raise_busy=True,
         )
+    except leases.LeaseBusy as e:
+        raise EntryLockHeld(org, namespace, name, holder=e.holder or "") from None
     except leases.LeaseUnavailable as e:
         raise EntryLockUnavailable(f"entry lease {name}: {e.__cause__ or e}") from e
-    if lease is None:
+    if lease is None:  # never with raise_busy; narrows the type
         raise EntryLockHeld(org, namespace, name)
     return lease
 
 
 @contextlib.contextmanager
-def fenced(lease: leases.Lease | None) -> Iterator[None]:
-    """Run the block with `check_held()` checking `lease`, before every write of the code
-    store included; None fences nothing."""
-    if lease is None:
+def fenced(*held: leases.Lease | None) -> Iterator[None]:
+    """Run the block with `check_held()` checking `held` and every lease of the enclosing
+    fenced blocks, before every write of the code store included; None fences nothing."""
+    mine = tuple(lease for lease in held if lease is not None)
+    if not mine:
         yield
         return
-    token = _current.set(lease)
+    token = _current.set(mine[-1])
+    every = _all.set((*_all.get(), *mine))
     fence = write_fence.set(check_held)
     try:
         yield
     finally:
-        with contextlib.suppress(ValueError):  # reset from another context
-            write_fence.reset(fence)
-        with contextlib.suppress(ValueError):
-            _current.reset(token)
+        for var, back in ((write_fence, fence), (_all, every), (_current, token)):
+            with contextlib.suppress(ValueError):  # reset from another context
+                var.reset(back)  # type: ignore[attr-defined]
 
 
-# The entry leases the running pass holds, by (org, namespace) (`fencing`).
-_held: contextvars.ContextVar[Mapping[tuple[str, str], leases.Lease] | None] = (
-    contextvars.ContextVar("loom_held_entry_leases", default=None)
+# The entry leases the running pass holds, by (org, namespace), in each of its maps (`fencing`).
+_held: contextvars.ContextVar[tuple[Mapping[tuple[str, str], leases.Lease], ...]] = (
+    contextvars.ContextVar("loom_held_entry_leases", default=())
 )
 
 
 @contextlib.contextmanager
-def fencing(held: Mapping[tuple[str, str], leases.Lease]) -> Iterator[None]:
-    """Run the block with `entry_fenced` fencing each entry `held` names by its lease: for
-    a pass that holds the leases of many entries and runs their units in turn."""
+def fencing(*held: Mapping[tuple[str, str], leases.Lease]) -> Iterator[None]:
+    """Run the block with `entry_fenced` fencing each entry by every lease the maps `held`
+    hold for it: for a pass that holds the leases of many entries (its refresh leases, the
+    copy claims of its shared branches) and runs their units in turn."""
     token = _held.set(held)
     try:
         yield
@@ -213,13 +277,12 @@ def fencing(held: Mapping[tuple[str, str], leases.Lease]) -> Iterator[None]:
 
 
 def entry_fenced(org: str, namespace: str) -> contextlib.AbstractContextManager[None]:
-    """`fenced` by the entry's lease the enclosing `fencing` holds; nothing without one."""
-    held = _held.get()
-    return fenced(held.get((org, namespace)) if held else None)
+    """`fenced` by the entry's leases the enclosing `fencing` holds; nothing without one."""
+    return fenced(*(m.get((org, namespace)) for m in _held.get()))
 
 
 @contextlib.asynccontextmanager
-async def _holding(lease: leases.Lease) -> AsyncIterator[None]:
+async def holding(lease: leases.Lease) -> AsyncIterator[None]:
     """Hold `lease` renewed and fenced for the block, released after; `EntryLockLost` once
     it is lost."""
     try:
@@ -230,14 +293,20 @@ async def _holding(lease: leases.Lease) -> AsyncIterator[None]:
         raise EntryLockLost(f"entry lease {lease.name} lost") from e
 
 
+def pass_lease_name(kind: str, org: str, namespace: str) -> str:
+    """The lease `pass_lease` takes for `kind`."""
+    return f"{kind}:{_part(org)}/{_part(namespace)}"
+
+
 @contextlib.asynccontextmanager
 async def pass_lease(kind: str, org: str, namespace: str) -> AsyncIterator[None]:
     """Hold the entry's `<kind>:<org>/<namespace>` lease for the block, renewed and fencing
     the code store's writes: without waiting and without the host's file, `EntryLockHeld`
     at once when another process holds it."""
-    name = f"{kind}:{_part(org)}/{_part(namespace)}"
-    lease = await _take_lease(org, namespace, wait=False, name=name)
-    async with _holding(lease):
+    lease = await _take_lease(
+        org, namespace, wait=False, name=pass_lease_name(kind, org, namespace)
+    )
+    async with holding(lease):
         yield
 
 
@@ -254,7 +323,7 @@ async def entry_lock(org: str, namespace: str, *, wait: bool) -> AsyncIterator[P
         raise EntryLockHeld(org, namespace, path)
     try:
         lease = await _take_lease(org, namespace, wait=wait)
-        async with _holding(lease):
+        async with holding(lease):
             yield path
     finally:
         os.close(fd)  # closing the only fd releases the flock

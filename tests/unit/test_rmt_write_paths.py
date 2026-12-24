@@ -133,6 +133,7 @@ WRITE_PATHS: dict[str, tuple[str, str]] = {
     "code_call_sites_unresolved": ("gap", "code"),
     "code_caller_guards": ("gap", "code"),
     "code_chunks": ("gap", "code"),
+    "code_chunk_members": ("builder", "test_code_content_store_write.py"),
     "code_chunks_prefix": ("gap", "code"),
     "code_commit_cache": ("builder", "test_repository_column_sets_match_schema.py"),
     "code_context_packs": ("gap", "code"),

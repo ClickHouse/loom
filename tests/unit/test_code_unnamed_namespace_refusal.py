@@ -21,6 +21,7 @@ import dataclasses
 import json
 from collections.abc import Callable
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import FastAPI
@@ -576,11 +577,15 @@ KEYS = {
 
 
 @pytest.mark.parametrize("org", KEYS)
-def test_the_directory_is_read_for_the_entries_of_one_org_only(served: Served, org: str) -> None:
+def test_the_directory_is_read_for_the_entries_of_one_org_only(
+    served: Served, org: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Two orgs have entries and the token reaches both. Reading one org's names sends
     that org's entries as the `keys` of the directory read and of every other statement
     that takes keys, and no parameter of any statement holds another org or its entry.
     An org with no entry is read with no statement."""
+    # Where each entry's chunks are read from is decided once per process, for every org.
+    monkeypatch.setattr(repo_registry, "settle_operator_routes", AsyncMock())
     auth = principal("viewer", org="*", namespaces=("*",))
     names = asyncio.run(listing.readable_namespaces(auth, org))
     assert names == sorted(ns for _, ns in KEYS[org] if ns != "code-sealed")

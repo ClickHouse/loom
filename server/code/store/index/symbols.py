@@ -818,7 +818,9 @@ class SymbolsMixin(CodeRepoBase):
         if not ids:
             return {}
         out: dict[str, str] = {}
-        tagged = await self._ch.query_all(
+        tagged = await self.chunk_query_all(
+            org,
+            ns,
             """
             SELECT sid, argMin(content_hash, start_line) AS h
             FROM (
@@ -849,7 +851,9 @@ class SymbolsMixin(CodeRepoBase):
             return out
         # One read of the pending rows' files, then the tightest chunk that
         # contains each row's line (ties: the earlier start), in Python.
-        chunks = await self._ch.query_all(
+        chunks = await self.chunk_query_all(
+            org,
+            ns,
             """
             SELECT path, start_line, end_line, content_hash FROM loom.code_chunks FINAL
             WHERE org = {org:String} AND namespace = {ns:String}

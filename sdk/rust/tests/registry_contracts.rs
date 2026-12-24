@@ -20679,6 +20679,16 @@ fn code_index_status() {
         "code.index_status:last_refresh_detail"
     );
     assert_eq!(
+        encoded["refresh_held_by"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "code.index_status:refresh_held_by"
+    );
+    assert_eq!(
+        encoded["refresh_held_since"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "code.index_status:refresh_held_since"
+    );
+    assert_eq!(
         encoded["org_readable"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "code.index_status:org_readable"
@@ -20996,6 +21006,19 @@ fn code_repo_add_branch() {
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "code.repo.add_branch:skipped"
     );
+}
+#[test]
+fn code_repo_pin() {
+    let value: clickhouse_loom::CodeRepoPinInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::CodeRepoPinOutput = serde_json::from_str(
+        "{\"org\":\"sample\",\"namespace\":\"sample\",\"store\":\"sample\",\"chunks\":1}",
+    )
+    .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
 }
 #[test]
 fn code_repo_remove() {

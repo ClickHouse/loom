@@ -441,6 +441,7 @@ NARROW_SAFE_OPS: dict[str, str] = {
     "code.repo.add": _CODE_INDEX,
     "code.repo.add_branch": _CODE_INDEX,
     "code.repo.remote_branches": _CODE_INDEX,
+    "code.repo.pin": _CODE_INDEX,
     "code.repo.set_access": _CODE_INDEX,
     "code.repo.set_documents": _CODE_INDEX,
     "code.repo.set_pr_decisions": _CODE_INDEX,

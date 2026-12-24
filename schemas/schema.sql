@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 318 tables + 8 views + 29 materialized views.
+-- Counts: 319 tables + 8 views + 29 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (318)
+-- Tables (319)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -906,6 +906,28 @@ ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, from_symbol_id, path)
 SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000;
 
+-- loom.code_chunk_members
+CREATE TABLE IF NOT EXISTS loom.code_chunk_members
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `embedding_model` LowCardinality(String),
+    `path` String,
+    `chunk_id` UUID,
+    `kind` Enum8('function' = 1, 'class_skeleton' = 2, 'comment_block' = 3, 'file_header' = 4, 'other' = 5) DEFAULT 'other',
+    `start_line` UInt32 DEFAULT 0,
+    `end_line` UInt32 DEFAULT 0,
+    `doc_lines` Array(UInt32) DEFAULT [],
+    `symbol_ids` Array(String) DEFAULT [],
+    `indexed_commit` FixedString(40) DEFAULT '',
+    `tombstoned_at` Nullable(DateTime) DEFAULT NULL,
+    `created_at` DateTime DEFAULT now(),
+    `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9)))
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY (org, namespace, embedding_model, path, chunk_id)
+SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000;
+
 -- loom.code_chunks
 CREATE TABLE IF NOT EXISTS loom.code_chunks
 (
@@ -1464,7 +1486,9 @@ CREATE TABLE IF NOT EXISTS loom.code_repos
     `ignore_file` Nullable(String) DEFAULT NULL,
     `indexer` LowCardinality(String) DEFAULT 'local',
     `name_stem` LowCardinality(String) DEFAULT '',
-    `inherits_trunk_access` UInt8 DEFAULT 2
+    `inherits_trunk_access` UInt8 DEFAULT 2,
+    `content_store` LowCardinality(String) DEFAULT '',
+    `pinned` UInt8 DEFAULT 0
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace)

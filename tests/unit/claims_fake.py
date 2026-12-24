@@ -181,6 +181,8 @@ class FakeLockTable:
         p = params or {}
         if "FROM system.tables" in sql:
             return [{"engine": "KeeperMap"}] if p.get("table") == "_migration_lock" else []
+        if "AS found FROM loom.code_chunk" in sql:  # a route read of an operator entry: no rows
+            return []
         self._fail(sql, p)
         if "idle_ms" in sql:  # LOCK_HELD: each held name with its state's columns
             now = self.now()

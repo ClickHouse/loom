@@ -46,6 +46,7 @@ _DATA_TABLES = frozenset(
         "loom.code_backport_gaps",
         "loom.code_call_sites_unresolved",
         "loom.code_caller_guards",
+        "loom.code_chunk_members",
         "loom.code_chunks",
         "loom.code_chunks_prefix",
         "loom.code_commit_cache",

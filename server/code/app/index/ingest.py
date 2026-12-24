@@ -67,7 +67,8 @@ from server.code.domain.extract.lang_sql_model import SQL_LANG, Facet
 from server.code.domain.extract.registrations import FACT_LANGS
 from server.code.domain.extract.treesitter import ParsedFile
 from server.code.domain.git_blob import blob_sha
-from server.code.store.index import CodeRepo, build_row
+from server.code.domain.index.content_stores import function_signatures
+from server.code.store.index import CodeRepo, build_row, content_store
 from server.llm import customer
 from server.settings import settings
 
@@ -543,13 +544,30 @@ async def _chunk_stage(
     # rows — vector included, a mirrored version must carry every column — are fetched
     # afterwards for just the chunks it rewrites.
     existing = await repo.live_chunk_index_for_path(org, ns, path, embedding_model)
+    ids = content_store.chunk_ids(
+        org, ns, chunks, function_signatures(pf.symbols), structural_prefixes
+    )
     diff = diff_chunks(
         existing,
-        [(c.chunk_id(ns), c.start_line, c.end_line, c.kind, c.doc_lines) for c in chunks],
+        [
+            (i, c.start_line, c.end_line, c.kind, c.doc_lines)
+            for i, c in zip(ids, chunks, strict=True)
+        ],
         commit_sha,
+        # a shared branch's member row holds the ids, so a change of them alone writes it
+        {i: c.symbol_ids for i, c in zip(ids, chunks, strict=True)}
+        if content_store.chunk_source(org, ns).shared
+        else None,
     )
     to_insert = [chunks[i] for i in diff.new]
     moved_rows, tombstones = await rewritten_chunks(repo, org, ns, path, embedding_model, diff)
+    tombstones += await content_store.retired_member_rows(
+        repo,
+        org,
+        ns,
+        path,
+        {str(i) for i in ids} | {str(t["chunk_id"]) for t in tombstones},
+    )
     stats.chunks_moved = len(moved_rows)
     stats.chunks_kept = len(chunks) - len(to_insert) - len(moved_rows)
     stats.chunks_tombstoned = len(tombstones)
@@ -612,7 +630,7 @@ async def _chunk_stage(
             ns,
             embedding_model,
             path,
-            chunk_id=c.chunk_id(ns),
+            chunk_id=ids[diff.new[i]],
             scope=c.scope,
             kind=c.kind,
             start_line=c.start_line,
@@ -645,7 +663,9 @@ async def _chunk_stage(
         )
     )
 
-    await repo.insert_rows("code_chunks", chunk_rows + moved_rows + tombstones)
+    await content_store.write_chunk_rows(
+        repo, org, ns, new=chunk_rows, moved=moved_rows, gone=tombstones
+    )
     return bool(chunk_rows or moved_rows or tombstones)
 
 
@@ -770,18 +790,20 @@ async def _embed_new_chunks(
     context_texts: list[str],
 ) -> tuple[EmbedResult, int]:
     """Vectors for the chunks a file ingest is about to insert: copied from
-    `embed_reuse_from` where that namespace holds the same content under the
-    same context text, embedded fresh (clipped, per-text fallback) for the
-    rest. Returns the result and how many vectors were reused."""
+    `embed_reuse_from`, or from the branch's store when it is shared and names none,
+    where that namespace holds the same content under the same context text,
+    embedded fresh (clipped, per-text fallback) for the rest. Returns the result and
+    how many vectors were reused."""
     embed_res = EmbedResult()
     reused: dict[int, list[float]] = {}
-    if embed_reuse_from and embed_reuse_from != ns:
+    source = embed_reuse_from or content_store.chunk_source(org, ns).store
+    if source and source != ns:
         from server.code.app.index.embed_reuse import reusable_vectors
 
         reused = await reusable_vectors(
             repo,
             org,
-            embed_reuse_from,
+            source,
             embedding_model=embedding_model,
             path=path,
             content_hashes=content_hashes,
@@ -886,8 +908,12 @@ async def tombstone_file(
     stats = FileIngestStats(path=path)
     forget_header(org, ns, path)
     chunks = await repo.live_chunks_for_path(org, ns, path, embedding_model, with_embedding=True)
-    await repo.insert_rows("code_chunks", [CodeRepo.tombstone_of("code_chunks", r) for r in chunks])
-    stats.chunks_tombstoned = len(chunks)
+    gone = [CodeRepo.tombstone_of("code_chunks", r) for r in chunks]
+    gone += await content_store.retired_member_rows(
+        repo, org, ns, path, {str(g["chunk_id"]) for g in gone}
+    )
+    await content_store.write_chunk_rows(repo, org, ns, gone=gone)
+    stats.chunks_tombstoned = len(gone)
     syms = await repo.live_symbols_for_path(org, ns, path, "treesitter")
     await repo.insert_rows("code_symbols", [CodeRepo.tombstone_of("code_symbols", r) for r in syms])
     stats.symbols_tombstoned = len(syms)

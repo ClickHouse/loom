@@ -29,6 +29,18 @@ pytestmark = pytest.mark.usefixtures("scalar_code_repo")
 ORG = "clickhouse"
 
 
+@pytest.fixture(autouse=True)
+def _no_copy_in_progress(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The claim on an index is a lease: these tests have no lease store."""
+    from contextlib import asynccontextmanager
+
+    @asynccontextmanager
+    async def free(org: str, namespace: str) -> Any:
+        yield
+
+    monkeypatch.setattr(admin, "refresh_claim", free)
+
+
 class _CH:
     def __init__(self) -> None:
         self.executed: list[str] = []
@@ -383,7 +395,7 @@ async def test_a_hold_landing_during_the_removal_keeps_the_namespace_and_erases_
     """The removal's own check passed; a hold placed before its namespace delete refuses
     that delete. The repository is retired, the namespace stays with its directory row,
     and the erasure still starts over it, skipping the held documents."""
-    _holds(monkeypatch, [], [_HOLD])
+    _holds(monkeypatch, [], [], [_HOLD])
     out = await admin.handle_code_repo_remove(
         CodeRepoRemoveInput(org=ORG, namespace="code-widgets", confirm="code-widgets")
     )
@@ -400,7 +412,7 @@ async def test_holds_unread_at_the_namespace_delete_refuse_with_503(plane, monke
     from server.core.errors import HoldsUnreadableError
     from server.knowledge.domain.legal_holds import HoldsUnreadable
 
-    _holds(monkeypatch, [], HoldsUnreadable("ValueError"))
+    _holds(monkeypatch, [], [], HoldsUnreadable("ValueError"))
     with pytest.raises(HoldsUnreadableError) as ei:
         await admin.handle_code_repo_remove(
             CodeRepoRemoveInput(org=ORG, namespace="code-widgets", confirm="code-widgets")
@@ -1575,3 +1587,95 @@ async def test_remove_all_reports_a_branch_that_failed_after_its_registry_row(
     )
     # Erased by hand: the saga covers only what it retired wholly.
     assert _erased(widgets) == ["code-widgets-26-1", "code-widgets"]
+
+
+@pytest.mark.asyncio
+async def test_a_removal_is_refused_while_the_index_is_being_copied_into_its_store(
+    plane, monkeypatch
+) -> None:
+    from contextlib import asynccontextmanager
+
+    @asynccontextmanager
+    async def claimed(org: str, namespace: str) -> Any:
+        raise ValidationError("being copied into its repository's store", code="BUSY")
+        yield
+
+    moved: list[str] = []
+
+    async def card(cfg: Any) -> None:
+        moved.append(cfg.namespace)
+
+    monkeypatch.setattr(admin, "refresh_claim", claimed)
+    monkeypatch.setattr(admin, "_take_back_card", card)
+    with pytest.raises(ValidationError, match="being copied"):
+        await admin.handle_code_repo_remove(
+            CodeRepoRemoveInput(org=ORG, namespace="code-widgets", confirm="code-widgets")
+        )
+    assert moved == [], "the card stays where it is while the claim is held"
+    assert plane.sagas == [] and not any("INSERT INTO loom.code_repos" in s for s in plane.executed)
+
+
+@pytest.mark.asyncio
+async def test_remove_all_refuses_a_branch_that_is_being_copied_and_retires_the_others(
+    widgets, monkeypatch
+) -> None:
+    from contextlib import asynccontextmanager
+
+    @asynccontextmanager
+    async def claimed_in_part(org: str, namespace: str) -> Any:
+        if namespace == "code-widgets-1-2":
+            raise ValidationError("being copied into its repository's store", code="BUSY")
+        yield
+
+    moved: list[str] = []
+
+    async def card(cfg: Any) -> None:
+        moved.append(cfg.namespace)
+
+    monkeypatch.setattr(admin, "refresh_claim", claimed_in_part)
+    monkeypatch.setattr(admin, "_take_back_card", card)
+    out = await admin.handle_code_repo_remove_all(_remove_all())
+    assert "code-widgets-1-2" not in moved, "the busy branch keeps its card"
+
+    assert [(r.namespace, r.code) for r in out.refused] == [("code-widgets-1-2", "BUSY")]
+    assert "being copied" in out.refused[0].message
+    assert [r.namespace for r in out.removed] == ["code-widgets-26-1", "code-widgets"]
+    assert _erased(widgets) == ["code-widgets-26-1", "code-widgets"], "nothing of the busy one"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("entry", ["code.repo.remove", "code.repo.remove_all"])
+@pytest.mark.parametrize("refusal", ["a legal hold", "the write deadline"])
+async def test_a_refused_removal_moves_no_card_and_writes_nothing(
+    entry: str, refusal: str, widgets, monkeypatch
+) -> None:
+    """The legal hold and the request's write deadline are checked under the claim, before the
+    card moves: a retry after the hold's release or with a new deadline finds the branch as it
+    was."""
+    from server.core.errors import LegalHoldError, RequestDeadlineError
+
+    moved: list[str] = []
+
+    async def card(cfg: Any) -> None:
+        moved.append(cfg.namespace)
+
+    monkeypatch.setattr(admin, "_take_back_card", card)
+    if refusal == "a legal hold":
+        _holds(monkeypatch, [_HOLD])
+        refused: type[Exception] = LegalHoldError
+    else:
+        _holds(monkeypatch, [])
+        monkeypatch.setattr(admin.write_deadline, "left_s", lambda: 1.0)
+        refused = RequestDeadlineError
+    if entry == "code.repo.remove":
+        with pytest.raises(refused):
+            await admin.handle_code_repo_remove(
+                CodeRepoRemoveInput(org=ORG, namespace="code-widgets", confirm="code-widgets")
+            )
+    else:
+        out = await admin.handle_code_repo_remove_all(_remove_all())
+        assert out.removed == [] and len(out.refused) == 3
+    assert moved == [], "the card stays where it is"
+    assert widgets.sagas == [] and not any(
+        "INSERT INTO loom.code_repos" in s for s in widgets.executed
+    )

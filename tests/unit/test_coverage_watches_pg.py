@@ -17,6 +17,7 @@ import pytest
 
 from server import boot
 from server.code.app import watches_boot
+from server.code.app.index import store_sweep
 from server.code.store import coverage_watches, pg_coverage_watches
 from server.core import authority_copy, pg
 from server.erasure.app import saga_steps
@@ -193,8 +194,13 @@ def test_the_code_index_purge_sends_no_postgres_statement(
     async def postgres(*args: Any, **kwargs: Any) -> None:
         raise AssertionError("a Postgres statement in code_index.purge")
 
+    async def free_org(org: str, **_: Any) -> int:
+        return 0
+
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(steps_memory, "purge_code_index_by_namespace", purge)
+    # the freeing of a repository's store reads the registry, which is Postgres's here
+    monkeypatch.setattr(store_sweep, "free_org", free_org)
     for name in ("fetch", "fetchval", "fetchrow", "execute"):
         monkeypatch.setattr(pg, name, postgres)
 

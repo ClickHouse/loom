@@ -58,6 +58,28 @@ B2 = "code-app-2-0"
 BRANCH_ACCESS, RESET = nc.branch_access, nc.reset
 
 
+@pytest.fixture(autouse=True)
+def _no_lease_store(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each write holds the entry's refresh lease, and a restriction frees its copy from the
+    repository's store: these tests have no lease store and no store, so each index has
+    rows of its own."""
+    from server.code.app.index import store_sweep
+
+    @asynccontextmanager
+    async def free(org: str, namespace: str) -> Any:
+        yield
+
+    async def nothing_to_free(*_: Any, **__: Any) -> int:
+        return 0
+
+    async def own_rows(*_: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(h, "refresh_claim", free)
+    monkeypatch.setattr(store_sweep, "free_store", nothing_to_free)
+    monkeypatch.setattr(h, "_shares_store", own_rows)
+
+
 def _cfg(
     ns: str, branch: str, *, classification: str, inherits: bool | None, source: str = "registry"
 ) -> Any:

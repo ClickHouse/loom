@@ -1507,6 +1507,8 @@ Health of the code index: indexed head commit, compiler-tier commit, row counts,
 | `scip_py_lag` | `int` | First-parent commits between `scip_commit_py` and `clone_head`; -1 when either is unknown. |
 | `last_refresh_at` | `str` | Last code.refresh request (the CI hook). |
 | `last_refresh_detail` | `str` | The caller of that request, as `agent=<agent> expected_head=<first 12 hex>`; a field the caller left empty is left out. |
+| `refresh_held_by` | `str` | Who holds the entry's refresh lease now (`<host>:<pid>:<nonce>` of the process: an ingest pass, a code.refresh, a pin, a removal, an access change or a command-line writer), and since when (ISO-8601 UTC); '' when nobody does. |
+| `refresh_held_since` | `str` |  |
 | `org_readable` | `bool` | Deployment-level read rule (LOOM_CODE_ORG_READABLE / per-entry): when true every org principal reads this entry regardless of visibility. |
 | `path_prefixes` | `list[str]` | The path prefixes the entry indexes; `[""]` = the whole tree. |
 | `counts` | `dict[str, int]` | Live row counts per code table (`code_files`, `code_chunks`, `code_symbols`, …); empty in the brief answer. |
@@ -1959,6 +1961,7 @@ Add a repository's branch as a new read-only index.
 | `include_contrib_paths` | `list[str]` | *(computed)* | `contrib/` prefixes indexed while `include_contrib` is off (`contrib/weave`). |
 | `ignore_file` | `str \| None` | `None` | The repository's own ignore file, whose patterns are never indexed; '' honours none. |
 | `branches` | `list[str]` | *(computed)* | More branches chosen at add time, each its own index sharing the mirror and inheriting rule, token, git proxy identity, paths and indexing fields; per-branch refusals come back in `skipped`, never undoing the ones registered. |
+| `pinned` | `bool` | `False` | Give the index, and the `branches` added with it, chunk rows of their own. |
 | `indexer` | `Literal['local', 'external']` | `'local'` | Who builds the index: `local` (this deployment clones and indexes the repository) or `external` (another Loom instance indexes it and ships the index here with code.paths_ingest). |
 | `index_namespace` | `str` | `''` | With `indexer: external`, the namespace of the indexer's own entry, which a shipment must match; blank gives the namespace a local add would get. |
 
@@ -1989,6 +1992,7 @@ Index another branch of a repository the caller maintains.
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `branch` | `str` | required | The branch to index as a new namespace; it must exist on the remote. |
+| `pinned` | `bool` | `False` | Give the branch chunk rows of its own. |
 | `inherits_trunk_access` | `bool` | `True` | Whether the new branch takes its trunk's readers (it must also be classified as the trunk is, with a join rule no stricter); false closes the new branch to the trunk's readers from creation. |
 
 | Output field | Type | Meaning |
@@ -2006,6 +2010,24 @@ Index another branch of a repository the caller maintains.
 | `remote_head` | `str` | The branch head SHA the remote answered with at add time. |
 | `also` | `list[dict[str, str]]` | The other branches registered in the same call ({branch, namespace, remote_head}) |
 | `skipped` | `list[dict[str, str]]` | The extra branches refused, per branch {branch, reason}; the others stay registered. |
+
+## `code.repo.pin`
+
+Give a branch that shares its repository's chunk content chunk rows of its own: its view of the store is copied into rows of its own, and `content_store` is cleared.
+
+`POST /v1/code.repo.pin` · not served over MCP · role `admin` · idempotent · audited · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `org` | `str` | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | The namespace the op reads or writes. |
+| `store` | `str` | The store the branch read from until now. |
+| `chunks` | `int` | The chunk rows copied into the branch's own, over every chunk table. |
 
 ## `code.repo.remote_branches`
 

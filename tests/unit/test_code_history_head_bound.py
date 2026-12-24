@@ -18,6 +18,7 @@ from typing import Any
 import pytest
 
 from server.code.app.index import history_bound
+from server.code.app.index.pass_budget import pass_budget
 from server.code.store.index import CodeRepo
 from server.code.store.index.sql import HISTORY_UNTIL_KEY
 from server.core.ch import sequential_reads_active
@@ -355,7 +356,15 @@ class _Ledger:
 
 
 def _cfg(git_dir: str) -> Any:
-    return SimpleNamespace(org=ORG, namespace=NS, git_dir=git_dir)
+    return SimpleNamespace(
+        org=ORG,
+        namespace=NS,
+        repo="team/app",
+        git_dir=git_dir,
+        content_store="",
+        pinned=False,
+        classification="standard",
+    )
 
 
 @pytest.mark.asyncio
@@ -550,7 +559,7 @@ async def test_the_ingest_pass_publishes_the_bound_for_an_entry_with_no_ready_fl
     git_dir, (_, _, head) = chain
     repo = _Ledger(head, {head: _COMMITTED + 2 * 3600 + 5})
     plan = RepoPass(cfg=_cfg(git_dir), repo=repo, head=head, watermark=head, self_service=False)
-    await ingest_pass._post_steps(plan, CodeIngestResult())
+    await ingest_pass._post_steps(plan, CodeIngestResult(), pass_budget())
     assert repo.state[HISTORY_UNTIL_KEY] == {
         "value": str(_COMMITTED + 2 * 3600 + 5),
         "detail": head,

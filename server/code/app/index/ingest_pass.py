@@ -24,9 +24,22 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from typing import TYPE_CHECKING, Any
 
 from server.auth.context import current_caller
-from server.code.app.index import erasing, history_bound, shards, tier_lags
+from server.code.app.index import (
+    erasing,
+    history_bound,
+    shards,
+    store_fill,
+    store_sweep,
+    tier_lags,
+)
 from server.code.app.index.denylist import scope_at
-from server.code.app.index.entry_lock import entry_fenced, entry_lease_ttl_s, fencing
+from server.code.app.index.entry_lock import (
+    EntryLockHeld,
+    entry_fenced,
+    entry_lease_ttl_s,
+    fencing,
+    holds,
+)
 from server.code.app.index.pass_budget import (
     CodeIngestResult,
     PassBudget,
@@ -42,6 +55,7 @@ from server.code.app.index.pass_stream import ingest_round_robin
 from server.code.app.index.registration_fill import fill_registrations
 from server.code.domain.index.repo_documents import STATE_KEY as REPO_DOCUMENTS_KEY
 from server.code.domain.index.state import language_stamp_key, stage_stamp_key
+from server.code.store.index import content_store
 from server.code.store.index.repair_evidence import RetiredRow, capture_repair
 from server.core import leases, org_registry, pg, pg_registry
 from server.core.errors import caller_text
@@ -66,6 +80,8 @@ async def run_pass(org: str = "", namespace: str = "") -> CodeIngestResult:
     with record_pass("code_ingest") as rec:
         with derived_once():  # each entry is asked whether it is restricted
             await _run(result, org, namespace)
+        if not (org and namespace):
+            await store_sweep.sweep_when_due()  # once a day; a failure is its own log line
         # Only when the pass ran to its end: a cancelled pass may have lost its lease. In
         # Postgres mode a pass that is not a code.refresh recorded the tier health of each
         # entry it held a lease for under that lease (`_give_up`).
@@ -190,15 +206,27 @@ async def _run(result: CodeIngestResult, org: str = "", namespace: str = "") -> 
     # of it, pass after pass.
     starts = cut_points(pass_context.resume_cursor())
     repos = rotate_to(repos, starts.get("commits", ""), key=cut_key)
-    if not pg.enabled() or (org and namespace):
-        await _serve(result, budget, repos, starts, None)
-        return
-    # In Postgres mode the pass runs each entry under its refresh lease, and the mirror
-    # sweep keeps the mirrors of the entries it serves until it ends.
-    async with _refresh_leases(repos, result) as leased:
-        served = [c for c in repos if (c.org, c.namespace) in leased]
-        with shards.running(served):
-            await _serve(result, budget, repos, starts, leased)
+    # A shared branch is written under the entry's refresh lease, whichever pass serves it: a
+    # code.refresh and a Postgres pass hold it already, a ClickHouse poller's pass takes it for
+    # the entries it holds in the store (`_Claims`), so that no two writers of its rows meet and
+    # a pin, a removal or an access change waits for the pass. The route of the writes is what
+    # the registry said, read strictly under the lease.
+    claims = _Claims(result, takes=not pg.enabled() and not (org and namespace))
+    try:
+        if not pg.enabled() or (org and namespace):
+            # A code.refresh holds the entry's lease: the registry that routes the writes is
+            # read again before they start, and read.
+            if await _registry_read_again(repos, result):
+                await _serve(result, budget, repos, starts, None, claims)
+            return
+        # In Postgres mode the pass runs each entry under its refresh lease, and the mirror
+        # sweep keeps the mirrors of the entries it serves until it ends.
+        async with _refresh_leases(repos, result) as leased:
+            served = [c for c in repos if (c.org, c.namespace) in leased]
+            with shards.running(served):
+                await _serve(result, budget, repos, starts, leased, claims)
+    finally:
+        await claims.close()
 
 
 @contextlib.asynccontextmanager
@@ -231,6 +259,14 @@ async def _refresh_leases(
                 logger.info("code_ingest: %s is being indexed elsewhere; skipped", cfg.label)
                 continue
             leased[(cfg.org, cfg.namespace)] = lease
+        # An entry pinned since the pass chose it is routed by the snapshot to the branch's
+        # own rows; a pin holds the lease while it copies, so what is read now is final. A
+        # read that fails leaves the entries to the next pass, as a lease that cannot be taken.
+        if leased and not await _registry_read_again(
+            [c for c in repos if (c.org, c.namespace) in leased], result
+        ):
+            yield {}
+            return
         # A copy: the block gives some up early, and this finally still releases every
         # lease when the block is cancelled; a second release of one is a no-op.
         yield dict(leased)
@@ -240,6 +276,118 @@ async def _refresh_leases(
         await asyncio.shield(
             asyncio.gather(*(leases.release_shielded(lease) for lease in leased.values()))
         )
+
+
+class _Claims:
+    """The route of the branches a pass writes into the repository's store, and, for a
+    ClickHouse poller's pass (`takes`), the entry's refresh lease (`code.refresh`'s, the one a
+    Postgres pass holds for every entry) of each entry that shares the store or is copied into
+    it (`store_fill`): taken without waiting right before the entry's commits are indexed, with
+    the registry read strictly under it (`grants.granted`), kept renewed, and given up after
+    the entry's last unit of the pass, its post-steps (the copy) included. An entry whose lease
+    is held waits for the next pass. A shared branch's writes go by the route that read gave,
+    not by the snapshot. A pin, a removal or a restriction of another entry is not held up."""
+
+    def __init__(self, result: CodeIngestResult, *, takes: bool) -> None:
+        self._takes = takes
+        self._result = result
+        self._held: dict[tuple[str, str], contextlib.AsyncExitStack] = {}
+        # The lease of each claim held, which fences the branch's writes (`entry_lock.fencing`).
+        self.fences: dict[tuple[str, str], leases.Lease] = {}
+
+    async def take(self, cfg: Any) -> bool:
+        """False when the branch must wait for the next pass: its claim is held, or its
+        registry could not be read (an error of this pass). True at once for an entry that
+        neither shares nor is held in a store: upstream's entries take no lease here."""
+        from server.code.app import ingest
+        from server.code.app.index import grants
+        from server.code.domain.index.repos import content_store_of
+
+        if not await grants.route_decided(cfg.org, cfg.namespace):
+            logger.info("code_ingest: %s: its route is not decided; it waits", cfg.label)
+            return False
+        shared = content_store_of(cfg.org, cfg.namespace)
+        if not _in_store(cfg):
+            return True
+        stack = contextlib.AsyncExitStack()
+        if not self._takes:  # the lease is held, and the registry read again under it
+            if shared:
+                stack.enter_context(content_store.routed(cfg.org, cfg.namespace, shared))
+            self._held[(cfg.org, cfg.namespace)] = stack
+            return True
+        try:
+            grant = await stack.enter_async_context(
+                grants.granted(
+                    cfg.org,
+                    cfg.namespace,
+                    ingest.refresh_lease_name(cfg.org, cfg.namespace),
+                    lambda: grants.route_read(cfg.org, cfg.namespace),
+                    fence=False,  # each unit is fenced by the entry's leases (`fencing`)
+                    route=lambda store: store,
+                )
+            )
+        except EntryLockHeld as held:
+            logger.info(
+                "code_ingest: %s is being indexed or changed elsewhere (%s); skipped",
+                cfg.label,
+                held.holder or "holder unread",
+            )
+            return False
+        except Exception as e:  # noqa: BLE001 - the branch waits, as for a lease that cannot be taken
+            _unread(cfg, self._result, e)
+            return False
+        self._held[(cfg.org, cfg.namespace)] = stack
+        self.fences[(cfg.org, cfg.namespace)] = grant.lease
+        return True
+
+    async def release(self, org: str, namespace: str) -> None:
+        self.fences.pop((org, namespace), None)
+        stack = self._held.pop((org, namespace), None)
+        if stack is not None:
+            await stack.aclose()
+
+    async def close(self) -> None:
+        for org, namespace in list(self._held):
+            await self.release(org, namespace)
+
+
+async def _unclaim(claims: _Claims | None, cfg: Any) -> None:
+    if claims is not None:
+        await claims.release(cfg.org, cfg.namespace)
+
+
+def _unread(cfg: Any, result: CodeIngestResult, e: Exception) -> None:
+    """An entry the pass could not make ready to serve: an error of this pass, and it waits."""
+    result.errors.append(f"{cfg.label}: registry unread: {caller_text(e)}")
+    pass_context.note_failure(e, cfg.namespace)
+    result.tier_failed(cfg, "ingest", caller_text(e))
+
+
+def _in_store(cfg: Any) -> bool:
+    """Whether `cfg` shares its repository's store or is held in it (`store_fill.store_of`), by
+    the snapshot: what the refresh lease must cover in a ClickHouse poller's pass."""
+    from server.code.domain.index.repos import content_store_of
+
+    return bool(content_store_of(cfg.org, cfg.namespace) or store_fill.store_of(cfg))
+
+
+async def _registry_read_again(entries: list[Any], result: CodeIngestResult) -> bool:
+    """Read the registry again, now, so that the snapshot that routes a write is not older
+    than the lease the entries are held under. Only when one of them shares or is held in a
+    store; otherwise the last snapshot serves, as it does on main. False when the read failed
+    (the snapshot is stale): every entry is an error of this pass and waits for the next."""
+    from server.code.app.index.repo_registry import refresh_db_repos
+
+    if not any(_in_store(cfg) for cfg in entries):
+        return True
+    try:
+        await refresh_db_repos(force=True, strict=True)
+    except Exception as e:  # noqa: BLE001 - the entries wait, as for a lease that cannot be taken
+        logger.warning("code_ingest: the registry could not be read; %d entries wait", len(entries))
+        for cfg in entries:
+            _unread(cfg, result, e)
+        return False
+    return True
 
 
 def _in_order(entries: list[Any], start: str, items: Mapping[str, Any]) -> list[Any]:
@@ -257,6 +405,7 @@ async def _serve(
     entries: list[Any],
     starts: Mapping[str, str],
     leased: dict[tuple[str, str], leases.Lease] | None,
+    claims: _Claims | None = None,
 ) -> None:
     """The phases of `_run` over `entries`, given in the commit phase's order, each leg
     starting at the entry `starts` names. With `leased` (in Postgres mode, a pass that is
@@ -269,48 +418,12 @@ async def _serve(
     the last leg, outside the legs' budget."""
     held: dict[tuple[str, str], leases.Lease] = {} if leased is None else leased
     repos = [c for c in entries if leased is None or (c.org, c.namespace) in leased]
-    with fencing(held):
+    # Each unit of an entry is fenced by the lease it is served under: the refresh lease, or the
+    # copy claim of a shared branch of a worker pass; a lost one stops that entry.
+    with fencing(held, {} if claims is None else claims.fences):
         commit_budget = budget.phase(settings.code_ingest_walk_budget_share)
         await prefetch_mirrors(repos, result)  # One fetch per mirror
-        plans: list[RepoPass] = []
-        for i, cfg in enumerate(repos):
-            if commit_budget.exhausted():
-                result.cut(f"{cfg.namespace}:commits", cfg=cfg)
-                logger.warning(
-                    "code_ingest: commit phase budget (%.0f s of %.0f) reached before %d "
-                    "entr%s fetched: %s — the next pass starts there",
-                    commit_budget.seconds,
-                    budget.seconds,
-                    len(repos) - i,
-                    "y" if len(repos) - i == 1 else "ies",
-                    ",".join(c.namespace for c in repos[i:]),
-                )
-                break
-            pass_context.set_namespace(cfg.namespace)  # Where a cut pass stopped
-            if await customer.switched_off(cfg.org):
-                # Its chunks are embedded and described: the repository waits,
-                # watermark unmoved, until the org's model calls are back on.
-                continue
-            try:
-                if await erasing.being_erased(cfg.org, cfg.namespace):
-                    continue  # no work on it starts: its purge waits for the work on it
-                # Its model calls are the namespace's, and when code.refresh runs the pass,
-                # the caller's (its token's subject), as for any request.
-                with (
-                    entry_fenced(cfg.org, cfg.namespace),
-                    customer.for_org(cfg.org, namespace=cfg.namespace, subject=current_caller()[0]),
-                ):
-                    plan = await _run_repo(cfg, result, commit_budget)
-            except customer.HOLDS:
-                continue  # a held call is no failure: the repository waits, watermark unmoved
-            except Exception as e:
-                result.errors.append(f"{cfg.label}: {type(e).__name__}: {e}")
-                logger.exception("code_ingest: repo %s failed", cfg.label)
-                pass_context.note_failure(e, cfg.namespace)
-                result.tier_failed(cfg, "ingest", caller_text(e))
-                continue
-            if plan is not None:
-                plans.append(plan)
+        plans = await _plan_commits(repos, result, budget, commit_budget, claims)
         planned = {(p.cfg.org, p.cfg.namespace) for p in plans}
         for org, ns in [k for k in held if k not in planned]:
             await _give_up(org, ns, result, held)
@@ -328,9 +441,13 @@ async def _serve(
 
         async def finish_leased(plan: RepoPass, leg: str) -> None:
             key = (plan.cfg.org, plan.cfg.namespace)
-            if key in held and last_leg[key] == leg:
-                await _finish(plan, result, held)
+            if last_leg[key] != leg:
+                return
+            if key in held or (claims is not None and key in claims.fences):
+                await _finish(plan, result, held, budget)
                 finished.add(key)
+            if claims is not None:
+                await claims.release(*key)  # its chunk rows are published, its post-steps run
 
         for plan in plans:
             await finish_leased(plan, "")
@@ -340,20 +457,84 @@ async def _serve(
         # The rest: every entry without a lease, and a leased one a budget cut left a leg.
         for plan in plans:
             if (plan.cfg.org, plan.cfg.namespace) not in finished:
-                await _finish(plan, result, held)
+                await _finish(plan, result, held, budget)
+            await _unclaim(claims, plan.cfg)
     result.elapsed_s = round(budget.elapsed(), 1)
     if result.partial:
         pass_context.set_cursor(result.resume)
 
 
+async def _plan_commits(
+    repos: list[Any],
+    result: CodeIngestResult,
+    budget: PassBudget,
+    commit_budget: PassBudget,
+    claims: _Claims | None,
+) -> list[RepoPass]:
+    """The commit phase: each entry's new commits indexed (`_run_repo`), the plan of what it
+    owes after them. An entry a claim, a switch, an erasure or an error leaves out waits for the
+    next pass, with its claim given up."""
+    plans: list[RepoPass] = []
+    for i, cfg in enumerate(repos):
+        if commit_budget.exhausted():
+            result.cut(f"{cfg.namespace}:commits", cfg=cfg)
+            logger.warning(
+                "code_ingest: commit phase budget (%.0f s of %.0f) reached before %d "
+                "entr%s fetched: %s — the next pass starts there",
+                commit_budget.seconds,
+                budget.seconds,
+                len(repos) - i,
+                "y" if len(repos) - i == 1 else "ies",
+                ",".join(c.namespace for c in repos[i:]),
+            )
+            break
+        pass_context.set_namespace(cfg.namespace)  # Where a cut pass stopped
+        if claims is not None and not await claims.take(cfg):
+            continue  # a pin holds the branch, or its registry was unread: the next pass
+        if await customer.switched_off(cfg.org):
+            # Its chunks are embedded and described: the repository waits,
+            # watermark unmoved, until the org's model calls are back on.
+            await _unclaim(claims, cfg)
+            continue
+        try:
+            if await erasing.being_erased(cfg.org, cfg.namespace):
+                await _unclaim(claims, cfg)
+                continue  # no work on it starts: its purge waits for the work on it
+            # Its model calls are the namespace's, and when code.refresh runs the pass,
+            # the caller's (its token's subject), as for any request.
+            with (
+                entry_fenced(cfg.org, cfg.namespace),
+                customer.for_org(cfg.org, namespace=cfg.namespace, subject=current_caller()[0]),
+            ):
+                plan = await _run_repo(cfg, result, commit_budget)
+        except customer.HOLDS:
+            await _unclaim(claims, cfg)
+            continue  # a held call is no failure: the repository waits, watermark unmoved
+        except Exception as e:
+            result.errors.append(f"{cfg.label}: {type(e).__name__}: {e}")
+            logger.exception("code_ingest: repo %s failed", cfg.label)
+            pass_context.note_failure(e, cfg.namespace)
+            result.tier_failed(cfg, "ingest", caller_text(e))
+            await _unclaim(claims, cfg)
+            continue
+        if plan is not None:
+            plans.append(plan)
+        else:  # nothing to publish: its claim is given up now
+            await _unclaim(claims, cfg)
+    return plans
+
+
 async def _finish(
-    plan: RepoPass, result: CodeIngestResult, held: dict[tuple[str, str], leases.Lease]
+    plan: RepoPass,
+    result: CodeIngestResult,
+    held: dict[tuple[str, str], leases.Lease],
+    budget: PassBudget,
 ) -> None:
     """The entry's post-steps, then its lease, when the pass holds one, given up
     (`_give_up`)."""
     pass_context.set_namespace(plan.cfg.namespace)
     with entry_fenced(plan.cfg.org, plan.cfg.namespace):
-        await _post_steps(plan, result)
+        await _post_steps(plan, result, budget)
     _ingest_served(plan.cfg, result)
     await _give_up(plan.cfg.org, plan.cfg.namespace, result, held)
 
@@ -454,7 +635,25 @@ async def _documents_leg(plan: RepoPass, result: CodeIngestResult, budget: PassB
     await repo_documents.run(plan.cfg, plan.repo, plan.head, budget, result)
 
 
-async def _post_steps(plan: RepoPass, result: CodeIngestResult) -> None:
+async def _copy_under_refresh_lease(plan: RepoPass, budget: PassBudget) -> None:
+    """The copy of the index into its repository's store (`store_fill`), only while this pass
+    holds the entry's refresh lease (`refresh_lease_name`): the lease a pin, a removal and an
+    access change of the index wait for. A pass that holds none for it, one that chose the
+    index before its repository's first shared branch was added, leaves the copy to the next
+    pass, which takes the lease first (`_Claims`). Never fails the pass."""
+    from server.code.app.ingest import refresh_lease_name
+
+    cfg = plan.cfg
+    if holds(refresh_lease_name(cfg.org, cfg.namespace)):
+        await store_fill.fill_when_owed(cfg, plan.repo, budget)
+    elif store_fill.store_of(cfg):
+        logger.info(
+            "code_ingest: %s: this pass holds no refresh lease for it; the next pass copies it",
+            cfg.label,
+        )
+
+
+async def _post_steps(plan: RepoPass, result: CodeIngestResult, budget: PassBudget) -> None:
     """Seconds per entry, after the entry's cursors of the pass are written so a cut
     pass never loses them (`_serve` says when): the lags the pass left behind
     (`tier_lags`), the change-driven table counts for an entry whose commits moved rows
@@ -476,6 +675,7 @@ async def _post_steps(plan: RepoPass, result: CodeIngestResult) -> None:
         except Exception as e:  # noqa: BLE001 — never fail a pass over a cache row
             result.errors.append(f"{plan.cfg.label}: coverage: {type(e).__name__}: {e}")
     await history_bound.publish(plan.cfg, plan.repo)
+    await _copy_under_refresh_lease(plan, budget)
     if not (plan.self_service and plan.walk):
         return
     from server.code.app.index.bootstrap import maybe_finish_embedding

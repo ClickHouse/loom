@@ -106,6 +106,26 @@ async def test_an_external_add_stores_the_indexers_entry_and_reads_no_remote(
     )
 
 
+async def test_an_external_add_has_rows_of_its_own(receiving: Any) -> None:
+    """A shipment writes its chunk rows under the entry's namespace, so the entry never reads
+    its repository's shared store."""
+    await admin.handle_code_repo_add(_external())
+    (row,) = _registered(receiving)
+    assert (row["content_store"], row["pinned"]) == ("", 0)
+
+
+async def test_an_external_add_keeps_pinned_and_is_not_held_in_a_store(receiving: Any) -> None:
+    """`pinned` is stored as asked, so the copy of an index into its repository's store, which
+    skips a pinned index, never copies the rows a shipment wrote."""
+    from server.code.app.index import store_fill
+
+    await admin.handle_code_repo_add(_external(pinned=True))
+    (row,) = _registered(receiving)
+    assert (row["content_store"], row["pinned"]) == ("", 1)
+    (cfg,) = [c for c in repos.configured_repos() if c.pinned]
+    assert store_fill.store_of(cfg) == ""
+
+
 async def test_a_blank_namespace_is_the_one_a_local_add_gets(receiving: Any) -> None:
     out = await admin.handle_code_repo_add(_external(index_namespace=" "))
     assert out.namespace == "code-widgets"

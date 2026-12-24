@@ -60,12 +60,13 @@ from functools import lru_cache
 from typing import Any, Final
 
 from server.code.domain.audience import AudienceGrantsError, parse_audience_grants
+from server.code.domain.index import content_stores
 from server.code.domain.index.remote import (
     AmbiguousHost,
     CredentialInUrl,
     parse_remote,
     public_provider,
-    repo_key,
+    repository_key,
 )
 from server.code.domain.inheritance import Blocked
 from server.core.diagnostics import public_diagnostics
@@ -114,6 +115,13 @@ class RepoConfig:
     # shares >90% of its files with master, so pointing it here turns most
     # of a backfill's embedding spend into a lookup.
     embed_reuse_from: str = ""
+    # The store namespace this branch reads its chunk content from
+    # (loom.code_repos.content_store, or the route an operator entry is given); "" for a
+    # branch with rows of its own.
+    content_store: str = ""
+    # Rows of its own by choice (`pinned` on add, or `code.repo.pin`): the repository does not
+    # hold the index in its store. An operator entry is never pinned.
+    pinned: bool = False
     # The stem the entry's namespace was named with at the add (`code.repo.add` `name`):
     # `code-<name_stem>[-<branch>]`. '' = the last segment of `repo`: an operator's entry
     # and every row added without a name. A branch added to the entry follows it.
@@ -406,6 +414,8 @@ def registry_repos() -> list[RepoConfig]:
 
 
 _registry_namespaces: frozenset[tuple[str, str]] = frozenset()
+# (org, namespace) -> the store the branch reads its chunk content from (`content_store`).
+_content_stores: dict[tuple[str, str], str] = {}
 # Namespaces the page owns (`set_registry_repos`): a branch a member added, active or
 # removed, and an operator entry a maintainer retired (`repo_registry.retire_operator_entry`).
 _page_namespaces: frozenset[tuple[str, str]] = frozenset()
@@ -429,7 +439,12 @@ def set_registry_repos(entries: list[RepoConfig], page: frozenset[tuple[str, str
     (org, namespace) of every page row, removed ones too: a branch a member added, or an
     operator entry a maintainer retired."""
     global _registry_repos, _registry_namespaces, _page_namespaces, _registry_loaded
+    global _content_stores
     _registry_repos = list(entries)
+    # An access row decides nothing of its operator entry's route.
+    _content_stores = {
+        (c.org, c.namespace): c.content_store for c in _registry_repos if c.row_kind != "access"
+    }
     # An access row is not a branch (`_with_registry`).
     _registry_namespaces = frozenset(
         (c.org, c.namespace) for c in _registry_repos if c.row_kind != "access"
@@ -451,6 +466,63 @@ def replace_registry_orgs(
     )
 
 
+# (org, namespace) -> the store an operator entry reads its chunk content from, "" for rows of
+# its own, decided once per process from the data (`repo_registry.settle_operator_routes`).
+_operator_routes: dict[tuple[str, str], str] = {}
+
+
+def operator_routes() -> Mapping[tuple[str, str], str]:
+    return _operator_routes
+
+
+def set_operator_routes(routes: Mapping[tuple[str, str], str]) -> None:
+    """Add the routes decided for operator entries; the entries are built again with them
+    (`_registry_snapshot`)."""
+    global _operator_routes
+    _operator_routes = {**_operator_routes, **routes}
+
+
+def content_store_of(org: str, namespace: str) -> str:
+    """The store `namespace` reads its chunk content from, "" for a branch with rows of its
+    own (no I/O): the registry snapshot's, else the operator entry's (`operator_store_of`)."""
+    held = _content_stores.get((org, namespace))
+    return operator_store_of(org, namespace) if held is None else held
+
+
+def route_undecided(org: str, namespace: str) -> bool:
+    """Whether `namespace` is an operator entry whose route has not been decided in this
+    process (`repo_registry.settle_operator_routes` has not run, or its read failed), with
+    self-service on or off: it has no route to write by, and rows of its own would be a guess
+    (no I/O)."""
+    key = (org, namespace)
+    return (
+        key not in _content_stores
+        and key not in _page_namespaces
+        and key not in _operator_routes
+        and any(c.org == org and c.namespace == namespace for c in config_entries())
+    )
+
+
+def operator_store_of(org: str, namespace: str) -> str:
+    """The store an operator entry reads from, "" for rows of its own and for any other
+    namespace (no I/O). A namespace a member added from the page, or that a maintainer retired
+    there, is no operator entry's: its row decides."""
+    return (
+        "" if (org, namespace) in _page_namespaces else _operator_routes.get((org, namespace), "")
+    )
+
+
+def shares_store(org: str, repo: str) -> bool:
+    """Whether a branch of `repo` reads its chunk content from the repository's store: a
+    registry row's or an operator entry's (no I/O)."""
+    if any(c.org == org and c.repo == repo and c.content_store for c in registry_repos()):
+        return True
+    store = content_stores.store_namespace(org, repo)
+    return any(
+        route == store and key not in _page_namespaces for key, route in _operator_routes.items()
+    )
+
+
 def page_namespaces() -> frozenset[tuple[str, str]]:
     """(org, namespace) of every branch added from the page, removed ones too, and of every
     operator entry retired there (no I/O); empty while self-service is off."""
@@ -465,7 +537,10 @@ def reset_for_tests() -> None:
     """No registry read yet, an empty snapshot, no entry index, and each skipped entry
     logged again."""
     global _registry_repos, _registry_namespaces, _page_namespaces, _registry_loaded, _index
+    global _content_stores, _operator_routes
     _registry_repos, _registry_namespaces, _page_namespaces = [], frozenset(), frozenset()
+    _content_stores = {}
+    _operator_routes = {}
     _registry_loaded = False
     _index = None
     _skipped_logged.clear()
@@ -575,9 +650,9 @@ class EntryIndex:
     (None for an entry `is_trunk` names, for one whose repository has no trunk, and for a
     branch registered before its registry trunk), and each trunk's branches: a lookup finds
     an entry's trunk or a trunk's branches with no walk over the entries.
-    One repository is one org and one `repo_key`, whatever mirror each entry fetches into:
-    a branch added from the page beside an operator's entry has a mirror of its own, and a
-    fork is another repository."""
+    One repository is one org and one `repository_key`, whatever remote and mirror each
+    entry fetches from: a branch added from the page beside an operator's entry has a
+    mirror of its own, and a branch fetched from a fork is a branch of the repository."""
 
     entries: Mapping[tuple[str, str], tuple[RepoConfig, RepoConfig | None]]
     branches: Mapping[tuple[str, str], tuple[RepoConfig, ...]]
@@ -620,7 +695,7 @@ def entry_index() -> EntryIndex:
 def _indexed(entries: Sequence[RepoConfig]) -> EntryIndex:
     repositories: dict[tuple[str, str], list[RepoConfig]] = {}
     for c in entries:
-        repositories.setdefault((c.org, repo_key(c.repo, c.git_remote)), []).append(c)
+        repositories.setdefault((c.org, repository_key(c.repo)), []).append(c)
     pairs: dict[tuple[str, str], tuple[RepoConfig, RepoConfig | None]] = {}
     branches: dict[tuple[str, str], list[RepoConfig]] = {}
     kept_own: dict[tuple[str, str], Blocked] = {}
@@ -688,9 +763,9 @@ def registered_before(branch: RepoConfig, trunk: RepoConfig) -> bool:
 def repository_trunk(cfg: RepoConfig, entries: Iterable[RepoConfig]) -> RepoConfig | None:
     """The trunk of `cfg`'s repository among `entries` (`_repository_trunk`): `cfg` itself
     when it is the trunk, None when the repository has none."""
-    key = repo_key(cfg.repo, cfg.git_remote)
+    key = repository_key(cfg.repo)
     return _repository_trunk(
-        [c for c in entries if c.org == cfg.org and repo_key(c.repo, c.git_remote) == key]
+        [c for c in entries if c.org == cfg.org and repository_key(c.repo) == key]
     )[0]
 
 
@@ -749,6 +824,7 @@ def _with_registry(env_repos: list[RepoConfig]) -> list[RepoConfig]:
                 )
             continue
         _skipped_logged.discard(c.label)  # listed: a later skip is logged again
+        c = dataclasses.replace(c, content_store=_operator_routes.get((c.org, c.namespace), ""))
         if unread:
             c = dataclasses.replace(c, org_readable=False)
         access = rows.get((c.org, c.namespace))
@@ -873,6 +949,7 @@ def _registry_snapshot() -> tuple[Any, ...]:
         _registry_loaded,
         _registry_repos,
         _page_namespaces,
+        _operator_routes,
     )
 
 
@@ -1356,10 +1433,14 @@ def repo_members(
     first, then the rest by name. The first is the repository's trunk, whose namespace
     holds its documents, so every branch reads the same docs under the repository's own
     access rules. An entry that fetches the repository from another remote (a fork) is
-    one of them. `entries` is one snapshot to read, default the configured entries. The
-    trunk whose readers its branches take is chosen by who configured it instead
-    (`entry_index`), and may be another entry."""
-    return sorted(
+    one of them, and never that first one: the first is on the remote of the operator's
+    entries (of the one marked `trunk`, when one is), else of the entry registered first.
+    `entries` is one snapshot to read, default the configured entries. The trunk whose
+    readers its branches take is chosen by who configured it instead (`entry_index`), and
+    may be another entry."""
+    from server.code.domain.index.remote import repo_key
+
+    members = sorted(
         (
             c
             for c in (configured_repos() if entries is None else entries)
@@ -1367,3 +1448,14 @@ def repo_members(
         ),
         key=lambda c: (_trunk_rank(str(c.git_branch or "")), c.namespace),
     )
+    remotes = [repo_key(c.repo, c.git_remote) for c in members]
+    if len(set(remotes)) > 1:
+        operator = sorted((c for c in members if c.source == "config"), key=lambda c: not c.trunk)
+        origins = [
+            repo_key(c.repo, c.git_remote) for c in operator[:1] or _first_registered(members)
+        ]
+        # Several registered in one second (`created_at` holds no less): the one `repo` names.
+        named = repo_key(repo, "")
+        trunk = members[remotes.index(named if named in origins else origins[0])]
+        members.sort(key=lambda c: c is not trunk)  # stable: the others keep their order
+    return members

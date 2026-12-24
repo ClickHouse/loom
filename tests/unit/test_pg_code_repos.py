@@ -589,6 +589,7 @@ def _source_row(namespace: str, **over: Any) -> dict[str, Any]:
         exclude_generated=False,
         include_contrib=0,
         ignore_file=None,
+        content_store="",
         created_at=at,
         updated_at=at,
         version=1_700_000_000_000_000_123,

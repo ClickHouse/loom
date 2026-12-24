@@ -16,6 +16,7 @@ from server.code.domain.index.state import (
     IndexState,
     StateEntry,
 )
+from server.code.store.index import content_store
 from server.code.store.index.repair_evidence import capture_written_rows
 from server.code.store.index.rows import (
     _TABLE_COLS,
@@ -26,6 +27,7 @@ from server.core import pg
 from server.core.ch import checked_attempts, own_write_reads
 from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now as _now
+from server.core.naming import is_store_name
 from server.core.repo_base import _CHClient, _default_client
 from server.core.versions import next_version
 from server.knowledge.domain.sources import STATE_KEY_PREFIX
@@ -71,6 +73,20 @@ class CodeRepoBase:
         with _fenced():
             await self._ch.insert(table, rows)
 
+    async def chunk_query_all(
+        self, org: str, ns: str, sql: str, params: dict[str, Any]
+    ) -> list[dict[str, Any]]:
+        """`sql`, a read of `ns`'s chunk rows, as `ns` reads them: unchanged for a branch
+        with rows of its own, through its view of its repository's store for a shared one
+        (`content_store`)."""
+        return await self._ch.query_all(*content_store.chunk_source(org, ns).bind(sql, params))
+
+    async def chunk_query_one(
+        self, org: str, ns: str, sql: str, params: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        """`chunk_query_all` for a statement that returns at most one row."""
+        return await self._ch.query_one(*content_store.chunk_source(org, ns).bind(sql, params))
+
     async def insert_rows(self, table: str, rows: list[dict[str, Any]]) -> None:
         if not rows:
             return
@@ -83,6 +99,13 @@ class CodeRepoBase:
                         f"{table}: row missing columns {sorted(missing)} — use build_row()"
                     )
         if table == "code_chunks":
+            # A row of a store goes in under the version that ranks a vector above a stub.
+            rows = [
+                {**r, "version": content_store.ranked_version(r)}
+                if is_store_name(str(r["namespace"]))
+                else r
+                for r in rows
+            ]
             # A label mapped to its own table (another vector width) is
             # written there; everything else keeps the one insert.
             from server.core.vectors.code_tables import code_vector_table

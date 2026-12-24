@@ -50,6 +50,8 @@ from server.code.api.models_repos import (
     CodeRepoAddBranchInput,
     CodeRepoAddInput,
     CodeRepoAddOutput,
+    CodeRepoPinInput,
+    CodeRepoPinOutput,
     CodeRepoRemoteBranchesOutput,
     CodeRepoRemoveAllInput,
     CodeRepoRemoveAllOutput,
@@ -71,10 +73,12 @@ from server.code.app import pr_decisions_state, repo_audience
 from server.code.app.common import require_code_intel
 from server.code.app.index import repo_registry as reg
 from server.code.app.index.bootstrap import awaits_first_index, restrict_entry
+from server.code.app.index.grants import refresh_claim
 from server.code.app.repo_scope import trunk_namespace_of
 from server.code.domain import inheritance
 from server.code.domain import pr_decisions as pd
 from server.code.domain.anchor_globs import GlobSyntax, compile_glob
+from server.code.domain.index import content_stores
 from server.code.domain.index import repo_documents as docs
 from server.code.domain.index import repos as code_repos
 from server.code.domain.index.remote import (
@@ -487,6 +491,7 @@ class EntryKeywords(IndexingRules):
     base_namespace: NotRequired[str]
     name_stem: NotRequired[str]
     inherits_trunk_access: NotRequired[int]
+    pinned: NotRequired[bool]
 
 
 @dataclass(frozen=True)
@@ -654,6 +659,7 @@ async def _store_entry(
     name_stem: str = "",
     inherits_trunk_access: int = inheritance.UNDECIDED,
     columns: Mapping[str, Any] | None = None,
+    pinned: bool = False,
 ) -> tuple[Any, str, str]:
     """`_register`'s checks and writes under its account claims: the name is free and not
     being erased, the caller's admin grant, the entry's row, and its directory row.
@@ -683,6 +689,15 @@ async def _store_entry(
         if given != (classification, join_policy) and inherits_trunk_access == inheritance.YES:
             # Yes was decided for the access given: the rule decides for the one kept.
             inherits_trunk_access = inheritance.UNDECIDED
+    # Where the branch's chunk rows live is chosen last, on the classification it ends
+    # with: a restricted branch, one added `pinned`, and an entry another instance ships
+    # its rows to (they land under its own namespace) have rows of their own.
+    own = pinned or classification == "restricted" or indexer == "external"
+    columns = {
+        **(columns or {}),
+        "content_store": await _content_store(org, repo, shared=not own),
+        "pinned": int(pinned),
+    }
     # Rows a removed namespace of this name left (N-1 clears none; the purge is
     # detached), emptied only once the name is this caller's.
     await _empty_tracker_links(org, namespace, detail="stale row of a removed namespace")
@@ -912,6 +927,7 @@ async def _add_extra_branches(
                     git_proxy_identity=input.git_proxy_identity,
                     columns=_indexing_columns(input),
                     name_stem=input.name,
+                    pinned=input.pinned,
                 ),
                 by_path=by_path,
             )
@@ -1101,6 +1117,7 @@ async def _add_external(input: CodeRepoAddInput) -> CodeRepoAddOutput:
             scip_producer=str(input.scip_producer or ""),
             name_stem=input.name,
             columns=_indexing_columns(input),
+            pinned=input.pinned,
         ),
         indexer="external",
     )
@@ -1190,6 +1207,7 @@ async def handle_code_repo_add(input: CodeRepoAddInput) -> CodeRepoAddOutput:
             git_proxy_identity=proxy_identity,
             columns=_indexing_columns(input),
             name_stem=input.name,
+            pinned=input.pinned,
         ),
         by_path=by_path,
     )
@@ -1238,7 +1256,7 @@ async def handle_code_repo_remove(input: CodeRepoRemoveInput) -> CodeRepoRemoveO
     who may call. Needs `confirm` equal to the namespace, so a mis-clicked op cannot purge an
     index. An entry is retired whichever way it was added (`_deactivate_branch`), unless
     `_require_retirable` refuses it. A document set card left in a collection comes back
-    first, to be erased with the namespace (`_take_back_card`)."""
+    first, to be erased with the namespace (`_take_back_card`), under its claim."""
     # Not behind the code switch: a retirement only deletes, so a maintainer can
     # remove an index on a deployment that has code intelligence off.
     from server.code.app.index import erasing, retire
@@ -1278,7 +1296,6 @@ async def handle_code_repo_remove(input: CodeRepoRemoveInput) -> CodeRepoRemoveO
             )
         raise ValidationError(f"{input.namespace} is not a repository index", code="NOT_A_REPO")
     await _require_retirable(cfg)
-    await _take_back_card(cfg)
     requester = current_caller()[0] or "code.repo.remove"
     tables = await retire.code_tables_keyed_by_namespace(get_client())
     async with AsyncExitStack() as recorded:
@@ -1381,7 +1398,6 @@ async def handle_code_repo_remove_all(input: CodeRepoRemoveAllInput) -> CodeRepo
         for branch in mine:
             try:
                 await _require_retirable(branch)
-                await _take_back_card(branch)
                 registry_off, sources_off = await _deactivate_branch(
                     branch,
                     requester=requester,
@@ -1593,20 +1609,27 @@ async def _deactivate_branch(
     sources_off: list[str] = []
     try:
         # set_access's account claim: it cannot write the row back to life; busy refuses.
-        async with sources_lease(org, namespace), account_change(org, namespace):
-            # First, under the lock a placement writes under: a namespace under legal hold
-            # keeps its links, sources and registry row, so a retry after the release
-            # still finds the repository.
+        async with AsyncExitStack() as claims:
+            # A copy into the store holds the first: BUSY before any change. Under it, every
+            # refusal that does not need the other claims comes before the card moves, which
+            # is a change: a namespace under legal hold keeps its links, sources and registry
+            # row, so a retry after the release still finds the repository; and past the
+            # registry row a retry finds no repository to purge, so the namespace delete and
+            # the purge's registration after it start with about a minute in hand.
+            await claims.enter_async_context(refresh_claim(org, namespace))
             await assert_namespace_not_held(org, namespace, removal="code.repo.remove")
-            # Past the registry row a retry finds no repository to purge, so the namespace
-            # delete and the purge's registration after it start with about a minute in
-            # hand. Checked before the first write, so a refused branch keeps its links
-            # and sources.
             left = write_deadline.left_s()
             if left is not None and left <= write_deadline.HANDOFF_BEFORE_DEADLINE_S:
                 raise RequestDeadlineError(
                     "too close to the request's write deadline to retire the repository; retry it"
                 )
+            # The card moves under the copy claim, before the lease the move itself takes.
+            await _take_back_card(cfg)
+            await claims.enter_async_context(sources_lease(org, namespace))
+            await claims.enter_async_context(account_change(org, namespace))
+            # Again, under the lock a placement writes under: a hold placed since the first
+            # check refuses before the first write.
+            await assert_namespace_not_held(org, namespace, removal="code.repo.remove")
             # Once neither refuses the branch, before its first write: a refused branch
             # writes no record, whose replay would erase a namespace the server kept.
             await recorded.enter_async_context(removal)
@@ -1699,6 +1722,20 @@ def inherited_rules(src: code_repos.RepoConfig) -> IndexingRules:
     }
 
 
+async def _content_store(org: str, repo: str, *, shared: bool) -> str:
+    """The store a new branch of `repo` reads its chunk content from: its repository's when it
+    `shared`, only once every live server reads the shared form; "" for rows of its own. Its
+    own `embed_exclude` decides what its ingest embeds; a chunk another branch embeds keeps
+    its vector in the store."""
+    if not shared:
+        return ""
+    store = content_stores.store_namespace(org, repo)
+    from server.core.ch import get_client
+
+    await machines.require_fleet(get_client(), content_stores.CONTENT_STORE_MIGRATION)
+    return store
+
+
 async def _branch_source(
     input: CodeRepoAddBranchInput,
 ) -> tuple[Any, Any, dict[str, Any] | None, str]:
@@ -1758,18 +1795,18 @@ async def _taken_from(
 ) -> EntryKeywords:
     """What a branch added from the entry `src` takes from it, every keyword of
     `_store_entry` a registration gives: its token, git proxy identity, indexing rules
-    (`inherited_rules`), namespace and name stem, whether it takes its trunk's readers,
-    and the entry's access as it stands (`_standing`) by its directory row and its
-    registry row `current`, which `reg.branch_base` read `src` from. The branch is
-    restricted where either row says so, or the classification snapshot, which can only
-    narrow it. It is open to join only where both rows are. It is closed where the
-    directory row is, which holds the rule a join reads, or, with no directory row, where
-    the registry row is: `src` says open or approval, as it keeps no `closed` of its
-    registry row (`reg.row_to_config`). It is joined by approval otherwise. The directory
-    row is read in order and as a decision statement (`_directory_row`): a lagging or a
-    short answer would register the branch wider than its entry. Whether the branch takes
-    its trunk's readers is decided for that access and the entry's own value
-    (`_branch_inheritance`)."""
+    (`inherited_rules`), namespace and name stem, whether it takes its trunk's readers and
+    has rows of its own (`pinned`), as asked, and the entry's access as it stands
+    (`_standing`) by its directory row and its registry row `current`, which
+    `reg.branch_base` read `src` from. The branch is restricted where either row says so, or
+    the classification snapshot, which can only narrow it. It is open to join only where
+    both rows are. It is closed where the directory row is, which holds the rule a join
+    reads, or, with no directory row, where the registry row is: `src` says open or
+    approval, as it keeps no `closed` of its registry row (`reg.row_to_config`). It is
+    joined by approval otherwise. The directory row is read in order and as a decision
+    statement (`_directory_row`): a lagging or a short answer would register the branch
+    wider than its entry. Whether the branch takes its trunk's readers is decided for that
+    access and the entry's own value (`_branch_inheritance`)."""
     from server.core.ch import get_client
     from server.identity.app.namespace_classification import is_restricted
 
@@ -1800,6 +1837,7 @@ async def _taken_from(
         "inherits_trunk_access": await _branch_inheritance(
             src, input.inherits_trunk_access, access, current, by_rows
         ),
+        "pinned": input.pinned,
         **inherited_rules(src),
     }
 
@@ -1890,6 +1928,56 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
     )
     await _inherit_tracker_links(input.org, input.namespace, namespace)
     return out
+
+
+@pg_registry.landing()
+async def handle_code_repo_pin(input: CodeRepoPinInput) -> CodeRepoPinOutput:
+    """Give a shared branch rows of its own (`store_pin.pin`)."""
+    require_code_intel()
+    _require_self_service()
+    _require_same_org(input.org)
+    from server.code.app.index import store_pin
+    from server.code.app.index.entry_lock import EntryLockHeld
+    from server.code.domain.index.repos import (
+        operator_routes,
+        page_namespaces,
+        repo_for_namespace,
+        route_undecided,
+    )
+
+    await reg.refresh_db_repos(force=True)
+    cfg: Any = repo_for_namespace(input.org, input.namespace)
+    if cfg is None:
+        raise ValidationError(
+            f"{quoted_name(input.namespace)} is not a repository index", code="NOT_A_REPO"
+        )
+    key = (input.org, input.namespace)
+    if key not in page_namespaces() and (key in operator_routes() or route_undecided(*key)):
+        # Its route is read from its data, not from a row a pin could write (an access row
+        # included): reads would stay on the store.
+        raise ValidationError(
+            f"{quoted_name(input.namespace)} is an entry of the deployment's configuration, "
+            "which code.repo.pin does not take",
+            code="NOT_A_REPO",
+        )
+    if cfg.pinned:
+        raise ValidationError(
+            f"{quoted_name(input.namespace)} is pinned already", code="ALREADY_PINNED"
+        )
+    try:
+        chunks = await store_pin.pin(cfg)
+    except store_pin.NotBuilt:
+        raise ValidationError(
+            f"{quoted_name(input.namespace)} has no first index yet; pin it once it is built",
+            code="NOT_BUILT",
+        ) from None
+    except EntryLockHeld:
+        raise ValidationError(
+            f"{quoted_name(input.namespace)} is being indexed; retry", code="BUSY"
+        ) from None
+    return CodeRepoPinOutput(
+        org=input.org, namespace=input.namespace, store=cfg.content_store, chunks=chunks
+    )
 
 
 async def _branch_inheritance(
@@ -2193,6 +2281,23 @@ async def _snapshot(org: str) -> None:
         await nc.restricted_set(org)
     except ClassificationUnavailable as e:
         raise _classification_unread() from e
+
+
+async def _shares_store(ch: Any, cfg: Any, current: dict[str, Any] | None) -> bool:
+    """Whether the branch reads its repository's store, read under the caller's claim: a
+    registry branch by its row (`current`), which a pin or a re-add since the snapshot may have
+    changed; a configuration entry by its data, as its route is decided
+    (`repo_registry.settle_operator_routes`): member rows and no rows of its own, also while
+    its route is undecided in this process."""
+    from server.code.store.index import content_store
+
+    if cfg.source == "registry":
+        return bool((current or {}).get("content_store"))
+    if cfg.content_store:
+        return True
+    return await content_store.holds_member_rows(
+        ch, cfg.org, cfg.namespace
+    ) and not await content_store.holds_own_rows(ch, cfg.org, cfg.namespace)
 
 
 @pg_registry.landing()
@@ -2593,6 +2698,7 @@ async def _write_access(
     # copy lands before this change reads the classification or after its write;
     # `_settle` syncs once they are released.
     async with (
+        refresh_claim(cfg.org, cfg.namespace),
         _access_claims(cfg, top),
         admins_change(cfg.org, maintainers.repo_claim_key(str(cfg.repo))),
         admins_change(cfg.org, cfg.namespace),
@@ -2611,6 +2717,19 @@ async def _write_access(
         was_class, was_policy = _standing(cfg, row, current)
         cls, pol = cls or was_class, pol or was_policy
         _require_not_restricted_open(cls, pol)
+        # Read under the claim: whether the branch still shares its repository's store, which
+        # a pin or a re-add since the snapshot may have changed.
+        if cls == "restricted" and await _shares_store(ch, cfg, current):
+            raise ValidationError(
+                f"{quoted_name(cfg.namespace)} shares its repository's chunk content with its "
+                + (
+                    "other branches: pin it first (code.repo.pin)"
+                    if cfg.source == "registry"
+                    else "other branches, and an entry of the deployment's configuration keeps "
+                    "it: remove the entry and add it again to restrict it"
+                ),
+                code="PIN_FIRST",
+            )
         # Never a branch of a trunk call: `_hold_to` left one this write would open.
         if was_class == "restricted" and cls == "standard" and not opened:
             await _require_widening(cfg.org, cfg.namespace, input.confirm, subject, ch)
@@ -2637,6 +2756,7 @@ async def _write_access(
         nc.note_code_join(cfg.org, cfg.namespace, pol)
         # This host's mirror at once; every other host's at its next mirror round.
         await asyncio.to_thread(restrict_entry, cfg)
+        await _free_store_of(cfg)
     else:
         nc.reset()  # a widening drops the stale restricted entry
     held = _held_inheritance(cfg, current)
@@ -2729,6 +2849,21 @@ async def _to_its_end[T](write: Coroutine[Any, Any, T], cfg: Any) -> T:
     except asyncio.CancelledError as e:
         mark_write_in_flight(e)
         raise
+
+
+async def _free_store_of(cfg: Any) -> None:
+    """A restricted index that is not pinned never shared, so what was copied of it leaves
+    its repository's store now (`store_sweep._dropped`). A store held elsewhere, or a failure,
+    leaves it to the daily freeing."""
+    from server.code.app.index import store_sweep
+    from server.code.app.index.entry_lock import EntryLockHeld
+
+    try:
+        await store_sweep.free_store(cfg.org, content_stores.store_namespace(cfg.org, cfg.repo))
+    except EntryLockHeld:
+        logger.info("%s: its store is held; the daily freeing takes the copy", cfg.label)
+    except Exception:
+        logger.warning("%s: freeing its copy from the store failed", cfg.label, exc_info=True)
 
 
 async def _settle(cfgs: Sequence[Any]) -> None:

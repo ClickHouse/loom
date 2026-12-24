@@ -26,7 +26,7 @@ from server.code.api.models_ingest import (
 )
 from server.code.app.common import invalidate_index_as_of, require_code_intel, resolve_code_identity
 from server.code.app.index import erasing
-from server.code.app.index.entry_lock import entry_lease_ttl_s
+from server.code.app.index.entry_lock import entry_lease_ttl_s, fenced
 from server.code.app.spans import set_code_span_attributes
 from server.code.domain.index.blame_range import sha_text
 from server.code.store.index import CodeRepo, pg_scip_jobs, scip_objects, upload_jobs
@@ -89,15 +89,18 @@ async def _held_taken(lock: asyncio.Lock, lease: leases.Lease | None) -> AsyncIt
     """ClickHouse-only, the lease taken before, renewed (and released) from before the
     lock wait, so a refresh cancelled while it waits gives it up too, then the lock."""
     async with _renewed(lease), lock:
-        yield True
+        with fenced(lease):  # the pass's writes, and its copy into a store, check it
+            yield True
 
 
 @contextlib.asynccontextmanager
 async def _held_waited(org: str, ns: str, lock: asyncio.Lock, wait_s: float) -> AsyncIterator[bool]:
-    """In Postgres mode, the lock, so a trigger here meanwhile answers `already_running`,
-    then the refresh lease once its holder gives it up, within `wait_s`; False when it
-    stayed held. LeaseUnavailable when the store did not answer: the refresh runs no pass
-    then, as the ingest pass runs no entry whose lease it could not take."""
+    """In Postgres mode, and for an entry that shares its repository's store or is copied into
+    it, the lock, so a
+    trigger here meanwhile answers `already_running`, then the refresh lease once its holder
+    gives it up, within `wait_s`; False when it stayed held. LeaseUnavailable when the store
+    did not answer: the refresh runs no pass then, as the ingest pass runs no entry whose lease
+    it could not take."""
     async with lock:
         name = refresh_lease_name(org, ns)
         lease = await leases.take(name, ttl_s=entry_lease_ttl_s(), wait_s=wait_s)
@@ -105,7 +108,8 @@ async def _held_waited(org: str, ns: str, lock: asyncio.Lock, wait_s: float) -> 
             yield False
             return
         async with lease.renewed():
-            yield True
+            with fenced(lease):  # the pass's writes, and its copy into a store, check it
+                yield True
 
 
 async def _settle_links(org: str, ns: str, by: float) -> None:
@@ -217,7 +221,9 @@ async def handle_code_refresh(input: CodeRefreshInput) -> CodeRefreshOutput:
     beside it, harmlessly. In Postgres mode the poller's pass holds the lease of each
     entry it runs, and may have fetched before the push: a trigger waits for the lease,
     whoever holds it, then runs its own pass, so only triggers on one replica coalesce;
-    with `wait`, a wait the lease store cannot answer fails the call (503).
+    with `wait`, a wait the lease store cannot answer fails the call (503). An entry that
+    shares its repository's store, or is copied into it, is refreshed that way under
+    ClickHouse too, since the poller holds its lease while it serves it.
     A mirror this host lacks is cloned in the background, not in the pass.
     A pass that ran to its end is followed by the recheck of the memories linked to the
     namespace's code (`_settle_links`), inside the wait when the caller waits.
@@ -232,8 +238,10 @@ async def handle_code_refresh(input: CodeRefreshInput) -> CodeRefreshOutput:
     Works even when the poller worker is disabled, so a deployment can be
     trigger-only (LOOM_CODE_INGEST_ENABLED=false + CI calls after merge).
     """
+    from server.code.app.index import store_fill
     from server.code.domain.index.repos import (
         INDEXED_ELSEWHERE,
+        content_store_of,
         externally_indexed,
         repo_for_namespace,
     )
@@ -280,15 +288,19 @@ async def handle_code_refresh(input: CodeRefreshInput) -> CodeRefreshOutput:
     # triggers can both get past it; the lease, or without one the lock, orders them.
     if lock.locked():
         return already_running
+    # An entry that shares its repository's store, or is copied into it, is written under the
+    # lease, which the poller holds while it serves the entry: the trigger waits for it, as in
+    # Postgres mode.
+    waits = pg.enabled() or bool(content_store_of(org, ns) or store_fill.store_of(cfg))
     lease: leases.Lease | None = None
-    if not pg.enabled():
+    if not waits:
         try:
             lease = await _take_lease(org, ns)
         except leases.LeaseBusy:
             return already_running
 
     def held(wait_s: float) -> contextlib.AbstractAsyncContextManager[bool]:
-        if pg.enabled():
+        if waits:
             return _held_waited(org, ns, lock, wait_s)
         return _held_taken(lock, lease)
 

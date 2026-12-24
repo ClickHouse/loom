@@ -605,6 +605,10 @@
               "body",
               "options"
             ],
+            "repo_pin": [
+              "body",
+              "options"
+            ],
             "repo_remote_branches": [
               "body",
               "options"

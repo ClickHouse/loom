@@ -321,6 +321,8 @@ DERIVED = {
     "code_symbol_ids": "filled by a materialized view from each symbol insert, an apply's too",
     "code_symbol_names": "filled by a materialized view from each symbol insert, an apply's too",
     "code_chunks_prefix": "the vector twin of code_chunks, keyed by chunk id",
+    "code_chunk_members": "the chunks a branch that shares its repository's store holds; an "
+    "entry indexed elsewhere has rows of its own",
     "code_test_map": "the graph-stats pass's rollup over index rows; a ranking weight",
     "code_symbol_stats": "the graph-stats pass's rollup over index rows; a ranking weight",
     "code_unit_risk": "the graph-stats pass's rollup over index rows; a ranking weight",

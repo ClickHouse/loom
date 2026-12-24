@@ -35,7 +35,15 @@ class _Repo:
 
 
 def _plan(repo: _Repo, commits: int, **kw: Any) -> ingest_budget.RepoPass:
-    cfg = SimpleNamespace(org="clickhouse", namespace="code-x", label="clickhouse/code-x")
+    cfg = SimpleNamespace(
+        org="clickhouse",
+        namespace="code-x",
+        label="clickhouse/code-x",
+        repo="clickhouse/x",
+        content_store="",
+        pinned=False,
+        classification="standard",
+    )
     return ingest_budget.RepoPass(cfg, repo, "h", "w", False, commits=commits, **kw)
 
 
@@ -43,9 +51,9 @@ def _plan(repo: _Repo, commits: int, **kw: Any) -> ingest_budget.RepoPass:
 async def test_counts_refresh_runs_in_the_post_step_only_when_commits_landed() -> None:
     repo = _Repo()
     result = ingest_budget.CodeIngestResult()
-    await w._post_steps(_plan(repo, commits=3), result)
+    await w._post_steps(_plan(repo, commits=3), result, ingest_budget.pass_budget())
     assert repo.calls == [("clickhouse", "code-x"), ("coverage", "code-x")]
-    await w._post_steps(_plan(repo, commits=0), result)
+    await w._post_steps(_plan(repo, commits=0), result, ingest_budget.pass_budget())
     assert repo.calls == [("clickhouse", "code-x"), ("coverage", "code-x")], (
         "no commits this pass: nothing to publish"
     )
@@ -55,7 +63,7 @@ async def test_counts_refresh_runs_in_the_post_step_only_when_commits_landed() -
 async def test_a_failing_refresh_is_an_error_line_not_a_failed_pass() -> None:
     repo = _Repo(fail=True)
     result = ingest_budget.CodeIngestResult()
-    await w._post_steps(_plan(repo, commits=1), result)
+    await w._post_steps(_plan(repo, commits=1), result, ingest_budget.pass_budget())
     assert repo.calls and any("table_counts" in e for e in result.errors)
     assert any("coverage" in e for e in result.errors), "the coverage row fails the same soft way"
 

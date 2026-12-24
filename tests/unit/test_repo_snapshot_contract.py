@@ -29,6 +29,10 @@ CONFIG_ENTRY_READERS = {
     "code/app/index/maintainers.py",
     # The restricted namespaces a SQL surface grant may not reach.
     "insights/app/sql_access.py",
+    # Where each configuration entry reads its chunk content from, and which restricted
+    # ones let go of their repository's store: no access is read or granted there.
+    "code/app/index/repo_registry.py",
+    "code/app/index/store_sweep.py",
     # Who an audience reads: a repository's entry narrows its stored audience grants.
     "code/app/repo_audience.py",
     # Applies the operator entries' audience grants, which the doctor grades.
@@ -82,7 +86,14 @@ def test_only_the_registry_and_the_add_read_the_raw_registry_snapshot() -> None:
         for path, tree in _modules()
         if path != "code/domain/index/repos.py" and "registry_repos" in _names(tree)
     }
-    assert readers <= {"code/app/index/repo_registry.py", "code/app/repo_admin.py"}, readers
+    assert readers <= {
+        "code/app/index/repo_registry.py",
+        # The two that find a repository's shared branches among the registry rows, access
+        # rows included.
+        "code/app/index/store_fill.py",
+        "code/app/index/store_sweep.py",
+        "code/app/repo_admin.py",
+    }, readers
 
 
 def test_only_the_request_gate_records_its_refusal_of_the_default_namespace() -> None:

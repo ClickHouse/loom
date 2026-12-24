@@ -7,8 +7,16 @@ from __future__ import annotations
 from typing import Any
 
 from server.code.domain.extract.lang_reference import UNEMBEDDED_BY_DESIGN
+from server.code.store.index import content_store
 from server.code.store.index.base import CodeRepoBase
 from server.core.repo_base import query_all_sliced
+from server.core.vectors.code_tables import code_vector_table
+
+
+def _rows_of(table: str, model: str) -> str:
+    """The table `model`'s rows of `table` are in: a chunk row in the table its label is
+    mapped to (`code_vector_table`)."""
+    return code_vector_table(model) if table == "code_chunks" else f"loom.{table}"
 
 
 class EmbedQueueMixin(CodeRepoBase):
@@ -32,8 +40,15 @@ class EmbedQueueMixin(CodeRepoBase):
             if include_poisoned
             else "AND embed_attempts < {max_attempts:UInt16} AND embed_failed_at IS NULL"
         )
+        # A shared branch holds no chunk rows: its stubs are the store's rows of the chunks it
+        # names. Both phases read them there with their own versions (a view would stand the
+        # member's version in for the row's), and the rows come back as the store's, which is
+        # where the vector goes.
+        src = content_store.chunk_source(org, ns)
+        scope = src.namespace_sql()
         # A reference fixture's row is unembedded BY DESIGN: neither a stub to
-        # fill nor a poisoned row to retry, under either filter.
+        # fill nor a poisoned row to retry, under either filter. So is a row of a path the
+        # branch's `embed_exclude` names; a store row is as ranked (`ranked_version`).
         poison_filter += " AND NOT startsWith(embed_last_error, {unembedded:String})"
         params = {
             "org": org,
@@ -42,6 +57,7 @@ class EmbedQueueMixin(CodeRepoBase):
             "max_attempts": max_attempts,
             "limit": limit,
             "unembedded": UNEMBEDDED_BY_DESIGN,
+            **src.params(),
         }
         # Two phases, as the memory store's find_embedding_stubs: a FINAL read
         # filters after the merge and so reads every column of the (org, namespace,
@@ -61,8 +77,8 @@ class EmbedQueueMixin(CodeRepoBase):
         )
         candidates = await self._ch.query_all(
             f"""
-            SELECT path, chunk_id FROM loom.code_chunks
-            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+            SELECT path, chunk_id FROM {code_vector_table(model)}
+            WHERE org = {{org:String}} AND {scope}
               AND embedding_model = {{model:String}}
             GROUP BY path, chunk_id
             HAVING argMax(embedding_dim, version) = 0
@@ -83,8 +99,8 @@ class EmbedQueueMixin(CodeRepoBase):
         rows = await query_all_sliced(
             self._ch,
             f"""
-            SELECT * EXCEPT (embedding) FROM loom.code_chunks FINAL
-            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+            SELECT * EXCEPT (embedding) FROM {code_vector_table(model)} FINAL
+            WHERE org = {{org:String}} AND {scope}
               AND embedding_model = {{model:String}}
               AND (path, chunk_id) IN {{keys:Array(Tuple(String, UUID))}}
               AND embedding_dim = 0 AND tombstoned_at IS NULL
@@ -131,7 +147,9 @@ class EmbedQueueMixin(CodeRepoBase):
         newest returned version as its watermark — with the ORDER BY, every
         stub version at or below it has been returned once, so the next scan
         skips the stub versions of rows already replaced instead of paying a
-        FINAL read per repo per pass that returns nothing."""
+        FINAL read per repo per pass that returns nothing. The version is its clock part
+        (`content_store.CLOCK`): a store's stub is written under a ranked version, and the
+        rows of other namespaces stay in one order with it."""
         if not repos:
             return []
         key_cols = ", ".join(self.PENDING_EMBED_KEY_COLS[table])
@@ -140,16 +158,17 @@ class EmbedQueueMixin(CodeRepoBase):
         # (a keyed argMax over the page's keys) before the FINAL row read. A
         # per-key aggregate over every version of every configured namespace
         # would read ~380 MB a scan where this one reads ~27 MB.
-        return await self._ch.query_all(
+        rows = await self._ch.query_all(
             f"""
-            SELECT org, namespace, {key_cols}, version FROM loom.{table}
+            SELECT org, namespace, {key_cols}, bitAnd(version, {{clock:UInt64}}) AS clock
+            FROM {_rows_of(table, model)}
             WHERE (org, namespace) IN {{repos:Array(Tuple(String, String))}}
               AND embedding_model = {{model:String}}
               AND embedding_dim = 0 AND tombstoned_at IS NULL
               AND embed_attempts < {{max_attempts:UInt16}} AND embed_failed_at IS NULL
               AND NOT startsWith(embed_last_error, {{unembedded:String}})
-              AND version > {{min_version:UInt64}}
-            ORDER BY version, org, namespace, {key_cols}
+              AND bitAnd(version, {{clock:UInt64}}) > {{min_version:UInt64}}
+            ORDER BY clock, org, namespace, {key_cols}
             LIMIT {{limit:UInt32}}
             """,
             {
@@ -158,9 +177,13 @@ class EmbedQueueMixin(CodeRepoBase):
                 "max_attempts": int(max_attempts),
                 "unembedded": UNEMBEDDED_BY_DESIGN,
                 "min_version": int(min_version),
+                "clock": content_store.CLOCK,
                 "limit": int(limit),
             },
         )
+        return [
+            {**{k: v for k, v in r.items() if k != "clock"}, "version": r["clock"]} for r in rows
+        ]
 
     async def live_stub_keys(
         self,
@@ -186,7 +209,8 @@ class EmbedQueueMixin(CodeRepoBase):
         ]
         rows = await self._ch.query_all(
             f"""
-            SELECT org, namespace, {key_cols}, max(version) AS newest FROM loom.{table}
+            SELECT org, namespace, {key_cols}, max(version) AS newest
+            FROM {_rows_of(table, model)}
             WHERE (org, namespace, embedding_model, {key_cols}) IN {{keys:Array({key_type})}}
             GROUP BY org, namespace, {key_cols}
             HAVING argMax(embedding_dim, version) = 0
@@ -232,7 +256,7 @@ class EmbedQueueMixin(CodeRepoBase):
         ]
         return await self._ch.query_all(
             f"""
-            SELECT * EXCEPT (embedding) FROM loom.{table} FINAL
+            SELECT * EXCEPT (embedding) FROM {_rows_of(table, model)} FINAL
             WHERE (org, namespace, embedding_model, {", ".join(key_cols)})
                   IN {{keys:Array({self._PENDING_EMBED_KEY_TYPES[table]})}}
               AND embedding_dim = 0 AND tombstoned_at IS NULL

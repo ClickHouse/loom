@@ -86,6 +86,8 @@ server/code/app/index/pr_overlay.py::_parsed_facts::1                           
 server/code/app/index/pr_overlay.py::_registrations::1                                 noted_by_caller  # returns None: the path keeps the index's registration rows (PrOverlay.registrations_unread, SentTree.registrations_unread), and seed_registrations notes overlay_registrations_unread
 server/code/app/index/pr_overlay.py::_state_generation::1                              cache_fallback  # the names are read, nothing kept
 server/code/app/index/registry.py::ensure_registered::1                                write
+server/code/app/index/repo_registry.py::_decide_operator_routes::1                     logged_only_nonanswer  # an entry left undecided: its own writes wait for its next writer
+server/code/app/index/repo_registry.py::settle_operator_routes::1                      logged_only_nonanswer  # decided again at the next registry read
 server/code/app/index/retire.py::refresh_code_views::1                                 write
 server/code/app/index/review_brief_build.py::_denylist::1                              settings  # the repository config, read in process: the default refuses fewer files
 server/code/app/index/review_brief_build.py::build_for_merge::1                        write
@@ -97,6 +99,9 @@ server/code/app/index/scip_delta.py::_declaration_line_test::2                  
 server/code/app/index/scip_delta.py::_gone_at::1                                       logged_only_nonanswer  # the SCIP apply's stale marks, a worker pass: a failed read keeps every mark
 server/code/app/index/scip_delta.py::_indexable_prefixes::1                            logged_only_nonanswer  # the SCIP apply's repo entry, a worker pass
 server/code/app/index/scip_delta.py::_path_refusal::1                                  logged_only_nonanswer  # the SCIP apply's repo entry, a worker pass
+server/code/app/index/store_fill.py::fill_when_owed::1                                 logged_only_nonanswer  # the copy goes on from its marker in the next pass
+server/code/app/index/store_sweep.py::sweep_when_due::1                                 logged_only_nonanswer  # the daily freeing's listing: the next pass lists again
+server/code/app/index/store_sweep.py::sweep_when_due::2                                 logged_only_nonanswer  # one store's freeing: it stays on the day's list for the next pass
 server/code/app/index/shards.py::_keep_presence::1                                     logged_only_nonanswer  # a workers pod's presence loop: a failed take or release is logged and tried again at the next check
 server/code/app/index/tier_lags.py::publish::1                                         write  # the tier_lags row a gauge reads; the ingest pass it follows is whole
 server/code/app/index/tier_health.py::forget::1                                        write  # dropping a tier-health record of a tier the entry no longer runs
@@ -116,6 +121,7 @@ server/code/app/prose_candidates.py::discover_candidates::1                     
 server/code/app/prose_candidates.py::discover_candidates::timeout::1                   logged_only_nonanswer  # the CLI's dry-run decision preview; its status reads deferred
 server/code/app/repo_admin.py::_deactivate_branch::1                                   write  # a failure after the registry write landed is logged and the retirement goes on
 server/code/app/repo_admin.py::_erase_retired::1                                       answer  # an erasure that could not start moves every branch retired so far to `refused`, as retired and not erased
+server/code/app/repo_admin.py::_free_store_of::1                                        write  # a store that was held or failed is freed by the daily sweep
 server/code/app/repo_admin.py::_inherit_tracker_links::1                               write
 server/code/app/repo_admin.py::handle_code_repo_remove_all::1                          answer  # a branch that could not be retired is answered in `refused` with its code and why, beside the others
 server/code/app/repo_admin.py::handle_code_repo_remove_all::2                          answer  # a retired branch whose directory delete failed is answered in `refused`, as retired and not erased

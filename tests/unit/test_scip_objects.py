@@ -17,6 +17,7 @@ from typing import Any
 
 import pytest
 
+from server.code.app.index import store_sweep
 from server.core import object_store
 from server.core.errors import ValidationError
 from server.erasure.app import saga_steps
@@ -171,5 +172,6 @@ def test_clickhouse_only_lists_no_part_root(
 
     monkeypatch.setattr(saga_steps.erasing, "refuse_while_in_use", free)
     monkeypatch.setattr(saga_steps.memory_steps, "purge_code_index_by_namespace", no_tables)
+    monkeypatch.setattr(store_sweep, "free_org", no_tables)
     assert asyncio.run(saga_steps._step_purge_code_index_by_ns("o", "n")) == 0
     assert s3.listed and not any(p.startswith(object_store.scip_root()) for p in s3.listed)

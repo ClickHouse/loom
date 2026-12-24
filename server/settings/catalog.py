@@ -9590,6 +9590,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "code.repo.remove": 30000,
     # one retirement per branch the caller administers
     "code.repo.remove_all": 120000,
+    # copies the branch's chunk rows
+    "code.repo.pin": 120000,
     "code.repo.set_access": 5000,
     "code.repo.set_documents": 3000,
     "code.repo.set_pr_decisions": 3000,

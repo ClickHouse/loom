@@ -100,6 +100,7 @@ def _entry(org: str, namespace: str, **fields: Any) -> dict[str, Any]:
         "include_contrib": 3,
         "include_contrib_paths": ["contrib"],
         "ignore_file": None,
+        "content_store": "",
         "indexer": "external",
         "name_stem": "app-two",
         **fields,

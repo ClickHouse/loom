@@ -818,6 +818,41 @@ _PATHS: dict[str, PathRule] = {
     ),
     # The check after a store cannot tell an erasure from a redact, nor from a mark it
     # could not read, so its deletes are the cache's own and on neither removal's path.
+    "code.store_sweep": PathRule(
+        "housekeeping",
+        frozenset(
+            {
+                "loom.code_chunks",
+                "loom.code_chunks_prefix",
+                "loom.code_chunk_members",
+                "loom.code_doc_stats",
+                "loom.code_term_freq",
+            }
+        ),
+        "worker",
+        reason=(
+            "deletes a repository stores chunk rows that no branchs member row names, and the "
+            "member rows of a branch that no longer reads the store: no read reaches them, since "
+            "a branch reads the store only through its own member rows"
+        ),
+    ),
+    "code.repo.pin": PathRule(
+        "replace",
+        frozenset(
+            {
+                "loom.code_chunks",
+                "loom.code_chunks_prefix",
+                "loom.code_doc_stats",
+                "loom.code_term_freq",
+            }
+        ),
+        "op",
+        reason=(
+            "deletes the chunk rows of its own that an earlier pin of a shared branch copied and "
+            "did not publish, and the lexical rows their insert made, which no read reaches, "
+            "before the pin copies them again"
+        ),
+    ),
     "code.answer_cache": PathRule(
         "housekeeping",
         frozenset({"loom.code_answers"}),

@@ -21,6 +21,20 @@ from server.code.workers import pr_history as w
 from tests.unit.code_fixtures import repo_config
 
 
+@pytest.fixture(autouse=True)
+def _no_copy_in_progress(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The claim on an index is a lease: these tests have no lease store."""
+    from contextlib import asynccontextmanager
+
+    import server.code.app.repo_admin as h
+
+    @asynccontextmanager
+    async def free(org: str, namespace: str) -> Any:
+        yield
+
+    monkeypatch.setattr(h, "refresh_claim", free)
+
+
 def _repo(head: str) -> AsyncMock:
     repo = AsyncMock()
 

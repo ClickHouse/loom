@@ -15,6 +15,14 @@ from tests.integration._resources import unique_org
 pytestmark = pytest.mark.asyncio
 
 
+def _behind_on_the_name_stem() -> AsyncMock:
+    """A fleet that lacks this change's migration and runs every other: a branch that shares its
+    repository's store waits for its own migration (see test_code_shared_branch), not for this one."""
+    from server.code.domain.index import repos as code_repos
+
+    return AsyncMock(side_effect=lambda _ch, n: n != code_repos.CODE_REPO_NAME_STEM_MIGRATION)
+
+
 @pytest.fixture
 async def world(ch_client: Any, monkeypatch: pytest.MonkeyPatch) -> str:
     from server.auth import machines
@@ -291,7 +299,7 @@ async def test_a_custom_name_waits_for_every_serving_build_to_take_the_branch_cl
         repo_admin.handle_code_repo_add(CodeRepoAddInput(org=org, repo="team-a/api", branch="main"))
     )
     await asyncio.wait_for(reached.wait(), 30)
-    monkeypatch.setattr(machines, "fleet_state", AsyncMock(return_value=False))
+    monkeypatch.setattr(machines, "fleet_state", _behind_on_the_name_stem())
     with pytest.raises(OverloadedError) as refused:
         await repo_admin.handle_code_repo_add(
             CodeRepoAddInput(org=org, repo="team-a/api", branch="main", name="right")
@@ -343,7 +351,7 @@ async def test_a_rollback_during_the_remote_probe_stops_the_named_add(
     async with asyncio.TaskGroup() as group:
         named = group.create_task(add_named())
         await asyncio.wait_for(probing.wait(), 30)
-        monkeypatch.setattr(machines, "fleet_state", AsyncMock(return_value=False))
+        monkeypatch.setattr(machines, "fleet_state", _behind_on_the_name_stem())
         older = group.create_task(repo_admin.handle_code_repo_add(plain))
         await asyncio.wait_for(reached.wait(), 30)
         resume.set()
@@ -364,7 +372,7 @@ async def test_a_rollback_during_an_extra_branch_keeps_only_the_primary(
 
     async def probe(_repo: str, branch: str, *_a: Any, **_k: Any) -> str:
         if branch == "dev":
-            monkeypatch.setattr(machines, "fleet_state", AsyncMock(return_value=False))
+            monkeypatch.setattr(machines, "fleet_state", _behind_on_the_name_stem())
         return "0" * 40
 
     monkeypatch.setattr(reg, "remote_has_branch", probe)
@@ -391,7 +399,7 @@ async def test_an_older_add_after_the_named_add_drains_sees_the_branch(
         CodeRepoAddInput(org=org, repo="team-a/api", branch="main", name="right")
     )
     # The returning build checks the registry before it claims the default namespace.
-    monkeypatch.setattr(machines, "fleet_state", AsyncMock(return_value=False))
+    monkeypatch.setattr(machines, "fleet_state", _behind_on_the_name_stem())
     with pytest.raises(ValidationError) as refused:
         await repo_admin._require_unindexed(org, "team-a/api", reg.remote_for("team-a/api"), "main")
     assert refused.value.to_detail()["code"] == "REPO_EXISTS"
@@ -416,7 +424,7 @@ async def test_a_stem_a_branch_inherits_waits_for_the_fleet_too(
     )
     for ns in (plain.namespace, named.namespace):
         await CodeRepo().set_state(org, ns, "git_head", "b" * 40)
-    monkeypatch.setattr(machines, "fleet_state", AsyncMock(return_value=False))
+    monkeypatch.setattr(machines, "fleet_state", _behind_on_the_name_stem())
     with pytest.raises(OverloadedError) as refused:
         await repo_admin.handle_code_repo_add_branch(
             CodeRepoAddBranchInput(org=org, namespace=named.namespace, branch="dev")
@@ -431,7 +439,7 @@ async def test_a_stem_a_branch_inherits_waits_for_the_fleet_too(
     with monkeypatch.context() as rollback:
 
         async def probe(*_a: Any, **_k: Any) -> str:
-            rollback.setattr(machines, "fleet_state", AsyncMock(return_value=False))
+            rollback.setattr(machines, "fleet_state", _behind_on_the_name_stem())
             return "0" * 40
 
         rollback.setattr(repo_admin.reg, "remote_has_branch", probe)

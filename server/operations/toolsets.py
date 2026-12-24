@@ -289,7 +289,8 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         "code.repo.remote_branches",
         "code.repo.add",
         "code.repo.add_branch",
-        # Nor does an MCP tool change who may read an index.
+        # Nor does an MCP tool change who may read an index, or where its chunks live.
+        "code.repo.pin",
         "code.repo.set_access",
         # Nor retire a branch index or a whole repository: each erases the namespaces it
         # removes, which a person does in the dashboard.

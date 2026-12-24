@@ -231,6 +231,11 @@ async def _holder(org: str, namespaces: Sequence[str], recorded: datetime) -> st
     if shipped and _now() < landed_by:
         ns = min(shipped)
         return f"a shipment upload that began before the erasure may still be writing {ns!r}"
+    from server.code.app.index.entry_lock import copy_lease_name
+
+    for ns in sorted(namespaces):
+        if await leases.has_live_holder(copy_lease_name(org, ns)):
+            return f"{ns!r} is being copied into its repository's store"
     if indexed and (worker := await _pass_begun_before(recorded)):
         return f"a {worker} pass that began before the erasure may still be writing"
     return ""

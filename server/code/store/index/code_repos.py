@@ -14,7 +14,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from server.code.domain.inheritance import UNDECIDED
-from server.code.store.index.base import CodeRepoBase
+from server.code.store.index.base import CodeRepoBase, _fenced
 from server.core import governance_journal, pg, pg_code_repos
 from server.core.cell_ch import WHOLE_SQL
 from server.core.ch import decision_reads, own_write_reads
@@ -36,7 +36,7 @@ class CodeReposMixin(CodeRepoBase):
             rows: list[dict[str, Any]] = await self._ch.query_all(
                 """
                 -- A removed row's repository, remote, branch, paths, token, git proxy
-                -- identity, base namespace and name stem read empty.
+                -- identity, base namespace, content store and name stem read empty.
                 SELECT org, namespace, if(active, repo, '') AS repo,
                        if(active, git_remote, '') AS git_remote,
                        if(active, git_branch, '') AS git_branch,
@@ -48,6 +48,8 @@ class CodeReposMixin(CodeRepoBase):
                        if(active, github_token_enc, '') AS github_token_enc,
                        if(active, git_proxy_identity, '') AS git_proxy_identity,
                        if(active, base_namespace, '') AS base_namespace,
+                       if(active, content_store, '') AS content_store,
+                       pinned,
                        if(active, name_stem, '') AS name_stem,
                        exclude_generated, toString(scip_producer) AS scip_producer,
                        if(active, toString(forge), '') AS forge,
@@ -56,7 +58,8 @@ class CodeReposMixin(CodeRepoBase):
                        if(active, scip_ts_projects, []) AS scip_ts_projects,
                        include_contrib,
                        if(active, include_contrib_paths, []) AS include_contrib_paths,
-                       ignore_file, indexer, row_kind, active, inherits_trunk_access, created_at
+                       ignore_file, indexer, row_kind, active, inherits_trunk_access,
+                       created_at, updated_at
                 FROM loom.code_repos FINAL
                 WHERE active OR row_kind = 'page'
                 ORDER BY org, namespace
@@ -128,17 +131,31 @@ class CodeReposMixin(CodeRepoBase):
         )
         return frozenset(str(r["namespace"]) for r in rows)
 
+    async def content_store_of(self, org: str, ns: str) -> str:
+        """The store the active registry row of `ns` names, '' for none, read now."""
+        if pg.enabled():
+            row = await pg_code_repos.row(org, ns)
+        else:
+            row = await self._ch.query_one(
+                "SELECT content_store, active FROM loom.code_repos FINAL"
+                " WHERE org = {org:String} AND namespace = {ns:String}",
+                {"org": org, "ns": ns},
+            )
+        return str(row["content_store"] or "") if row and row["active"] else ""
+
     async def insert_code_repo_row(self, row: dict[str, Any]) -> None:
         """Write a new version row. Under Postgres a row the head cannot store is refused
-        before the governance journal reads or records anything."""
+        before the governance journal reads or records anything. An operation that holds an
+        entry's lease sends no attempt once it is lost (`base.write_fence`)."""
         if pg.enabled():
             pg_code_repos.refuse(row)
 
         async def write() -> None:
-            if pg.enabled():
-                await pg_code_repos.put(row)
-                return
-            await self._ch.insert("loom.code_repos", [row])
+            with _fenced():
+                if pg.enabled():
+                    await pg_code_repos.put(row)
+                else:
+                    await self._ch.insert("loom.code_repos", [row])
 
         await governance_journal.governed_write("loom.code_repos", [row], write)
 

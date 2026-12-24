@@ -82,6 +82,8 @@ from server.code.api.models_repos import (
     CodeRepoAddBranchInput,
     CodeRepoAddInput,
     CodeRepoAddOutput,
+    CodeRepoPinInput,
+    CodeRepoPinOutput,
     CodeRepoRemoteBranchesInput,
     CodeRepoRemoteBranchesOutput,
     CodeRepoRemoveAllInput,
@@ -200,6 +202,7 @@ from server.code.app.read_receipts import (
 from server.code.app.repo_admin import (
     handle_code_repo_add,
     handle_code_repo_add_branch,
+    handle_code_repo_pin,
     handle_code_repo_remote_branches,
     handle_code_repo_remove,
     handle_code_repo_remove_all,
@@ -690,6 +693,18 @@ OPERATIONS: list[Operation] = [
         idempotent=False,
         required_role=Role.ADMIN,
         audit=True,
+    ),
+    Operation(
+        name="code.repo.pin",
+        input_model=CodeRepoPinInput,
+        output_model=CodeRepoPinOutput,
+        handler=handle_code_repo_pin,
+        # Copies the branch's chunk rows: long on a large branch.
+        idempotent=True,
+        required_role=Role.ADMIN,
+        audit=True,
+        maturity="experimental",
+        client_timeout_s=300,
     ),
     Operation(
         name="code.repo.remove",

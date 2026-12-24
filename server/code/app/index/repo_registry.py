@@ -34,9 +34,12 @@ from server.code.domain.index.repos import (
     INDEXER_VALUES,
     WHOLE_TREE,
     RepoConfig,
+    config_entries,
+    operator_routes,
     registry_repos,
     registry_unread,
     replace_registry_orgs,
+    set_operator_routes,
     set_registry_repos,
     under_access,
 )
@@ -238,6 +241,8 @@ def row_to_config(r: dict[str, Any]) -> RepoConfig:
         row_kind=str(r.get("row_kind") or ""),
         # A branch added from the page copies the vectors of the namespace it came from.
         embed_reuse_from=str(r.get("base_namespace") or ""),
+        content_store=str(r.get("content_store") or ""),
+        pinned=bool(r.get("pinned")),
         indexer=_indexer_of(r),
         name_stem=str(r.get("name_stem") or ""),
         inherits_trunk_access=inheritance.field_of(
@@ -248,14 +253,141 @@ def row_to_config(r: dict[str, Any]) -> RepoConfig:
     )
 
 
-async def refresh_db_repos(*, force: bool = False, ch: Any | None = None) -> list[RepoConfig]:
+async def settle_operator_routes(ch: Any | None = None) -> None:
+    """Decide, once per process, where each operator entry reads its chunk content from, by
+    the data (the rule for an existing index): an entry with chunk rows of its own keeps
+    them, one with none reads the repository's store, from its first backfill on. A restricted
+    entry, or one another instance indexes, keeps rows of its own. The answer is the same in
+    every process (the server's, a worker's, `loom code backfill`'s): an index that exists has
+    its rows, so a server that cannot read a store never meets an entry that holds one. Each
+    entry is decided by its own read: one whose read fails stays undecided, and its writes
+    wait, until the next registry read or its next writer decides it; the others are not held
+    up. Nothing is decided before the registry's first read: its access rows may restrict
+    an entry. With self-service off there is no registry to read, and a new entry has rows of
+    its own."""
+    if registry_unread():
+        return
+    try:
+        await _decide_operator_routes(ch)
+    except Exception:  # the next read decides again
+        logger.warning(
+            "code_repos: the routes of the operator entries are not decided", exc_info=True
+        )
+
+
+async def _decide_operator_routes(ch: Any | None) -> None:
+    """Each entry by its data: rows of its own keep them, member rows share, and a new entry
+    shares. A restricted entry, or one another instance indexes, has rows of its own; one of
+    them that holds member rows and no rows of its own shared before its configuration changed,
+    and is refused: it stays undecided, its writes wait, and its member rows keep the store's
+    rows they name (`store_sweep`)."""
+    from server.code.domain.index import content_stores
+
+    decided = operator_routes()
+    todo = [
+        c for c in config_entries() if c.source == "config" and (c.org, c.namespace) not in decided
+    ]
+    if not todo:
+        return
+    routes: dict[tuple[str, str], str] = {}
+    for c, (own, member) in await _read_routes(ch, todo):
+        if not _keeps_own(c):
+            routes[(c.org, c.namespace)] = (
+                "" if own else content_stores.store_namespace(c.org, c.repo)
+            )
+        elif member and not own:
+            _refused(c)
+        else:
+            routes[(c.org, c.namespace)] = ""
+    set_operator_routes(routes)
+
+
+def _keeps_own(c: RepoConfig) -> bool:
+    """Whether the entry `c` has rows of its own whatever it holds: it is restricted, or
+    another instance indexes it."""
+    return c.classification == "restricted" or c.indexer == "external"
+
+
+async def _read_routes(
+    ch: Any | None, todo: list[RepoConfig]
+) -> list[tuple[RepoConfig, tuple[bool, bool]]]:
+    """(entry, (rows of its own, member rows)) of each entry of `todo` whose read succeeded;
+    one whose read failed stays undecided. A new entry that would share is read only once every
+    live server reads the shared form, or none is live, as an add from the page waits for it;
+    until then it is left out, and its writes wait. One that shares already (member rows) goes
+    on sharing."""
+    from server.code.store.index import content_store
+    from server.core.ch import get_client, sequential_reads
+
+    ch = ch or get_client()
+    found: list[tuple[RepoConfig, tuple[bool, bool]]] = []
+    with sequential_reads():
+        for c in todo:
+            try:
+                if _keeps_own(c):  # rows of its own, unless it shared before (member rows)
+                    member = await content_store.holds_member_rows(ch, c.org, c.namespace)
+                    own = not member or await content_store.holds_own_rows(ch, c.org, c.namespace)
+                    found.append((c, (own, member)))
+                    continue
+                own = await content_store.holds_own_rows(ch, c.org, c.namespace)
+                member = not own and await content_store.holds_member_rows(ch, c.org, c.namespace)
+                if not own and not member and not settings.code_self_service_enabled:
+                    # With self-service off a new entry has rows of its own, as before the
+                    # store; one that shared goes on reading it.
+                    found.append((c, (True, False)))
+                    continue
+                if not own and not member and not await _fleet_reads_store(ch):
+                    continue
+            except Exception:  # this entry stays undecided; the rest are not
+                logger.warning("code_repos: %s: its route is not decided", c.label, exc_info=True)
+                continue
+            found.append((c, (own, member)))
+    return found
+
+
+async def _fleet_reads_store(ch: Any) -> bool:
+    """Every live replica, in every deployment, reads the shared form (`machines.fleet_at`),
+    or none is live (`loom code backfill` with no server up), so none is behind. Heartbeats
+    that cannot be read raise, and the entry stays undecided."""
+    from server.auth import machines
+    from server.code.domain.index import content_stores
+    from server.core import instances
+
+    if await machines.fleet_at(ch, content_stores.CONTENT_STORE_MIGRATION):
+        return True
+    return not await instances.read_live(ch, all_deployments=True)
+
+
+# The (org, namespace) of each configuration entry refused its route whose warning was logged.
+_refused_logged: set[tuple[str, str]] = set()
+
+
+def _refused(c: RepoConfig) -> None:
+    """Log, once per process, that the configuration entry `c` is not indexed: it shares its
+    repository's store and is now restricted or indexed by another instance, which needs rows
+    of its own. It stays undecided and its writes wait."""
+    if (c.org, c.namespace) not in _refused_logged:
+        _refused_logged.add((c.org, c.namespace))
+        logger.warning(
+            "code_repos: %s is not indexed: it reads its repository's store, and a restricted"
+            " entry or one another instance indexes needs rows of its own; list it as it was, or"
+            " remove it and add it again",
+            c.label,
+        )
+
+
+async def refresh_db_repos(
+    *, force: bool = False, ch: Any | None = None, strict: bool = False
+) -> list[RepoConfig]:
     """Re-read loom.code_repos when the snapshot is older than
     ``code_repos_refresh_seconds`` (or ``force``) into the domain's registry
-    snapshot. Never raises: a directory that cannot be read keeps the last snapshot."""
+    snapshot. Never raises: a directory that cannot be read keeps the last snapshot. With
+    ``strict``, for a caller that routes writes by the snapshot, it raises."""
     if not settings.code_self_service_enabled:
+        await settle_operator_routes(ch)  # no registry: the operator entries' routes alone
         return []
     if force or time.monotonic() - _LOADED_AT >= settings.code_repos_refresh_seconds:
-        await read_registry(ch)
+        await read_registry(ch, strict=strict)
     return registry_repos()
 
 
@@ -301,7 +433,8 @@ _reading: tuple[asyncio.AbstractEventLoop, asyncio.Lock] | None = None
 
 def _one_read() -> asyncio.Lock:
     """One registry read at a time (per event loop: a lock binds to one), so a read applies
-    only after the one that started before it."""
+    only after the one that started before it, and an older read never replaces what a
+    later one (a strict read under a claim) put in the snapshot."""
     global _reading
     loop = asyncio.get_running_loop()
     if _reading is None or _reading[0] is not loop:
@@ -333,13 +466,18 @@ async def _read_changes(*, whole: bool = False) -> None:
         _cursor = changed[-1][1]
 
 
-async def read_registry(ch: Any | None = None, *, whole: bool = False) -> bool:
+async def read_registry(
+    ch: Any | None = None, *, strict: bool = False, whole: bool = False
+) -> bool:
     """Read loom.code_repos into the snapshot now; under the Postgres authority every org's
     rows with `whole`, not only those changed since the last read (a token that did not
     open then may open now). False when that read failed and the last snapshot was kept,
-    noted; True with self-service off."""
+    noted (with ``strict`` it raises instead); True with self-service off, where the routes of
+    the operator entries are decided all the same: an entry that shared its repository's store
+    keeps reading it."""
     global _LOADED_AT
     if not settings.code_self_service_enabled:
+        await settle_operator_routes(ch)
         return True
     try:
         if pg.enabled():
@@ -347,13 +485,18 @@ async def read_registry(ch: Any | None = None, *, whole: bool = False) -> bool:
         else:
             from server.code.store.index import CodeRepo
 
-            set_registry_repos(*_snapshot(await CodeRepo(ch).registry_rows()))
+            async with _one_read():
+                set_registry_repos(*_snapshot(await CodeRepo(ch).registry_rows()))
         _LOADED_AT = time.monotonic()
+        # After the rows: a stored access row that restricts an entry decides its route.
+        await settle_operator_routes(ch)
         return True
-    except Exception as e:  # noqa: BLE001 — keep the last snapshot, which answers stale
+    except Exception as e:  # keep the last snapshot, which answers stale
         logger.warning(
             "code_repos: refresh failed, keeping %d entries: %s", len(registry_repos()), e
         )
+        if strict:
+            raise
         degradations.partial("code_index", "registry_unread", e)
         return False
 

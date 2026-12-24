@@ -28,6 +28,7 @@ from server.cli.code_run import (
     _require_token,
     code_command,
 )
+from server.code.app.index.grants import branch_claim
 
 if TYPE_CHECKING:
     from server.observability.cost_accumulator import _Accumulator
@@ -149,7 +150,10 @@ async def _reconcile(args: argparse.Namespace) -> int:
         async with contextlib.AsyncExitStack() as stack:
             # Before the head is resolved, as in a backfill: the heal writes at the head it
             # finds once it holds the entry, not at one the holder it waited for moved past.
-            if not await _held_refresh_lease(stack, cfg.org, cfg.namespace):
+            # A branch that shares its repository's store holds it as its claim, with the route
+            # read under it (`branch_claim`).
+            held = await stack.enter_async_context(branch_claim(cfg.org, cfg.namespace))
+            if held is None and not await _held_refresh_lease(stack, cfg.org, cfg.namespace):
                 return 1
             return await _heal_stale(repo, cfg, args, embedder)
     except leases.LeaseLost as e:
@@ -306,16 +310,19 @@ async def _reembed(args: argparse.Namespace) -> int:
             flush=True,
         )
 
-    stats = await reembed_namespace(
-        CodeRepo(),
-        org,
-        ns,
-        source_model=source,
-        embedder=embedder,
-        path_prefix=args.prefix,
-        batch_rows=args.batch,
-        progress=progress,
-    )
+    # The claim of a shared branch, for the run: its rows are written by the route the claim
+    # read, and a pin waits until the run ends.
+    async with branch_claim(org, ns):
+        stats = await reembed_namespace(
+            CodeRepo(),
+            org,
+            ns,
+            source_model=source,
+            embedder=embedder,
+            path_prefix=args.prefix,
+            batch_rows=args.batch,
+            progress=progress,
+        )
     print(
         f"done: rows_written={stats.rows_written} rows_skipped={stats.rows_skipped} "
         f"paths={stats.paths_seen} embed={stats.embed_seconds:.1f}s "
@@ -327,7 +334,7 @@ async def _reembed(args: argparse.Namespace) -> int:
 
 async def _vector_twin(args: argparse.Namespace) -> int:
     from server.code.domain.index.prefix_twin import prefix_twins_for
-    from server.code.domain.index.repos import configured_repos
+    from server.code.domain.index.repos import configured_repos, content_store_of
     from server.code.store.index.prefix_twin import fill_twin, is_prefix_twin
     from server.core.ch import get_client
     from server.embedding.embedder import served_model_label
@@ -351,6 +358,9 @@ async def _vector_twin(args: argparse.Namespace) -> int:
     targets = [(org, ns)]
     if args.all_namespaces:
         targets = [(c.org, c.namespace) for c in configured_repos() if c.org == org] or targets
+    # The rows of a shared branch are its repository's store's: the twin is filled there, once
+    # for all the branches that share it.
+    targets = sorted({(o, content_store_of(o, n) or n) for o, n in targets})
     live_total = 0
     for o, n in targets:
         t0 = time.perf_counter()
@@ -670,7 +680,7 @@ async def _describe(args: argparse.Namespace) -> int:
     from server.code.domain.extract.chunker import Chunk
     from server.code.domain.extract.context_text import build_context_text, with_description
     from server.code.domain.extract.lang_reference import unembedded_by_design
-    from server.code.store.index import CodeRepo
+    from server.code.store.index import CodeRepo, content_store
     from server.core.ch import get_client
     from server.embedding.embedder import get_embedder
     from server.llm.client import get_llm_client, llm_is_fake
@@ -774,7 +784,7 @@ async def _describe(args: argparse.Namespace) -> int:
             embedding=vec,
             embedding_dim=len(vec),
         )
-        await repo.insert_rows("code_chunks", [row])
+        await content_store.write_chunk_rows(repo, org, ns, new=[row])
         return True
 
     async def _one(path: str, live: dict[str, Any], card: str) -> None:
@@ -819,7 +829,8 @@ async def _describe(args: argparse.Namespace) -> int:
             card = await _card_for(repo, org, ns, embedder.model_name, path, True)
         await asyncio.gather(*(_one(path, r, card) for r in pending))
 
-    await asyncio.gather(*(_file(p) for p in target_paths))
+    async with branch_claim(org, ns):
+        await asyncio.gather(*(_file(p) for p in target_paths))
     print(run.summary())
     await _compact_after_bulk(run.described, embedder.model_name)
     _note(

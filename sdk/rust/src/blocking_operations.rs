@@ -8287,6 +8287,23 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::CodeRepoAddOutput>, crate::CallFailure> {
         self.call("code.repo.add_branch", &request, options)
     }
+    /// Call `code.repo.pin`.
+    pub fn code_repo_pin(
+        &self,
+        request: crate::CodeRepoPinInput,
+    ) -> Result<crate::CodeRepoPinOutput, crate::Error> {
+        self.code_repo_pin_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `code.repo.pin` with per-request options and metadata.
+    pub fn code_repo_pin_with_options(
+        &self,
+        request: crate::CodeRepoPinInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::CodeRepoPinOutput>, crate::CallFailure> {
+        self.call("code.repo.pin", &request, options)
+    }
     /// Call `code.repo.remove`.
     pub fn code_repo_remove(
         &self,

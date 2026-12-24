@@ -258,7 +258,7 @@ def test_a_refused_text_is_still_its_rows_failure() -> None:
 
 class _Cfg:
     def __init__(self, org: str, ns: str) -> None:
-        self.org, self.namespace, self.embed_reuse_from = org, ns, ""
+        self.org, self.namespace, self.embed_reuse_from, self.content_store = org, ns, "", ""
 
 
 @pytest.fixture

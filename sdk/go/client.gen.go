@@ -905,6 +905,12 @@ type CodeRepoGroupSetInput = wire.CodeRepoGroupSetInput
 // CodeRepoGroupSetOutput is the response from code.repo_group.set.
 type CodeRepoGroupSetOutput = wire.CodeRepoGroupSetOutput
 
+// CodeRepoPinInput is the request to code.repo.pin.
+type CodeRepoPinInput = wire.CodeRepoPinInput
+
+// CodeRepoPinOutput is the response from code.repo.pin.
+type CodeRepoPinOutput = wire.CodeRepoPinOutput
+
 // CodeRepoPrDecisions is a model used by Loom operations.
 type CodeRepoPrDecisions = wire.CodeRepoPrDecisions
 
@@ -8425,6 +8431,19 @@ func (s CodeService) RepoAddBranch(ctx context.Context, branch string, opts ...O
 	return callOperation[CodeRepoAddBranchOutput](s.client, ctx, "code.repo.add_branch", in)
 }
 
+// RepoPin calls code.repo.pin.
+// Use WithInput to supply additional request fields.
+func (s CodeService) RepoPin(ctx context.Context, opts ...Option[CodeRepoPinInput]) (*CodeRepoPinOutput, error) {
+	in := applyOptions(opts)
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[CodeRepoPinOutput](s.client, ctx, "code.repo.pin", in)
+}
+
 // RepoRemoteBranches calls code.repo.remote_branches.
 // Use WithInput to supply additional request fields.
 func (s CodeService) RepoRemoteBranches(ctx context.Context, repo string, opts ...Option[CodeRepoRemoteBranchesInput]) (*CodeRepoRemoteBranchesOutput, error) {
@@ -15688,6 +15707,7 @@ var operationPolicies = map[string]operationPolicy{
 	"code.rename_plan":                       {idempotent: true, readOnly: true, replays: true},
 	"code.repo.add":                          {idempotent: false, readOnly: false, replays: true},
 	"code.repo.add_branch":                   {idempotent: false, readOnly: false, replays: true},
+	"code.repo.pin":                          {idempotent: true, readOnly: false, replays: true},
 	"code.repo.remote_branches":              {idempotent: true, readOnly: true, replays: true},
 	"code.repo.remove":                       {idempotent: true, readOnly: false, replays: true},
 	"code.repo.remove_all":                   {idempotent: true, readOnly: false, replays: true},

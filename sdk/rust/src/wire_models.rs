@@ -2434,6 +2434,7 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &["namespace", "org"],
         &[],
     ),
+    ("code.repo.pin", true, false, &["namespace", "org"], &[]),
     ("code.repo.remove", true, false, &["namespace", "org"], &[]),
     (
         "code.repo.remove_all",
@@ -27078,6 +27079,10 @@ pub struct CodeIndexStatusOutput {
     pub last_refresh_at: String,
     #[serde(default = "default_code_index_status_output_last_refresh_detail")]
     pub last_refresh_detail: String,
+    #[serde(default = "default_code_index_status_output_refresh_held_by")]
+    pub refresh_held_by: String,
+    #[serde(default = "default_code_index_status_output_refresh_held_since")]
+    pub refresh_held_since: String,
     #[serde(default = "default_code_index_status_output_org_readable")]
     pub org_readable: bool,
     #[serde(default = "default_code_index_status_output_path_prefixes")]
@@ -30252,6 +30257,12 @@ pub struct CodeRepoAddInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub pinned: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub indexer: Option<CodeRepoAddInputIndexer>,
     #[serde(
         default,
@@ -30280,6 +30291,7 @@ impl CodeRepoAddInput {
             include_contrib_paths: None,
             ignore_file: None,
             branches: None,
+            pinned: None,
             indexer: None,
             index_namespace: None,
         }
@@ -30362,6 +30374,10 @@ impl CodeRepoAddInput {
         self.branches = Some(branches.into_iter().map(Into::into).collect());
         self
     }
+    pub fn pinned(mut self, pinned: bool) -> Self {
+        self.pinned = Some(pinned);
+        self
+    }
     pub fn indexer(mut self, indexer: CodeRepoAddInputIndexer) -> Self {
         self.indexer = Some(indexer);
         self
@@ -30400,6 +30416,12 @@ pub struct CodeRepoAddBranchInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub pinned: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub inherits_trunk_access: Option<bool>,
 }
 impl CodeRepoAddBranchInput {
@@ -30408,6 +30430,7 @@ impl CodeRepoAddBranchInput {
             org: None,
             namespace: None,
             branch: branch.into(),
+            pinned: None,
             inherits_trunk_access: None,
         }
     }
@@ -30417,6 +30440,10 @@ impl CodeRepoAddBranchInput {
     }
     pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
         self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn pinned(mut self, pinned: bool) -> Self {
+        self.pinned = Some(pinned);
         self
     }
     pub fn inherits_trunk_access(mut self, inherits_trunk_access: bool) -> Self {
@@ -30429,6 +30456,60 @@ impl CodeRepoAddBranchInput {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<CodeRepoAddOutput>, crate::CallFailure> {
         client.call("code.repo.add_branch", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CodeRepoPinOutput {
+    pub org: String,
+    pub namespace: String,
+    pub store: String,
+    pub chunks: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CodeRepoPinInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+}
+impl Default for CodeRepoPinInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl CodeRepoPinInput {
+    pub fn new() -> Self {
+        Self {
+            org: None,
+            namespace: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<CodeRepoPinOutput>, crate::CallFailure> {
+        client.call("code.repo.pin", &self, options).await
     }
 }
 
@@ -156816,6 +156897,12 @@ fn default_code_index_status_output_last_refresh_at() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_code_index_status_output_last_refresh_detail() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_index_status_output_refresh_held_by() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_index_status_output_refresh_held_since() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_code_index_status_output_org_readable() -> bool {

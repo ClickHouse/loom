@@ -169,7 +169,7 @@ def configured(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
 
     class _Cfg:
         org, namespace = ORG, NS
-        embed_reuse_from = ""
+        embed_reuse_from = content_store = ""
 
     out: list[Any] = [_Cfg()]
     monkeypatch.setattr(repos_mod, "configured_repos", lambda: list(out))
@@ -240,6 +240,7 @@ async def test_a_drained_namespace_is_republished_while_another_has_summary_work
 
     class _Other:
         org, namespace = ORG, "code-b"
+        content_store = ""
 
     configured.append(_Other())
     table = _Table(chunks=3, embedded=0)

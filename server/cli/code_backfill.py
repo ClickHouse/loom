@@ -31,6 +31,8 @@ from server.cli.code_run import (
     _repo_cfg,
     code_command,
 )
+from server.code.app.index.grants import branch_claim
+from server.code.store.index import content_store
 from server.code.store.index.repair_evidence import capture_repair
 from server.core import leases
 from server.core.background import gather_or_cancel
@@ -469,6 +471,15 @@ async def _backfill(args: argparse.Namespace) -> int:
         return _refresh_lease_lost(e)
 
 
+async def _serve_worker(args: argparse.Namespace, worker: Any, org: str, ns: str) -> int:
+    """One `--workers` process of a run. The parent holds the branch's claim for the run; its
+    route is this process's."""
+    run = await worker_run(args, worker.head, worker.started)
+    route = getattr(args, "backfill_route", None)
+    with content_store.routed(org, ns, route) if route is not None else contextlib.nullcontext():
+        return await code_backfill_workers.serve(run, worker)
+
+
 async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitStack) -> int:
     from server.code.store.index import CodeRepo
     from server.core.ch import get_client, set_query_tag
@@ -489,10 +500,11 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
         if refused := _fake_embedder_refusal(args, get_embedder(), fills_stubs=True):
             print(refused, file=sys.stderr)
             return 2
+        # A shared branch's embed pass writes by its claim's route, as the index phase does.
+        await stack.enter_async_context(branch_claim(org, ns))
         return await _backfill_embed(CodeRepo(), org, ns, args)
     if (worker := getattr(args, "backfill_worker", None)) is not None:
-        run = await worker_run(args, worker.head, worker.started)
-        return await code_backfill_workers.serve(run, worker)
+        return await _serve_worker(args, worker, *_identity(args))
     # Before declaring the org: an unconfigured entry records nothing.
     cfg = _local_entry(_repo_cfg(args))
     await connect_code_plane(get_client(), args)
@@ -521,7 +533,12 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
             )
             return 2
     # Before the head is resolved: the run indexes the head it finds once it holds the entry.
-    if not await _held_refresh_lease(stack, org, ns):
+    # A branch that shares its repository's store holds it as its claim, for the whole run,
+    # its `--workers` processes included: they write by the route the claim read, which they
+    # are handed (`backfill_route`).
+    held = await stack.enter_async_context(branch_claim(org, ns))
+    args.backfill_route = None if held is None else held.values
+    if held is None and not await _held_refresh_lease(stack, org, ns):
         return 1
 
     head = await _backfill_head(git_dir, cfg, args)

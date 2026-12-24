@@ -2742,6 +2742,8 @@ export interface CodeIndexStatusOutput {
   scip_py_lag?: number;
   last_refresh_at?: string;
   last_refresh_detail?: string;
+  refresh_held_by?: string;
+  refresh_held_since?: string;
   org_readable?: boolean;
   path_prefixes?: string[];
   counts?: Record<string, number>;
@@ -3257,6 +3259,8 @@ export interface CodeRepoAddInput {
   include_contrib_paths?: string[];
   ignore_file?: string | null;
   branches?: string[];
+  /** Give the index, and the `branches` added with it, chunk rows of their own. By default a repository's branches share one copy of their chunk content, the first i */
+  pinned?: boolean;
   indexer?: "local" | "external";
   index_namespace?: string;
 }
@@ -3281,7 +3285,21 @@ export interface CodeRepoAddBranchInput {
   org: string;
   namespace: string;
   branch: string;
+  /** Give the branch chunk rows of its own. By default a branch of a repository shares one copy of its chunk content with the repository's other branches; a restrict */
+  pinned?: boolean;
   inherits_trunk_access?: boolean;
+}
+
+export interface CodeRepoPinInput {
+  org: string;
+  namespace: string;
+}
+
+export interface CodeRepoPinOutput {
+  org: string;
+  namespace: string;
+  store: string;
+  chunks: number;
 }
 
 export interface CodeRepoRemoteBranchesInput {
@@ -28463,6 +28481,7 @@ export type OpName =
   | "code.rename_plan"
   | "code.repo.add"
   | "code.repo.add_branch"
+  | "code.repo.pin"
   | "code.repo.remote_branches"
   | "code.repo.remove"
   | "code.repo.remove_all"
@@ -29071,6 +29090,7 @@ export interface OpMap {
   "code.rename_plan": { input: CodeRenamePlanInput; output: CodeRenamePlanOutput };
   "code.repo.add": { input: CodeRepoAddInput; output: CodeRepoAddOutput };
   "code.repo.add_branch": { input: CodeRepoAddBranchInput; output: CodeRepoAddOutput };
+  "code.repo.pin": { input: CodeRepoPinInput; output: CodeRepoPinOutput };
   "code.repo.remote_branches": { input: CodeRepoRemoteBranchesInput; output: CodeRepoRemoteBranchesOutput };
   "code.repo.remove": { input: CodeRepoRemoveInput; output: CodeRepoRemoveOutput };
   "code.repo.remove_all": { input: CodeRepoRemoveAllInput; output: CodeRepoRemoveAllOutput };
@@ -29679,6 +29699,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "code.rename_plan", group: "code", method: "renamePlan", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 5000, audit: false, readOnly: true, appliedFields: {"audience": "audience"} },
   { name: "code.repo.add", group: "code", method: "repoAdd", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 30000, audit: true, readOnly: false },
   { name: "code.repo.add_branch", group: "code", method: "repoAddBranch", idempotent: false, role: "admin", maturity: "stable", budgetP99Ms: 30000, audit: true, readOnly: false },
+  { name: "code.repo.pin", group: "code", method: "repoPin", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 120000, audit: true, readOnly: false, clientTimeoutMs: 300000 },
   { name: "code.repo.remote_branches", group: "code", method: "repoRemoteBranches", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 30000, audit: false, readOnly: true },
   { name: "code.repo.remove", group: "code", method: "repoRemove", idempotent: true, role: "admin", maturity: "stable", budgetP99Ms: 30000, audit: true, readOnly: false },
   { name: "code.repo.remove_all", group: "code", method: "repoRemoveAll", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 120000, audit: true, readOnly: false, clientTimeoutMs: 300000 },
@@ -30751,6 +30772,7 @@ export const NO_DEFAULT_NAMESPACE_OPS: ReadonlySet<string> = new Set([
   "code.rename_plan",
   "code.repo.add",
   "code.repo.add_branch",
+  "code.repo.pin",
   "code.repo.remote_branches",
   "code.repo.remove",
   "code.repo.remove_all",

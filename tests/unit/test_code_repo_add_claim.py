@@ -110,6 +110,7 @@ async def test_no_claim_is_waited_on_under_the_account_claim(
     claim is released, not inside its bound (`ensure_registered(sync=False)`)."""
     from server.code.app.index import bootstrap, registry
 
+    monkeypatch.setattr(repo_admin.machines, "require_fleet", AsyncMock())
     events: list[str] = []
 
     @asynccontextmanager
@@ -293,3 +294,40 @@ def test_a_stem_whose_namespace_was_cut_at_the_length_limit_is_still_inherited()
     assert len(cut) < len("code-" + stem)  # the stored namespace is the cut one
     assert reg.inherited_stem(_entry("team-b/api", "dev", stem, cut)) == stem
     assert reg.inherited_stem(_entry("team-b/api", "dev", stem, cut + "y")) == ""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failing", ["tracker links", "grant"])
+async def test_a_failed_tracker_read_or_grant_write_leaves_no_entry_to_retry_against(
+    monkeypatch: pytest.MonkeyPatch, failing: str
+) -> None:
+    """The stale tracker links are cleared and the creator's admin grant written before the
+    entry, as on main: either failing leaves no entry, so the add is retried, never refused
+    `REPO_EXISTS` with an index its creator cannot manage."""
+    monkeypatch.setattr(repo_admin.machines, "require_fleet", AsyncMock())
+    down = AsyncMock(side_effect=RuntimeError("down"))
+    emptied = down if failing == "tracker links" else AsyncMock()
+    made = down if failing == "grant" else AsyncMock()
+    inserted = AsyncMock()
+    monkeypatch.setattr(repo_admin, "_empty_tracker_links", emptied)
+    monkeypatch.setattr(repo_admin, "current_caller", lambda: ("alice", None))
+    monkeypatch.setattr(repo_admin, "_namespace_taken", AsyncMock(return_value=False))
+    monkeypatch.setattr("server.code.app.index.erasing.refuse_erased", AsyncMock())
+    monkeypatch.setattr(
+        "server.identity.app.registration.namespace_row", AsyncMock(return_value=None)
+    )
+    monkeypatch.setattr(repo_admin.reg, "read_registry", AsyncMock(return_value=True))
+    monkeypatch.setattr(repo_admin.reg, "insert_entry", inserted)
+    monkeypatch.setattr("server.identity.app.registration.grant_self_admin", made)
+    with pytest.raises(RuntimeError, match="down"):
+        await repo_admin._register(
+            org="dev",
+            namespace="code-x",
+            repo="o/x",
+            git_remote="https://github.com/o/x",
+            provider="github",
+            branch="main",
+            remote_head="abc",
+            entry=_given(),
+        )
+    inserted.assert_not_awaited()

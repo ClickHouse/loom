@@ -202,6 +202,17 @@ GENERIC_SQL_EXCLUSIONS = {
     },
     "server/cli/cell_prepare.py": {("write_nonces", "INSERT INTO", "{leases.LOCK_TABLE}"): 1},
     "server/code/store/index/prefix_twin.py": {("fill_sql", "INSERT INTO", "{table}"): 1},
+    # Freeing a repository's store deletes rows of the code chunk tables, and a pin writes and
+    # drops chunk rows of the branch's own.
+    "server/code/app/index/store_sweep.py": {
+        ("_free_claimed", "DELETE FROM", "{table}"): 2,
+    },
+    # An index with rows of its own is held in its repository's store: the copy of its rows.
+    "server/code/app/index/store_fill.py": {("_copy_rows", "INSERT INTO", "{table}"): 1},
+    "server/code/store/index/content_store.py": {
+        ("own_chunk_rows", "INSERT INTO", "{table}"): 1,
+        ("drop_chunk_rows", "DELETE FROM", "{table}"): 1,
+    },
     "server/core/ch.py": {("_fenced_statement", "INSERT INTO", "{qualify(table)}"): 1},
     # Session-local external data and the embedded adapter's guarded data insert.
     "server/core/chdb.py": {

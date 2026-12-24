@@ -3489,6 +3489,8 @@ type CodeIndexStatusOutput struct {
 	ScipPyLag          *int64                        `json:"scip_py_lag,omitempty"`
 	LastRefreshAt      *string                       `json:"last_refresh_at,omitempty"`
 	LastRefreshDetail  *string                       `json:"last_refresh_detail,omitempty"`
+	RefreshHeldBy      *string                       `json:"refresh_held_by,omitempty"`
+	RefreshHeldSince   *string                       `json:"refresh_held_since,omitempty"`
 	OrgReadable        *bool                         `json:"org_readable,omitempty"`
 	PathPrefixes       *[]string                     `json:"path_prefixes,omitempty"`
 	Counts             *map[string]int64             `json:"counts,omitempty"`
@@ -4011,6 +4013,7 @@ type CodeRepoAddBranchInput struct {
 	Org                 string `json:"org"`
 	Namespace           string `json:"namespace"`
 	Branch              string `json:"branch"`
+	Pinned              *bool  `json:"pinned,omitempty"`
 	InheritsTrunkAccess *bool  `json:"inherits_trunk_access,omitempty"`
 }
 
@@ -4036,6 +4039,7 @@ type CodeRepoAddInput struct {
 	IncludeContribPaths *[]string        `json:"include_contrib_paths,omitempty"`
 	IgnoreFile          Optional[string] `json:"ignore_file,omitempty"`
 	Branches            *[]string        `json:"branches,omitempty"`
+	Pinned              *bool            `json:"pinned,omitempty"`
 	Indexer             *string          `json:"indexer,omitempty"`
 	IndexNamespace      *string          `json:"index_namespace,omitempty"`
 }
@@ -4147,6 +4151,24 @@ type CodeRepoGroupSetOutput struct {
 	Created     bool               `json:"created"`
 	Added       *[]string          `json:"added,omitempty"`
 	Removed     *[]string          `json:"removed,omitempty"`
+}
+
+// CodeRepoPinInput is the request to code.repo.pin.
+type CodeRepoPinInput struct {
+	Org       string `json:"org"`
+	Namespace string `json:"namespace"`
+}
+
+// CodeRepoPinOutput is the response from code.repo.pin.
+type CodeRepoPinOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Org         string             `json:"org"`
+	Namespace   string             `json:"namespace"`
+	Store       string             `json:"store"`
+	Chunks      int64              `json:"chunks"`
 }
 
 // CodeRepoPrDecisions is a model used by Loom operations.

@@ -40,6 +40,19 @@ def _chunk_table(embedding_model: str) -> str:
     return code_vector_table(embedding_model)
 
 
+def _own_chunk_rows(org: str, ns: str, embedding_model: str) -> tuple[str, str]:
+    """The table that holds the chunk rows `ns` owns under `embedding_model`, and the model
+    they carry: the chunk table's for a branch with rows of its own; for a shared branch its
+    member rows, read as they stand, not through the store's content, which the freeing deletes
+    while the member row (a retirement, a repair's evidence) stays. A member row carries no
+    model (`content_store.NO_MODEL`): it holds the chunk for every model."""
+    from server.code.store.index import content_store
+
+    if content_store.chunk_source(org, ns).shared:
+        return "loom.code_chunk_members", content_store.NO_MODEL
+    return _chunk_table(embedding_model), embedding_model
+
+
 class FilesMixin(CodeRepoBase):
     """Files and chunks: live rows, path sets, spans, texts."""
 
@@ -63,7 +76,9 @@ class FilesMixin(CodeRepoBase):
         them from `chunks_full_by_ids`, for the few rows it rewrites — or
         passes `with_embedding=True` when it mirrors the whole file."""
         cols = "*" if with_embedding else "* EXCEPT (embedding)"
-        return await self._ch.query_all(
+        return await self.chunk_query_all(
+            org,
+            ns,
             f"""
             SELECT {cols} FROM loom.code_chunks FINAL
             WHERE org = {{org:String}} AND namespace = {{ns:String}}
@@ -72,6 +87,20 @@ class FilesMixin(CodeRepoBase):
               AND tombstoned_at IS NULL
             """,
             {"org": org, "ns": ns, "path": path, "model": embedding_model},
+        )
+
+    async def live_member_rows_for_path(self, org: str, ns: str, path: str) -> list[dict[str, Any]]:
+        """The live member rows of a shared branch for `path`, as they stand, whether or not
+        the store holds a row of the chunk: an interrupted write put the member row in and not
+        the store row, and a view of the two does not show it. A shared branch's
+        (`retired_member_rows`)."""
+        return await self._ch.query_all(
+            """
+            SELECT * FROM loom.code_chunk_members FINAL
+            WHERE org = {org:String} AND namespace = {ns:String} AND path = {path:String}
+              AND tombstoned_at IS NULL
+            """,
+            {"org": org, "ns": ns, "path": path},
         )
 
     async def live_chunks_for_paths(
@@ -83,7 +112,9 @@ class FilesMixin(CodeRepoBase):
         out: dict[str, list[dict[str, Any]]] = {str(p): [] for p in paths}
         table = _chunk_table(embedding_model)
         for batch in _batched(sorted(out), 100):
-            rows = await self._ch.query_all(
+            rows = await self.chunk_query_all(
+                org,
+                ns,
                 f"""
                 SELECT * EXCEPT (embedding) FROM {table} FINAL
                 WHERE org = {{org:String}} AND namespace = {{ns:String}}
@@ -107,9 +138,10 @@ class FilesMixin(CodeRepoBase):
         without `FINAL`: the newest version of a row that changed is newer than `version`,
         whether or not its older ones are merged away. What `loom code ship` adds to a
         delta."""
+        chunks, model = _own_chunk_rows(org, ns, embedding_model)
         tables = {
             "loom.code_files": "",
-            _chunk_table(embedding_model): "AND embedding_model = {model:String}",
+            chunks: "AND embedding_model = {model:String}",
             "loom.code_symbols": "AND tier = {tier:String}",
             "loom.code_edges": "AND tier = {tier:String}",
             "loom.code_call_sites_unresolved": "",
@@ -124,20 +156,23 @@ class FilesMixin(CodeRepoBase):
         )
         rows = await self._ch.query_all(
             f"SELECT DISTINCT path FROM ({legs}) ORDER BY path",
-            {"org": org, "ns": ns, "version": version, "model": embedding_model, "tier": tier},
+            {"org": org, "ns": ns, "version": version, "model": model, "tier": tier},
         )
         return [str(r["path"]) for r in rows]
 
     async def live_chunk_index_for_path(
         self, org: str, ns: str, path: str, embedding_model: str
     ) -> list[dict[str, Any]]:
-        """(chunk_id, start_line, end_line, kind, doc_lines, indexed_commit, version) of
-        one path's live chunks — what the content-addressed reconcile in ingest compares
+        """(chunk_id, start_line, end_line, kind, doc_lines, symbol_ids, indexed_commit, version)
+        of one path's live chunks — what the content-addressed reconcile in ingest compares
         on (`indexed_commit` only the apply of a shipped index). The full rows for the
         chunks it then rewrites (moved spans, tombstones) come from `chunks_full_by_ids`."""
-        return await self._ch.query_all(
+        return await self.chunk_query_all(
+            org,
+            ns,
             """
-            SELECT chunk_id, start_line, end_line, kind, doc_lines, indexed_commit, version
+            SELECT chunk_id, start_line, end_line, kind, doc_lines, symbol_ids, indexed_commit,
+                   version
             FROM loom.code_chunks FINAL
             WHERE org = {org:String} AND namespace = {ns:String}
               AND path = {path:String}
@@ -155,10 +190,12 @@ class FilesMixin(CodeRepoBase):
         empty list for one with no live chunk)."""
         out: dict[str, list[dict[str, Any]]] = {str(p): [] for p in paths}
         for batch in _batched(sorted(out), 100):
-            rows = await self._ch.query_all(
+            rows = await self.chunk_query_all(
+                org,
+                ns,
                 """
-                SELECT chunk_id, start_line, end_line, kind, doc_lines, indexed_commit,
-                       version, path
+                SELECT chunk_id, start_line, end_line, kind, doc_lines, symbol_ids,
+                       indexed_commit, version, path
                 FROM loom.code_chunks FINAL
                 WHERE org = {org:String} AND namespace = {ns:String}
                   AND path IN {paths:Array(String)}
@@ -377,7 +414,9 @@ class FilesMixin(CodeRepoBase):
         out: list[dict[str, Any]] = []
         for batch in _batched(sorted(set(chunk_ids)), 500):
             out.extend(
-                await self._ch.query_all(
+                await self.chunk_query_all(
+                    org,
+                    ns,
                     """
                 SELECT * FROM loom.code_chunks FINAL
                 WHERE (org, namespace, embedding_model, path, chunk_id)
@@ -403,7 +442,9 @@ class FilesMixin(CodeRepoBase):
         uniq = sorted({(str(p), str(c)) for p, c in keys})
 
         async def read(batch: list[Any]) -> list[dict[str, Any]]:
-            return await self._ch.query_all(
+            return await self.chunk_query_all(
+                org,
+                ns,
                 """
                 SELECT chunk_id, path, scope, kind, start_line, end_line,
                        content, symbol_ids, context_description
@@ -426,7 +467,9 @@ class FilesMixin(CodeRepoBase):
         embedding model. Powers cross-tier validation in the scip apply:
         the treesitter chunker knows function-body extents that scip-clang
         0.4.0 does not emit (no enclosing_range)."""
-        rows = await self._ch.query_all(
+        rows = await self.chunk_query_all(
+            org,
+            ns,
             """
             SELECT DISTINCT kind, start_line, end_line
             FROM loom.code_chunks FINAL
@@ -452,7 +495,9 @@ class FilesMixin(CodeRepoBase):
             if revisions is not None
             else ""
         )
-        rows = await self._ch.query_all(
+        rows = await self.chunk_query_all(
+            org,
+            ns,
             """
             SELECT path, target.2 AS symbol_id, target.3 AS definition, min(start_line) AS start
             FROM loom.code_chunks FINAL
@@ -509,7 +554,9 @@ class FilesMixin(CodeRepoBase):
                 f"(({span_sql}) OR (kind = 'function' AND "
                 "hasAny(symbol_ids, {owner_ids:Array(String)})))"
             )
-        return await self._ch.query_all(
+        return await self.chunk_query_all(
+            org,
+            ns,
             f"""
             SELECT DISTINCT start_line, end_line, content, kind, scope, symbol_ids{revision_sql}
             FROM loom.code_chunks FINAL
@@ -535,7 +582,9 @@ class FilesMixin(CodeRepoBase):
     async def innermost_chunk_at(self, org: str, ns: str, path: str, line: int) -> str | None:
         """The content of the tightest live chunk of `path` covering `line`; None when
         no chunk covers it."""
-        rows = await self._ch.query_all(
+        rows = await self.chunk_query_all(
+            org,
+            ns,
             """
             SELECT content FROM loom.code_chunks FINAL
             WHERE org = {org:String} AND namespace = {ns:String}
@@ -552,7 +601,9 @@ class FilesMixin(CodeRepoBase):
     ) -> tuple[int, int] | None:
         """(lowest start_line, highest end_line) of the live chunks of `path` that
         overlap `start..end`; None when none does."""
-        row = await self._ch.query_one(
+        row = await self.chunk_query_one(
+            org,
+            ns,
             """
             SELECT min(start_line) AS lo, max(end_line) AS hi
             FROM loom.code_chunks FINAL
@@ -695,8 +746,11 @@ class FilesMixin(CodeRepoBase):
         cannot settle them. This time comparison is an exclusion check, not a clock
         fence. The branch diff also re-reads its definition rows and tests them against
         the pinned Git tree. The symbol scan covers the namespace's tree-sitter key range.
+        A receipt of a shared branch's member row carries no model (`content_store.NO_MODEL`):
+        it settles the chunk's retirement under every model, also after a pin wrote the
+        retirement as tombstones of the branch's own rows (`content_store.own_tombstones`).
         """
-        table = _chunk_table(embedding_model)
+        table, model = _own_chunk_rows(org, ns, embedding_model)
         mark = await self._ch.query_one(
             """
             SELECT max(version) AS v FROM loom.code_index_state
@@ -709,7 +763,9 @@ class FilesMixin(CodeRepoBase):
             "t.version > {v:UInt64} AND "
             "(t.tombstoned_at IS NOT NULL OR t.indexed_commit != {head:String})"
         )
-        row = await self._ch.query_one(
+        row = await self.chunk_query_one(
+            org,
+            ns,
             f"""
             WITH done AS (
               SELECT path, source, model, qualified_name, row_id, version
@@ -733,6 +789,9 @@ class FilesMixin(CodeRepoBase):
                  LEFT ANTI JOIN done AS d ON d.path = t.path AND d.version = t.version
                    AND d.source = 'code_chunks' AND d.model = t.embedding_model
                    AND d.row_id = toString(t.chunk_id)
+                 LEFT ANTI JOIN (SELECT * FROM done WHERE model = '') AS e
+                   ON e.path = t.path AND e.version = t.version
+                   AND e.source = 'code_chunks' AND e.row_id = toString(t.chunk_id)
                  WHERE t.org = {{org:String}} AND t.namespace = {{ns:String}}
                    AND t.embedding_model = {{model:String}}
                    AND startsWith(t.path, {{prefix:String}}) AND {unsettled}) AS n
@@ -741,7 +800,7 @@ class FilesMixin(CodeRepoBase):
                 "org": org,
                 "ns": ns,
                 "prefix": prefix,
-                "model": embedding_model,
+                "model": model,
                 "head": head,
                 "v": int((mark or {}).get("v") or 0),
             },
@@ -757,9 +816,11 @@ class FilesMixin(CodeRepoBase):
         chunks too: a settled file can have chunks without a definition tag. Requiring a
         tombstone distinguishes a retired cohort from a model this path never populated.
         """
-        table = _chunk_table(embedding_model)
+        table, model = _own_chunk_rows(org, ns, embedding_model)
         for batch in _batched(sorted(set(paths)), 500):
-            row = await self._ch.query_one(
+            row = await self.chunk_query_one(
+                org,
+                ns,
                 f"""
                 SELECT path
                 FROM {table} FINAL
@@ -776,7 +837,7 @@ class FilesMixin(CodeRepoBase):
                 HAVING countIf(tombstoned_at IS NULL) = 0
                 LIMIT 1
                 """,
-                {"org": org, "ns": ns, "model": embedding_model, "paths": batch},
+                {"org": org, "ns": ns, "model": model, "paths": batch},
             )
             if row:
                 return True
@@ -798,7 +859,9 @@ class FilesMixin(CodeRepoBase):
         out: dict[tuple[str, str], str] = {}
         table = _chunk_table(embedding_model)
         for batch in _batched(sorted(set(paths)), 500):
-            rows = await self._ch.query_all(
+            rows = await self.chunk_query_all(
+                org,
+                ns,
                 f"""
                 SELECT path, sid, lower(hex(SHA256(arrayStringConcat(
                     arrayMap(x -> x.2, arraySort(groupUniqArray((start_line, h)))), ','
@@ -841,7 +904,9 @@ class FilesMixin(CodeRepoBase):
             return digests, origins
         table = _chunk_table(embedding_model)
         for batch in _batched(sorted(set(paths)), 500):
-            chunk_rows = await self._ch.query_all(
+            chunk_rows = await self.chunk_query_all(
+                org,
+                ns,
                 f"""
                 SELECT path,
                        toString(count()) AS n,
@@ -960,7 +1025,9 @@ class FilesMixin(CodeRepoBase):
         out: dict[str, list[dict[str, Any]]] = {}
         wanted = list(dict.fromkeys(p for p in paths if p))
         for batch in _batched(wanted, 50):
-            rows = await self._ch.query_all(
+            rows = await self.chunk_query_all(
+                org,
+                ns,
                 """
                 SELECT DISTINCT path, kind, scope, start_line, end_line
                 FROM loom.code_chunks FINAL
@@ -989,7 +1056,9 @@ class FilesMixin(CodeRepoBase):
         class text with method bodies elided (chunker.py), which is what a
         reader of a large container wants before any body. One piece, never
         the joined pieces — the outline carries the rest as line spans."""
-        rows = await self._ch.query_all(
+        rows = await self.chunk_query_all(
+            org,
+            ns,
             """
             SELECT content, start_line, end_line, chunk_id
             FROM loom.code_chunks FINAL
@@ -1007,7 +1076,9 @@ class FilesMixin(CodeRepoBase):
         embedding label (a package.json is read this way: a config file's
         line windows cover the file end to end). '' when the
         path is not indexed."""
-        rows = await self._ch.query_all(
+        rows = await self.chunk_query_all(
+            org,
+            ns,
             """
             SELECT DISTINCT start_line, content FROM loom.code_chunks FINAL
             WHERE org = {org:String} AND namespace = {ns:String}
@@ -1038,7 +1109,9 @@ class FilesMixin(CodeRepoBase):
         `src/Access/QuotaCache` where the index holds
         QuotaCache.cpp and QuotaCache.h). Capped: a caller that gets `limit`
         rows back asked for a directory, not a file."""
-        rows = await self._ch.query_all(
+        rows = await self.chunk_query_all(
+            org,
+            ns,
             """
             SELECT DISTINCT path FROM loom.code_chunks FINAL
             WHERE org = {org:String} AND namespace = {ns:String}
@@ -1082,7 +1155,9 @@ class FilesMixin(CodeRepoBase):
             if query_vec
             else "toFloat64(-1.0)"
         )
-        return await self._ch.query_all(
+        return await self.chunk_query_all(
+            org,
+            ns,
             f"""
             SELECT chunk_id, path, scope, kind, start_line, end_line, embedding_dim,
                    arraySum(
@@ -1131,7 +1206,9 @@ class FilesMixin(CodeRepoBase):
         needed at this size."""
         if not paths:
             return []
-        return await self._ch.query_all(
+        return await self.chunk_query_all(
+            org,
+            ns,
             """
             SELECT chunk_id, path, scope, kind, start_line, end_line,
                    content, symbol_ids, context_description,
@@ -1171,7 +1248,9 @@ class FilesMixin(CodeRepoBase):
         line. No vector column."""
         if not paths:
             return []
-        return await self._ch.query_all(
+        return await self.chunk_query_all(
+            org,
+            ns,
             """
             SELECT chunk_id, path, scope, kind, start_line, end_line,
                    content, symbol_ids, context_description
@@ -1262,7 +1341,9 @@ class FilesMixin(CodeRepoBase):
         the caller caches the parse."""
         if not path:
             return []
-        return await self._ch.query_all(
+        return await self.chunk_query_all(
+            org,
+            ns,
             """
             SELECT start_line, end_line, content, context_description
             FROM loom.code_chunks FINAL
@@ -1296,7 +1377,9 @@ class FilesMixin(CodeRepoBase):
         needles = [n for n in needles if n][:128]
         if not paths or not (symbols or needles):
             return []
-        return await self._ch.query_all(
+        return await self.chunk_query_all(
+            org,
+            ns,
             """
             SELECT path, scope, kind, start_line, end_line, content
             FROM loom.code_chunks FINAL
@@ -1522,7 +1605,9 @@ class FilesMixin(CodeRepoBase):
         rows: list[dict[str, Any]] = []
         for batch in _batched(list(dict.fromkeys(paths)), max(1, int(per_statement))):
             rows.extend(
-                await self._ch.query_all(
+                await self.chunk_query_all(
+                    org,
+                    ns,
                     """
                     SELECT chunk_id, path, kind, start_line, end_line
                     FROM loom.code_chunks FINAL
@@ -1541,7 +1626,9 @@ class FilesMixin(CodeRepoBase):
     ) -> list[dict[str, Any]]:
         """(`context_text`, `embedding`) of the live, embedded chunks of `path` under
         `embedding_model` whose content hash is one of `content_hashes`."""
-        rows: list[dict[str, Any]] = await self._ch.query_all(
+        rows: list[dict[str, Any]] = await self.chunk_query_all(
+            org,
+            ns,
             """
             SELECT context_text, embedding FROM loom.code_chunks FINAL
             WHERE org = {org:String} AND namespace = {ns:String}
@@ -1570,7 +1657,9 @@ class FilesMixin(CodeRepoBase):
         rows: list[dict[str, Any]] = []
         for batch in _batched(sorted(set(paths)), 100):
             rows.extend(
-                await self._ch.query_all(
+                await self.chunk_query_all(
+                    org,
+                    ns,
                     """
                     SELECT path, content_hash, context_text, embedding
                     FROM loom.code_chunks FINAL
@@ -1616,7 +1705,9 @@ class FilesMixin(CodeRepoBase):
         else:
             where, limit_sql = "AND path > {after:String}", "LIMIT {limit:UInt32}"
             bound = {"after": after_path, "limit": limit}
-        rows: list[dict[str, Any]] = await self._ch.query_all(
+        rows: list[dict[str, Any]] = await self.chunk_query_all(
+            org,
+            ns,
             f"""
             SELECT {", ".join(columns)}
             FROM loom.code_chunks FINAL
@@ -1639,20 +1730,23 @@ class FilesMixin(CodeRepoBase):
 
     async def vector_ids_for_paths(
         self, org: str, ns: str, embedding_model: str, paths: list[str]
-    ) -> set[tuple[str, str]]:
+    ) -> dict[tuple[str, str], bool]:
         """(path, chunk_id) of the live rows under `embedding_model` for `paths`, read
-        from the model's vector table."""
+        from the model's vector table, each with whether the row holds a vector."""
         from server.core.vectors.code_tables import code_vector_table
 
         if not paths:
-            return set()
-        rows = await self._ch.query_all(
+            return {}
+        rows = await self.chunk_query_all(
+            org,
+            ns,
             f"""
-            SELECT path, chunk_id FROM {code_vector_table(embedding_model)} FINAL
+            SELECT path, chunk_id, embedding_dim > 0 AS vectored
+            FROM {code_vector_table(embedding_model)} FINAL
             WHERE org = {{org:String}} AND namespace = {{ns:String}}
               AND embedding_model = {{model:String}} AND tombstoned_at IS NULL
               AND path IN {{paths:Array(String)}}
             """,
             {"org": org, "ns": ns, "model": embedding_model, "paths": sorted(set(paths))},
         )
-        return {(str(r["path"]), str(r["chunk_id"])) for r in rows}
+        return {(str(r["path"]), str(r["chunk_id"])): bool(r["vectored"]) for r in rows}

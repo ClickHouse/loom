@@ -519,6 +519,10 @@ Raised in `server/router/app.py`. Category `configuration`, retryable: no.
 
 HTTP 503, raised as `server.memory.store.pg_memory.AdmissionContendedError`. 503 — commits kept landing in this write's scope faster than it could re-check against them, or a hypothesis's status kept changing while `hypothesis.record` set it. Category `capacity`, retryable: yes for an idempotent op, no for another op once it ran unless the error says the call stored nothing.
 
+#### `ALREADY_PINNED`
+
+Raised in `server/code/app/index/store_pin.py`, `server/code/app/repo_admin.py`.
+
 #### `ALREADY_REDIRECTED`
 
 Raised in `server/memory/app/move.py`.
@@ -706,6 +710,10 @@ Raised in `server/memory/app/session_brief.py`.
 #### `BRIEF_SELECTOR_REQUIRED`
 
 Raised in `server/memory/app/session_brief.py`.
+
+#### `BUSY`
+
+Raised in `server/code/app/index/entry_lock.py`, `server/code/app/index/store_pin.py`, `server/code/app/repo_admin.py`, `server/identity/app/grants.py`.
 
 #### `CATEGORY_NOT_FOUND`
 
@@ -1185,7 +1193,7 @@ HTTP 422, raised as `server.core.errors.NotAQuestionInboxError`. 422 — `questi
 
 #### `NOT_A_REPO`
 
-Raised in `server/code/app/index/repo_registry.py`, `server/code/app/repo_admin.py`.
+Raised in `server/code/app/index/repo_registry.py`, `server/code/app/index/store_pin.py`, `server/code/app/repo_admin.py`.
 
 #### `NOT_A_SOURCE`
 
@@ -1198,6 +1206,10 @@ Raised in `server/code/app/repo_admin.py`.
 #### `NOT_A_WORKSTREAM`
 
 Raised in `server/memory/app/session_brief.py`.
+
+#### `NOT_BUILT`
+
+Raised in `server/code/app/repo_admin.py`.
 
 #### `NOT_EXTERNAL`
 
@@ -1334,6 +1346,10 @@ Raised in `server/identity/app/namespace.py`, `server/knowledge/app/sources.py`.
 #### `PINNED_CONFLICT`
 
 Raised in `server/knowledge/app/correction_plan.py`, `server/memory/app/pin_guard.py`, `server/memory/app/set_commit.py`. What to do: [common errors](#common-errors-and-what-to-do).
+
+#### `PIN_FIRST`
+
+Raised in `server/code/app/repo_admin.py`, `server/identity/app/grants.py`.
 
 #### `POLICY_FORBIDDEN`
 

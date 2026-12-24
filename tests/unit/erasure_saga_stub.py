@@ -214,6 +214,10 @@ class _TraceCH:
         return int(sql.startswith("INSERT INTO ") and " SELECT " in sql)
 
 
+async def _freed_none(*a: Any, **kw: Any) -> int:
+    return 0
+
+
 def saga_runner(monkeypatch: pytest.MonkeyPatch) -> Any:
     """`run(scope_type, scope_value)`: the saga's trace of (step, statements).
     `run.ch.executed` holds every statement, `run.last["out"]` the saga's result."""
@@ -233,6 +237,8 @@ def saga_runner(monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setattr("server.observability.audit.emit", _noop)
     monkeypatch.setattr("server.core.namespace_write_marks.bump", _noop)
     monkeypatch.setattr(erasure_census, "residue_census", _clean)
+    # The stores of shared branches are freed after the purge (`store_sweep`, its own tests).
+    monkeypatch.setattr("server.code.app.index.store_sweep.free_org", _freed_none)
 
     real_do_step = saga._do_step
 

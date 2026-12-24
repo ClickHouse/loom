@@ -186,8 +186,17 @@ def test_the_saga_step_reads_the_code_tables_through_retire(monkeypatch) -> None
         )
         return 7
 
+    freed: list[str] = []
+
+    async def fake_free(org: str, **_: Any) -> int:
+        freed.append(org)
+        return 2
+
     monkeypatch.setattr(memory_steps, "purge_code_index_by_namespace", fake_purge)
-    assert asyncio.run(saga_steps._step_purge_code_index_by_ns("o", "ns")) == 7
+    monkeypatch.setattr("server.code.app.index.store_sweep.free_org", fake_free)
+    # the rows the purge removed and the rows its freeing of the repository's store took
+    assert asyncio.run(saga_steps._step_purge_code_index_by_ns("o", "ns")) == 9
+    assert freed == ["o"]
     assert seen == {
         "org": "o",
         "namespace": "ns",

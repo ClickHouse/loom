@@ -70,8 +70,9 @@ module ClickHouse
         "code.refresh" => OpSpec.new("code.refresh", "code", "refresh", false, false, "writer", "stable", %w[org namespace agent user_id consumer expected_head wait wait_timeout_seconds].freeze, [].freeze),
         "code.reindex" => OpSpec.new("code.reindex", "code", "reindex", false, false, "admin", "experimental", %w[org namespace agent user_id consumer git_head].freeze, %w[git_head].freeze),
         "code.rename_plan" => OpSpec.new("code.rename_plan", "code", "rename_plan", true, true, "viewer", "experimental", %w[audience reply_chars org namespace agent user_id consumer name symbol_id new_name changed_paths include_mentions offset format include_per_item].freeze, %w[new_name].freeze),
-        "code.repo.add" => OpSpec.new("code.repo.add", "code", "repo_add", false, false, "writer", "stable", %w[org repo branch name join_policy classification access_token git_proxy_identity path_prefixes exclude exclude_generated scip_producer embed_exclude include_contrib include_contrib_paths ignore_file branches indexer index_namespace].freeze, %w[org repo].freeze),
-        "code.repo.add_branch" => OpSpec.new("code.repo.add_branch", "code", "repo_add_branch", false, false, "admin", "stable", %w[org namespace branch inherits_trunk_access].freeze, %w[org namespace branch].freeze),
+        "code.repo.add" => OpSpec.new("code.repo.add", "code", "repo_add", false, false, "writer", "stable", %w[org repo branch name join_policy classification access_token git_proxy_identity path_prefixes exclude exclude_generated scip_producer embed_exclude include_contrib include_contrib_paths ignore_file branches pinned indexer index_namespace].freeze, %w[org repo].freeze),
+        "code.repo.add_branch" => OpSpec.new("code.repo.add_branch", "code", "repo_add_branch", false, false, "admin", "stable", %w[org namespace branch pinned inherits_trunk_access].freeze, %w[org namespace branch].freeze),
+        "code.repo.pin" => OpSpec.new("code.repo.pin", "code", "repo_pin", true, false, "admin", "experimental", %w[org namespace].freeze, %w[org namespace].freeze),
         "code.repo.remote_branches" => OpSpec.new("code.repo.remote_branches", "code", "repo_remote_branches", true, true, "viewer", "stable", %w[reply_chars org repo access_token git_proxy_identity query limit].freeze, %w[org repo].freeze),
         "code.repo.remove" => OpSpec.new("code.repo.remove", "code", "repo_remove", true, false, "admin", "stable", %w[org namespace confirm].freeze, %w[org namespace].freeze),
         "code.repo.remove_all" => OpSpec.new("code.repo.remove_all", "code", "repo_remove_all", true, false, "admin", "experimental", %w[org namespace confirm namespaces].freeze, %w[org namespace namespaces].freeze),
@@ -1453,6 +1454,13 @@ module ClickHouse
         # Required: org, namespace, branch.
         def repo_add_branch(body = nil, request_options: nil, **fields)
           call_op("code.repo.add_branch", body, fields, request_options)
+        end
+
+        # `code.repo.pin` (admin, Idempotency-Key, experimental).
+        # Give a branch that shares its repository's chunk content chunk rows of its own:
+        # Required: org, namespace.
+        def repo_pin(body = nil, request_options: nil, **fields)
+          call_op("code.repo.pin", body, fields, request_options)
         end
 
         # `code.repo.remote_branches` (viewer, read-only).

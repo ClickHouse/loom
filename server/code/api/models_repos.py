@@ -421,6 +421,14 @@ class CodeRepoAddInput(BaseModel):
     # inheriting rule, token, git proxy identity, paths and indexing fields; per-branch
     # refusals come back in `skipped`, never undoing the ones registered.
     branches: list[str] = Field(default_factory=list, max_length=12)
+    pinned: bool = Field(
+        False,
+        description=(
+            "Give the index, and the `branches` added with it, chunk rows of their own. By "
+            "default a repository's branches share one copy of their chunk content, the "
+            "first index included; a restricted index always has rows of its own."
+        ),
+    )
     # Who builds the index: `local` (this deployment clones and indexes the repository)
     # or `external` (another Loom instance indexes it and ships the index here with
     # code.paths_ingest). An external add needs an explicit `branch`, reads no remote and
@@ -500,6 +508,15 @@ class CodeRepoAddBranchInput(BaseModel):
     namespace: str
     # The branch to index as a new namespace; it must exist on the remote.
     branch: str
+    pinned: bool = Field(
+        False,
+        description=(
+            "Give the branch chunk rows of its own. By default a branch of a repository "
+            "shares one copy of its chunk content with the repository's other branches; a "
+            "restricted branch always has rows of its own."
+        ),
+    )
+
     # Whether the new branch takes its trunk's readers (it must also be classified as the
     # trunk is, with a join rule no stricter); false closes the new branch to the trunk's
     # readers from creation. True stores the branch undecided, decided by the rule against
@@ -509,6 +526,30 @@ class CodeRepoAddBranchInput(BaseModel):
     # own value is not true, and where the new branch is registered classified otherwise
     # than its trunk or under a stricter join rule.
     inherits_trunk_access: bool = True
+
+
+class CodeRepoPinInput(BaseModel):
+    """Give a branch that shares its repository's chunk content chunk rows of its own:
+    its view of the store is copied into rows of its own, and `content_store` is cleared.
+    An index that has rows of its own, restricted or not, is only marked `pinned`, so that
+    it is not copied into the store; nothing is read or written. One direction: a pinned
+    index stays pinned (ALREADY_PINNED). A reader that has not heard of
+    the change yet still reads the store correctly. A branch needs its first index
+    (NOT_BUILT) and is refused while a pass holds it (BUSY). A grant for somebody the org's
+    read rule does not admit, and a restriction, are refused on a branch that shares
+    (PIN_FIRST): pin it first."""
+
+    org: str
+    namespace: str
+
+
+class CodeRepoPinOutput(BaseModel):
+    org: str
+    namespace: str
+    # The store the branch read from until now.
+    store: str
+    # The chunk rows copied into the branch's own, over every chunk table.
+    chunks: int
 
 
 class CodeRepoRemoveInput(BaseModel):

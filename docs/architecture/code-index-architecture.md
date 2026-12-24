@@ -1647,6 +1647,21 @@ after one on N. Other processes keep the rows they read for up to
 | `code_commit_cache`                                            | RMT(`created_at`), `(org, namespace, key)`, by day, 7-day TTL                                 | Payloads one indexed commit fixes ([per-commit caches](#per-commit-caches)).                          |
 | `code_repair_done`                                             | RMT, keyed by namespace, Git head, path and tombstone identity and version                    | Exact tombstones a completed repair wrote. `code.branch.diff` uses them when checking publication.    |
 
+| `code_chunk_members` | RMT(`version`), `(org, namespace, embedding_model, path, chunk_id)` | A shared branch's own lines, kind, doc rows and commit of a chunk whose content is its store's rows, of every model (`embedding_model` is `''`). |
+
+A branch whose `loom.code_repos.content_store` names a store holds no `code_chunks` row. Every
+statement that reads its chunks (`CodeRepoBase.chunk_query_all`, `content_store.bind`) reads the
+store's partition limited to its member rows, answering in the branch's namespace; the vector
+legs scan the store's table itself and take the lines from the member rows afterwards. A write
+(`content_store.write_chunk_rows`) puts the member rows in first and then writes the store
+row of each new chunk, also when the store has it; a moved chunk writes its member row only.
+`store_sweep` frees the store under its lease (`code_store:<org>/<store>`, which a pin holds too) and deletes the rows no live member row
+names; a member row counts whatever its branch, except a branch that is `pinned` or
+restricted, so a branch registered while it runs is named by what it wrote. It reads no writer's clock: a DELETE changes only the parts that exist when it is
+submitted and reads the members as it runs, so a row it can take was inserted after its member
+row, and a row inserted later is not its to take. A test lists every statement that reads or writes a
+chunk table without that function, whatever the call that sends it (`tests/unit/test_code_chunk_read_guard.py`).
+
 Every column is in the generated [schema reference](../reference/schema.md). A trace or
 outcome row records who made the call: its session, client and principal
 ([agent-use telemetry](agent-use-telemetry.md)).

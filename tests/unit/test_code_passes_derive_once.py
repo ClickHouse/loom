@@ -752,6 +752,10 @@ async def test_the_loop_of_a_host_round_derives_the_configured_entries_once(
     assert derivations == [1], f"the loop derived the operator's entries {derivations[0]} times"
 
 
+async def _ready(*_: Any) -> bool:
+    return True
+
+
 async def _ingest_pass(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """One ingest pass in which no remote has a new commit: the namespaces whose fetch
     it reached. The first entry's fetch is where the registry gains the maintainer's
@@ -777,6 +781,8 @@ async def _ingest_pass(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     monkeypatch.setattr(ingest_pass.customer, "switched_off", on)
     monkeypatch.setattr(ingest_pass.erasing, "being_erased", on)
     monkeypatch.setattr(registry, "ensure_registered", _nothing)
+    # every live server reads the shared form: a new entry is decided, and its pass runs
+    monkeypatch.setattr("server.auth.machines.fleet_at", _ready)
     result = await ingest_pass.run_pass()
     assert not result.errors, result.errors
     return fetched

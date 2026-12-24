@@ -1,0 +1,480 @@
+"""How the store's operations hold the claim on a branch: one test for each way it can go wrong,
+over every operation that writes a shared branch's rows (`grants`, `content_store.routed`).
+
+1. A claim lost in the middle of an operation: nothing is written or published after it.
+2. A pin between the registry snapshot and the write: the write follows the route the claim
+   read, and without a claim a write of a shared branch is refused.
+3. A refusal after which nothing has changed.
+4. Two writers of one branch: the second is refused busy and changes nothing.
+
+Both authorities run the same tests (`LOOM_STORAGE_AUTHORITY`). `test_code_repo_remove.py` and
+`test_code_repo_access.py` hold the same four tests for the removal and the access change."""
+
+from __future__ import annotations
+
+from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import AsyncMock
+
+import pytest
+
+from server.code.app.index import (
+    entry_lock,
+    grants,
+    ingest_pass,
+    store_fill,
+    store_pin,
+    store_sweep,
+)
+from server.code.app.index import repo_registry as reg
+from server.code.app.index.entry_lock import EntryLockLost
+from server.code.app.index.pass_budget import CodeIngestResult, pass_budget
+from server.code.app.ingest import refresh_lease_name
+from server.code.domain.index import repos
+from server.code.store.index import CodeRepo, content_store
+from server.core.errors import ValidationError
+from server.settings import settings
+from tests.integration.store_writes import write_chunk_rows
+from tests.integration.test_code_content_store_live import MODEL
+from tests.integration.test_code_store_fill import (  # noqa: F401 (a fixture and its helpers)
+    _members,
+    _own,
+    _registry_of,
+    _store_rows,
+    _worker_pass,
+    env,
+)
+from tests.unit.code_fixtures import repo_config
+
+Driver = Callable[[Any], Awaitable[None]]
+
+
+@pytest.fixture
+async def scene(
+    env: Any,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> Any:
+    """The fill tests' index (`own`) and shared branch (`shared`), the leases the code takes as
+    claims, in order (`held`), and what a pin needs of the registry."""
+    repo, org, store, own, entries = env
+    held: list[Any] = []
+    take = entry_lock.take_claim
+
+    async def recording(org_: str, namespace: str, name: str, **kwargs: Any) -> Any:
+        held.append(await take(org_, namespace, name, **kwargs))
+        return held[-1]
+
+    monkeypatch.setattr(entry_lock, "take_claim", recording)
+    published: list[dict[str, Any]] = []
+
+    async def insert_row(self: Any, row: dict[str, Any]) -> None:
+        published.append(row)
+
+    monkeypatch.setattr(CodeRepo, "insert_code_repo_row", insert_row)
+    monkeypatch.setattr(settings, "code_scip_lock_dir", str(tmp_path))
+    monkeypatch.setattr("server.workers.registry.pass_deadline_seconds", lambda _name: 0.3)
+    monkeypatch.setattr(reg, "refresh_db_repos", AsyncMock(return_value=[]))
+
+    async def live_row(cfg: Any, _ch: Any = None) -> dict[str, Any]:
+        return {"org": org, "namespace": cfg.namespace, "content_store": cfg.content_store}
+
+    monkeypatch.setattr(reg, "live_row", live_row)
+    await repo.set_state(org, "shared", "git_head", "a" * 40)
+    return SimpleNamespace(
+        repo=repo,
+        org=org,
+        store=store,
+        own=own,
+        shared=entries[1],
+        entries=entries,
+        mp=monkeypatch,
+        held=held,
+        published=published,
+    )
+
+
+def _lose(held: list[Any]) -> None:
+    for lease in held:
+        lease.lost = True
+
+
+def _strictly_read_as(s: Any, store: str) -> None:
+    """The registry, read strictly under a claim, says `shared` reads from `store` now."""
+
+    async def read(**_: Any) -> list[Any]:
+        s.mp.setitem(repos._content_stores, (s.org, "shared"), store)
+        return []
+
+    s.mp.setattr(reg, "refresh_db_repos", read)
+
+
+async def _count(s: Any, table: str, ns: str) -> int:
+    row = await s.repo._ch.query_one(
+        f"SELECT count() AS n FROM loom.{table} FINAL WHERE org = {{o:String}}"
+        " AND namespace = {n:String}",
+        {"o": s.org, "n": ns},
+    )
+    return int(row["n"])
+
+
+async def _put(s: Any, ns: str = "shared") -> None:
+    """A chunk written as an index writes it: by the claim's route."""
+    await write_chunk_rows(s.repo, s.org, ns, new=[_own(s.org, "a.py", "f", "alpha", ns=ns)])
+
+
+async def _written_by_claim(s: Any, ns: str = "shared") -> None:
+    await content_store.write_chunk_rows(
+        s.repo, s.org, ns, new=[_own(s.org, "a.py", "f", "alpha", ns=ns)]
+    )
+
+
+# -- 1. A claim lost in the middle of an operation --------------------------------------------
+
+
+async def _pin_loses_its_claim(s: Any) -> None:
+    await _put(s)
+    copy = content_store.own_chunk_rows
+
+    async def losing(*args: Any, **kwargs: Any) -> int:
+        copied = await copy(*args, **kwargs)
+        _lose(s.held)  # the claim lapses after the copy of the first table
+        return copied
+
+    s.mp.setattr(content_store, "own_chunk_rows", losing)
+    with pytest.raises(EntryLockLost):
+        await store_pin.pin(s.shared)
+    assert s.published == [], "the registry row is not published after the loss"
+
+
+async def _pin_loses_its_claim_as_it_reads_the_row_it_publishes(s: Any) -> None:
+    await _put(s)
+    live_row, reads = reg.live_row, 0
+
+    async def losing(cfg: Any, ch: Any = None) -> dict[str, Any]:
+        nonlocal reads
+        reads += 1
+        row = await live_row(cfg, ch)
+        if reads == 2:  # the read under the account claim, the last before the write
+            _lose(s.held)
+        return row
+
+    s.mp.setattr(reg, "live_row", losing)
+    with pytest.raises(EntryLockLost):
+        await store_pin.pin(s.shared)
+    assert reads == 2 and s.published == [], "nothing is published after the loss"
+
+
+async def _writer_loses_its_claim(s: Any) -> None:
+    async with grants.branch_claim(s.org, "shared"):
+        _lose(s.held)
+        with pytest.raises(EntryLockLost):
+            await _written_by_claim(s)
+    assert await _count(s, "code_chunk_members", "shared") == 0
+    assert await _store_rows(s.repo, s.org, s.store) == {}
+
+
+async def _freeing_loses_a_branchs_claim(s: Any) -> None:
+    await s.repo.insert_rows("code_chunks", [_own(s.org, "a.py", "f", "alpha")])
+    await store_fill.fill_when_owed(s.own, s.repo, pass_budget())
+    marker = await s.repo.get_state(s.org, "own", store_fill.MARKER_KEY)
+    members = await _members(s.repo, s.org, "own")
+    stored = await _store_rows(s.repo, s.org, s.store)
+    _registry_of(s.mp, s.org, {"classification": "restricted"})
+    claimed = store_sweep._claimed
+
+    async def claimed_then_lost(*args: Any, **kwargs: Any) -> list[str]:
+        got = await claimed(*args, **kwargs)
+        _lose(s.held)  # a branch's claim is lost between its taking and the deletes
+        return got
+
+    s.mp.setattr(store_sweep, "_claimed", claimed_then_lost)
+    with pytest.raises(EntryLockLost):
+        await store_sweep.free_store(s.org, s.store)
+    assert await s.repo.get_state(s.org, "own", store_fill.MARKER_KEY) == marker
+    assert await _members(s.repo, s.org, "own") == members
+    assert await _store_rows(s.repo, s.org, s.store) == stored
+
+
+async def _pass_loses_a_branchs_claim(s: Any) -> None:
+    other = repo_config(org=s.org, namespace="shared2", repo="team/app", content_store=s.store)
+    s.mp.setitem(repos._content_stores, (s.org, "shared2"), s.store)
+    ran = _worker_pass(s.mp, [*s.entries, other])
+    stopped: list[str] = []
+
+    async def serving(cfg: Any, *_: Any) -> None:
+        if cfg.namespace != "shared":
+            ran.append(cfg.namespace)
+            return
+        lease = entry_lock._current.get()
+        assert lease is not None and lease.name == refresh_lease_name(s.org, "shared")
+        lease.lost = True
+        with pytest.raises(EntryLockLost):
+            await _put(s)
+        stopped.append(cfg.namespace)
+        raise EntryLockLost(cfg.namespace)
+
+    s.mp.setattr(ingest_pass, "_run_repo", serving)
+    await ingest_pass._run(CodeIngestResult())
+    assert stopped == ["shared"] and ran == ["own", "shared2"], "the others are served"
+
+
+LOST: dict[str, Driver] = {
+    "pin": _pin_loses_its_claim,
+    "pin, at its publication": _pin_loses_its_claim_as_it_reads_the_row_it_publishes,
+    "a writer of the branch (backfill, re-embed, describe, heal)": _writer_loses_its_claim,
+    "the freeing's claim on a branch": _freeing_loses_a_branchs_claim,
+    "the worker pass (poller, refresh, both authorities)": _pass_loses_a_branchs_claim,
+}
+
+
+@pytest.mark.parametrize("entry", list(LOST))
+async def test_a_claim_lost_in_the_middle_stops_the_operation(entry: str, scene: Any) -> None:
+    await LOST[entry](scene)
+
+
+async def test_a_registry_row_is_not_sent_once_a_lease_of_its_operation_is_lost(
+    env: Any,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The lease is lost while the governed write reads the stored row, after the caller's last
+    check: no attempt is sent, to the registry of either authority."""
+    from server.core import governance_journal
+
+    repo, org, _store, _own_cfg, _entries = env
+    lease: Any = SimpleNamespace(name="code_refresh", held=True)
+    governed = governance_journal.governed_write
+
+    async def losing(table: str, rows: Any, write: Any, **kwargs: Any) -> Any:
+        async def lost_first() -> Any:
+            lease.held = False
+            return await write()
+
+        return await governed(table, rows, lost_first, **kwargs)
+
+    monkeypatch.setattr(governance_journal, "governed_write", losing)
+    now = datetime.now(UTC).replace(microsecond=0, tzinfo=None)
+    row = {
+        "org": org,
+        "namespace": "shared",
+        "repo": "team/app",
+        "git_remote": "https://github.com/team/app.git",
+        "git_branch": "shared",
+        "row_kind": "page",
+        "created_by": "member",
+        "created_at": now,
+        "updated_at": now,
+        "pinned": 1,
+        "version": 1,
+    }
+    with entry_lock.fenced(lease), pytest.raises(EntryLockLost):
+        await repo.insert_code_repo_row(row)
+    assert await repo.code_repo_row(org, "shared") is None
+
+
+# -- 2. A pin between the snapshot and the write ----------------------------------------------
+
+
+async def _writer_follows_the_route_the_claim_read(s: Any) -> None:
+    _strictly_read_as(s, "")  # pinned since the snapshot, which still says shared
+    async with grants.branch_claim(s.org, "shared") as grant:
+        assert grant is not None and grant.values == ""
+        await _written_by_claim(s)
+    assert await _count(s, "code_chunks", "shared") == 1, "rows of its own"
+    assert await _count(s, "code_chunk_members", "shared") == 0
+    assert await _store_rows(s.repo, s.org, s.store) == {}
+
+
+async def _the_pass_follows_the_route_the_claim_read(s: Any) -> None:
+    _strictly_read_as(s, "")
+    claims = ingest_pass._Claims(CodeIngestResult(), takes=True)
+    try:
+        assert await claims.take(s.shared)
+        assert content_store.granted_route(s.org, "shared") == ""
+        await _written_by_claim(s)
+    finally:
+        await claims.close()
+    assert await _count(s, "code_chunks", "shared") == 1
+    assert await _count(s, "code_chunk_members", "shared") == 0
+    assert content_store.granted_route(s.org, "shared") is None
+
+
+async def _a_shared_branch_without_a_claim_is_refused(s: Any) -> None:
+    from server.code.app.index.ingest import ingest_file
+
+    with pytest.raises(content_store.NotGranted):
+        await _written_by_claim(s)
+    with pytest.raises(content_store.NotGranted):
+        await ingest_file(
+            s.repo,
+            s.org,
+            "shared",
+            path="a.py",
+            source=b"def f():\n    return 1\n",
+            commit_sha="1" * 40,
+            embedding_model=MODEL,
+        )
+    assert await _count(s, "code_chunk_members", "shared") == 0
+    assert await _store_rows(s.repo, s.org, s.store) == {}
+
+
+async def _an_undecided_operator_entry_is_refused(s: Any) -> None:
+    operator = repo_config(org=s.org, namespace="operator", repo="team/app", source="config")
+    s.mp.setattr(repos, "config_entries", lambda: [operator])
+    s.mp.setattr(repos, "_operator_routes", {})
+    s.mp.setattr(settings, "code_self_service_enabled", True)
+    with pytest.raises(content_store.NotGranted):  # no rows of its own on a guess
+        await _written_by_claim(s, "operator")
+    assert await _count(s, "code_chunks", "operator") == 0
+    s.mp.setattr(repos, "_operator_routes", {(s.org, "operator"): ""})  # decided: its own rows
+    await _written_by_claim(s, "operator")
+    assert await _count(s, "code_chunks", "operator") == 1
+
+
+ROUTED: dict[str, Driver] = {
+    "a writer of the branch (backfill, re-embed, describe, heal)": (
+        _writer_follows_the_route_the_claim_read
+    ),
+    "the worker pass (poller, refresh, both authorities)": (
+        _the_pass_follows_the_route_the_claim_read
+    ),
+    "any write of a shared branch without a claim": _a_shared_branch_without_a_claim_is_refused,
+    "an operator entry whose route is not decided": _an_undecided_operator_entry_is_refused,
+}
+
+
+@pytest.mark.parametrize("entry", list(ROUTED))
+async def test_a_write_takes_its_route_from_the_claim_or_is_refused(entry: str, scene: Any) -> None:
+    await ROUTED[entry](scene)
+
+
+# -- 3. A refusal after which nothing has changed ---------------------------------------------
+
+
+async def _a_pin_refused_changes_nothing(s: Any) -> None:
+    await _put(s)
+    members = await _count(s, "code_chunk_members", "shared")
+    s.mp.setattr(
+        reg,
+        "live_row",
+        AsyncMock(
+            return_value={"org": s.org, "namespace": "shared", "content_store": "", "pinned": 1}
+        ),
+    )
+    with pytest.raises(ValidationError, match="pinned already"):
+        await store_pin.pin(s.shared)
+    assert s.published == []
+    assert await _count(s, "code_chunks", "shared") == 0, "no copy, and no row deleted"
+    assert await _count(s, "code_chunk_members", "shared") == members
+
+
+async def _a_copy_refused_changes_nothing(s: Any) -> None:
+    await s.repo.insert_rows("code_chunks", [_own(s.org, "a.py", "f", "alpha")])
+    _registry_of(s.mp, s.org, {"pinned": True})
+    s.mp.setattr(reg, "live_row", AsyncMock(return_value={"org": s.org, "pinned": 1}))
+    await store_fill.fill_when_owed(s.own, s.repo, pass_budget())
+    assert await _store_rows(s.repo, s.org, s.store) == {}
+    assert await _members(s.repo, s.org, "own") == set()
+    assert await s.repo.get_state(s.org, "own", store_fill.MARKER_KEY) in ("", None)
+
+
+REFUSED: dict[str, Driver] = {
+    "pin": _a_pin_refused_changes_nothing,
+    "the copy into the store": _a_copy_refused_changes_nothing,
+}
+
+
+@pytest.mark.parametrize("entry", list(REFUSED))
+async def test_a_refusal_leaves_nothing_changed(entry: str, scene: Any) -> None:
+    await REFUSED[entry](scene)
+
+
+# -- 4. Two writers of one branch -------------------------------------------------------------
+
+
+async def _pin_while_held(s: Any) -> None:
+    await _put(s)
+    async with grants.refresh_claim(s.org, "shared"):
+        with pytest.raises(ValidationError, match="retry shortly"):
+            await store_pin.pin(s.shared)
+    assert s.published == [] and await _count(s, "code_chunks", "shared") == 0
+
+
+async def _writer_while_held(s: Any) -> None:
+    async with grants.refresh_claim(s.org, "shared"):
+        with pytest.raises(ValidationError, match="retry shortly"):
+            async with grants.branch_claim(s.org, "shared"):
+                raise AssertionError("a second writer of the branch ran")
+    assert await _count(s, "code_chunk_members", "shared") == 0
+
+
+async def _pass_while_held(s: Any) -> None:
+    async with grants.refresh_claim(s.org, "shared"):
+        claims = ingest_pass._Claims(CodeIngestResult(), takes=True)
+        assert await claims.take(s.shared) is False, "the branch waits for the next pass"
+        assert content_store.granted_route(s.org, "shared") is None
+
+
+async def _copy_while_held(s: Any) -> None:
+    await s.repo.insert_rows("code_chunks", [_own(s.org, "a.py", "f", "alpha")])
+    async with grants.copy_claim(s.org, "own"):
+        await store_fill.fill_when_owed(s.own, s.repo, pass_budget())
+    assert await _store_rows(s.repo, s.org, s.store) == {}
+    assert await _members(s.repo, s.org, "own") == set()
+
+
+async def _freeing_while_held(s: Any) -> None:
+    await s.repo.insert_rows("code_chunks", [_own(s.org, "a.py", "f", "alpha")])
+    await store_fill.fill_when_owed(s.own, s.repo, pass_budget())
+    members = await _members(s.repo, s.org, "own")
+    _registry_of(s.mp, s.org, {"classification": "restricted"})
+    async with grants.copy_claim(s.org, "own"):
+        await store_sweep.free_store(s.org, s.store)
+    assert await _members(s.repo, s.org, "own") == members != set()
+
+
+BUSY: dict[str, Driver] = {
+    "pin": _pin_while_held,
+    "a writer of the branch (backfill, re-embed, describe, heal)": _writer_while_held,
+    "the worker pass (poller, refresh, both authorities)": _pass_while_held,
+    "the copy into the store": _copy_while_held,
+    "the freeing's step on a branch": _freeing_while_held,
+}
+
+
+@pytest.mark.parametrize("entry", list(BUSY))
+async def test_a_second_writer_of_a_branch_is_refused_busy(entry: str, scene: Any) -> None:
+    await BUSY[entry](scene)
+
+
+async def test_a_request_waits_for_the_lease_no_longer_than_its_write_deadline_allows(
+    scene: Any,
+) -> None:
+    """With the wait of a whole pass (not shortened for the test), a pin in a request whose
+    write deadline leaves a second past the share kept for the writes is refused busy at
+    once, with nothing published, instead of holding the request for the pass."""
+    import asyncio
+    import time
+
+    from server.core import write_deadline
+
+    s = scene
+    s.mp.setattr("server.workers.registry.pass_deadline_seconds", lambda _name: 900.0)
+    holder = await entry_lock.take_claim(s.org, "shared", refresh_lease_name(s.org, "shared"))
+    token = write_deadline._deadline.set(
+        time.monotonic() + write_deadline.HANDOFF_BEFORE_DEADLINE_S + 1.0
+    )
+    try:
+        started = time.monotonic()
+        with pytest.raises(ValidationError) as busy:
+            async with asyncio.timeout(60):
+                await store_pin.pin(s.shared)
+        assert busy.value.to_detail()["code"] == "BUSY"
+        assert time.monotonic() - started < 30
+    finally:
+        write_deadline._deadline.reset(token)
+        await holder.release()
+    assert s.published == [], "nothing published"
