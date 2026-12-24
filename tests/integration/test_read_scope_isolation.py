@@ -241,7 +241,8 @@ _MODEL_FIELDS: dict[type, dict[str, Any]] = {
     # knowledge.links.confirm names its finding by a record address, which its model holds
     # to at least 10 characters; the gate refuses it before the finding is read.
     KnowledgeLinksConfirmInput: {"finding": "record:canary/canary/canary"},
-    # compliance.export: a window; the gate refuses it before the window is read.
+    # compliance.export: a window its model accepts; the walk's token is no org admin, so
+    # the role check refuses it first.
     ComplianceExportInput: {
         "since": "2026-01-01T00:00:00+00:00",
         "until": "2099-01-01T00:00:00+00:00",
@@ -536,7 +537,8 @@ def _payload(model: type, seed: _Seed, user_id: str) -> dict[str, Any] | None:
         # need be assigned.
         "readers": ["pages"],
         "profile_digests": ["a" * 64],
-        # instance.export: the gate refuses it before the platform-admin check.
+        # instance.export: orgs its model accepts; the walk's token is no platform admin, so
+        # the role check refuses it first.
         "orgs": [seed.org],
         # live.query: a stored result's handle, and the delegation ops: a PKCE challenge
         # and a consent id, each of the shape the server issues, so each model accepts
