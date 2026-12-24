@@ -1,10 +1,9 @@
 """A namespace that denies person grouping, against a ClickHouse server, through the
 application in this process over HTTP with sign-in required: `namespace.register` stores
-`deny` and `namespace.get` reads it back; a `knowledge.search` that counts a person field,
-and a `knowledge.query` facets plan that groups by one, are then refused with
-`person_grouping_denied`, and a `search.query` that counts one answers the refusal as its
-knowledge section's error and serves its memory section, each leaving an audit row that
-`audit.list` shows with the op and the fields and no person; a filter by one person, the
+`deny` and `namespace.get` reads it back; a `knowledge.search` or a `search.query` that
+counts a person field, and a `knowledge.query` facets plan that groups by one, are then
+refused with `person_grouping_denied`, each leaving an audit row that `audit.list` shows
+with the op and the fields and no person; a filter by one person, the
 counts of another field and a `count_distinct` over the person field are still served;
 and setting `allow` again serves the person counts. A collection's admin sets `deny`
 through `collection.settings_set` and `collection.list` reads it back; a viewer setting
@@ -128,7 +127,7 @@ async def test_a_denying_namespace_refuses_person_grouping_and_keeps_the_filter(
             "knowledge.search", 422, **search, facet_counts=["assignee", "component"]
         )
         grouped = await viewer.refused("knowledge.query", 422, **BY_ASSIGNEE)
-        across = await viewer.ok("search.query", **search, facet_counts=["assignee"])
+        across = await viewer.refused("search.query", 422, **search, facet_counts=["assignee"])
         one = await viewer.ok(
             "knowledge.search", **search, facets={"assignee": "u-ana"}, facet_counts=["component"]
         )
@@ -138,21 +137,12 @@ async def test_a_denying_namespace_refuses_person_grouping_and_keeps_the_filter(
         served = await viewer.ok("knowledge.search", **search, facet_counts=["assignee"])
         served_groups = await viewer.ok("knowledge.query", **BY_ASSIGNEE)
 
-    for refusal in (counted, grouped):
+    for refusal in (counted, grouped, across):
         assert (refusal["reason"], refusal["fields"], refusal["denied_in"]) == (
             "person_grouping_denied",
             ["assignee"],
             [ns],
         ), refusal
-    assert across["knowledge"]["error"].startswith(
-        f"VALIDATION_FAILED: grouping by the person facet 'assignee' is denied in '{ns}'"
-    ), across["knowledge"]
-    legs = {leg["leg"]: leg for leg in across["coverage"]["legs"]}
-    assert (legs["knowledge"]["state"], legs["knowledge"]["reason"]) == (
-        "unavailable",
-        "VALIDATION_FAILED",
-    )
-    assert "error" not in across["memory"] and legs["memory"]["state"] != "unavailable"
     assert _uris(one) == ["1", "3"]
     assert one["facet_counts"]["component"]["values"] == [
         {"value": "A", "count": 1},

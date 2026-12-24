@@ -260,14 +260,13 @@ until an administrator sets `deny`. Under `deny` in any namespace a request read
 `knowledge.search` `facet_counts` and a `knowledge.query` facets plan's `group_by` over
 a person field are refused with 422 `VALIDATION_FAILED`, reason
 `person_grouping_denied`, which names the refused `fields` and the namespaces that deny
-it (`denied_in`). In `search.query` the knowledge section answers that refusal as its
-error, and the other sections are served. Each denying namespace gets an audit row
-`knowledge.person_grouping_refused` naming the operation and the fields, never a
-person; a request with another fault, such as an unknown facet field, gets that refusal
-and leaves no row. A filter on one person (`facets: {"assignee": "<address>"}`), an aggregate over
-the field and counts over every other field still work. A count or group-by over a
-person field whose namespaces' setting cannot be read answers 503 `OVERLOADED`
-(`retry_after_s` 1).
+it (`denied_in`). `search.query` refuses such a count the same way, before any section
+runs. Each denying namespace gets an audit row `knowledge.person_grouping_refused`
+naming the operation and the fields, never a person; a request with another fault, such
+as an unknown facet field, gets that refusal and leaves no row. A filter on one person
+(`facets: {"assignee": "<address>"}`), an aggregate over the field and counts over every
+other field still work. A count or group-by over a person field whose namespaces'
+setting cannot be read answers 503 `OVERLOADED` (`retry_after_s` 1).
 
 An administrator of the namespace sets it through `namespace.register`, and an
 administrator of a collection through `collection.settings_set`. A call that sends the

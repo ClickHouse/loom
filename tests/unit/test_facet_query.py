@@ -563,8 +563,8 @@ def test_a_group_by_a_person_field_is_refused_where_the_namespace_denies_it(
     """A group-by over a person field is refused before the count set is read, while an
     aggregate over the field and a filter by one person are no grouping and are served."""
 
-    async def declared(org: str, sources: Any, **_: Any) -> tuple[dict[str, set[str]], bool]:
-        return {**{f: set(t) for f, t in DECLARED.items()}, "assignee": {"person"}}, False
+    async def declared(org: str, sources: Any, **_: Any) -> tuple[dict[str, DeclaredField], bool]:
+        return {**DECLARED, "assignee": DeclaredField(frozenset({"person"}))}, False
 
     async def denied_in(org: str, namespaces: Any) -> tuple[str, ...]:
         return ("eng",)

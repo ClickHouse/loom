@@ -76,13 +76,7 @@ import { useLastPageFocus } from "../lib/useLastPageFocus";
 import { usePlaceSources } from "../lib/usePlaceSources";
 import { useRowNav } from "../lib/useRowNav";
 import { MAYBE_DELETED } from "./DocumentAtTime";
-import {
-  facetTypes,
-  LibraryFacets,
-  personGroupingRefusal,
-  useCountedFields,
-  useFacetFields,
-} from "./LibraryFacets";
+import { facetTypes, LibraryFacets, personGroupingRefusal, useCountedFields, useFacetFields } from "./LibraryFacets";
 import { PassageFilterRow, passageFiltersSent, usePassageFilters } from "./LibraryPassageFilters";
 import { LiveSourcePicker, LiveSourceResults } from "./LiveSourcePicker";
 

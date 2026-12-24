@@ -23,14 +23,15 @@ from server.identity.app import facet_grouping
 from server.identity.domain.facet_grouping import FACET_GROUPING_MIGRATION, denies, served
 from server.identity.store import namespaces as namespaces_repo
 from server.knowledge.app import coverage_sources, facet_reads
+from server.knowledge.domain.facet_counts import DeclaredField
 from server.knowledge.store import source_rules
 from server.observability import audit
 from server.observability.budget_shape import budget_shape_var
 
 KNOWN = {
-    "assignee": frozenset({"person"}),
-    "component": frozenset({"keyword"}),
-    "reviewer": frozenset({"keyword", "person"}),
+    "assignee": DeclaredField(frozenset({"person"})),
+    "component": DeclaredField(frozenset({"keyword"})),
+    "reviewer": DeclaredField(frozenset({"keyword", "person"})),
 }
 MIGRATION_FILE = f"{FACET_GROUPING_MIGRATION:03d}_namespace_facet_person_grouping.sql"
 
@@ -185,11 +186,12 @@ async def test_no_person_field_or_no_denying_namespace_is_no_refusal(
 async def test_a_search_filters_by_one_person_and_refuses_counting_them(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def live(org: str, namespaces: Any, **_: Any) -> dict[tuple[str, str], str]:
-        return {("eng", "tickets"): "sid-1"}
+    async def live(org: str, namespaces: Any, *, kinds: Any = ()) -> dict[tuple[str, str], str]:
+        # No source here is of a kind that ships default facets.
+        return {} if kinds else {("eng", "tickets"): "sid-1"}
 
-    async def declared(org: str, sources: Any, **_: Any) -> tuple[dict[str, set[str]], bool]:
-        return {f: set(t) for f, t in KNOWN.items()}, False
+    async def declared(org: str, sources: Any, **_: Any) -> tuple[dict[str, DeclaredField], bool]:
+        return dict(KNOWN), False
 
     monkeypatch.setattr(coverage_sources, "live_sources", live)
     monkeypatch.setattr(source_rules, "declared_facets", declared)
