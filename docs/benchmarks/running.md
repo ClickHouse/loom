@@ -1387,6 +1387,7 @@ pids=$(mktemp)
 PYTHONPATH=$PWD .venv/bin/python bench/search_speed.py proxy --listen 18472 \
     --target 127.0.0.1:18471 &
 echo $! >> "$pids"
+# no background work and no model call, so the clocks measure Loom's own time
 serve() {   # serve <checkout> <port>
     (cd "$1" && LOOM_CH_PORT=18472 LOOM_BUILD_COMMIT=$(git describe --always --dirty) \
         LOOM_INSTANCE_LABEL="iso:search-speed:$2" LOOM_AUTH_REQUIRED=false \
