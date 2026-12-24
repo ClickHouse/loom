@@ -1026,6 +1026,11 @@ export interface KnowledgeDocument {
   /** The frontmatter properties of the revision read; null for a copy of a source and on
    *  a read of the past that returns no text. */
   properties?: Record<string, string> | null;
+  /** The facet values its source's profile read of it, by field, each list sorted; absent
+   *  when it has none, on a read of the past and from an older server. */
+  facets?: Record<string, string[]> | null;
+  /** With `explain: "facets"`: where each facet value came from. */
+  facet_explain?: FacetExplain[] | null;
   /** With `include_hidden`: each passage the original hid, with its offsets in `content`. */
   hidden_passages?: HiddenPassage[];
   /** How many passages the original hid are left out of the text, the whole text's count
@@ -1062,6 +1067,29 @@ export interface KnowledgeDocument {
   discussion?: DiscussionDocument | null;
   /** The request's fields this server did not apply. */
   ignored_args?: string[];
+}
+
+/** Where one facet value of a document came from (`facet_explain` of `knowledge.get`). */
+export interface FacetExplain {
+  field: string;
+  value: string;
+  /** keyword, enum, number, version, datetime, duration, boolean, person or address. */
+  type: string;
+  rule_id: string;
+  /** `metadata.<path>`, `title`, `text` or `derived`. */
+  input: string;
+  /** The value's characters in the title, or in the text the answer serves (its hidden passages left
+   *  out): start, end. Absent unless the value was read from the revision served, and when a
+   *  passage the answer leaves out overlaps the value. */
+  span?: [number, number] | null;
+  /** Up to 160 characters of the title or text at `span`, sent with the span. */
+  excerpt?: string | null;
+  /** The map entry that gave the value, by its index in the rule. */
+  entry?: number | null;
+  /** The template generation the document matched. */
+  generation?: string | null;
+  /** The facet fields a derived value was computed from. */
+  inputs?: string[] | null;
 }
 
 /** A passage of a document's text that its original file hid. */
@@ -1174,6 +1202,8 @@ export async function getKnowledge(
     /** At most this many characters in the answer: a longer text is served a page at a
      *  time, and `cut.next` reads on (`readNextPage`). */
     replyChars?: number;
+    /** `facets`: also where each facet value came from, in `facet_explain`. */
+    explain?: "facets";
   } = {},
 ): Promise<KnowledgeDocument> {
   return post<KnowledgeDocument>(
@@ -1189,6 +1219,7 @@ export async function getKnowledge(
       ...(opts.includeTurns ? { include_turns: true } : {}),
       ...(opts.turnsCursor ? { turns_cursor: opts.turnsCursor } : {}),
       ...(opts.replyChars ? { reply_chars: opts.replyChars } : {}),
+      ...(opts.explain ? { explain: opts.explain } : {}),
     },
     opts.signal,
   );

@@ -242,7 +242,8 @@ def render(
     callers: list[dict[str, Any]],
     token_budget: int,
 ) -> str:
-    """The briefing as markdown, whole sections trimmed from the bottom."""
+    """The briefing as markdown, whole sections trimmed from the bottom. The coding-agent
+    plugins read its files with lines out of the text (`briefingPaths`, lib/code-answer.mjs)."""
     from server.code.app.index.packs import estimate_tokens, fit_pack_budget
 
     lines = [

@@ -24,7 +24,7 @@ from server.core.content_tag import CONTENT
 from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.memory.api.models_trust import DecisionTrustOptional, without_unset_trust
 from server.operations.arguments import PerItemInput
-from server.operations.base import MCP_HIDDEN
+from server.operations.base import LEDGER_WITHHELD, MCP_HIDDEN
 from server.operations.read_projection import ProjectedRow, project
 from server.operations.reply_shape import ReplyResume
 
@@ -159,7 +159,7 @@ class ConflictsResolveInput(BaseModel):
     # Why; appended to the `source_trace` of the rows it supersedes or tombstones and
     # stored on allowlist rows (first 512 characters). Required for an allow of two
     # definitions and for a confirm.
-    reason: str = ""
+    reason: Annotated[str, LEDGER_WITHHELD] = ""
     # Who resolved it, recorded beside `reason` on a superseded or tombstoned row (first
     # 128 characters); not checked against the token. Unused by `allow` and `confirm`,
     # which record the token's actor, and then named in `ignored_args`.

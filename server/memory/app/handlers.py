@@ -63,6 +63,7 @@ from server.memory.app import (
     past_time,
     pg_admission,
     private_notes,
+    searched,
     webhooks,
 )
 from server.memory.app.code_state import (
@@ -97,6 +98,7 @@ from server.memory.domain.past_time import Verdict
 from server.memory.domain.record_kinds import KINDS
 from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.domain.resolved_head import assert_head_at
+from server.memory.domain.search_types import NotesRead
 from server.memory.domain.served import served_totals
 from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.memory.domain.webhook_events import memory_change
@@ -124,6 +126,8 @@ from server.observability.budget_shape import current_budget_shape, note_budget_
 from server.settings import settings
 
 log = logging.getLogger(__name__)
+
+MEMORY_PIN = "memory.pin"
 
 
 # Leaf module (no internal imports) shared with memory.app.retrieval to
@@ -764,23 +768,31 @@ async def handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
 
 async def handle_memory_get_op(input: MemoryGetInput) -> MemoryGetOutput:
     """The memory.get op: `handle_memory_get`, and for a key the namespace holds no row of,
-    the caller's own private note under it. Only the op answers a note: a handler that
-    reads a team's row in process never gets one."""
+    the caller's own private note under it, else where it looked (`searched`). Only the op
+    answers a note: a handler that reads a team's row in process never gets one."""
     out = await handle_memory_get(input)
+    if out.found:
+        return out
     another_time = any(v is not None for v in (input.as_of, input.known_as_of, input.version))
-    if out.found or another_time or input.agent == "*":
-        return out
-    unread = MemoryGetOutput(found=False)
-    note = await private_notes.beside("memory.get", functools.partial(_own_note, input), unread)
-    if note is None:
-        return out
-    # For a person who has none too: the team's ledger shows the budget of each call. Last:
-    # the read of a note notes the shape of its own kind.
-    note_budget_shape("private")
-    if note is unread:
+    notes: NotesRead = ""
+    if not another_time and input.agent != "*":
+        unread = MemoryGetOutput(found=False)
+        note = await private_notes.beside("memory.get", functools.partial(_own_note, input), unread)
+        if note is not None:
+            # For a person who has none too: the team's ledger shows the budget of each call.
+            # Last: the read of a note notes the shape of its own kind.
+            note_budget_shape("private")
+            if note.found:
+                return note
+        notes = "failed" if note is unread else "read"
+    told = await searched.told(
+        "memory.get", input.org, input.namespace, [input.namespace], notes=notes
+    )
+    if told.own != told.team:
         # The team's ledger does not say that this caller has notes to read.
         request_work.file_in(input.org, SENTINEL)
-    return note if note.found else out
+    out.searched = told.own
+    return out
 
 
 async def _own_note(input: MemoryGetInput) -> MemoryGetOutput | None:
@@ -1048,11 +1060,17 @@ async def _read_flagged_fields(
         out.shared = copy is not None and copy["tombstoned_at"] is None
 
 
-async def handle_memory_pin(input: MemorySetInput) -> MemorySetOutput:
+async def handle_memory_pin_op(input: MemorySetInput) -> MemorySetOutput:
+    """memory.pin over the wire: its label is computed as memory.set's is
+    (`write.handle_memory_set_op`)."""
+    return await handle_memory_pin(input, labelled=True)
+
+
+async def handle_memory_pin(input: MemorySetInput, *, labelled: bool = False) -> MemorySetOutput:
     """Explicit-save variant. Forces `pinned=True`; otherwise shares the
-    `memory.set` write path."""
+    `memory.set` write path, `labelled` as it takes it."""
     input.pinned = True
-    return await handle_memory_set(input, op="memory.pin", retry_what="the pin")
+    return await handle_memory_set(input, op=MEMORY_PIN, retry_what="the pin", labelled=labelled)
 
 
 async def handle_memory_unpin(input: MemoryUnpinInput) -> MemoryUnpinOutput:
@@ -2163,6 +2181,9 @@ def _touch_rows(
         version = version_over(existing)
         # Mirror every persisted column; only the touch deltas override.
         overrides: dict[str, Any] = {"version": version, "expires_at": new_expires_at}
+        if input.clear_expiry:
+            # They told how and why the expiry just cleared would end the row.
+            overrides |= {"on_expire": "", "expire_reason": ""}
         if input.on_expire:
             overrides["on_expire"] = input.on_expire
         if input.expire_reason:

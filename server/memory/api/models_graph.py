@@ -18,7 +18,7 @@ from server.memory.api.models_kinds import StatusSet
 from server.memory.api.models_trust import DecisionTrustOptional
 from server.memory.api.models_upstream import NotLive, SettledNote
 from server.operations.arguments import PerItemInput
-from server.operations.base import MCP_HIDDEN
+from server.operations.base import LEDGER_WITHHELD, MCP_HIDDEN
 from server.operations.reply_shape import ReplyResume
 
 
@@ -319,14 +319,14 @@ class MemoryLinkInput(BaseModel):
     # with a label.
     relation: str = ""
     # Free-text label stored on the edge and returned by memory.provenance.
-    label: str = ""
+    label: Annotated[str, LEDGER_WITHHELD] = ""
     # Why this edge exists, in one human-readable sentence, and the concrete
     # observations that support it. Similarity is a discovery hint, not a
     # relationship: an edge should be explainable to the reader who finds it
     # in memory.provenance a month later.
-    explanation: str = Field(default="", max_length=2000)
+    explanation: Annotated[str, LEDGER_WITHHELD] = Field(default="", max_length=2000)
     # Up to 10 supporting observations; each is trimmed to 500 chars, blanks dropped.
-    evidence: list[str] = Field(default_factory=list, max_length=10)
+    evidence: Annotated[list[str], LEDGER_WITHHELD] = Field(default_factory=list, max_length=10)
     # Confidence that the RELATIONSHIP holds — not confidence in either memory.
     confidence: float = Field(default=1.0, ge=0.0, le=1.0)
     # The run that asserted the edge (run.begin); joins the edge to its ledger.

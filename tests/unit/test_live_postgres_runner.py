@@ -22,7 +22,7 @@ from asyncpg.pgproto import types as pgtypes
 
 from server.clients import upstream_draw
 from server.core import upstream_budget
-from server.live.app import broker, search_ops
+from server.live.app import broker, registrations, search_ops
 from server.live.app.engines import postgres
 from server.live.domain import jsonrows, sqltext
 from server.live.domain.model import Leg, LegResult, Param
@@ -41,6 +41,8 @@ from tests.fixtures.live.registrations import reach
 REG = postgres_registration()
 ROW = pg_source_row(REG)
 OP = pg_operation()
+# The pin itself, which `serve` replaces with one that admits every address.
+_PIN = registrations.pin
 
 
 def _leg(**kw: Any) -> Leg:
@@ -112,6 +114,28 @@ async def test_an_operation_runs_once_in_a_read_only_transaction_that_rolls_back
         ("cursor", (2,), 256),
         ("rollback",),
     ]
+
+
+async def test_a_plain_source_runs_only_while_its_host_resolves_to_loopback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    held = FakePool(Script(rows=[(2, "b")]))
+    looked = serve(monkeypatch, pg_source_row(REG, secure=0), held)
+    addresses = {"pg.example.com": "127.0.0.1"}
+
+    async def vet(org: str, host: str) -> tuple[str, tuple[str, ...]]:
+        return "", (addresses[host],)
+
+    monkeypatch.setattr(registrations, "vet", vet)
+    monkeypatch.setattr(registrations, "pin", _PIN)
+    [result] = await _run(_leg())
+    assert result.state == "searched" and looked == ["127.0.0.1"]
+    addresses["pg.example.com"] = "203.0.113.9"
+    registrations._PINS.clear()  # as after the 5 s a pin is kept
+    [result] = await _run(_leg())
+    assert (result.state, result.reason) == ("unavailable", "registration_refused")
+    assert looked == ["127.0.0.1"] and held.acquired == 1
+    assert broker._breaker(REG).state == "CLOSED"
 
 
 async def test_a_budget_refusal_opens_no_connection(

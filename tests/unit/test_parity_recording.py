@@ -66,7 +66,7 @@ def test_times_read_in_utc_and_unknown_keys_are_ignored(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("fields", "names"),
     [
-        ({"kind": "check"}, "kind 'check' is not one this replay reads"),
+        ({"kind": "survey"}, "kind 'survey' is not one this replay reads"),
         ({"query_id": "has space"}, "query_id"),
         ({"query_id": None}, "query_id"),
         ({"class": "other"}, "class 'other'"),

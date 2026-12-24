@@ -104,6 +104,7 @@ export function isMemoryNamespace(namespace: string, mine: readonly MyNamespaceE
  *  or the tracker plane and works on a code or tracker namespace. */
 const MEMORY_VIEWS: ReadonlySet<View> = new Set<View>([
   "memories",
+  "clean-up",
   "recall",
   "copy-rules",
   "profile",

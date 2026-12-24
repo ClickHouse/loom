@@ -742,8 +742,9 @@ same 409. Both 404s carry the `memory_id`. A repeat writes no record and finishe
 write an earlier attempt left undone. A mark always beats a later write by the decision
 extractor; any other write after a review's record (a person's edit, another path's
 reject) wins over it. The audit row (`decision.review`) names the decision, the action,
-the hashes, the record, whether the caller took part, and for a withdraw whether it
-reopened the decision as an admin; never the reason, the note or a field's text.
+the record, whether the caller took part, and for a withdraw whether it reopened the
+decision as an admin; never the reason, the note, a field's text or the decision's
+hashes, which the review's record keeps.
 
 | Surface        | Confirm, correct, mark wrong or withdraw                                                                                                                                |
 | -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -796,6 +797,20 @@ lists the three newest, and `names_replaced_more` counts the rest of the 20 newe
 Both fields are left out when there is nothing to say, and a read of a `high` memory without
 its value has neither.
 
+**Where it shows.** The hits of `memory.search`, `loom_search` and `memory.for_file` carry the
+newest mark alone in `names_replaced`, with a shorter `text`, and count the others in
+`names_replaced_more`. The lines printed for an agent (`context.pack`, `loom_search`,
+`memory.for_file` and the coding-agent plugins that print them) say it after the label and
+before the memory's own text: "names `REDIS_URL`; a decision about Redis was replaced on 3
+December (acme/decisions/session-store)". In the dashboard, the
+memory's drawer has a line for each mark with a link to the decision. The memories of a
+namespace that carry one are listed by
+[`namespace.worklist`](../namespaces-and-sharing.md#names-of-a-replaced-decision-in-the-worklist),
+`loom worklist --kind names_replaced` and the Review queue. `memory.ask`, a read for a past
+time and the rows a search answers in `taken_up_results` carry none. A
+[private note](../../architecture/security.md#private-notes) is marked by the decisions of the
+team it is about, for its owner alone, and no list names it.
+
 **When.** A decision, a preference or a memory tagged `constraint` that applies to the whole
 namespace got another text, was superseded or was set aside, after the memory was last
 written or confirmed. A memory with a `repo:` tag is marked by the decisions of its own
@@ -822,6 +837,8 @@ A read looks up how the namespace uses at most eight names, and the process keep
 for ten minutes. A memory that uses more of them gets the marks of the first eight, with
 `names_replaced_unread` in `degraded`, and its next read looks up the names after those. The
 same entry stands for a mark whose texts could not all be read; the other marks are served.
+Of a page of hits, the first 20 of each namespace that use such a name are checked, and the
+entry stands for the rest.
 
 Replacements made before the upgrade count too: an older note can be marked at its first
 read. _Still true_ or a corrected text clears it.
@@ -838,7 +855,9 @@ Not found:
 - a replaced decision past the newest 4,000 of a namespace, or past the newest 2,000 that
   dropped a name (`loom.memory.names_replaced.cut`, in
   [telemetry](../observability/telemetry.md#retrieval-quality));
-- a name past the first 4,000 characters of either text.
+- a name past the first 4,000 characters of either text;
+- in the hits of a search and in the lists, a name past the first 1,200 characters of the
+  memory.
 
 How often a mark is worth a look is measured on a labelled set:
 [names a replaced decision was about](../../benchmarks/running.md#names-a-replaced-decision-was-about).
@@ -1248,8 +1267,9 @@ The four operations are not MCP tools of the default listings; call them by name
 ## The audit log
 
 Every write that creates or changes memory leaves one hash-only row in `loom.audit_log`
-(key, id, content hash, actor, source class, verdict; never the value). Hourly
-checkpoints chain the log. See [audit](../observability/audit.md).
+(key, id, content hash, actor, source class, verdict; never the value, and no content
+hash of a `high` row). Hourly checkpoints chain the log. See
+[audit](../observability/audit.md).
 
 ## Limits
 

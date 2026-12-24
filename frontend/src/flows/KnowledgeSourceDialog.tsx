@@ -38,7 +38,7 @@ import { useStore } from "../lib/state";
 import { useAbortableEffect, useMounted } from "../lib/hooks";
 import { useReadableRepos } from "../lib/readableRepos";
 import { useSourceAccount } from "./SourceAccountField";
-import { SourceRegistrationFields, type SetField } from "./SourceRegistrationFields";
+import { DatabaseRefusal, SourceRegistrationFields, type SetField } from "./SourceRegistrationFields";
 import { SourceLinkPreview, validateSourceLinkPreview } from "./SourceLinkPreview";
 import { SlackAttestation, SlackRefusal } from "./SlackNotice";
 import { SlackPrivateChannels, useClassification } from "./SlackPrivateChannels";
@@ -58,6 +58,7 @@ import {
   channelName,
   CLEARED_CREDENTIAL,
   copiesWords,
+  databaseNotDataSource,
   emptyAssignmentDraft,
   emptySourceForm,
   formFollowStore,
@@ -68,10 +69,12 @@ import {
   missingScopeLine,
   normalisedName,
   NOTHING_CHANGED,
+  notionWorkspace,
   notRemovedForGoodMessage,
   probeReach,
   REMOVAL_WORDS,
   removedForGoodMessage,
+  replaceDatabaseRow,
   retiredMessage,
   retireRetentionLines,
   rotateCredentialLabel,
@@ -384,6 +387,8 @@ function SourceRegistration({
   } | null>(null);
   const [busy, setBusy] = useState<"check" | "add" | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // A database's id pasted as an excluded data source: its data sources, to put in its place.
+  const [database, setDatabase] = useState<{ database: string; dataSources: string[] } | null>(null);
   // An add an older server stored without some of the fields it was sent: the source
   // exists, so the dialog says what it lacks and offers Close, never Add again.
   const [addedWithout, setAddedWithout] = useState<NotAppliedError | null>(null);
@@ -394,6 +399,7 @@ function SourceRegistration({
       setError(null);
       setRefusal(null);
       setWithdrawn(null);
+      setDatabase(null);
     }
     // A slack statement never outlives the channels, window or notice it was given for.
     setForm((f) =>
@@ -455,7 +461,7 @@ function SourceRegistration({
   const accountReady = !connected || account.ready;
   const currentFingerprint = useRef(fingerprint);
   currentFingerprint.current = fingerprint;
-  const usesLinks = form.inputMode === "links" && !sharedOnlyKind(form.kind);
+  const usesLinks = form.inputMode === "links" && !sharedOnlyKind(form.kind) && !notionWorkspace(form);
   const previewReady = !usesLinks || (preview?.fingerprint === fingerprint && preview.valid);
   // The check answered for the form, account and destination as they are now.
   const answered =
@@ -511,6 +517,7 @@ function SourceRegistration({
     setBusy(dryRun ? "check" : "add");
     setError(null);
     setRefusal(null);
+    setDatabase(null);
     setDropped(false);
     setAudienceChanged(false);
     const controller = new AbortController();
@@ -597,7 +604,9 @@ function SourceRegistration({
       // A refused add preserves the draft; it never switches account or content.
       if (dryRun) setChecked(null);
       const lines = slack ? slackRefusalLines(e) : null;
+      const pasted = notionWorkspace(form) ? databaseNotDataSource(e) : null;
       if (lines) setRefusal(lines);
+      else if (pasted) setDatabase(pasted);
       else setError(humanizeError(e));
     } finally {
       running.current = false;
@@ -827,6 +836,18 @@ function SourceRegistration({
         <SourceLinkPreview links={preview.links} expectedKind={form.kind} />
       )}
       {refusal && <SlackRefusal lines={refusal} />}
+      {database && (
+        <DatabaseRefusal
+          refusal={database}
+          onReplace={() => {
+            set(
+              "excludedDataSources",
+              replaceDatabaseRow(form.excludedDataSources, database.database, database.dataSources),
+            );
+            setDatabase(null);
+          }}
+        />
+      )}
       {error && <ErrorNote>{error}</ErrorNote>}
     </DialogFrame>
   );

@@ -264,6 +264,9 @@ class ContextClient:
             three namespaces the caller took up, each line naming its namespace
             and writer, at most 300 tokens on top of token_budget. Sent only
             when set; unset, the pack reads the deployment's default scope.
+          The pack of a person who keeps private notes about the namespace has a
+            private_notes section after memories, for them alone, on top of
+            token_budget; `only_sections=["memories"]` brings it too.
           reviewed_only: keep only memory rows that a person other than their
             writer attested at their current content. The memories, decisions
             and taken_up_memories sections are filtered; every other section is

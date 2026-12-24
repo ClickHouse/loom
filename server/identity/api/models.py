@@ -22,6 +22,7 @@ from server.identity.api.models_attribution import (
     OptOutRemoveField,
     PreviewShaField,
 )
+from server.identity.domain.clean_up import CleanUpAuto
 from server.knowledge.api.models_anchors import DocumentRulesOut
 from server.knowledge.domain.lifecycle import PREFERRED_MAX
 from server.memory.api.models_common import ChecksHeld
@@ -32,7 +33,7 @@ from server.memory.domain.curator import Mode as CuratorMode
 from server.memory.domain.proposal_policy import ProposalPolicy
 from server.memory.domain.rerank_names import RerankName
 from server.operations.arguments import PerItemInput
-from server.operations.base import MCP_HIDDEN, GrantRoleStr
+from server.operations.base import LEDGER_WITHHELD, MCP_HIDDEN, GrantRoleStr
 from server.operations.reply_shape import ReplyResume
 
 VisibilityStr = Literal["private", "public"]
@@ -357,6 +358,18 @@ class NamespaceRegisterInput(BaseModel):
             "None keeps the stored rule."
         ),
     )
+    clean_up_auto: CleanUpAuto | None = Field(
+        default=None,
+        description=(
+            "Whether Loom expires memories here on its own once a day: '' (the default) does "
+            "not, `misleading` expires those agents reported as misleading at least twice and "
+            "more often than used, `misleading_and_unused` also those served on 10 or more of "
+            "the last 90 days and never used. At most 50 a day, never one a person wrote, "
+            "changed, pinned or verified, and each can be restored for 14 days. Refused with "
+            "422 `RETENTION_APPLIES` where the namespace removes memories by age. None keeps "
+            "the stored choice."
+        ),
+    )
     # The namespace's archive; each written once every replica runs its migration (503
     # `OVERLOADED` until then).
     archived_on: ArchivedOnField = None
@@ -388,6 +401,8 @@ class NamespaceRegisterOutput(BaseModel):
     review_policy: str = "off"
     # The memory protection stored by this write: `off`, or the stored word.
     memory_protection: str = "off"
+    # The automatic clean-up stored by this write; '' is off.
+    clean_up_auto: CleanUpAuto = ""
     # The namespace's document rules as stored, when the call named `document_repo`,
     # `document_auto_anchors`, `protected_prefixes` or `document_review`; None otherwise.
     document_rules: DocumentRulesOut | None = None
@@ -431,6 +446,8 @@ class _NamespaceEntry(BaseModel):
     # Whether only a person may change a memory a person pinned or verified: `off` for a
     # row that never set the rule, else the stored word (`people`).
     memory_protection: str = "off"
+    # What the automatic clean-up expires here; '' is off.
+    clean_up_auto: CleanUpAuto = ""
     # False when user-correction counting is off here; None when never set.
     user_corrections: bool | None = None
     # False when link and kind suggestions are off here; None when never set.
@@ -575,6 +592,8 @@ class NamespaceGetOutput(AudienceEcho):
     # Whether only a person may change a memory a person pinned or verified: `off` for a
     # row that never set the rule, else the stored word (`people`).
     memory_protection: str | None = None
+    # What the automatic clean-up expires here; '' is off.
+    clean_up_auto: CleanUpAuto | None = None
     # Whether every replica runs a build that keeps the protection, which `people` waits
     # for.
     memory_protection_ready: bool = False
@@ -1051,8 +1070,9 @@ class NamespaceRestoreInput(BaseModel):
     # in `~derived`); created (with the caller as admin) when absent, and reactivated when
     # soft-deleted.
     target_namespace: str
-    # A `namespace.snapshot` output, unchanged.
-    payload: NamespaceSnapshotOutput
+    # A `namespace.snapshot` output, unchanged. It holds `high` rows' values, which a
+    # snapshot reads with an audit row each, so the ledger row keeps only its length.
+    payload: Annotated[NamespaceSnapshotOutput, LEDGER_WITHHELD]
     # Rebind every memory row's `agent` to this when set; default preserves source.
     rebind_agent: str | None = None
 

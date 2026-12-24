@@ -6,9 +6,10 @@
 // query. Injects the records the session was not shown since its last
 // compaction (lib/shown-records.mjs; each plane's under its tag, memories that
 // answer alone under none): the home namespace's only when memory is not
-// abstaining and its retrieval_confidence clears the bar, the rows of the
-// namespaces the user took up after them, on the server's own verdict for
-// each namespace (lib/prompt-recall.mjs). Whole
+// abstaining and its retrieval_confidence clears the bar, the person's own
+// private notes about the namespace by the same rule on the verdict of their
+// own search, the rows of the namespaces the user took up after them, on the
+// server's own verdict for each namespace (lib/prompt-recall.mjs). Whole
 // records (one is cut, at a sentence and with its key, only when it is the one
 // record there is to give), and none that states code as it was before a
 // change the checkout's HEAD already holds. A record linked to a file of the
@@ -48,8 +49,8 @@
 //   LOOM_PROMPT_CONTEXT=off            never, whatever the mode above, and no team
 //                                      vocabulary (the install option `prompt_context`)
 //   LOOM_VOCABULARY=off                no team vocabulary (the install option `vocabulary`)
-//   LOOM_PROMPT_RECALL_MIN_CONF=0.5    skip the home namespace's records below this
-//                                      retrieval_confidence
+//   LOOM_PROMPT_RECALL_MIN_CONF=0.5    skip the home namespace's records and the private
+//                                      notes below this retrieval_confidence
 //   LOOM_PROMPT_RECALL_TOP_K=3         hits per plane
 //   LOOM_PROMPT_RECALL_BUDGET=600      context.pack token_budget
 //   LOOM_PROMPT_RECALL_MAX_CHARS=1600  injected text cap; a record that does not fit is left
@@ -104,7 +105,15 @@ import {
   sentQuery,
 } from "../lib/prompt-recall.mjs";
 import { sessionPathKeys } from "../lib/session-paths.mjs";
-import { answeredCall, mayRecall, noteAdded, noteCall, noteSilent, recallHeaders } from "../lib/recall-gate.mjs";
+import {
+  answeredCall,
+  likelyUsedLib,
+  mayRecall,
+  noteAdded,
+  noteCall,
+  noteSilent,
+  recallHeaders,
+} from "../lib/recall-gate.mjs";
 import { readCache } from "../lib/repo-due.mjs";
 import { stripSwitch } from "../lib/session-switches.mjs";
 import { addShown, compactedAt, shown } from "../lib/shown-records.mjs";
@@ -246,13 +255,14 @@ function triggerOf({ firstDone, memories, step }) {
 }
 
 /** The prompt's recall, or null where its gates or the session's pause (`paused`) keep it
- *  from running. {res, refused, cites, whole, text, silent}: the pack's answer (null when
- *  none came), whether the server refused its token for good (refusedToken), the citations
- *  of the records it adds and of those it gives whole (renderRecall's), the text to print,
- *  and with no text the reason (noteSilent). `vocabulary`: the session holds a
- *  match file, so the pack is asked for the server's vocabulary decision less `seen`.
- *  `step`: readTopic's answer under `topic`, else null. `topic`: the gate's state where the
- *  records this recall adds count toward its limit, else null. */
+ *  from running. {res, refused, cites, whole, printed, text, silent}: the pack's answer
+ *  (null when none came), whether the server refused its token for good (refusedToken), the
+ *  citations of the records it adds and of those it gives whole, the records it prints
+ *  (renderRecall's), the text to print, and with no text the reason (noteSilent).
+ *  `vocabulary`: the session holds a match file, so the pack is asked for the server's
+ *  vocabulary decision less `seen`. `step`: readTopic's answer under `topic`, else null.
+ *  `topic`: the gate's state where the records this recall adds count toward its limit,
+ *  else null. */
 async function recall(payload, prompt, token, { cwd, scopeOf, bound, vocabulary, seen, paused, step }) {
   const session = payload.session_id;
   const firstDone = MODE !== "on" && firstPromptDone(session);
@@ -336,7 +346,16 @@ async function recall(payload, prompt, token, { cwd, scopeOf, bound, vocabulary,
   const refused = refusedToken(sent);
   const accepted = acceptedSections(res, MIN_CONF);
   if (!accepted.size) {
-    return { res, refused, topic, cites: [], whole: [], text: "", silent: res ? "not_confident" : "no_answer" };
+    return {
+      res,
+      refused,
+      topic,
+      cites: [],
+      whole: [],
+      printed: [],
+      text: "",
+      silent: res ? "not_confident" : "no_answer",
+    };
   }
 
   // The commits the pack lists that HEAD has, asked of git together and beside
@@ -347,6 +366,7 @@ async function recall(payload, prompt, token, { cwd, scopeOf, bound, vocabulary,
     text,
     seen: after,
     whole,
+    printed,
   } = renderRecall(res, before, {
     maxChars: MAX_CHARS,
     holds: (commit) => held.has(commit),
@@ -355,7 +375,7 @@ async function recall(payload, prompt, token, { cwd, scopeOf, bound, vocabulary,
     format: FORMAT,
   });
   const cites = after.filter((cite) => !before.includes(cite));
-  return { res, refused, topic, cites, whole, text, silent: text ? "" : "nothing_new" };
+  return { res, refused, topic, cites, whole, printed, text, silent: text ? "" : "nothing_new" };
 }
 
 /** The prompt's context. `wait`: the launcher's signal (loom-record), aborted once it no
@@ -402,6 +422,7 @@ async function answer(wait) {
       })
     : null;
   if (vocab?.forget) forgetVocabulary(session);
+  const likely = ran?.printed.length ? await likelyUsedLib() : null;
   // An answer the launcher no longer waits for is never printed: its records are not shown,
   // nor its terms told. Checked after the last await: either request can outlast the wait.
   if (wait?.aborted) {
@@ -417,6 +438,7 @@ async function answer(wait) {
     noteSilent(session, ran.silent);
     // A record given whole here is not printed again at a read of its file.
     if (FILE_HOOK) holdPromptRecords(session, ran.whole);
+    likely?.noteServed(session, payload.agent_id, likely.packRecords(ran.printed, scopeOf().namespace));
   }
   if (vocab) {
     addSeen(session, agentKey, vocab.seenIds);

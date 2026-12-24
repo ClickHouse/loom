@@ -54,11 +54,13 @@ from server.core.errors import (
 )
 from server.core.listed_names import quoted_name, shown_name
 from server.core.ttl_cache import TtlCache
+from server.memory.app import private_notes
 from server.observability import invocation, otel
 from server.observability.assistant_call import set_answer_run
 from server.observability.consumer import (
     ASSISTANT_CONSUMER,
     STARTUP_RECALL_CONSUMER,
+    bind_current_consumer,
     mark_startup_recall,
 )
 from server.observability.run_context import clean_run_id, set_claimed_run
@@ -155,6 +157,7 @@ from server.transport.mcp_tools import (
     lists_follow_code_scope,
     plugin_listing,
     tools_follow_loading_header,
+    without_private,
 )
 from server.transport.reply_budget import (
     CONNECTION_REFUSAL,
@@ -346,8 +349,14 @@ async def _dispatch_request(
             f"{shown_name(method) or 'The request'} 'params' must be an object",
         )
 
+    # A batch runs its entries in one task: each starts with none of an earlier entry's
+    # call state, and runs as the token the POST verified, whose quota its reads draw and
+    # whose consumer its rows name until a call binds its own.
+    begin_call()
+    set_current_auth(auth)
+    bind_current_consumer(None, auth)
+
     if method == "server/discover":
-        set_current_auth(auth)  # the render reads as the caller, and draws its quota
         return _ok(
             req_id,
             await _discover_result(
@@ -356,10 +365,6 @@ async def _dispatch_request(
         )
 
     if method == "initialize":
-        # A batch's earlier entry leaves nothing on the handshake's row, which names the
-        # caller's token, sent alone or in a batch; the handshake's reads draw its quota.
-        begin_call()
-        set_current_auth(auth)
         result: dict[str, Any] = {
             # The client's version when this transport serves it, else the
             # latest it serves — the lifecycle spec's negotiation rule.
@@ -494,13 +499,16 @@ async def _list_result(
     tools that listing leaves out. So does a plugin connection in code mode, whose
     prompts and resources follow its URL alone. A plugin connection lists no resource
     in any mode (`_capabilities`). Its `tools/list` follows its `X-Loom-Tool-Loading`
-    header, so only the client keeps that list."""
+    header, so only the client keeps that list. While a server that keeps no private note
+    private may still answer, the list leaves `private` out, so no agent asks for it."""
     private = lists_follow_code_scope(toolset, schema_profile) or (
         method == "tools/list" and tools_follow_loading_header(schema_profile)
     )
     scope = "private" if private else "public"
     if method == "tools/list":
         tools = await _tools_descriptor(schema_profile=schema_profile, toolset=toolset)
+        if not await private_notes.ready():
+            tools = [without_private(t) for t in tools]
         _record_listing_size(tools, toolset, schema_profile)
         listed: dict[str, Any] = {"tools": tools}
     elif code_only_listing(toolset, schema_profile) or (
@@ -616,8 +624,11 @@ async def _dispatch_batch(
                 req_id = _TRANSPORT_ERROR_ID if invalid_request_id(req) else req["id"]
                 responses.append(_err(req_id, INVALID_REQUEST, _SEND_ALONE))
                 continue
-            request_work.begin()
-            # A prompt or resource read after a tool call reads under no per-item scope.
+            # The entry's steps before its dispatch (the screen, the rate charge, routing)
+            # run under none of the previous entry's tag, request id, read scope or
+            # consumer, and a prompt or resource read after a tool call under no per-item
+            # scope.
+            begin_call()
             per_item_scope.clear()
             method = (shown_name(req.get("method")) or "") if isinstance(req, dict) else ""
             with request_tail.publication_group() as publication:

@@ -53,8 +53,12 @@ STATUS_FAMILY: Final = (STATUS, STATUS_BY, STATUS_ON)
 SET_ASIDE_FAMILY: Final = (SET_ASIDE, SET_ASIDE_ON, SET_ASIDE_NOTE)
 # The team a person's private note, kept in their own namespace, is about.
 PRIVATE_TO: Final = "private-to:"
+# A memory the automatic clean-up expired once (`server.memory.app.clean_up_pass`), which it
+# never takes again.
+CLEAN_UP: Final = "clean-up:"
+CLEAN_UP_TAKEN: Final = f"{CLEAN_UP}taken"
 # The decision people tags (`decision:owner:`, `decision:maker:`) are reserved too.
-RESERVED: Final = (*STATUS_FAMILY, *SET_ASIDE_FAMILY, *PEOPLE_FAMILY, PRIVATE_TO)
+RESERVED: Final = (*STATUS_FAMILY, *SET_ASIDE_FAMILY, *PEOPLE_FAMILY, PRIVATE_TO, CLEAN_UP)
 
 # The migration that adds `operator_edges.declared_at`. A build that runs it carries reserved
 # tags through every write, so nothing writes one until every live replica runs it.

@@ -105,7 +105,8 @@ class HealthState:
     # booted without a label.
     instance_label: str | None = None
     # How this process differs from the deployment's published configuration
-    # (`deployment_config.drift()`); None = not a server process.
+    # (`deployment_config.drift()`): the embedding endpoint's values only in a platform
+    # admin's `/v1/health`; None = not a server process.
     config_drift: tuple[str, ...] | None = None
     # OTel metrics tables without the `mapValues(Attributes)`
     # skip index the erasure leg needs; `None` = not probed (doctor shell,
@@ -154,6 +155,11 @@ class HealthState:
     # Why this process found the SQL surface admitting no row under the Postgres authority
     # (`sql_surface_pg.closed()`): '' when it reads Postgres, None when not looked at.
     sql_surface_closed: str | None = None
+    # Whether the `sql_surface_unprovisioned` message carries that reason, which can name
+    # the Postgres host, database and role, a ClickHouse replica's host and the host
+    # LOOM_CH_ANALYST_HOST names: a platform admin's `/v1/health` alone. Anyone else reads
+    # that the views admit no row.
+    sql_surface_cause_shown: bool = False
     # Whether a sign-in lately found loom.oauth_signin_state at its key limit; under the
     # Postgres authority, whether a device start was refused at its bound.
     oauth_signin_state_full: bool = False
@@ -167,8 +173,9 @@ class HealthState:
     # (`rmt_carry.pinned_overdue()`): None = not a server process.
     carry_pinned: tuple[Mapping[str, Any], ...] | None = None
     # Why the dashboard's stored model configuration is not applied: a server's
-    # (`provider_runtime.refused_configuration()`), or `loom doctor`'s own gateway check
-    # of the saved configuration (`provider_runtime.gateway_refusal`); '' otherwise.
+    # (`provider_runtime.refused_configuration()`, naming the host it found off the gateway
+    # only in a platform admin's `/v1/health`), or `loom doctor`'s own gateway check of the
+    # saved configuration (`provider_runtime.gateway_refusal`); '' otherwise.
     refused_configuration: str = ""
     # The code-index tiers failing past the warn threshold, one row per entry and
     # tier (`server.code.app.index.tier_health.problem_rows`): org, namespace, tier,
@@ -2069,19 +2076,24 @@ NOT_DEPLOYMENT_FAULTS = frozenset({"code_tier_failing"})
 
 def _sql_surface_problems(state: HealthState) -> list[Problem]:
     """Under the Postgres authority the SQL surface reads its grants from Postgres; when it
-    cannot, its views admit no row (docs/reference/sql-surface.md)."""
+    cannot, its views admit no row (docs/reference/sql-surface.md). The reason can name the
+    Postgres host, database and role, a ClickHouse replica's host and the host
+    LOOM_CH_ANALYST_HOST names, so only the answers `sql_surface_cause_shown` allows carry
+    it; `loom migrate` names it to the operator."""
     if not state.sql_surface_closed:
         return []
-    return [
-        Problem(
-            "sql_surface_unprovisioned",
-            "warn",
-            f"The SQL surface's views admit no row: {state.sql_surface_closed}",
+    message = "The SQL surface's views admit no row."
+    fix = (
+        "Run `loom migrate`, which opens the views or names why it cannot; `loom doctor` "
+        "checks each replica."
+    )
+    if state.sql_surface_cause_shown:
+        message = f"The SQL surface's views admit no row: {state.sql_surface_closed}"
+        fix = (
             "Act on the cause above, then run `loom migrate`, which opens the views or names "
-            "why it cannot; `loom doctor` checks each replica.",
-            source="runtime",
+            "why it cannot; `loom doctor` checks each replica."
         )
-    ]
+    return [Problem("sql_surface_unprovisioned", "warn", message, fix, source="runtime")]
 
 
 def collect_problems(settings: Any, state: HealthState | None = None) -> list[Problem]:

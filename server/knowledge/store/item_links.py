@@ -35,6 +35,8 @@ from server.knowledge.domain.item_links import (
     DERIVATION_TABLE,
     ENDS_TABLE,
     EPOCH,
+    FACET_ITEMS_TABLE,
+    FACET_TABLE,
     FAILED_ALONE,
     LINK_TABLE,
     AliasKey,
@@ -394,6 +396,88 @@ async def entity_aliases_by_key(
     return out
 
 
+# The entity mention addresses of a namespace's live links, each with its newest version
+# up to `upto`, past the position `(version, address)` in that order: the entity suggestion
+# pass's window. One write gives its links one version, so the position names the last
+# address read and not its version alone; the version is bound apart too, so
+# `idx_version` prunes.
+MENTION_FORMS_SINCE: Final = (
+    f"SELECT to_address, max(version) AS v FROM {LINK_TABLE} FINAL "
+    "WHERE org = {org:String} AND namespace = {ns:String} AND relation = 'mentions' "
+    "AND removed = 0 AND version >= {v:UInt64} AND version <= {upto:UInt64} "
+    "AND startsWith(to_address, 'entity:') "
+    "GROUP BY to_address HAVING (v, to_address) > ({v:UInt64}, {address:String}) "
+    "ORDER BY v, to_address LIMIT {limit:UInt32}"
+)
+CO_MENTIONS_MAX: Final = 1_000  # not a setting: a pair's co-mentions are counted up to it
+# The items of a namespace that mention both ends of each pair, read by `end_key`, the
+# key's prefix after `org`: `ends` holds (pair, side 1 or 2, address key) for every key
+# of every pair, `keys` their distinct set. A pair with no common item is absent.
+CO_MENTIONS: Final = (
+    f"SELECT p, least(count(), {CO_MENTIONS_MAX}) AS n FROM ("
+    "SELECT q.p AS p, l.owner_uri AS owner_uri, groupBitOr(q.side) AS sides FROM ("
+    f"SELECT owner_uri, end_key FROM {ENDS_TABLE} FINAL "
+    "WHERE org = {org:String} AND end_key IN {keys:Array(UInt64)} AND relation = 'mentions' "
+    "AND direction = 'in' AND namespace = {ns:String} AND removed = 0) AS l "
+    "INNER JOIN (SELECT e.1 AS p, e.2 AS side, e.3 AS k "
+    "FROM (SELECT arrayJoin({ends:Array(Tuple(UInt32, UInt8, UInt64))}) AS e)) AS q "
+    "ON q.k = l.end_key GROUP BY p, owner_uri HAVING sides = 3) "
+    "GROUP BY p LIMIT {n:UInt32}"
+)
+
+
+async def mention_forms_since(
+    org: str,
+    namespace: str,
+    after: tuple[int, str],
+    *,
+    upto: int,
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[tuple[str, int]]:
+    """`(to_address, newest version)` of the namespace's live `mentions` links to entity
+    addresses, the version at most `upto`, past `after`, a `(version, address)` position,
+    by position, at most `limit`."""
+    v, address = after
+    rows = await (ch or _default_client()).query_all(
+        MENTION_FORMS_SINCE,
+        params={
+            "org": org,
+            "ns": namespace,
+            "v": v,
+            "address": address,
+            "upto": upto,
+            "limit": limit,
+        },
+    )
+    return [(str(r["to_address"]), int(r["v"])) for r in rows]
+
+
+async def co_mentions(
+    org: str,
+    namespace: str,
+    ends: Sequence[tuple[int, int, int]],
+    *,
+    pairs: int,
+    ch: _CHClient | None = None,
+) -> dict[int, int]:
+    """Pair index -> the namespace's items mentioning both of its ends, capped at
+    CO_MENTIONS_MAX; `ends` as `CO_MENTIONS` binds them, for `pairs` pairs."""
+    if not ends:
+        return {}
+    rows = await (ch or _default_client()).query_all(
+        CO_MENTIONS,
+        params={
+            "org": org,
+            "ns": namespace,
+            "keys": sorted({k for _, _, k in ends}),
+            "ends": list(ends),
+            "n": pairs,
+        },
+    )
+    return {int(r["p"]): int(r["n"]) for r in rows}
+
+
 async def insert_links(rows: list[dict[str, Any]], *, ch: _CHClient | None = None) -> None:
     """One statement of link rows (`item_links.statements` packed it): one part of
     `item_links`, one block of its end rows."""
@@ -549,6 +633,28 @@ FROM (
     ORDER BY owner_uri, alias_key, canonical_address, version DESC
     LIMIT 1 BY owner_uri, alias_key, canonical_address)
 WHERE removed = 0"""
+# Every live facet a page's items hold, read by item and written to the field-keyed
+# table, whose view copies the tombstones back; named column by column, as the two tables
+# differ.
+_FACET_COLUMNS: Final = (
+    "org, namespace, field, value, source_uri, value_type, value_number, value_time, "
+    "value_version, source_name, rule_id, revision, explain, removed, removed_at, agent, "
+    "user_id, session_id, actor, source_class, version"
+)
+_FACETS_IN_PAGE: Final = (
+    "org = {org:String} AND namespace = {ns:String} "
+    "AND source_uri > {after:String} AND source_uri <= {last:String} "
+    f"AND source_uri IN (SELECT source_uri {_PAGE_ITEMS})"
+)
+_RETRACT_FACETS: Final = f"""INSERT INTO {FACET_TABLE} ({_FACET_COLUMNS})
+SELECT org, namespace, field, value, source_uri, value_type, value_number, value_time,
+       value_version, source_name, rule_id, revision, explain, 1, now64(3, 'UTC'), agent,
+       user_id, session_id, {{actor:String}}, source_class, greatest(version + 1, {{now_ns:UInt64}})
+FROM (
+    SELECT * FROM {FACET_ITEMS_TABLE} WHERE {_FACETS_IN_PAGE}
+    ORDER BY source_uri, field, value, version DESC
+    LIMIT 1 BY source_uri, field, value)
+WHERE removed = 0"""
 # A page's records still `pending`: one a wave wrote `current` since the page's link
 # statement read may hold rows its tombstones did not read, so the next pass selects it.
 _RETRACT_RECORDS: Final = f"""INSERT INTO {DERIVATION_TABLE}
@@ -613,15 +719,17 @@ async def retract_source_rows(
     links_per_item: int,
     ch: _CHClient | None = None,
 ) -> int:
-    """Tombstone the live links of `prefixes` and every alias owned by the items whose
-    pending or current record `source_name` wrote. Their `current` records are marked
-    `pending` first; then, a page of items at a time in address order, the page's link
-    tombstones, its alias tombstones, and its records still `pending` marked `retracted`.
+    """Tombstone the live links of `prefixes`, every alias and every facet owned by the
+    items whose pending or current record `source_name` wrote. Their `current` records
+    are marked `pending` first; then, a page of items at a time in address order, the
+    page's link tombstones, its alias tombstones, its facet tombstones, and its records
+    still `pending` marked `retracted`.
     The first page holds as many items with `links_per_item` links (the most an item may
     hold) as one page's link rows allow (`first_page`), so it fits the per-statement bound
     of a turn lease or claim (`leases.statement_bound`), and the statement deadline
-    (`LOOM_CH_TIMEOUT_WRITE_S`) outside one; each next one is sized from the link rows per
-    item of the page before (`next_page`). Each statement reads the page's range of
+    (`LOOM_CH_TIMEOUT_WRITE_S`) outside one; each next one is sized from the rows per item
+    of the page before's largest statement (`next_page`), so a page of items with many
+    facets and few links is bounded too. Each statement reads the page's range of
     addresses. A failure leaves the records of the page it cut and of every page after it
     `pending`, so a retry starts at the cut page with a first page again: each attempt keeps
     what its whole pages wrote, and retries converge. While the source stays active, each
@@ -655,13 +763,11 @@ async def retract_source_rows(
             if bounds is None or not (items := int(bounds["items"])):
                 return written
             ranged = {**params, "after": after, "last": str(bounds["last"])}
-            link_rows = await client.execute(
-                _RETRACT_LINKS, ranged, settings=_RETRACT_BLOCKS, dedup=False
-            )
-            written += link_rows
-            for sql in (_RETRACT_ALIASES, _RETRACT_RECORDS):
-                written += await client.execute(sql, ranged, settings=_RETRACT_BLOCKS, dedup=False)
-            page, after = next_page(items, link_rows, floor=floor), ranged["last"]
+            most = 0  # the rows of the page's largest statement
+            for sql in (_RETRACT_LINKS, _RETRACT_ALIASES, _RETRACT_FACETS, _RETRACT_RECORDS):
+                rows = await client.execute(sql, ranged, settings=_RETRACT_BLOCKS, dedup=False)
+                written, most = written + rows, max(most, rows)
+            page, after = next_page(items, most, floor=floor), ranged["last"]
 
 
 async def mark_source_pending(

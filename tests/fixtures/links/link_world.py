@@ -114,6 +114,10 @@ class LinkWorld:
     alias_reads: int = 0
     # Each namespace's relation registry; one not named here reads the seed's.
     registries: dict[str, relations.RelationIndex] = field(default_factory=dict)
+    # entity address -> how it resolves; any other is unresolved
+    entities: dict[str, Any] = field(default_factory=dict)
+    # the mentions of each `entity_read.resolve_links` call
+    entity_calls: list[list[Any]] = field(default_factory=list)
 
     # --- what the world holds ---------------------------------------------------------
 
@@ -327,7 +331,12 @@ class LinkWorld:
         async def scope(org: str, targets: Iterable[str] | None) -> LabelScope:
             return LabelScope(targets=tuple(sorted(targets or ())))
 
+        async def resolve_links(org: str, links: Sequence[Any]) -> list[Any]:
+            self.entity_calls.append(list(links))
+            return [self.entities.get(m.address, read.entity_read.UNRESOLVED) for m in links]
+
         monkeypatch.setattr(read, "fleet_at_cached", every_replica)
+        monkeypatch.setattr(read.entity_read, "resolve_links", resolve_links)
         monkeypatch.setattr(read, "load_relations", self.load_relations)
         monkeypatch.setattr(read, "namespaces_to_search", self.namespaces_to_search)
         monkeypatch.setattr(read, "current_auth", lambda: SimpleNamespace(subject=subject))
