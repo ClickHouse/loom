@@ -1093,10 +1093,11 @@ def validation_error_text(errors: list[dict[str, Any]]) -> str:
     (a VALIDATION_FAILED row says which field). A field names each segment whole or not
     at all: a segment the bound would cut or change (`_row_keeps`) ends the field at its
     parent, and a note after the field says so, as does the note a listed message ends
-    with (`line_place`); the bound then cuts only the message. An error after the first
-    is written only when it fits the bound whole, and `; …` ends a text that leaves one
-    out. Takes the JSON-safe list `validation_errors()` builds for the 422 body, so the
-    response and the two ledgers describe the failure in the same words."""
+    with (`line_place`); the bound then cuts only the message. The errors after the first
+    follow in order while each fits the bound whole: the text ends at the first that does
+    not, and `; …` ends a text that leaves errors out. Takes the JSON-safe list
+    `validation_errors()` builds for the 422 body, so the response and the two ledgers
+    describe the failure in the same words."""
     parts: list[str] = []
     for err in errors or []:
         if not isinstance(err, dict):

@@ -175,10 +175,15 @@ def _cut(text: str) -> str:
         # refusal ends a message with, and the row's own.
         ([(("filter", ""), _LONG)], _cut(f"filter{KEY_NOT_SHOWN}: {_LONG}")),
         ([(("filter", "k" * 2044), _LONG)], _cut(f"filter{NAME_NOT_SHOWN_AT}: {_LONG}")),
-        # A later error is written whole or not at all.
+        # A later error is written whole or not at all, in order: the text ends at the
+        # first that does not fit, and a shorter one after it is left out with it.
         (
             [(("a",), _STRING), (("b", "k" * 90), _STRING), (("c", "k" * 90), _STRING)],
             f"a: {_STRING}; b.{'k' * 90}: {_STRING}; …",
+        ),
+        (
+            [(("a",), _STRING), (("b",), _LONG), (("c",), _STRING)],
+            f"a: {_STRING}; …",
         ),
         ([(("a",), _STRING), (("b",), _STRING)], f"a: {_STRING}; b: {_STRING}"),
     ],
@@ -193,6 +198,7 @@ def _cut(text: str) -> str:
         "a-long-message-under-a-key-not-shown",
         "a-long-message-past-the-share",
         "a-later-error-left-out",
+        "a-shorter-error-after-one-left-out",
         "two-that-fit",
     ],
 )
@@ -202,7 +208,8 @@ def test_the_error_text_of_a_row_names_a_key_whole_or_not_at_all(
     """Fails when the 200 characters a ledger row and a trace row keep of a refusal cut a
     segment of a field, change one, lose the first error's message to a long one, or lose
     the note that says the field ends early: such a segment ends the field at its parent,
-    the note follows the field, and a later error that does not fit whole is left out."""
+    the note follows the field, and the text ends at the first later error that does not
+    fit whole."""
     listed = listed_errors([{"type": "x", "loc": loc, "msg": msg} for loc, msg in errors])
     text = validation_error_text(listed)
     assert bounded_error(text)[1] == cc.bounded_error_text(text) == kept

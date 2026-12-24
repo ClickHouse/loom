@@ -1611,6 +1611,9 @@ _NAME_NOTE = " (at a name that is not shown)"
         # A long message is cut after the note, never through it.
         (["filter"], "x" * 300 + _KEY_NOTE, f"filter{_KEY_NOTE}: {'x' * 300}"[:200]),
         (["filter", "k" * 2044], "x" * 300, f"filter{_NAME_NOTE}: {'x' * 300}"[:200]),
+        # White space in a key is the caller's text: kept, and escaped where it is not printable.
+        (["filter", "tag "], _WRONG, f"filter.tag : {_WRONG}"),
+        (["filter", "tag\n"], _WRONG, f"filter.tag\\n: {_WRONG}"),
     ],
     ids=[
         "listed",
@@ -1621,6 +1624,8 @@ _NAME_NOTE = " (at a name that is not shown)"
         "noted",
         "noted-long",
         "past-the-share-long",
+        "trailing-space",
+        "line-break",
     ],
 )
 def test_a_refusals_line_names_a_key_whole_or_not_at_all_and_keeps_the_reason(

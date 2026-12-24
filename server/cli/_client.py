@@ -631,7 +631,9 @@ def detail_line(status: int, reason: str, detail: Any) -> str:
         code = code or "validation_error"
         said = str(listed[0].get("msg") or "")
         at, note, why = line_place(listed[0].get("loc") or [], said, fits=_place_fits)
-        where = (".".join(str(p) for p in at) + note).strip()
+        # The place is the caller's text: white space in a key is shown, never stripped.
+        place = ".".join(str(p) for p in at)
+        where = place + note if place else note.lstrip()
         counted = isinstance(left_out, int) and not isinstance(left_out, bool) and left_out >= 1
         others = len(listed) - 1 + (left_out if counted else 0)
         if where or why:

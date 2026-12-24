@@ -558,15 +558,14 @@ the key instead of dropping it silently (`server/transport/arg_check.py`):
   a hundred names of 16 characters fit.
 - The nested objects of `memory.apply` (`target`, `target.filter`,
   `target.search`, each entry of `target.rows` and the `expire`, `lock`, `label`
-  and `demote` blocks) refuse
-  a key they have no field for with `422 VALIDATION_FAILED`: a filter the
-  caller did not write must not select rows. The key's entry in
-  `detail.errors` has the type `extra_forbidden` and the key's path as `loc`
-  (`["target", "filter", "tag_any"]`)
-  ([the error envelope](./errors.md#the-error-envelope-over-http)). The call is refused
-  before it runs, with
-  `dry_run` on or off. Over MCP the refusal also names the field a near miss
-  most likely meant ([MCP errors](./mcp.md#errors)).
+  and `demote` blocks) refuse a key they have no field for with
+  `422 VALIDATION_FAILED`: a filter the caller did not write must not select
+  rows. The key's entry in `detail.errors` has the type `extra_forbidden` and
+  the key's path as `loc` (`["target", "filter", "tag_any"]`; a key that cannot
+  be listed ends it at its parent,
+  [the error envelope](./errors.md#the-error-envelope-over-http)). The call is
+  refused before it runs, with `dry_run` on or off. Over MCP the refusal also
+  names the field a near miss most likely meant ([MCP errors](./mcp.md#errors)).
 - A field removed from the wire is treated as unknown: served, and named in
   `ignored_args`, so an older client keeps running without the feature. A field
   removed from one of `memory.apply`'s nested objects is refused instead.
