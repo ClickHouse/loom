@@ -222,3 +222,53 @@ async def test_version_can_precede_the_creation_stamp_across_a_second() -> None:
     assert await review._history(agent, row) == [first]
     first["written_at"] = (NOW + timedelta(seconds=1)).isoformat()
     assert await review._history(agent, row) == []
+
+
+@pytest.mark.parametrize("count", [400, 401])
+async def test_run_total_is_absent_on_full_later_pages(count: int) -> None:
+    rows = [
+        {"run_id": str(i), "started_at": NOW.isoformat(), "session_id": str(i)}
+        for i in range(count)
+    ]
+    call = AsyncMock(
+        side_effect=[
+            {
+                "runs": rows[offset : offset + 200],
+                "total": count if offset == 0 or offset + 200 > count else None,
+                "coverage": {"complete": True},
+            }
+            for offset in range(0, count, 200)
+        ]
+    )
+    assert await review._usage(SimpleNamespace(call=call), "key", NOW) == (count, count)
+    assert call.await_count == (count + 199) // 200
+
+
+async def test_all_proposals_get_their_guide_opinion() -> None:
+    items = [{"memory_id": str(i), "action": "accept"} for i in range(101)]
+
+    def answer(op: str, body: dict[str, Any]) -> dict[str, Any]:
+        assert op == "curator.status" and body["sections"] == ["opinions"]
+        assert len(body["memory_ids"]) <= 100
+        return {
+            "opinions": {
+                "items": [
+                    {"memory_id": mid, "verdict": {"code": "does_not_fit"}}
+                    for mid in body["memory_ids"]
+                    if mid in ("20", "100")
+                ]
+            }
+        }
+
+    call = AsyncMock(side_effect=answer)
+    await review._opinions(SimpleNamespace(call=call), items, [])
+    assert [i for i, row in enumerate(items) if row["action"] == "trial"] == [20, 100]
+    assert call.await_count == 2
+
+
+@pytest.mark.parametrize(
+    "tag", ["repo:billing", "repo:012345678", "repo:0123456789a", "repo:012345678A"]
+)
+def test_conversion_needs_a_checkout_tag(tag: str) -> None:
+    with pytest.raises(ValueError, match="checkout tag"):
+        review._validate_dest({"repo": tag})

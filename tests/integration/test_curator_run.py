@@ -171,7 +171,7 @@ async def test_three_reading_sessions_rotate_at_five(team: tuple[Agent, Agent]) 
 
 @pytest.mark.parametrize(
     "destination",
-    [{"repo": "repo:billing"}, {"files": ["src/retry.py"]}, {"gotcha": "Keep retries bounded."}],
+    [{"repo": "repo:aa6c006e85"}, {"files": ["src/retry.py"]}, {"gotcha": "Keep retries bounded."}],
 )
 async def test_convert_a_month_old_active_pin(
     team: tuple[Agent, Agent], destination: dict[str, Any]

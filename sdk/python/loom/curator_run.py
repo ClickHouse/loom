@@ -126,6 +126,7 @@ async def _usage(agent: Any, key: str, now: datetime) -> tuple[int, int] | None:
     """Count identified sessions and runs served this key, never lifetime recalls."""
     sessions: set[str] = set()
     runs: set[str] = set()
+    total = None
     offset = 0
     while offset <= 100000:
         result = await agent.call(
@@ -148,7 +149,10 @@ async def _usage(agent: Any, key: str, now: datetime) -> tuple[int, int] | None:
             if age <= timedelta(days=7) and run["session_id"] not in ("", "-"):
                 sessions.add(run["session_id"])
         offset += len(result["runs"])
-        if offset >= result["total"]:
+        # A full page after the first omits the total.
+        if result.get("total") is not None:
+            total = result["total"]
+        if total is not None and offset >= total:
             return len(sessions), len(runs)
         if not result["runs"]:
             break
@@ -517,8 +521,31 @@ async def _convert(agent: Any, item: Row, revision: int) -> int:
     return revision
 
 
+async def _opinions(agent: Any, items: list[Row], notes: list[str]) -> None:
+    # The unfiltered status holds only the newest opinions. Ask for each page by id.
+    for start in range(0, len(items), 100):
+        batch = items[start : start + 100]
+        status = await agent.call(
+            "curator.status",
+            {"sections": ["opinions"], "memory_ids": [row["memory_id"] for row in batch]},
+        )
+        section = status.get("opinions") or {}
+        opinions = {o["memory_id"]: o["verdict"]["code"] for o in section.get("items", [])}
+        withheld = {o["memory_id"] for o in section.get("withheld", [])}
+        if section.get("unavailable"):
+            notes.append("Guide opinions could not be checked for this batch.")
+        for item in batch:
+            mid = item["memory_id"]
+            if mid in opinions:
+                item["opinion"] = opinions[mid]
+            if item["action"] == "accept" and (
+                section.get("unavailable") or mid in withheld or opinions.get(mid, "fits") != "fits"
+            ):
+                item.update(action="trial", reason="Review the guide opinion before deciding")
+
+
 async def _preview(agent: Any, now: datetime, weekly: str | None, questions: bool) -> Row:
-    status = await agent.call("curator.status", {"sections": ["primer", "opinions"]})
+    status = await agent.call("curator.status", {"sections": ["primer"]})
     guide = await agent.call("namespace.guide_get")
     report: Row = {
         "org": agent.org,
@@ -537,13 +564,7 @@ async def _preview(agent: Any, now: datetime, weekly: str | None, questions: boo
         ),
     }
     items = await _proposals(agent, now, report["notes"])
-    opinions = {o["memory_id"]: o for o in (status.get("opinions") or {}).get("items", [])}
-    for item in items:
-        opinion = opinions.get(item["memory_id"])
-        if opinion:
-            item["opinion"] = opinion["verdict"]["code"]
-            if item["action"] == "accept" and item["opinion"] != "fits":
-                item.update(action="trial", reason="Review the guide opinion before deciding")
+    await _opinions(agent, items, report["notes"])
     items.extend(await _memories(agent, now, report))
     if weekly:
         if weekly.strip() in ("", "*", "-"):
@@ -601,7 +622,7 @@ async def choose(agent: Any, report: Row) -> None:
             value = _answer(
                 {
                     "gotcha": "One line for the guide",
-                    "repo": "Repository tag starting with repo:",
+                    "repo": "Checkout tag (repo: followed by ten lowercase hex digits)",
                     "files": "File paths separated by commas",
                 }[kind]
             )
@@ -631,7 +652,7 @@ def _validate_dest(dest: Row) -> None:
         ):
             return
         repo = dest.get("repo")
-        if isinstance(repo, str) and repo.startswith("repo:") and repo[5:].strip():
+        if isinstance(repo, str) and re.fullmatch(r"repo:[0-9a-f]{10}", repo):
             return
         line = dest.get("gotcha")
         if (
@@ -641,6 +662,8 @@ def _validate_dest(dest: Row) -> None:
             and line == line.strip()
         ):
             return
+        if "repo" in dest:
+            raise ValueError("Use the checkout tag (repo: followed by ten lowercase hex digits)")
     raise ValueError("Choose files, repo or gotcha for each selected pin")
 
 

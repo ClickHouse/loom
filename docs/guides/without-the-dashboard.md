@@ -692,9 +692,9 @@ your role, review policy and required tests. No pass accepts a proposal on its o
 
 For a file review, save `--json` output, change `selected` to `true` on the
 items you checked, and pass that file to `--plan`. For a conversion, set
-`destination` to one of `{"files":["src/read.py"]}`, `{"repo":"repo:billing"}` or
-`{"gotcha":"Retry only idempotent reads."}`. Check the preview, then add
-`--apply`. A plan expires after one day. Use a different file for the receipt.
+`destination` to one of `{"files":["src/read.py"]}`, `{"repo":"repo:aa6c006e85"}` or
+`{"gotcha":"Retry only idempotent reads."}`. Copy the actual tag from a fact in the target checkout.
+Check the preview, then add `--apply`. A plan expires after one day. Use a different file for the receipt.
 
 ```sh
 loom curator run --namespace support --recover receipt.json
