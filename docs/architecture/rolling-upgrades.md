@@ -18362,7 +18362,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   `ignored_args` of `namespace.register` and stores nothing; while it serves, this build
   refuses a change of the field with a 503 `rollout_incomplete` and a 30-second retry and
   stores nothing, and once it stops, this build stores the change
-  (`person_grouping_waits_for_the_fleet`, rule 757; skipped where the base build has the
+  (`person_grouping_waits_for_the_fleet`, rule 765; skipped where the base build has the
   column);
 - a `knowledge.search` sent with `audience` in the field or the `X-Loom-Audience`
   header is served by a base build without the audience gate for the caller alone, with
