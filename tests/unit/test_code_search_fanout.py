@@ -867,7 +867,8 @@ def test_two_counts_on_a_pool_below_64_send_more_statements_than_its_lane_and_bo
     # each count's own statements, the schema guard's ledger read aside
     in_lane = {k: n for k, n in driver.claim_peak.items() if k}
     assert len(in_lane) == 2 and max(in_lane.values()) == 2
-    assert driver.peak <= 4 and fo._count_slots().in_use == 0
+    # both claims held the counts' slots at once, and never more than the 4 there are
+    assert fo._count_width() < driver.peak <= 4 and fo._count_slots().in_use == 0
 
 
 def test_the_count_runs_at_most_fanout_cap_reads_and_statements_at_once(

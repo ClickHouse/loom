@@ -23,6 +23,7 @@ from server.core.ifc import UNTRUSTED_CLASSES
 from server.core.read_envelope import current_budget
 from server.core.repo_base import query_all_sliced
 from server.core.request_work import note_document_section
+from server.identity.app.request_scope import request_scope
 from server.knowledge.app import covering
 from server.memory.api.models_for_file import (
     MemoryForFileInput,
@@ -31,7 +32,7 @@ from server.memory.api.models_for_file import (
     _MemoryForFilePrintedRow,
 )
 from server.memory.api.models_kinds import kind_state
-from server.memory.app import private_notes
+from server.memory.app import names_replaced, private_notes
 from server.memory.app.code_link_reads import guidance_code_states, relocated
 from server.memory.app.decision_trust import (
     GUIDANCE_WIRE,
@@ -51,7 +52,7 @@ from server.memory.app.serve_line import (
     drop_unsettled,
     printed_scope_label,
 )
-from server.memory.app.upstream import row_flags
+from server.memory.app.upstream import RowRef, row_flags
 from server.memory.app.use_guidance import guidance_source_states, procedure_status_for_row
 from server.memory.domain import (
     code_change,
@@ -60,6 +61,7 @@ from server.memory.domain import (
     memory_stage,
     prompt_fence,
     record_kinds,
+    replaced_names,
     served_label,
     session_change,
 )
@@ -157,7 +159,7 @@ SELECT
     tags, confidence, pinned, CAST(status AS String) AS status_text, agent, updated_at, actor,
     created_at,
     memory_id, user_id, session_id, version, files, conflict_with,
-    source_resource_id, source_trace, source_class, requires_review,
+    source_resource_id, source_trace, source_class, requires_review, temporal_anchor,
     verified_by, verified_sha256, verified_at, confirmed_at, content_sha256, redacted_at,
     if({{include_source_links:UInt8}}, files, []) AS source_files,
     if({{include_source_links:UInt8}}, user_id, '') AS source_user_id,
@@ -425,7 +427,8 @@ def _body(hit: dict[str, Any], st: _Stage, *, decision: bool, whole: bool, fence
     one line, the text capped unless the row prints whole (`whole` lets a decision or
     constraint do so), a fix record's capped line behind its lead (`_fix_lead`); a
     decision's source follows it whole, so the citation still resolves through
-    knowledge.get. The label is added after the cut, so no cut takes it. With `fence`, the
+    knowledge.get. The label, and after it what the row names of a replaced decision
+    (`replaced_names.lead`), are added after the cut, so no cut takes them. With `fence`, the
     text of a row copied from outside Loom is fenced on the line after the lead
     (`_fenced_on_line`)."""
     mtype = str(hit.get("memory_type") or "")
@@ -442,7 +445,7 @@ def _body(hit: dict[str, Any], st: _Stage, *, decision: bool, whole: bool, fence
     source = " ".join(str(hit.get("source_resource_id") or "").splitlines())
     if decision and source:
         text += f" — source: {source}"
-    return served_label.lead(st.printed) + text
+    return served_label.lead(st.printed) + replaced_names.lead(hit) + text
 
 
 def _copied(hit: Mapping[str, Any]) -> bool:
@@ -671,6 +674,7 @@ class _RowMark(NamedTuple):
     label: str  # the label its line prints (`_Stage.printed`), "" for none
     names_writer: bool  # its line names its writer (`_names_writer`)
     copied: bool  # its line fences its text (`_copied`)
+    names: str  # what it says of a replaced decision (`replaced_names.lead`), "" for none
 
 
 @dataclass(frozen=True)
@@ -685,6 +689,7 @@ class _Opening:
     labels: frozenset[str] = frozenset()
     writer_shown: bool = False
     fenced: bool = False
+    names: str = ""
 
     @staticmethod
     def of(marks: Collection[_RowMark]) -> _Opening:
@@ -700,11 +705,14 @@ class _Opening:
             (self.labels | {mark.label}) if mark.label else self.labels,
             self.writer_shown or (bool(mark.label) and mark.names_writer),
             self.fenced or mark.copied,
+            self.names or mark.names,
         )
 
-    def lines(self) -> list[str]:
-        """The lines after the header."""
-        legend = served_label.legend(self.labels, writer_shown=self.writer_shown)
+    def lines(self, *, names: bool = True) -> list[str]:
+        """The lines after the header; without `names`, less what explains a row that names
+        a replaced decision."""
+        said = [*self.labels, self.names] if names else self.labels
+        legend = served_label.legend(said, writer_shown=self.writer_shown)
         return [line for line in (code_change.compared(self.states), legend) if line]
 
     def note(self) -> list[str]:
@@ -714,8 +722,9 @@ class _Opening:
         return [prompt_fence.UNTRUSTED_NOTE] if self.fenced else []
 
     def chars(self) -> int:
-        """The characters the lines take, each with its newline."""
-        return sum(len(line) + 1 for line in (*self.lines(), *self.note()))
+        """The characters the lines take, each with its newline, measured as a row is
+        (`_size`)."""
+        return sum(len(line) + 1 for line in (*self.lines(names=False), *self.note()))
 
     def growth(self, mark: _RowMark) -> int:
         """What the lines grow by when the row of `mark` prints: nothing once a row before
@@ -751,6 +760,12 @@ def _tied(hits: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [h | {"superseded_there": newer[i]} if (i := _row_id(h)) in newer else h for h in hits]
 
 
+def _size(row: str, mark: _RowMark) -> int:
+    """The characters a row's line is charged, with its newline: what it says of a replaced
+    decision is free, so such a mark leaves the block the rows it has without it."""
+    return len(row) + 1 - len(mark.names)
+
+
 def _ceiling_hides(
     hits: list[dict[str, Any]], rows: list[str], marks: list[_RowMark], whole_chars: int
 ) -> bool:
@@ -762,7 +777,7 @@ def _ceiling_hides(
     opening = _Opening()  # of the rows printed so far
     for h, row, mark in zip(hits, rows, marks, strict=True):
         if _is_whole(h):
-            cost = len(row) + 1 + opening.growth(mark)
+            cost = _size(row, mark) + opening.growth(mark)
             if h.get("value_truncated") or used + cost > whole_chars:
                 if h.get("supersedes_ids"):
                     return True
@@ -827,7 +842,8 @@ def render_block(
     When a printed row shows a code state (`_shown_state`: any but `fresh`), what was
     compared (`code_change.compared`) follows the header, and when a printed row carries a
     label, the label legend (`served_label.legend`) follows that; the row that first needs
-    either, or needs more of it, pays for it from its own budget or ceiling. The text of a
+    either, or needs more of it, pays for it from its own budget or ceiling. What a row says
+    of a replaced decision, and its part of the legend, no row pays for. The text of a
     row copied from outside Loom (`_copied`) is fenced as data on its line
     (`_fenced_on_line`), on every transport, since the coding plugins' file hook prints the
     block as served over HTTP, where nothing else fences it. The line that says what the
@@ -855,7 +871,7 @@ def render_block(
             # Outside the budget and the sentence on what was compared, but its label and
             # its fence are explained as any other's; its head names its writer.
             opening = opening.with_row(
-                _RowMark("", st.printed, names_writer=True, copied=_copied(h))
+                _RowMark("", st.printed, True, _copied(h), replaced_names.lead(h))
             )
     footer = _removal_footer(hits, home)
     text = _block_text(path, lines, taken, left_out, whole_left, opening, footer, home)
@@ -891,7 +907,13 @@ def _laid_out(
     ]
     budgeted = [i >= first or not _is_whole(h) for i, h in enumerate(hits)]
     marks = [
-        _RowMark(_shown_state(h), st.printed, _names_writer(h, home, st), _copied(h))
+        _RowMark(
+            _shown_state(h),
+            st.printed,
+            _names_writer(h, home, st),
+            _copied(h),
+            replaced_names.lead(h),
+        )
         for h, st in zip(hits, stages, strict=True)
     ]
     # No "… more" line can appear when every budgeted row fits, with the lines they need
@@ -899,7 +921,7 @@ def _laid_out(
     # rows with it, so then nothing is reserved for one.
     ours = list(zip(marks, rows, budgeted, strict=True))[:first]
     all_budgeted = _Opening.of([m for m, _, b in ours if b]).chars() + sum(
-        len(r) + 1 for _, r, b in ours if b
+        _size(r, m) for m, r, b in ours if b
     )
     fits = used + all_budgeted <= budget_chars and not _ceiling_hides(
         hits[:first], rows[:first], marks[:first], whole_chars
@@ -910,7 +932,7 @@ def _laid_out(
     opening = _Opening()  # of the rows printed
     for i, (h, row) in enumerate(zip(hits, rows, strict=True)):
         # What the lines the block prints for its rows grow by when this row prints.
-        cost = len(row) + 1 + opening.growth(marks[i])
+        cost = _size(row, marks[i]) + opening.growth(marks[i])
         if budgeted[i]:
             # Keep room for a "… more" line counting every row that may still be left out;
             # a row from elsewhere is counted on none, and keeps room for the line there is.
@@ -1559,6 +1581,7 @@ def _not_answered(team: list[dict[str, Any]], rows: list[dict[str, Any]]) -> lis
 def _hit(r: dict[str, Any], input: MemoryForFileInput) -> _MemoryForFileHit:
     memory_type = str(r.get("memory_type") or "semantic")
     tags = [str(t) for t in (r.get("tags") or [])]
+    named: names_replaced.RowMarks = r.get("names_replaced") or names_replaced.RowMarks()
     return _MemoryForFileHit(
         memory_key=str(r["memory_key"]),
         memory_type=memory_type,
@@ -1584,6 +1607,8 @@ def _hit(r: dict[str, Any], input: MemoryForFileInput) -> _MemoryForFileHit:
         use_guidance=r["use_guidance"],
         code_moved=relocated(r.get("links", [])),
         event=r.get("event"),
+        names_replaced=list(named.marks),
+        names_replaced_more=named.more,
     )
 
 
@@ -1630,6 +1655,7 @@ async def guided_file_rows(
     local_code_changes: set[str] | None = None,
     unchecked: frozenset[str] = frozenset(),
     want: frozenset[str] = GUIDANCE_WIRE,
+    names: bool = False,
 ) -> dict[str, TrustFields]:
     """Project guidance from visible memory revisions, independently of their path links,
     and set each out-of-date row's `event` (`guidance_event_flags`) and the newest
@@ -1637,13 +1663,18 @@ async def guided_file_rows(
     `upstream.row_flags`). A row in `unchecked` was served from trunk's state, so no
     code state vouches for it. A decision's trust fields, the ones `want` names and
     those its guidance is decided with, are read beside the guidance reads: answered by
-    memory_id."""
-    code_states, source_states, flags, upstream, trust = await asyncio.gather(
+    memory_id. `names` also sets on each row its marks of a replaced decision
+    (`names_replaced`), which a listing of standing guidance has no legend for."""
+    noted = {id(row): _noted(row) for row in rows} if names else {}
+    code_states, source_states, flags, upstream, trust, marked = await asyncio.gather(
         guidance_code_states(org, rows),
         guidance_source_states(org, rows),
         guidance_event_flags(org, [_with_status(row) for row in rows]),
         row_flags(org, rows, op="memory.for_file"),
         trust_fields(org, rows, want=want | GUIDANCE_WIRE),
+        names_replaced.marks(
+            org, list(noted.values()), scope=request_scope(), op="memory.for_file", short=True
+        ),
     )
     for row, state, source_state, flag, (upstream_state, changed) in zip(
         rows, code_states, source_states, flags, upstream, strict=True
@@ -1658,6 +1689,8 @@ async def guided_file_rows(
             state = "unknown"
         row["event"] = flag
         row["upstream_change"] = changed
+        if named := noted.get(id(row)):
+            row["names_replaced"] = marked.get(named.ref)
         row["use_guidance"] = guidance_for_row(
             row,
             code_state=state,
@@ -1672,6 +1705,17 @@ async def guided_file_rows(
             discussion=facts_of(trust.get(str(row.get("memory_id")))),
         )
     return trust
+
+
+def _noted(row: dict[str, Any]) -> names_replaced.Noted:
+    return names_replaced.Noted(
+        RowRef(*(str(row[name]) for name in RowRef._fields)),
+        str(row.get("value") or ""),
+        str(row.get("memory_type") or ""),
+        row.get("tags") or (),
+        memory_stage.row_stage(row),
+        dated=row.get("temporal_anchor") is not None,
+    )
 
 
 def _with_status(row: dict[str, Any]) -> dict[str, Any]:
@@ -1820,7 +1864,9 @@ async def handle_memory_for_file(input: MemoryForFileInput) -> MemoryForFileOutp
     rows, stated = drop_stated_rows(rows, refs)
     notes, _stated = drop_stated_rows(notes, refs)
     served = rows + notes
-    trust = await guided_file_rows(input.org, served, want=declared_trust_fields(_MemoryForFileHit))
+    trust = await guided_file_rows(
+        input.org, served, want=declared_trust_fields(_MemoryForFileHit), names=True
+    )
     # The rows the answer carries, past the head filter (`current_file_rows`): a row it
     # dropped has no receipt. Each row carries its namespace.
     note_selected(input.namespace, served)
