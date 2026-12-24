@@ -208,9 +208,15 @@ def violations(source: str) -> list[str]:
     defined: set[str] = set()
     for node in tree.body:
         if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
-            if node.name in defined:
-                found.append(f"{node.lineno}: {node.name} defined again")
-            defined.add(node.name)
+            names = [node.name]
+        elif isinstance(node, ast.Import | ast.ImportFrom):
+            names = [(alias.asname or alias.name).split(".")[0] for alias in node.names]
+        else:
+            continue
+        for name in names:
+            if name in defined:
+                found.append(f"{node.lineno}: {name} defined again")
+            defined.add(name)
     return sorted(set(found))
 
 
@@ -239,6 +245,8 @@ async def _rows(): return []
         "7: an insert into loom.memory_embeddings",
         "9: _rows defined again",
     ]
+    rebound = "from server.core.ch import get_client\ndef get_client(): return None\n"
+    assert violations(rebound) == ["2: get_client defined again"]
     allowed = """
 ch.query("SELECT 1")
 _in_process.run(read)

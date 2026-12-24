@@ -232,8 +232,8 @@ _MODEL_FIELDS: dict[type, dict[str, Any]] = {
     # A bot's memory.pin that declares nothing after reading nothing is refused: the walk's
     # canary value is content from outside Loom (memory.set takes the same model).
     MemorySetInput: {"labels": []},
-    # memory.suggest_change names its memory one way: V's fact by its id, which W's token
-    # is answered as an id no row holds (`_reads_as_missing`).
+    # memory.suggest_change names its memory one way: V's fact by its id, for which W's token
+    # gets the answer for an id no row holds (`_reads_as_missing`).
     SuggestChangeInput: {"memory_key": None},
     # memory.change_request_decide names the version the card showed, so its model accepts
     # the body; W's token is refused it (`_person_only_refusal`).
