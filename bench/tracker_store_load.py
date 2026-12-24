@@ -1,14 +1,20 @@
 """A tracker binding on Loom's store at scale: load synthetic code-host items straight into
 the document tables, then measure the tracker ops that read them.
 
-Offline and free: no provider call. `load-ch` writes, by `INSERT…SELECT` from `numbers()`,
-`--items` item documents of the `github` kind (seven issues to three change requests over
-`CONTAINERS` repositories in two namespaces), `FACETS` facets of each, `--links` strong
-links between them and `--aliases` moved-item aliases, under the org `ORG`. The org starts
-with `scale-`: point the harness only at a ClickHouse of your own. Load a ClickHouse
-migrated through the migration before the binding's (`loom migrate --target <n>`), then
-migrate it: every part was then written before the document columns the binding reads
-existed, the slowest state a deployment serves.
+Offline and free: no provider call. `load-ch` writes, by `INSERT…SELECT` from
+`numbers()`, `--items` item documents of the `github` kind (seven issues to three change
+requests over `CONTAINERS` repositories in two namespaces), `FACETS` facets of each,
+`--links` strong links between them and `--aliases` moved-item aliases, under the org
+`ORG`. Loom's search finds the items as it finds a sync's: each document has one chunk
+of its title and text with a random vector of the fake embedder (`EMBED_MODEL`), and
+carries the tag of a `github` source registered in its namespace (`SOURCE`, with no
+credential, so a sync of it reads nothing). Run the server with that embedder
+(`LOOM_EMBEDDING_MODEL=fake-ngram-3072`, `LOOM_EMBEDDING_DIM=3072`) on the ClickHouse
+storage authority, whose registry the sources are written to. The org starts with
+`scale-`: point the harness only at a ClickHouse of your own. Load a ClickHouse migrated
+through the migration before the binding's (`loom migrate --target <n>`), then migrate
+it: every part was then written before the document columns the binding reads existed,
+the slowest state a deployment serves.
 
 `measure` binds the two namespaces (`tracker.source.add` with `store: loom`, the token's
 subject an admin of both) through a running server, then sends `--calls` requests of
@@ -16,7 +22,14 @@ distinct arguments to each op of `OPS`, so no request reads another's cached row
 reports each op's p50, p95 and p99 against the op's p99 budget (`OP_BUDGETS_P99_MS`) and,
 from `system.query_log`, the rows its statements read per call and the binding statement
 that read the most (`tracker.loom_store.<tag>`), so a miss names the statement that
-scanned.
+scanned. With `tracker.similar` among the ops it refuses a server on another storage
+authority or with another embedder, whose search finds no item of the load; the op counts
+the calls answered with items (`with_items`), and its verdict is `withheld` while none
+was, since such a call never ran the hit filter or the item reads it measures.
+`tracker.source.check` names the binding alone, the same each call: its health
+statements cache nothing. A call of it whose `health`, or a figure of it, is null counts
+as refused (`health_unread`), since that figure's statement failed, as one past its time
+budget does.
 
     PYTHONPATH=$PWD .venv/bin/python bench/tracker_store_load.py load-ch --items 1000000
     PYTHONPATH=$PWD .venv/bin/python bench/tracker_store_load.py measure \\
@@ -31,18 +44,32 @@ import json
 import random
 import sys
 import time
+import uuid
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 import httpx
 
-from bench.scale_load import WORDS, _error_code, _pct, _save, ch_client, flush_logs, harness_env
+from bench.scale_load import (
+    EMBED_DIM,
+    EMBED_MODEL,
+    WORDS,
+    _error_code,
+    _pct,
+    _save,
+    ch_client,
+    flush_logs,
+    harness_env,
+)
 
 ORG = "scale-tracker"
 NAMESPACES = ("scale-items-a", "scale-items-b")
 TRACKER_NS = "qa-scale"
 BINDING = "scale-store"
+# The `github` source of each namespace, and the tag its items carry.
+SOURCE = "scale-items"
+SOURCE_TAG = f"source:{SOURCE}"
 CONTAINERS = 16
 # Issues per ten items; the rest are change requests.
 ISSUES_PER_TEN = 7
@@ -50,12 +77,26 @@ FACETS = ("state", "label", "release")
 RELEASES = 400
 RELATIONS = ("fixes", "references", "duplicate_of")
 ACTOR = "bench:tracker-store"
-OPS = ("tracker.item", "tracker.links", "tracker.release", "tracker.answer")
+OPS = (
+    "tracker.item",
+    "tracker.links",
+    "tracker.similar",
+    "tracker.release",
+    "tracker.answer",
+    "tracker.source.check",
+)
+# The ops whose verdict needs a call answered with items.
+NEEDS_ITEMS = frozenset({"tracker.similar"})
 NUMBERS_PER_ITEM_CALL = 10
 
 
 def containers() -> list[str]:
     return [f"acme/repo-{c:02d}" for c in range(CONTAINERS)]
+
+
+def _namespace_of(container: int) -> str:
+    """The namespace that holds the items of container `container`, as `_namespace_sql`."""
+    return NAMESPACES[0] if container % CONTAINERS < CONTAINERS // 2 else NAMESPACES[1]
 
 
 # --- the load ----------------------------------------------------------------------------
@@ -98,25 +139,72 @@ def _words_sql(seed: str, count: int) -> str:
     )
 
 
+def _title_sql(n: str) -> str:
+    return f"concat('#', toString({_number_sql(n)}), ' ', {_words_sql(n, 6)})"
+
+
+def _content_sql(n: str) -> str:
+    return _words_sql(f"({n} + 7)", 60)
+
+
+def _metadata_sql(n: str) -> str:
+    return f"""toJSONString(map(
+        'source_document_id', concat(if({_is_issue_sql(n)}, 'I_', 'PR_'), toString({n})),
+        'source_created_at', toString(toDateTime(1700000000 + ({n}) * 60)),
+        'source_author', concat('user', toString(({n}) % 500)),
+        'source_link', concat('https://example.com/', {_container_sql(n)},
+            if({_is_issue_sql(n)}, '/issues/', '/pull/'), toString({_number_sql(n)}))))"""
+
+
 def documents_sql(start: int, count: int) -> str:
     """Items `start` to `start + count - 1`: one document each, as the `github` kind writes
-    an issue or a change request."""
+    an issue or a change request, tagged as its namespace's source's."""
     return f"""
-        INSERT INTO loom.documents (org, namespace, source_uri, title, content, metadata,
-            version, ingested_at, actor, source_class)
-        SELECT '{ORG}', {_namespace_sql("n")}, {address_sql("n")},
-            concat('#', toString({_number_sql("n")}), ' ', {_words_sql("n", 6)}),
-            {_words_sql("(n + 7)", 60)},
-            toJSONString(map(
-                'source_document_id', concat(if({_is_issue_sql("n")}, 'I_', 'PR_'), toString(n)),
-                'source_created_at', toString(toDateTime(1700000000 + n * 60)),
-                'source_author', concat('user', toString(n % 500)),
-                'source_link', concat('https://example.com/', {_container_sql("n")},
-                    if({_is_issue_sql("n")}, '/issues/', '/pull/'),
-                    toString({_number_sql("n")})))),
+        INSERT INTO loom.documents (org, namespace, source_uri, title, content, tags,
+            metadata, version, ingested_at, actor, source_class)
+        SELECT '{ORG}', {_namespace_sql("n")}, {address_sql("n")}, {_title_sql("n")},
+            {_content_sql("n")}, ['{SOURCE_TAG}'], {_metadata_sql("n")},
             1, now(), '{ACTOR}', 'external'
         FROM (SELECT number AS n FROM numbers({start}, {count}))
     """
+
+
+def chunks_sql(start: int, count: int) -> str:
+    """Items `start` to `start + count - 1`: each document's one chunk, its text with its
+    title as the context, its metadata and tags, and a random vector of the fake embedder,
+    which the search's legs read."""
+    vector = f"arrayMap(j -> toBFloat16(randNormal(0, 1)), range({EMBED_DIM}))"
+    return f"""
+        INSERT INTO loom.chunks (org, namespace, source_uri, chunk_idx, content, context,
+            tags, doc_metadata, doc_version, embedding_model, embedding_dim, embedding,
+            source_class)
+        SELECT '{ORG}', {_namespace_sql("n")}, {address_sql("n")}, 0,
+            {_content_sql("n")}, {_title_sql("n")}, ['{SOURCE_TAG}'],
+            {_metadata_sql("n")}, 1, '{EMBED_MODEL}', {EMBED_DIM}, {vector}, 'external'
+        FROM (SELECT number AS n FROM numbers({start}, {count}))
+    """
+
+
+def sources_sql() -> str:
+    """`SOURCE` in each namespace: a `github` source over the namespace's repositories with
+    no credential, as an add registers one. The search keeps the documents of an active
+    source of a kind it is sent (`kinds`)."""
+    rows = []
+    for ns in NAMESPACES:
+        items = []
+        for c, repo in enumerate(containers()):
+            if _namespace_of(c) == ns:
+                owner, name = repo.split("/")
+                items.append({"type": "repository", "id": repo, "owner": owner, "name": name})
+        source_id = uuid.uuid5(uuid.NAMESPACE_URL, f"{ORG}/{ns}/{SOURCE}")
+        rows.append(
+            f"('{ORG}', '{ns}', '{SOURCE}', '{source_id}', 'github',"
+            f" '{json.dumps(items, sort_keys=True)}', '{ACTOR}')"
+        )
+    return (
+        "INSERT INTO loom.knowledge_sources (org, namespace, name, source_id, kind,"
+        f" items_json, created_by) VALUES {', '.join(rows)}"
+    )
 
 
 def facets_sql(start: int, count: int) -> str:
@@ -188,13 +276,16 @@ def _batches(total: int, batch: int) -> list[tuple[int, int]]:
 
 
 def load_ch(args: argparse.Namespace, ch: Any = None) -> dict[str, int]:
-    """Load the items, their facets, the links and the aliases; the rows of each."""
+    """Load the namespaces' sources, the items with their chunks and facets, the links and
+    the aliases; the rows of each."""
     ch = ch or ch_client(harness_env(args.env))
     own_stores(ch)
     links = args.links if args.links >= 0 else 2 * args.items
     aliases = min(args.aliases, args.items)
     plan = [
+        ("sources", sources_sql()),
         *(("documents", documents_sql(s, c)) for s, c in _batches(args.items, args.batch)),
+        *(("chunks", chunks_sql(s, c)) for s, c in _batches(args.items, args.batch)),
         *(("facets", facets_sql(s, c)) for s, c in _batches(args.items, args.batch)),
         *(("links", links_sql(args.items, s, c)) for s, c in _batches(links, args.batch)),
         *(
@@ -207,7 +298,9 @@ def load_ch(args: argparse.Namespace, ch: Any = None) -> dict[str, int]:
         ch.command(sql, settings={"max_insert_threads": 8, "max_threads": 16})
         print(f"{what}: batch loaded ({time.monotonic() - t0:,.0f} s)", flush=True)
     return {
+        "sources": len(NAMESPACES),
         "documents": args.items,
+        "chunks": args.items,
         "facets": args.items * len(FACETS),
         "links": links,
         "aliases": aliases,
@@ -251,16 +344,21 @@ def op_calls(op: str, items: int, n: int, rng: random.Random) -> list[tuple[str,
     numbers = rng.sample(range(1, top + 1), min(top, n * NUMBERS_PER_ITEM_CALL))
     versions = [f"1.{v}" for v in rng.sample(range(RELEASES), min(RELEASES, n))]
     out: list[tuple[str, dict[str, Any]]] = []
+    body: dict[str, Any]
     for i in range(n):
         if op == "tracker.item":
             chunk = numbers[i * NUMBERS_PER_ITEM_CALL : (i + 1) * NUMBERS_PER_ITEM_CALL]
             body = {**base, "numbers": chunk or [numbers[i % len(numbers)]]}
         elif op == "tracker.links":
             body = {**base, "issue_number": numbers[i % len(numbers)]}
+        elif op == "tracker.similar":
+            body = {**base, "issue_number": numbers[i % len(numbers)], "top_k": 10}
         elif op == "tracker.release":
             body = {**base, "version": versions[i % len(versions)]}
         elif op == "tracker.answer":
             body = {**base, "anchors": {"versions": [versions[i % len(versions)]]}}
+        elif op == "tracker.source.check":
+            body = {"org": ORG, "name": BINDING}
         else:
             raise ValueError(f"no calls for {op}")
         out.append((f"/v1/{op}", body))
@@ -270,36 +368,49 @@ def op_calls(op: str, items: int, n: int, rng: random.Random) -> list[tuple[str,
 def drive(
     http: httpx.Client, calls: list[tuple[str, dict[str, Any]]], concurrency: int
 ) -> dict[str, Any]:
-    """Send `calls` from `concurrency` threads: the answered calls' percentiles, the
-    refused ones by status and code."""
+    """Send `calls` from `concurrency` threads: the answered calls' percentiles, how many
+    were answered with items, the refused ones by status and code, and the checks that
+    left a health figure unread (`health_unread`)."""
 
-    def one(call: tuple[str, dict[str, Any]]) -> tuple[float | None, str]:
+    def one(call: tuple[str, dict[str, Any]]) -> tuple[float | None, str, bool]:
         path, body = call
         t = time.perf_counter()
         try:
             r = http.post(path, json=body)
         except httpx.HTTPError as e:
-            return None, type(e).__name__
+            return None, type(e).__name__, False
         if r.status_code != 200:
-            return None, f"{r.status_code}:{_error_code(r)}"
-        return (time.perf_counter() - t) * 1000, ""
+            return None, f"{r.status_code}:{_error_code(r)}", False
+        ms, answer = (time.perf_counter() - t) * 1000, r.json()
+        if path == "/v1/tracker.source.check" and health_unread(answer):
+            return ms, "health_unread", False
+        return ms, "", bool(answer.get("items"))
 
     with ThreadPoolExecutor(concurrency) as pool:
         done = list(pool.map(one, calls))
-    lat = [ms for ms, _ in done if ms is not None]
+    lat = [ms for ms, _, _ in done if ms is not None]
     return {
         "n": len(lat),
+        "with_items": sum(items for *_, items in done),
         "p50_ms": round(_pct(lat, 0.50), 1),
         "p95_ms": round(_pct(lat, 0.95), 1),
         "p99_ms": round(_pct(lat, 0.99), 1),
-        "errors": dict(Counter(e for _, e in done if e)),
+        "errors": dict(Counter(e for _, e, _ in done if e)),
     }
 
 
-def verdict(row: dict[str, Any], budget_ms: int) -> str:
+def health_unread(answer: dict[str, Any]) -> bool:
+    """Whether a `tracker.source.check` answer left the binding's health, or one of its
+    figures, unread."""
+    health = answer.get("health")
+    return health is None or any(v is None for v in health.values())
+
+
+def verdict(row: dict[str, Any], budget_ms: int, *, needs_items: bool = False) -> str:
     """`pass` when every call was answered within the op's p99 budget at the 99th
-    percentile, `fail` when not, `withheld` with an unanswered call."""
-    if row["errors"] or not row["n"]:
+    percentile, `fail` when not, `withheld` with an unanswered call, or with no call
+    answered with items when the op `needs_items`."""
+    if row["errors"] or not row["n"] or (needs_items and not row["with_items"]):
         return "withheld"
     return "pass" if row["p99_ms"] <= budget_ms else "fail"
 
@@ -324,6 +435,25 @@ def store_reads(ch: Any, op: str, since: float, until: float, calls: int) -> dic
     }
 
 
+def searches_the_load(http: httpx.Client) -> None:
+    """Refuse a server whose search cannot find the load's items: one on another storage
+    authority than ClickHouse, whose source registry holds none of the load's sources, or
+    one whose embedder is not the one the chunks' vectors were loaded for."""
+    health = http.get("/v1/health").json()
+    authority = health.get("storage_authority")
+    if authority != "clickhouse":
+        raise SystemExit(
+            f"the server's storage authority is {authority!r}: the load writes its sources "
+            "to ClickHouse's registry, so run the server on the ClickHouse authority"
+        )
+    model, dims = health.get("embedding_model"), health.get("embedding_dim_configured")
+    if (model, dims) != (EMBED_MODEL, EMBED_DIM):
+        raise SystemExit(
+            f"the server embeds with {model!r} at {dims} dimensions: start it with "
+            f"LOOM_EMBEDDING_MODEL={EMBED_MODEL} and LOOM_EMBEDDING_DIM={EMBED_DIM}"
+        )
+
+
 def bind(http: httpx.Client) -> str:
     """Add the binding; `exists` when the org already holds it."""
     r = http.post("/v1/tracker.source.add", json=binding_body())
@@ -342,6 +472,9 @@ def measure(
     ch = ch or ch_client(harness_env(args.env))
     headers = {"Authorization": f"Bearer {args.token}"} if args.token else {}
     http = http or httpx.Client(base_url=args.base_url, timeout=args.timeout, headers=headers)
+    ops = args.ops.split(",")
+    if "tracker.similar" in ops:
+        searches_the_load(http)
     rng = random.Random(args.seed)
     items = int(
         ch.query(
@@ -349,7 +482,7 @@ def measure(
         ).result_rows[0][0]
     )
     result: dict[str, Any] = {"items": items, "binding": bind(http), "ops": {}}
-    for op in args.ops.split(","):
+    for op in ops:
         calls = op_calls(op, items, args.calls, rng)
         t0 = time.time()
         row = drive(http, calls, args.concurrency)
@@ -358,7 +491,7 @@ def measure(
         budget = OP_BUDGETS_P99_MS[op]
         row.update(
             budget_p99_ms=budget,
-            verdict=verdict(row, budget),
+            verdict=verdict(row, budget, needs_items=op in NEEDS_ITEMS),
             clickhouse=store_reads(ch, op, t0, t1, len(calls)),
         )
         result["ops"][op] = row
@@ -370,7 +503,7 @@ def measure(
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
-    load = sub.add_parser("load-ch", help="load items, facets, links and aliases")
+    load = sub.add_parser("load-ch", help="load sources, items, chunks, facets, links, aliases")
     load.add_argument("--env", default=".env")
     load.add_argument("--items", type=int, default=1_000_000)
     load.add_argument("--links", type=int, default=-1, help="default: two per item")

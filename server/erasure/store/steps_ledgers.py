@@ -1190,6 +1190,17 @@ async def delete_live_sources_by_namespace(
         return count
 
 
+async def delete_composites_by_namespace(
+    org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """Delete every version of the namespace's composite reads, an admin's descriptions
+    and declarations, in every state: an approved version stops serving its card, and no
+    version can be approved again by the digest the audit log keeps."""
+    return await delete_scoped(
+        "loom.knowledge_composites", org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch
+    )
+
+
 _COPY_RULE_TABLES = ("loom.memory_copy_rule_runs", "loom.memory_copy_rules")
 
 

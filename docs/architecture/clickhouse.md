@@ -3852,10 +3852,24 @@ of a namespace's withhold cards, their sources and clocks, and of the tags of th
 addresses a read holds while a native source is withheld, every statement a task sends
 once it has built the term that leaves a withheld native source out
 (`copy_freshness.Withheld.sql`, until the request ends, or the worker's next pass), the
-idempotency replay read, the keyed revision lookup of a memory update resend and the read
-of the instance transfers' org index a reconcile after a Postgres restore ends a transfer
-by (`tests/unit/test_ch_decision_settings.py`, where a new decision statement adds its
-own).
+in-use checks of a namespace name and of an org, which decide whether a new owner may
+claim it (`namespace_census.in_use`, `namespace_census.org_in_use`), the reads a claim
+makes beside them (the check for a row that a sign-up, an org owner claim's redeem and a
+first write's registration share, `namespace_rows.registered`, what holds a name,
+`self_signup.refuse_empowered`, whether an email has an account,
+`self_signup.email_in_use`, the owner the personal-namespace auto-claim reads, JIT's
+registry row and its accounts of an email, `jit.accounts_naming`, whether an org holds
+any registry row, `identity_index.holds_registry_rows`, the row a workload trust's
+exchange reads, and a namespace's directory row, `namespaces.fetch_row`), the check for
+a live org admin row, which grants org admin authority and which JIT reads too
+(`org_admins.is_admin`), whether an owner grant was ever written, which decides whether
+one is written over a revoked one (`agents._granted`, `jit._ever_granted`), an org's own
+row, which decides its create, update, delete and claim (`local_orgs`), the listing of
+idle bench namespaces, whose names the collector erases without a recheck
+(`namespace_census.bench_gc_candidates`), the idempotency replay read, the keyed revision
+lookup of a memory update resend and the read of the instance transfers' org index a
+reconcile after a Postgres restore ends a transfer by
+(`tests/unit/test_ch_decision_settings.py`, where a new decision statement adds its own).
 
 The repository registry's reads that decide are funnels too (Postgres statements under the
 Postgres authority):

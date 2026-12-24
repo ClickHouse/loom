@@ -1653,12 +1653,12 @@ preview it says so, offers no save and changes nothing.
 Beside `paused`, `update` takes an assigned source's [card](#source-cards), its
 [secret policy and allow patterns](#secret-screening), its
 [`rate_budget`](#a-sources-upstream-rate), its
-[`discover_org_wide`](#org-wide-and-link-shared-copies-in-search) and, on a mirrored
-source, its `reads_as`. A source worker's own registration takes only `paused`, its card
-and its secret policy and allow patterns. Any other change is refused: with the field's
-own refusal where one answers first (`BAD_CONFIG` for `mine_decisions: true`, for
-example), and otherwise with `SOURCE_WORKER_OWNED`, as the other source operations
-refuse the source. The design is in
+[`discover_org_wide`](#org-wide-and-link-shared-copies-in-search), its
+[`group_evidence`](#org-identity-source) and, on a mirrored source, its `reads_as`. A
+source worker's own registration takes only `paused`, its card and its secret policy and
+allow patterns. Any other change is refused: with the field's own refusal where one
+answers first (`BAD_CONFIG` for `mine_decisions: true`, for example), and otherwise with
+`SOURCE_WORKER_OWNED`, as the other source operations refuse the source. The design is in
 [document sources](../architecture/document-sources.md#a-source-a-worker-syncs-for-an-agent).
 
 #### A service account's source in a shared namespace
@@ -2991,13 +2991,15 @@ and the answer says so in `degraded` (`identity: composite_reach_unverified`).
 `live.query` does not run a composite read yet: a call of `<namespace>/composite/<name>`
 answers as an operation that does not exist. Each version is a row of
 `loom.knowledge_composites` that names no person: who set, approved or removed it is in
-the audit log, whose rows hold the name and digest only. A namespace erasure leaves these
-rows, and any version not removed makes the name in use
-([what a new name may claim](../architecture/security.md#what-a-new-name-may-claim)), so
-a sign-up or another identity's first write does not take it over: an approved version
-serves its card to the name's readers, a pending one is listed to the next admin through
-`include_pending`, and a superseded one can be approved again by its digest, which the
-audit log keeps.
+the audit log, whose rows hold the name and digest only. A namespace erasure deletes
+every version, whatever its state (`knowledge_composites.delete`), so a card stops
+serving and no digest the audit log keeps can be approved again. Until then, any version
+not removed makes the name in use
+([what a new name may claim](../architecture/security.md#what-a-new-name-may-claim)),
+whether the name is soft-deleted or was never registered: a sign-up or another identity's
+first write does not take it over. An approved version serves its card to the name's
+readers, a pending one is listed to the next admin through `include_pending`, and a
+superseded one can be approved again by its digest, which the audit log keeps.
 
 ### A source's contract
 
@@ -3538,8 +3540,10 @@ server of the deployment reads it (503 `rollout_incomplete` until then).
   another record lists the address now.
 - A mirrored source reads that evidence for its group entries once its admin declares
   `group_evidence: org` on `knowledge.source.update`; the source's Access tab in the
-  dashboard shows it under Group evidence. A dry run (`dry_run=true`) lists the 100 most
-  named of the matches between the group entries the source's copies name and the
+  dashboard shows it under Group evidence. A source assigned to a worker changes only for
+  the subject that assigned it (`SOURCE_MANAGED_BY_REGISTRANT`), and a source worker's own
+  registration answers `SOURCE_WORKER_OWNED`. A dry run (`dry_run=true`) lists the 100
+  most named of the matches between the group entries the source's copies name and the
   directory's groups, the copies naming each entry and the members the directory adds
   beyond the source's own evidence, and counts every match in `groups_matched`, since the
   confirm admits them all; an entry that matches two groups counts twice. The confirm

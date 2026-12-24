@@ -15,15 +15,18 @@ aliases: the one place an alias applies, since no participant stores a key from 
 `addresses` serves each identity one person address, chosen at read among the person
 records the caller can read, so an address never names a record outside the caller's
 reach; `keys_of_address` turns an address back into the keys whose identities count it
-among their candidates, the keys a filter by it matches.
+among their candidates, the keys a filter by it matches. A call that looks up the
+participants of several documents, each alone, shares a `HoldersMemo` between them.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections import Counter, defaultdict
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Final
 
 from server.auth import aliases, machines
@@ -186,7 +189,9 @@ async def identify_principal(
     return PersonIdentity(email_keys(org, [s for s in spellings if keyed_hash.contains_contact(s)]))
 
 
-async def addresses(org: str, identities: Sequence[PersonIdentity]) -> list[str | None]:
+async def addresses(
+    org: str, identities: Sequence[PersonIdentity], *, holders: HoldersMemo | None = None
+) -> list[str | None]:
     """Each identity's person address for the caller, in order (`anchor`): the record
     first seen earliest among the served person records it may read (viewer, under the
     request's audience) that hold one of the identity's keys, or one key those records
@@ -198,7 +203,9 @@ async def addresses(org: str, identities: Sequence[PersonIdentity]) -> list[str 
     more than HOLDERS_MAX candidates, or a key of its own more than HOLDERS_MAX records
     hold. One holders statement per chunk of keys, one more per chunk of the keys one hop
     on, and one decisions read per person kind, paged until it has every decision; raises
-    on a failed read. ValueError past IDENTITIES_MAX identities: callers batch."""
+    on a failed read. With `holders`, the memo of the call this lookup is part of, the
+    holders of a key another lookup of the call read are not read again. ValueError past
+    IDENTITIES_MAX identities: callers batch."""
     if len(identities) > IDENTITIES_MAX:
         raise ValueError(
             f"addresses takes at most {IDENTITIES_MAX} identities, not {len(identities)}"
@@ -208,7 +215,8 @@ async def addresses(org: str, identities: Sequence[PersonIdentity]) -> list[str 
     if not keyed:
         return out
     pairs = await _person_pairs(org)
-    index = await _HolderIndex.holding(org, pairs, {k for i in keyed for k in identities[i].keys})
+    keys = {k for i in keyed for k in identities[i].keys}
+    index = await _HolderIndex.holding(org, pairs, keys, memo=holders)
     await index.extend(org, [identities[i].keys for i in keyed])
     await index.decide(org)
     outcomes: Counter[str] = Counter()
@@ -281,15 +289,82 @@ async def _person_pairs(org: str) -> list[tuple[str, str]]:
     return [(ns, kind) for ns, kind in kinds if ns in readable]
 
 
+async def _read_holders(
+    org: str, pairs: Sequence[tuple[str, str]], keys: Collection[str], history_days: int
+) -> dict[str, list[Holder]]:
+    """The served records of `pairs` holding each of `keys`, one past HOLDERS_MAX of each,
+    so a key more records hold is told apart; a key no record holds is absent."""
+    return await entity_records.person_holders(
+        org, pairs, sorted(keys), history_days=history_days, pool=HOLDERS_MAX + 1
+    )
+
+
+# The reach one holders read serves: the org, the (namespace, kind) pairs the caller reads
+# and the history window.
+type _Reach = tuple[str, tuple[tuple[str, str], ...], int]
+type _Held = dict[str, list[Holder]]
+
+
+class HoldersMemo:
+    """The holders of person keys the lookups of one call read (`addresses`), so a call
+    that looks up the participants of several documents, each alone, reads each key's
+    holders once: they depend on the key and the reader's reach, never on the identity or
+    the document that asks. A lookup reads only the keys no lookup of the call has read
+    or is reading, and awaits the reads under way of the rest. Held by the reach a read
+    served (`_Reach`), so a lookup under any other reach reads its own. A failed read is
+    forgotten, so a later lookup reads again.
+
+    The call makes it and drops it, `release`d, once its lookups are over, so it holds no
+    record past the call and an erasure need not wait for it as it waits for the process
+    caches (`ttl_cache.ENTRY_LIFE_MAX_S`). It is never kept in a module or a cache."""
+
+    def __init__(self) -> None:
+        self._reads: dict[_Reach, dict[str, asyncio.Task[_Held]]] = {}
+
+    async def holders(
+        self, org: str, pairs: Sequence[tuple[str, str]], keys: Collection[str], history_days: int
+    ) -> _Held:
+        """`_read_holders` of `keys`, reading only those no lookup of the call read under
+        the same reach. Each read runs in a task of its own and is awaited shielded: a
+        lookup that is cancelled leaves it to the others that await it."""
+        reads = self._reads.setdefault((org, tuple(sorted(set(pairs))), history_days), {})
+        if unread := sorted(set(keys) - reads.keys()):
+            task = asyncio.create_task(_read_holders(org, pairs, unread, history_days))
+            reads.update(dict.fromkeys(unread, task))
+            task.add_done_callback(partial(_forget_failed, reads))
+        tasks = list(dict.fromkeys(reads[k] for k in keys))
+        done = await asyncio.gather(*map(asyncio.shield, tasks))
+        found = {k: held for got in done for k, held in got.items()}
+        return {k: found[k] for k in keys if k in found}
+
+    def release(self) -> None:
+        """Stop every read no lookup awaits any more and drop what was read."""
+        for reads in self._reads.values():
+            for task in set(reads.values()):
+                task.cancel()
+        self._reads.clear()
+
+
+def _forget_failed(reads: dict[str, asyncio.Task[_Held]], task: asyncio.Task[_Held]) -> None:
+    """Drop from `reads` the keys still mapped to `task` when it failed or was cancelled,
+    so the next lookup reads them again, whether or not a lookup still awaited it; the
+    error is retrieved here, so none is logged as never retrieved."""
+    if task.cancelled() or task.exception() is not None:
+        for k in [k for k, t in reads.items() if t is task]:
+            del reads[k]
+
+
 @dataclass
 class _HolderIndex:
     """The served person records an address read found, by the key they hold, and the
     decisions in force between them. Built in this order: `holding` and `read` read the
     holders of keys, `extend` keeps each identity's hop and reads its holders, and
     `decide` reads the decisions, after which nothing more is read; then `candidates` and
-    `address` answer for an identity `extend` was given."""
+    `address` answer for an identity `extend` was given. With `memo`, the holders are read
+    through the call's `HoldersMemo`."""
 
     pairs: Sequence[tuple[str, str]]
+    memo: HoldersMemo | None = None
     # keys whose holders were read
     asked: set[str] = field(default_factory=set)
     by_key: dict[str, list[Holder]] = field(default_factory=dict)
@@ -307,9 +382,14 @@ class _HolderIndex:
 
     @classmethod
     async def holding(
-        cls, org: str, pairs: Sequence[tuple[str, str]], keys: Collection[str]
+        cls,
+        org: str,
+        pairs: Sequence[tuple[str, str]],
+        keys: Collection[str],
+        *,
+        memo: HoldersMemo | None = None,
     ) -> _HolderIndex:
-        index = cls(pairs)
+        index = cls(pairs, memo)
         await index.read(org, keys)
         return index
 
@@ -319,13 +399,11 @@ class _HolderIndex:
         self.asked |= fresh
         if not self.pairs or not fresh:
             return
-        by_key = await entity_records.person_holders(
-            org,
-            self.pairs,
-            sorted(fresh),
-            history_days=settings.knowledge_entity_catalog_history_days,
-            pool=HOLDERS_MAX + 1,
-        )
+        days = settings.knowledge_entity_catalog_history_days
+        if self.memo is None:
+            by_key = await _read_holders(org, self.pairs, fresh, days)
+        else:
+            by_key = await self.memo.holders(org, self.pairs, fresh, days)
         self.by_key |= by_key
         self.cut |= {k for k, found in by_key.items() if len(found) > HOLDERS_MAX}
 
@@ -427,4 +505,11 @@ class _HolderIndex:
         return (chosen.address, "resolved") if chosen is not None else (None, "unresolved")
 
 
-__all__ = ["addresses", "identify", "identify_principal", "identities_open", "keys_of_address"]
+__all__ = [
+    "HoldersMemo",
+    "addresses",
+    "identify",
+    "identify_principal",
+    "identities_open",
+    "keys_of_address",
+]

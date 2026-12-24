@@ -73,13 +73,18 @@ def loom_row(
 
 def bind(monkeypatch: pytest.MonkeyPatch, *rows: DbSource) -> None:
     """Self-service on, no operator source, and `rows` (a default binding when none) as the
-    registry snapshot, which the test's end restores."""
-    monkeypatch.setattr(tracker_sources, "_registered", tracker_sources._registered)
-    monkeypatch.setattr(registry_sources, "_LOADED_AT", registry_sources._LOADED_AT)
+    registry snapshot, which the test's end restores with the tracker map built from it."""
     monkeypatch.setattr(settings, "tracker_self_service_enabled", True)
     monkeypatch.setattr(settings, "tracker_sources_json", "")
     monkeypatch.setattr(settings, "tracker_credentials_json", "")
     monkeypatch.setattr(settings, "tracker_live_serve", True)
+    for module, name in (
+        (tracker_sources, "_registered"),
+        (tracker_sources, "_generation"),
+        (tracker_sources, "_memo"),
+        (registry_sources, "_LOADED_AT"),
+    ):
+        monkeypatch.setattr(module, name, getattr(module, name))
     tracker_sources.reset_for_tests()
     store_loom.reset_for_tests()
     src.reset_cache_for_tests()

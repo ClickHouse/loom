@@ -403,6 +403,103 @@ async def test_a_link_stored_under_a_derived_rule_s_name_is_no_edge(
     assert await _read(store, sql) == []
 
 
+async def test_an_item_s_document_is_found_by_its_address(binding, store) -> None:
+    from server.tracker.app import loom_reads
+
+    located = await loom_reads.item_documents(
+        _source(),
+        {
+            5: [("issue", f"{REPO}#5")],
+            9: [("issue", f"{REPO}#9"), ("change", f"{REPO}#9")],
+            12: [("issue", f"{REPO}#12")],
+            20: [("issue", f"{REPO}#20")],
+            30: [("issue", f"{REPO}#30")],
+            50: [("issue", f"{REPO}#50")],
+        },
+    )
+    # 12 is deleted, 20 in a namespace the caller does not read, 30 private, and 50 only
+    # in a derived shadow, which knowledge.get does not open
+    assert located == {5: (TEAM, issue(5)), 9: (TEAM, pull(9))}
+
+
+async def test_the_health_figures_count_what_the_caller_reads(
+    monkeypatch: pytest.MonkeyPatch, binding, store
+) -> None:
+    from server.tracker.app import loom_gate, loom_reads
+
+    async def query_rows(sql: str, params: Any, *, scope: Any, **kw: Any) -> list[Any]:
+        return clickhouse_local.run([], sql, {**params, **scope.params}, path=store)
+
+    monkeypatch.setattr(loom_gate, "query_rows", query_rows)
+    health = await loom_reads.health(tl.loom_row(spec=SPEC), SPEC)
+    assert health.model_dump() == {
+        # the live items of `team`, `vault` and the readable shadow label set: no deleted
+        # one, no other repository's and none of `other`, which the caller does not read
+        "items": {"change": 2, "issue": 6},
+        # issue 6, whose document holds no host id
+        "ids_follow_addresses": 1,
+        # each over the items of the families whose table holds the column: labels over
+        # the issues, the change columns over the changes, the component over both
+        "columns": {
+            "base_branch": 0.5,
+            "labels": 0.1667,
+            "merged_at": 0.5,
+            "primary_component": 0.25,
+            "state": 1.0,
+        },
+        # 9 fixes 5, and 10 fixes 5 (by an extractor version the links audit serves
+        # strong), 7 (by its earlier address) and 30; not 20, which the caller does not
+        # read, another repository's 40, nor 6 by a version served as a lead; 6
+        # references 7
+        "links": {"duplicate_of": 0, "fixes": 4, "references": 1},
+        "unreadable_namespaces": 1,
+    }
+    assert await loom_reads.ids_following_addresses(tl.loom_row(spec=SPEC), SPEC) == 1
+
+
+async def test_an_item_held_in_two_namespaces_counts_once(
+    monkeypatch: pytest.MonkeyPatch, binding, tmp_path: Path
+) -> None:
+    from server.tracker.app import loom_gate, loom_reads
+
+    f = item_link_rows.facet
+    copies = tmp_path / "copies"
+    item_link_rows.kept(
+        copies,
+        clickhouse_local.ddl("documents"),
+        insert_sql(
+            "loom.documents",
+            [
+                # issue 5 in both read namespaces the caller reads and in the shadow
+                _doc(TEAM, issue(5), "#5 Crash on start", host_id="I_5"),
+                _doc(VAULT, issue(5), "#5 Crash on start", host_id="I_5"),
+                _doc(SHADOW, issue(5), "#5 Crash on start", host_id="I_5", label_set=3),
+                # issue 6, with no host id, in `team` and the shadow
+                _doc(TEAM, issue(6), "Slow read"),
+                _doc(SHADOW, issue(6), "Slow read", label_set=3),
+                # change 9, with its state, in both; change 10 in `team` alone, with none
+                _doc(TEAM, pull(9), "#9 Fix crash", host_id="PR_9"),
+                _doc(VAULT, pull(9), "#9 Fix crash", host_id="PR_9"),
+                _doc(TEAM, pull(10), "#10 Open change", host_id="PR_10"),
+            ],
+        ),
+        insert_sql(
+            "loom.document_facets",
+            [f(pull(9), "state", "merged", ns=TEAM), f(pull(9), "state", "merged", ns=VAULT)],
+        ),
+    )
+
+    async def query_rows(sql: str, params: Any, *, scope: Any, **kw: Any) -> list[Any]:
+        return clickhouse_local.run([], sql, {**params, **scope.params}, path=copies)
+
+    monkeypatch.setattr(loom_gate, "query_rows", query_rows)
+    health = await loom_reads.health(tl.loom_row(spec=SPEC), SPEC)
+    assert (health.items, health.ids_follow_addresses) == ({"change": 2, "issue": 2}, 1)
+    # one of the two changes holds a state
+    assert health.columns["state"] == 0.5
+    assert await loom_reads.ids_following_addresses(tl.loom_row(spec=SPEC), SPEC) == 1
+
+
 async def test_a_derived_table_reads_one_row_per_exploded_value(binding, store) -> None:
     sql = (
         "SELECT release_version, issue_number, issue_repo, status, issue_state"

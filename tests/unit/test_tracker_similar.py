@@ -403,6 +403,8 @@ async def test_frames_item_vocab_and_vector_statements(monkeypatch) -> None:
 
 
 class _Src:
+    on_loom = False  # an external database's source
+
     def __init__(
         self, *, item: dict[str, Any] | None, restricted: bool = False, down: set[str] | None = None
     ):

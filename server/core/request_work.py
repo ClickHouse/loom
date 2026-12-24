@@ -301,8 +301,9 @@ def begin() -> RequestWork:
 
 
 @contextmanager
-def bind(bag: RequestWork) -> Iterator[None]:
-    """Restore a logical owner's bag when a stream closes in another context."""
+def bind(bag: RequestWork | None) -> Iterator[None]:
+    """Restore a logical owner's bag when a stream closes in another context; None binds no
+    bag, for work a request starts that is the process's, not its own."""
     token = _current.set(bag)
     try:
         yield

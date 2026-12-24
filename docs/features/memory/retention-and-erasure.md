@@ -783,10 +783,12 @@ flowchart TD
   erasure included.
 - **Uploaded originals** of knowledge documents: the namespace's rows of
   `loom.document_blobs` are deleted first, and `blob_erased_at` is stamped. A user erasure
-  deletes the originals that user uploaded and no other writer's live document shares,
-  found through `loom.blob_uploads` (one row per end user's upload, since the document
-  version that named an original may have been replaced and merged away) and through their
-  documents; then their rows of `loom.blob_uploads` go. The census counts both tables.
+  deletes the originals that user uploaded and that no other writer's live document,
+  unexpired upload or open ingestion job names, found through `loom.blob_uploads` (one row
+  per end user's upload, since the document version that named an original may have been
+  replaced and merged away) and through their documents; then their rows of
+  `loom.blob_uploads` go. An open ingestion job names the file it was uploaded with, the
+  transcript it reads and the artifact it stored. The census counts both tables.
   Beside a legal hold a user erasure keeps only the originals a stored version of a held
   document names, with the user's upload records of them, and waits at each held
   document that names an original the user has an upload record of, whoever wrote it.

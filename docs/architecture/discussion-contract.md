@@ -404,9 +404,10 @@ Only keyed participants are looked up, at most 500 a call, so a map written befo
 identities were stamped makes no lookup, and neither does a read whose `fields` leave the
 discussion out. A read that makes one is priced as the `persons` shape, with or without
 turns, since the lookup's statements outweigh the map read; one with `fresh` stays priced
-as `fresh`. A call of several documents looks up
-each item's participants in that item's read, since each answer is fitted to the reply
-budget with them, and is priced as `items_persons` when any item looked some up. A failed
+as `fresh`, and one with `links` is priced as the larger of `persons` and its links shape.
+A call of several documents looks up each item's participants in that item's read, since
+each answer is fitted to the reply budget with them, reads each person key's holders once
+for the whole call, and is priced as `items_persons` when any item looked some up. A failed
 lookup serves every `person` as `null` and `degraded` names `person_unread`, as a failed
 drafts read names `drafts_unread`: the discussion, its turns and the other participant
 fields are served either way. The Python SDK's `knowledge.get(include_turns=True)`,
