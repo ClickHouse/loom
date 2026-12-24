@@ -763,10 +763,16 @@ _LEFT_BEHIND = (
     ),
     # Their catalogues and identity streams write them again.
     ("entity_records", "loom.entity_records FINAL", "state = 'live'"),
-    # The target's suggestion pass proposes them again from those records; a suggestion's
-    # person keys are hashed under the source's entity hash key, which no erasure on the
-    # target computes. The pass writes every row: no build decides on an entity address.
+    # An entity pair names records left behind, and its person keys are hashed under the
+    # source's entity hash key, which no erasure on the target computes. The target's
+    # suggestion pass proposes the open suggestions again from the records written there,
+    # and its admins decide again, which writes a `same` decision's alias again.
     ("entity_suggestions", "loom.entity_pairs FINAL", "decision_id = '' AND state = 'open'"),
+    (
+        "entity_address_decisions",
+        "loom.entity_pairs FINAL",
+        "decision_id != '' AND revoked_at IS NULL",
+    ),
     # Settings, for the owners to set up again
     ("extraction_policies", "loom.extraction_policies FINAL", "deleted = 0"),
     ("conflict_allowlist", "loom.conflict_allowlist FINAL", "tombstoned_at IS NULL"),

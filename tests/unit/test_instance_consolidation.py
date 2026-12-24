@@ -1928,6 +1928,7 @@ async def test_the_left_behind_counts_take_each_namespaces_live_rows() -> None:
         "dataset_approvals": ("approved_at", "now64(3)", "NULL"),
         "entity_records": ("state", "'live'", "'retired'"),
         "entity_suggestions": ("state", "'open'", "'dropped'"),
+        "entity_address_decisions": ("decision_id, revoked_at", "'d', NULL", "'d', now64(3)"),
     }
 
     setup = _left_behind_tables()
@@ -1994,35 +1995,56 @@ class _Counting:
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
-async def test_the_export_counts_the_entity_suggestions_it_leaves_behind() -> None:
+async def test_the_export_counts_the_entity_pairs_it_leaves_behind() -> None:
     """No bundle section carries `loom.entity_pairs`, so the manifest counts each exported
-    namespace's open suggestions among what the export leaves behind, by each pair's
-    newest version: a suggestion dropped or decided since is not counted."""
+    namespace's open suggestions and decisions in force among what the export leaves
+    behind, by each row's newest version: a suggestion dropped since, or a decision
+    revoked since, is not counted."""
     from server.cli import instance_export as exp
 
-    def insert(rows: list[tuple[str, str]], version: int) -> str:
+    def insert(rows: list[tuple[str, str, str, str]], version: int) -> str:
         values = ", ".join(
-            f"('o', '{ns}', 'person', 'entity:person/{end}', 'entity:person/z', "
-            f"'record_record', '{state}', {version})"
+            f"('o', '{ns}', 'person', 'entity:person/{end}', 'entity:person/z', '{d}', "
+            f"'record_record', '{state}', {revoked}, {version})"
             for ns in ("n", "other")
-            for end, state in rows
+            for end, d, state, revoked in rows
         )
         return (
-            "INSERT INTO loom.entity_pairs (org, namespace, kind, left_address, "
-            f"right_address, pair_kind, state, version) VALUES {values}"
+            "INSERT INTO loom.entity_pairs (org, namespace, kind, left_address, right_address, "
+            f"decision_id, pair_kind, state, revoked_at, version) VALUES {values}"
         )
 
-    # Two parts, unmerged: a pair's older version is still stored beside its newest.
+    # (left end, decision id, state, revoked_at): a pair's suggestion row has decision id
+    # '', each decision on it its own id. Two parts, unmerged: a row's older version is
+    # still stored beside its newest.
     setup = _left_behind_tables() + ["SYSTEM STOP MERGES loom.entity_pairs"]
-    setup.append(insert([("a", "open"), ("b", "open"), ("c", "open"), ("d", "decided")], 1))
-    setup.append(insert([("b", "open"), ("c", "dropped")], 2))
+    first = [
+        ("a", "", "open", "NULL"),
+        ("b", "", "open", "NULL"),
+        ("c", "", "open", "NULL"),
+        ("d", "", "decided", "NULL"),
+        ("d", "d1", "same", "NULL"),
+        ("e", "d2", "different", "NULL"),
+    ]
+    then = [("b", "", "open", "NULL"), ("c", "", "dropped", "NULL")]
+    then.append(("e", "d2", "different", "now64(3)"))
+    setup += [insert(first, 1), insert(then, 2)]
+    kinds = {"entity_suggestions", "entity_address_decisions"}
 
-    async def counted(only: dict[str, list[str]] | None) -> list[tuple[str, int]]:
+    async def counted(only: dict[str, list[str]] | None) -> list[tuple[str, str, int]]:
         left = await exp._left_behind(_Counting(setup), ["o"], only)
-        return [(r["namespace"], r["n"]) for r in left["rows"] if r["kind"] == "entity_suggestions"]
+        return [(r["kind"], r["namespace"], r["n"]) for r in left["rows"] if r["kind"] in kinds]
 
-    assert await counted(None) == [("n", 2), ("other", 2)]
-    assert await counted({"o": ["n"]}) == [("n", 2)]
+    assert await counted(None) == [
+        ("entity_address_decisions", "n", 1),
+        ("entity_address_decisions", "other", 1),
+        ("entity_suggestions", "n", 2),
+        ("entity_suggestions", "other", 2),
+    ]
+    assert await counted({"o": ["n"]}) == [
+        ("entity_address_decisions", "n", 1),
+        ("entity_suggestions", "n", 2),
+    ]
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
