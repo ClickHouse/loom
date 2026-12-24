@@ -4,9 +4,11 @@ labelled outputs waiting for review (docs/architecture/labels.md, "Labelled outp
 The lists serve a declassify-role holder what it decides on without serving it what it
 may not read: a row's title only when the caller's own label scope admits the row, a
 label namespace or a cited item by name only when the caller reads it, and the rest as
-counts. The audit log is read by one target (or the page's targets) and a time bound of
-at most 90 days, by its sort key's prefix; the `namespaces` view, opened by any viewer,
-reads no audit row.
+counts. A row's id never names its content (`store.declassify`). The audit log is read by
+namespace and a time bound of at most 90 days, by its sort key's prefix, never by the org
+alone: one target in the target views, the page's targets for cited items, and in the
+`namespaces` view the review targets it lists, whose Declared complete runs its `pending`
+counts. The `namespaces` view runs a fixed number of statements whatever it lists.
 """
 
 from __future__ import annotations
@@ -15,16 +17,16 @@ import base64
 import binascii
 import json
 import logging
-from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Collection, Iterable, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime, time, timedelta
 from typing import Any, Final
 
 from server.auth import authz, namespace_labels
-from server.core import label_scope, naming, request_work
+from server.core import label_scope, naming
 from server.core.datetimes import to_naive_utc
 from server.core.errors import AuthInsufficientError, ValidationError
-from server.core.label_scope import LabelScope, Removal
+from server.core.label_scope import Removal
 from server.memory.api.models_declassify import (
     LIST_LIMIT_MAX,
     LISTS_DAYS_DEFAULT,
@@ -40,7 +42,15 @@ from server.memory.api.models_declassify import (
     LapsedEntry,
 )
 from server.memory.app import read_receipts
-from server.memory.app.declassify import answers_for_target, declassifies
+from server.memory.app.declassify import (
+    Reader,
+    answers_for_target,
+    declassifies,
+    is_bot,
+    label_names,
+    note_read,
+    refuse_bots,
+)
 from server.memory.app.labels import parse_ref
 from server.memory.domain.worklist import LABELLED_OUTPUT, Caller, Entry
 from server.memory.store import declassify as store
@@ -80,63 +90,18 @@ def _encode(parts: Sequence[Any]) -> str:
     return base64.urlsafe_b64encode(text.encode()).decode()
 
 
-def _decode(cursor: str | None) -> tuple[datetime, str, str] | None:
-    """A cursor as (time, text, text); None for no cursor. A cursor this op did not answer
-    is 422."""
+def _decode(cursor: str | None, texts: int) -> tuple[Any, ...] | None:
+    """A cursor as (time, then `texts` texts); None for no cursor. A cursor this op did not
+    answer is 422."""
     if not cursor:
         return None
     try:
-        at, a, b = json.loads(base64.urlsafe_b64decode(cursor.encode()))
-        return to_naive_utc(datetime.fromisoformat(at)), str(a), str(b)
+        at, *rest = json.loads(base64.urlsafe_b64decode(cursor.encode()))
+        if len(rest) != texts:
+            raise ValueError("cursor shape")
+        return (to_naive_utc(datetime.fromisoformat(at)), *(str(p) for p in rest))
     except (ValueError, TypeError, binascii.Error) as e:
         raise ValidationError("cursor is not a next_cursor of this list") from e
-
-
-# --- What the caller reads ------------------------------------------------------------
-
-
-@dataclass
-class _Reader:
-    """The caller's reads in one request: namespaces, label scopes by target and lapse
-    facts by target, each decided once."""
-
-    org: str
-    reads: dict[str, bool] = field(default_factory=dict)
-    scopes: dict[str, LabelScope] = field(default_factory=dict)
-
-    async def viewer(self, namespace: str) -> bool:
-        if namespace not in self.reads:
-            self.reads[namespace] = await authz.row_reach(self.org, namespace, Role.VIEWER) is True
-        return self.reads[namespace]
-
-    async def scope(self, target: str) -> LabelScope:
-        if target not in self.scopes:
-            self.scopes[target] = await label_scope.scope(self.org, [target])
-        return self.scopes[target]
-
-    async def admits(self, row: store.Selected) -> bool:
-        """Whether the caller reads `row` whole (a set its audience alone does not read
-        counts as read: the caller decides on it, the audience is not served it)."""
-        scope = await self.scope(naming.target_of(row.namespace))
-        cols = {
-            "namespace": row.namespace,
-            "label_set_id": row.label_set_id,
-            "reach_removed": row.reach_removed,
-        }
-        return label_scope.admits(cols, scope) or row.label_set_id in scope.withhold.get(
-            row.namespace, ()
-        )
-
-    async def split(self, names: Iterable[str]) -> tuple[list[str], int]:
-        """`names` the caller reads, sorted, and how many others."""
-        named: list[str] = []
-        other = 0
-        for n in sorted(set(names)):
-            if await self.viewer(n):
-                named.append(n)
-            else:
-                other += 1
-        return named, other
 
 
 @dataclass(frozen=True)
@@ -165,7 +130,7 @@ class _Lapses:
                     out[r.entry] = (r, label_scope.lapse_reason(r, facts, p))
         return cls(out)
 
-    async def of_row(self, row: store.Selected, reader: _Reader) -> list[LapsedEntry]:
+    async def of_row(self, row: store.Selected, reader: Reader) -> list[LapsedEntry]:
         """The row's lapsed entries whose namespace the caller reads."""
         out: list[LapsedEntry] = []
         for e in sorted(set(row.reach_removed)):
@@ -184,11 +149,9 @@ async def handle_governance_labelled_list(
 ) -> GovernanceLabelledListOutput:
     """One view of the labelled outputs (module docstring). The transport checked viewer
     on `namespace`."""
-    from server.memory.app.declassify import refuse_bots
-
     refuse_bots()
     view = input.view
-    reader = _Reader(input.org)
+    reader = Reader(input.org)
     out = GovernanceLabelledListOutput(audience=input.audience, view=view)
     if view == "namespaces":
         out.namespaces = await _namespaces(input, reader)
@@ -212,46 +175,52 @@ async def handle_governance_labelled_list(
 
 
 async def _namespaces(
-    input: GovernanceLabelledListInput, reader: _Reader
+    input: GovernanceLabelledListInput, reader: Reader
 ) -> list[LabelledNamespace]:
     """The label namespaces whose declassify role the caller holds, and the targets it
     administers or holds the declassify role of, each role's first `NAMESPACES_MAX` by
-    name."""
+    name, each with what waits for the caller's review there: counted for every listed
+    namespace at once."""
     org = input.org
     names = await namespace_labels.review_names(org)
-    out: list[LabelledNamespace] = []
-    held = 0
+    held: list[str] = []
     for name in sorted(names.label_namespaces):
-        if held >= NAMESPACES_MAX:
+        if len(held) >= NAMESPACES_MAX:
             break
-        if await declassifies(org, name):
-            held += 1
-            total, _, _ = await labelled_outputs_waiting(org, name, 0, None)
-            out.append(LabelledNamespace(namespace=name, role="declassify", pending=total))
-    targets = names.targets | await namespace_labels.lapsed_targets(org) | {input.namespace}
+        if await reader.declassifies(name):
+            held.append(name)
+    targets: list[tuple[str, str]] = []
     counts = {"target_admin": 0, "target_declassify": 0}
-    for target in sorted(targets):
+    candidates = names.targets | await namespace_labels.lapsed_targets(org) | {input.namespace}
+    for target in sorted(candidates):
         if naming.is_shadow(target) or naming.is_reserved_name(target):
             continue
         if await authz.row_reach(org, target, Role.ADMIN) is True:
             role = "target_admin"
-        elif await declassifies(org, target):
+        elif await reader.declassifies(target):
             role = "target_declassify"
         else:
             continue
-        if counts[role] >= NAMESPACES_MAX:
-            continue
-        counts[role] += 1
+        if counts[role] < NAMESPACES_MAX:
+            counts[role] += 1
+            targets.append((target, role))
+    review = [t for t, _ in targets if t in names.review]
+    waiting = await _labelled_entries(org, {*held, *review}, names, reader)
+    declared = await _declared_entries(org, review)
+    out = [
+        LabelledNamespace(namespace=n, role="declassify", pending=len(waiting.get(n, ())))
+        for n in held
+    ]
+    for target, role in targets:
         pending = None
         if target in names.review:
-            pending = (await labelled_outputs_waiting(org, target, 0, None))[0]
+            pending = len(waiting.get(target, ())) + len(declared.get(target, ()))
         out.append(LabelledNamespace(namespace=target, role=role, pending=pending))  # type: ignore[arg-type]
-    del reader
     return out
 
 
 async def _rows(
-    input: GovernanceLabelledListInput, reader: _Reader
+    input: GovernanceLabelledListInput, reader: Reader
 ) -> tuple[list[LabelledRow], str | None]:
     """The live rows labelled with the label namespace, in the targets the caller reads,
     the newest first."""
@@ -267,7 +236,7 @@ async def _rows(
 
 
 async def _removal_lapsed(
-    input: GovernanceLabelledListInput, reader: _Reader
+    input: GovernanceLabelledListInput, reader: Reader
 ) -> tuple[list[LabelledRow], str | None]:
     """The live rows that carry a lapsed removal entry of the namespace, in the targets
     the caller reads, the newest first."""
@@ -285,29 +254,25 @@ async def _removal_lapsed(
 
 async def _page(
     input: GovernanceLabelledListInput,
-    reader: _Reader,
+    reader: Reader,
     rows: store.Rows,
     *,
     lapses: _Lapses,
     cited: bool = False,
 ) -> tuple[list[LabelledRow], str | None]:
     limit = min(input.limit, LIST_LIMIT_MAX)
-    after = _decode(input.cursor) or store.FIRST
+    after = _decode(input.cursor, 3) or store.FIRST
     found = await store.page(input.org, rows, limit=limit, after=after)
     more = len(found) > limit
     found = found[:limit]
     derived = await _derived(input.org, found, reader) if cited and found else {}
     out: list[LabelledRow] = []
     for row in found:
-        named, other = await reader.split(
-            label_scope.entry_namespace(e)
-            for e in row.input_namespaces
-            if not label_scope.is_person_entry(e)
-        )
+        named, other = await reader.split(label_names(row.input_namespaces))
         persons = any(label_scope.is_person_entry(e) for e in row.input_namespaces)
         whole = await reader.admits(row)
         if whole:
-            _note(row)
+            note_read(row)
         items, unread = derived.get((row.table, row.id), ([], 0))
         out.append(
             LabelledRow(
@@ -326,41 +291,21 @@ async def _page(
             )
         )
     last = found[-1] if more and found else None
-    cursor = None if last is None else _encode([last.written_at, last.table, last.id])
+    cursor = (
+        None if last is None else _encode([last.written_at, last.table, last.namespace, last.id])
+    )
     return out, cursor
 
 
-def _note(row: store.Selected) -> None:
-    if row.table == "loom.memory":
-        read_receipts.note_memory(
-            row.namespace,
-            row.title,
-            version=row.version,
-            label_set_id=row.label_set_id,
-            reach_removed=row.reach_removed,
-        )
-    elif row.table == "loom.documents":
-        read_receipts.note_document(
-            row.namespace,
-            row.id,
-            revision=0,
-            doc_version=row.version,
-            label_set_id=row.label_set_id,
-            reach_removed=row.reach_removed,
-        )
-    else:
-        request_work.note_served(row.namespace)
-
-
 async def _derived(
-    org: str, rows: Sequence[store.Selected], reader: _Reader
+    org: str, rows: Sequence[store.Selected], reader: Reader
 ) -> dict[tuple[str, str], tuple[list[DerivedItem], int]]:
     """Each row's cited items: those a read of the item would serve the caller, with
     their titles, and how many others (unreadable, deleted or never stored), which are
     never named. At most three statements for the page: the writes' audit rows, then one
     title read per item kind."""
     memory_ids = {r.id for r in rows if r.table == "loom.memory"}
-    uris = {r.id for r in rows if r.table == "loom.documents"}
+    uris = {r.item_key for r in rows if r.table == "loom.documents"}
     if not memory_ids and not uris:
         return {}
     targets = {naming.target_of(r.namespace) for r in rows}
@@ -372,36 +317,32 @@ async def _derived(
         for ref in cited:
             if ref.namespace and ref.key and await reader.viewer(ref.namespace):
                 wanted.add((ref.kind, ref.namespace, ref.key))
-    titles: dict[tuple[str, str, str], tuple[str, str, int]] = {}
+    heads: dict[tuple[str, str, str], store.Head] = {}
     if wanted:
         params: dict[str, Any] = {}
         condition = await label_scope.where(
             params, org=org, targets=sorted({n for _, n, _ in wanted})
         )
-        titles = await store.cited_titles(org, sorted(wanted), condition, params)
+        heads = await store.heads(org, sorted(wanted), condition, params)
     out: dict[tuple[str, str], tuple[list[DerivedItem], int]] = {}
     for r in rows:
-        key = (r.id, "") if r.table == "loom.memory" else ("", r.id)
+        key = (r.id, "") if r.table == "loom.memory" else ("", r.item_key)
         items: list[DerivedItem] = []
         unread = 0
         for ref in parsed.get(key, []):
-            held = titles.get((ref.kind, ref.namespace, ref.key))
-            if held is None:
+            head = heads.get((ref.kind, ref.namespace, ref.key))
+            if head is None:
                 unread += 1
                 continue
-            stored_in, title, version = held
-            if ref.kind == "memory":
-                read_receipts.note_memory(stored_in, ref.key, version=version)
-            else:
-                read_receipts.note_document(stored_in, ref.key, revision=0, doc_version=version)
+            note_read(head)
             items.append(
-                DerivedItem(kind=ref.kind, namespace=ref.namespace, id=ref.key, title=title)
+                DerivedItem(kind=ref.kind, namespace=ref.namespace, id=ref.key, title=head.title)
             )
         out[(r.table, r.id)] = (items, unread)
     return out
 
 
-async def _target_counts(input: GovernanceLabelledListInput, reader: _Reader) -> LabelledCount:
+async def _target_counts(input: GovernanceLabelledListInput, reader: Reader) -> LabelledCount:
     """The target's rows the caller does not read: shadow rows of a label set it does not
     read, and rows carrying a lapsed entry it does not hold. Numbers only."""
     target = input.namespace
@@ -422,10 +363,12 @@ async def _external(input: GovernanceLabelledListInput) -> list[ExternalCount]:
 
 
 async def _declared(
-    input: GovernanceLabelledListInput, reader: _Reader
+    input: GovernanceLabelledListInput, reader: Reader
 ) -> tuple[list[DeclaredRow], str | None]:
     """The target's writes declared complete, or one writer's writes of external content
-    on one day, the newest first; a title only for a row the caller reads whole."""
+    on one day, the newest first: a title only for a row the caller reads whole, and the
+    namespaces of its label whose declassify role the caller holds, which Declassify
+    drops."""
     org, target = input.org, input.namespace
     limit = min(input.limit, LIST_LIMIT_MAX)
     complete = input.view == "declared_complete"
@@ -440,39 +383,45 @@ async def _declared(
         cap=limit + _RIGHT_AFTER,
         writer=None if complete else input.writer,
         day=None if complete else input.day,
-        before=_decode(input.cursor),
+        before=_decode(input.cursor, 2),
     )
     more = len(writes) > limit
     writes = writes[:limit]
-    refs = {
-        ("memory" if w.memory_id else "knowledge", target, w.memory_key or w.source_uri)
-        for w in writes
-        if w.memory_key or w.source_uri
-    }
-    titles: dict[tuple[str, str, str], tuple[str, str, int]] = {}
-    if refs:
-        params: dict[str, Any] = {}
-        condition = await label_scope.where(params, org=org, targets=[target])
-        titles = await store.cited_titles(org, sorted(refs), condition, params)
+
+    def ref(w: store.Declared) -> tuple[str, str, str]:
+        return ("memory" if w.memory_id else "knowledge", target, w.memory_key or w.source_uri)
+
+    # The rows as stored, under no label condition: a title is given only below, for a row
+    # the caller's own scope admits.
+    heads = await store.heads(org, sorted({ref(w) for w in writes if w.memory_key or w.source_uri}))
     out: list[DeclaredRow] = []
     for w in writes:
-        kind = "memory" if w.memory_id else "knowledge"
-        held = titles.get((kind, target, w.memory_key or w.source_uri))
+        head = heads.get(ref(w))
+        title: str | None = None
+        droppable: list[str] = []
+        if head is not None:
+            if await reader.admits(head):
+                title = head.title
+                note_read(head)
+            droppable = [
+                n for n in label_names(head.input_namespaces) if await reader.declassifies(n)
+            ]
         named, other = await reader.split(w.excluded)
         out.append(
             DeclaredRow(
                 kind="memory" if w.memory_id else "document",
-                id=w.memory_id or w.source_uri,
-                title=None if held is None else held[1],
+                id=w.memory_id or w.address,
+                title=title,
                 writer=w.actor,
                 written_at=w.ts,
                 run=w.run,
                 excluded_namespaces=named,
                 excluded_unreadable=other,
+                declassifiable=droppable,
             )
         )
     last = writes[-1] if more and writes else None
-    cursor = None if last is None else _encode([last.ts, last.memory_id, last.source_uri])
+    cursor = None if last is None else _encode([last.ts, last.memory_id, last.address])
     return out, cursor
 
 
@@ -490,39 +439,63 @@ async def labelled_outputs_waiting(
     namespace whose declassify role the caller holds, one per run and label set of its
     rows in each target that asks for review and that the caller reads; as such a target
     whose admin or declassify-role holder the caller is, one per run with a Declared
-    complete write since the run's last review. An entry holds no count and no title."""
+    complete write since the run's last review. None for a caller under the bot rules,
+    which reviews nothing. An entry holds no count and no title."""
     del caller  # the role checks read the request's caller
+    if is_bot():
+        return 0, False, []
     names = await namespace_labels.review_names(org)
-    entries: list[Entry] = []
-    if names.review:
-        entries += await _labelled_rows(org, namespace, names)
-        if namespace in names.review and await answers_for_target(org, namespace):
-            entries += await _declared_complete(org, namespace)
+    if not names.review:
+        return 0, False, []
+    reader = Reader(org)
+    entries = (await _labelled_entries(org, [namespace], names, reader)).get(namespace, [])
+    if namespace in names.review and await answers_for_target(org, namespace):
+        entries += (await _declared_entries(org, [namespace])).get(namespace, [])
     entries.sort(key=lambda e: (to_naive_utc(e.waiting_since), e.target_key, e.ref))
     return len(entries), False, entries[: max(0, limit)]
 
 
-async def _labelled_rows(org: str, name: str, names: namespace_labels.ReviewNames) -> list[Entry]:
-    if name not in names.label_namespaces or not await declassifies(org, name):
-        return []
-    incarnation = (await namespace_labels.facts(org, [name]))[name].incarnation
-    sets = await store.sets_naming(org, [f"{name}#{incarnation}"])
-    out: list[Entry] = []
-    for shadow in sorted(sets):
+async def _labelled_entries(
+    org: str, label_namespaces: Iterable[str], names: namespace_labels.ReviewNames, reader: Reader
+) -> dict[str, list[Entry]]:
+    """The labelled-rows items of each of `label_namespaces` whose declassify role the
+    caller holds: one per run and label set of its rows in each target that asks for
+    review and that the caller reads. One label-set read and one statement per table for
+    them all; none while no target asks for review."""
+    if not names.review:
+        return {}
+    held = [
+        n
+        for n in sorted(set(label_namespaces))
+        if n in names.label_namespaces and await reader.declassifies(n)
+    ]
+    if not held:
+        return {}
+    facts = await namespace_labels.facts(org, held)
+    entry_of = {n: f"{n}#{facts[n].incarnation}" for n in held}
+    sets = await store.sets_naming(org, sorted(entry_of.values()))
+    wanted: dict[str, list[int]] = {}
+    for shadow, by_id in sorted(sets.items()):
         target = naming.target_of(shadow)
-        if target not in names.review:
-            continue
-        if await authz.row_reach(org, target, Role.VIEWER) is not True:
-            continue
-        waiting = await store.waiting_runs(org, shadow, sorted(sets[shadow]))
-        for (run, _), since in sorted(waiting.items()):
-            out.append(_entry("labelled_rows", target, run, since))
+        if target in names.review and await reader.viewer(target):
+            wanted[shadow] = sorted(by_id)
+    waiting = await store.waiting_runs(org, wanted)
+    out: dict[str, list[Entry]] = {n: [] for n in held}
+    for (shadow, run, set_id), since in sorted(waiting.items()):
+        for name, entry in entry_of.items():
+            if entry in sets[shadow][set_id]:
+                out[name].append(_entry("labelled_rows", naming.target_of(shadow), run, since))
     return out
 
 
-async def _declared_complete(org: str, target: str) -> list[Entry]:
-    runs = await store.declared_runs(org, target, bound=_bound(), cap=LIST_LIMIT_MAX)
-    return [_entry("declared_complete", target, run, since) for run, since in runs]
+async def _declared_entries(org: str, targets: Collection[str]) -> dict[str, list[Entry]]:
+    """The Declared complete items of each of `targets`: one per run with a Declared
+    complete write since the run's last review, in one statement."""
+    runs = await store.declared_runs(org, targets, bound=_bound(), cap=LIST_LIMIT_MAX)
+    out: dict[str, list[Entry]] = {}
+    for target, run, since in runs:
+        out.setdefault(target, []).append(_entry("declared_complete", target, run, since))
+    return out
 
 
 def _entry(target_kind: str, target: str, run: str, since: datetime) -> Entry:
@@ -544,20 +517,17 @@ async def backlog(org: str) -> tuple[int, datetime | None]:
     waiting: every run and label set of the shadow rows of a target that asks for review,
     and every run with a Declared complete write into one since its last review."""
     names = await namespace_labels.review_names(org)
-    items = 0
-    oldest: datetime | None = None
-    for target in sorted(names.review):
-        shadow = naming.shadow_of(target)
-        sets = await namespace_labels.shadow_sets(org, [shadow])
-        ids = sorted({set_id for set_id, _ in sets.get(shadow, ())})
-        waiting = list((await store.waiting_runs(org, shadow, ids)).values())
-        runs = await store.declared_runs(org, target, bound=_bound(), cap=LIST_LIMIT_MAX)
-        waiting += [to_naive_utc(since) for _, since in runs]
-        items += len(waiting)
-        if waiting:
-            first = min(waiting)
-            oldest = first if oldest is None else min(oldest, first)
-    return items, oldest
+    targets = sorted(names.review)
+    if not targets:
+        return 0, None
+    shadows = [naming.shadow_of(t) for t in targets]
+    sets = await namespace_labels.shadow_sets(org, shadows)
+    waiting = await store.waiting_runs(
+        org, {s: sorted({set_id for set_id, _ in sets.get(s, ())}) for s in shadows}
+    )
+    runs = await store.declared_runs(org, targets, bound=_bound(), cap=LIST_LIMIT_MAX)
+    since = [*waiting.values(), *(to_naive_utc(at) for _, _, at in runs)]
+    return len(since), min(since, default=None)
 
 
 __all__ = [

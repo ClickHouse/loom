@@ -1,18 +1,21 @@
 """`governance.labelled_list`: each view's role and refusal, the namespaces view that names
-no namespace the caller does not read and reads no audit row, titles only for rows the
-caller reads whole, cited items cut to the caller's reads, and a stable cursor."""
+no namespace the caller does not read and counts what waits in a fixed number of
+statements, titles only for rows the caller reads whole and ids that never name a row's
+content, cited items cut to the caller's reads, a declared row's droppable namespaces, and
+a stable cursor."""
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime
 from typing import Any
 
 import pytest
 
-from server.auth import namespace_labels
+from server.auth import namespace_labels, sharing
 from server.auth.namespace_labels import NamespaceLabelFacts, ReviewNames
 from server.core import label_scope
-from server.core.errors import AuthInsufficientError
+from server.core.errors import AuthInsufficientError, ValidationError
 from server.core.label_scope import LabelScope
 from server.memory.api.models_declassify import GovernanceLabelledListInput
 from server.memory.app import labelled_list
@@ -63,8 +66,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     async def groups_of(org: str, subject: str) -> list[str]:
         return list(state.get("groups", []))
 
-    monkeypatch.setattr(declassify, "refuse_bots", lambda: None)
-    monkeypatch.setattr(declassify.sharing, "groups_of", groups_of)
+    monkeypatch.setattr(labelled_list, "refuse_bots", lambda: None)
+    monkeypatch.setattr(sharing, "groups_of", groups_of)
     monkeypatch.setattr(declassify, "current_auth", lambda: type("A", (), {"subject": "ana"})())
     monkeypatch.setattr(store.ch, "get_client", no_client)
     return state
@@ -133,6 +136,20 @@ async def test_a_target_with_only_unlabelled_writes_is_listed_when_named(
     assert (await HANDLE(_list("namespaces", namespace="other"))).namespaces == []
 
 
+def _head(table: str, namespace: str, key: str, title: str, *entries: str) -> store.Head:
+    return store.Head(
+        table=table,
+        namespace=namespace,
+        item_key=key,
+        title=title,
+        version=3,
+        revision=2,
+        label_set_id=0,
+        input_namespaces=entries,
+        reach_removed=(),
+    )
+
+
 def _row(i: int, entries: tuple[str, ...], set_id: int) -> store.Selected:
     return store.Selected(
         table="loom.memory",
@@ -176,18 +193,18 @@ async def test_rows_name_what_the_caller_reads_and_count_the_rest(
             )
         }
 
-    async def cited_titles(org: str, refs: Any, condition: str, params: Any) -> dict[Any, Any]:
+    async def heads(org: str, refs: Any, condition: str = "1", params: Any = None) -> Any:
         reads.append("titles")
-        assert all(ns == "cited" for _, ns, _ in refs)
-        return {("memory", "cited", "known"): ("cited", "Known fact", 3)}
+        assert all(ns == "cited" for _, ns, _ in refs) and condition == "scoped"
+        return {("memory", "cited", "known"): _head("loom.memory", "cited", "known", "Known fact")}
 
     async def where(params: Any, **kw: Any) -> str:
-        return "1"
+        return "scoped"
 
     monkeypatch.setattr(store, "sets_naming", sets_naming)
     monkeypatch.setattr(store, "page", page)
     monkeypatch.setattr(store, "cited", cited)
-    monkeypatch.setattr(store, "cited_titles", cited_titles)
+    monkeypatch.setattr(store, "heads", heads)
     monkeypatch.setattr(label_scope, "where", where)
     out = await HANDLE(_list("rows"))
     first, second = out.rows
@@ -210,8 +227,10 @@ async def test_rows_name_what_the_caller_reads_and_count_the_rest(
 
 def test_the_cursor_reads_back() -> None:
     at = datetime(2026, 1, 2, 3, 4, 5)
-    cursor = labelled_list._encode([at, "loom.memory", "m1"])
-    assert labelled_list._decode(cursor) == (at, "loom.memory", "m1")
+    cursor = labelled_list._encode([at, "loom.memory", "team~derived", "m1"])
+    assert labelled_list._decode(cursor, 3) == (at, "loom.memory", "team~derived", "m1")
+    with pytest.raises(ValidationError):
+        labelled_list._decode(cursor, 2)
 
 
 async def test_external_content_groups_by_writer_and_day(
@@ -230,3 +249,161 @@ async def test_external_content_groups_by_writer_and_day(
     assert [(e.writer, e.day, e.writes) for e in out.external] == [
         ("bot@example.com", date(2026, 1, 2), 1000)
     ]
+
+
+def _selected(table: str, key: tuple[str, ...], item_id: str, title: str) -> store.Selected:
+    return store.Selected(
+        table=table,
+        key=key,
+        version=1,
+        id=item_id,
+        title=title,
+        input_namespaces=("legal#0", "hr#0"),
+        reach_removed=(),
+        label_set_id=2,
+        run="r1",
+        writer="",
+        written_at=datetime(2026, 1, 2),
+    )
+
+
+async def test_a_withheld_title_shows_neither_the_block_key_nor_the_address(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for ns in ("legal", "team"):
+        world["reach"][(ns, Role.VIEWER)] = True
+    world["reach"][("legal", Role.ADMIN)] = True
+    found = [
+        _selected(
+            "loom.working_memory",
+            ("team~derived", "bot", "-", "-", "r1", "secret-plan"),
+            "b" * 64,
+            "secret-plan",
+        ),
+        _selected("loom.documents", ("team~derived", "kb://acme/merger.md"), "d" * 64, "Merger"),
+    ]
+
+    async def sets_naming(org: str, entries: Any) -> dict[str, dict[int, tuple[str, ...]]]:
+        return {"team~derived": {2: ("hr#0", "legal#0")}}
+
+    async def page(org: str, r: store.Rows, **kw: Any) -> list[store.Selected]:
+        return found
+
+    async def cited(org: str, targets: Any, **kw: Any) -> dict[Any, Any]:
+        assert kw["uris"] == {"kb://acme/merger.md"}  # the address itself, read by its owner
+        return {}
+
+    monkeypatch.setattr(store, "sets_naming", sets_naming)
+    monkeypatch.setattr(store, "page", page)
+    monkeypatch.setattr(store, "cited", cited)
+    out = await HANDLE(_list("rows", limit=1))
+    ((row,),) = (out.rows,)
+    assert (row.kind, row.id, row.title, row.unreadable_namespaces) == (
+        "working_memory",
+        "b" * 64,
+        None,
+        1,
+    )
+    cursor = labelled_list._decode(out.next_cursor, 3)
+    assert cursor is not None and cursor[1:] == ("loom.working_memory", "team~derived", "b" * 64)
+    out = await HANDLE(_list("rows"))
+    answer = out.model_dump_json()
+    for content in ("secret-plan", "merger"):
+        assert content not in answer
+    assert [r.id for r in out.rows] == ["b" * 64, "d" * 64]
+
+
+async def test_the_namespaces_view_counts_what_waits_in_one_read_each(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world["names"] = ReviewNames(
+        label_namespaces=frozenset({"legal", "hr"}),
+        shadowed=frozenset({"team"}),
+        review=frozenset({"team", "ops"}),
+    )
+    for ns in ("legal", "hr", "team", "ops"):
+        world["reach"][(ns, Role.VIEWER)] = True
+        world["reach"][(ns, Role.ADMIN)] = True
+    since = datetime(2026, 1, 2)
+    calls: list[str] = []
+
+    async def sets_naming(org: str, entries: Any) -> dict[str, dict[int, tuple[str, ...]]]:
+        calls.append("sets")
+        assert entries == ["hr#0", "legal#0"]
+        return {
+            "team~derived": {7: ("legal#0",), 8: ("hr#0", "legal#0")},
+            "ops~derived": {9: ("hr#0",)},
+        }
+
+    async def waiting_runs(org: str, sets: Any) -> dict[Any, datetime]:
+        calls.append("waiting")
+        assert sets == {"ops~derived": [9], "team~derived": [7, 8]}
+        return {
+            ("team~derived", "r1", 7): since,
+            ("team~derived", "r2", 8): since,
+            ("ops~derived", "r3", 9): since,
+        }
+
+    async def declared_runs(org: str, targets: Any, **kw: Any) -> list[Any]:
+        calls.append("declared")
+        assert sorted(targets) == ["ops", "team"]
+        return [("team", "r4", since)]
+
+    monkeypatch.setattr(store, "sets_naming", sets_naming)
+    monkeypatch.setattr(store, "waiting_runs", waiting_runs)
+    monkeypatch.setattr(store, "declared_runs", declared_runs)
+    out = await HANDLE(_list("namespaces", namespace="team"))
+    assert [(n.namespace, n.role, n.pending) for n in out.namespaces] == [
+        ("hr", "declassify", 2),
+        ("legal", "declassify", 2),
+        ("ops", "target_admin", 0),
+        ("team", "target_admin", 1),
+    ]
+    assert calls == ["sets", "waiting", "declared"]
+
+
+async def test_a_declared_row_names_what_declassify_drops(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for ns in ("legal", "team"):
+        world["reach"][(ns, Role.VIEWER)] = True
+        world["reach"][(ns, Role.ADMIN)] = True
+    world["scope"] = LabelScope(targets=("team",), shadows={"team~derived": (7,)})
+    at = datetime(2026, 1, 2)
+    writes = [
+        store.Declared(
+            at, "knowledge.upsert", "bot", "", "", "kb://acme/plan.md", "a" * 64, "r1", ("hr",)
+        ),
+        store.Declared(at, "memory.set", "bot", "m1", "k1", "", "", "r1", ()),
+    ]
+
+    async def declared(org: str, target: str, declaration: str, **kw: Any) -> list[Any]:
+        assert (target, declaration, kw["before"]) == ("team", "complete", None)
+        return writes
+
+    async def heads(org: str, refs: Any, condition: str = "1", params: Any = None) -> Any:
+        assert condition == "1"  # titled below under the caller's own scope
+        doc = _head("loom.documents", "team~derived", "kb://acme/plan.md", "Plan", "legal#0")
+        memory = _head("loom.memory", "team~derived", "k1", "k1", "legal#0", "hr#0")
+        return {
+            ("knowledge", "team", "kb://acme/plan.md"): replace(doc, label_set_id=7),
+            ("memory", "team", "k1"): replace(memory, label_set_id=8),
+        }
+
+    monkeypatch.setattr(store, "declared", declared)
+    monkeypatch.setattr(store, "heads", heads)
+    out = await HANDLE(_list("declared_complete", namespace="team"))
+    doc, memory = out.declared
+    assert (doc.kind, doc.id, doc.title, doc.declassifiable) == (
+        "document",
+        "a" * 64,
+        "Plan",
+        ["legal"],
+    )
+    assert (doc.excluded_namespaces, doc.excluded_unreadable) == ([], 1)
+    assert (memory.kind, memory.id, memory.title, memory.declassifiable) == (
+        "memory",
+        "m1",
+        None,
+        ["legal"],
+    )

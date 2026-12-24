@@ -14,7 +14,12 @@ A confirm rewrites each row through its table's writer, under the name its new l
 selects: the target's derived shadow while the label names a namespace, the target once
 it is empty. It is not atomic across rows: a failure part-way leaves the rows written so
 far declassified, and the next dry run shows the rest under a new hash. The audit row and
-the journal record are written once every row landed.
+the journal record count the rows written, and are written for those rows even when a
+later row fails.
+
+`Reader` and `note_read` are what this op and the labelled lists share: what the caller
+reads, decided once per request, and the read receipt of a row whose title an answer
+carries.
 """
 
 from __future__ import annotations
@@ -22,13 +27,13 @@ from __future__ import annotations
 import logging
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final, get_args
 
-from server.auth import authz, namespace_labels, sharing
+from server.auth import authz, namespace_labels
 from server.auth.context import current_auth
-from server.core import governance_journal, label_scope, naming, request_work
+from server.core import ch, governance_journal, label_scope, naming, request_work
 from server.core.errors import (
     AuthInsufficientError,
     NotFoundError,
@@ -82,30 +87,42 @@ def _too_large(n: int) -> ScopeTooLargeError:
 # --- Authorization --------------------------------------------------------------------
 
 
-def refuse_bots() -> None:
-    """403 for a request under the bot rules: a declassify role is a person's."""
+def is_bot() -> bool:
+    """Whether the request runs under the bot rules: a declassify role is a person's."""
     auth = current_auth()
-    if auth is not None and label_rules.writer_of(run_reads.claims_of(auth))[0] == "bot":
+    return auth is not None and label_rules.writer_of(run_reads.claims_of(auth))[0] == "bot"
+
+
+def refuse_bots() -> None:
+    """403 for a request under the bot rules."""
+    if is_bot():
         raise AuthInsufficientError(BOT_TEXT)
 
 
+def _subject() -> str:
+    return str(getattr(current_auth(), "subject", "") or "")
+
+
+def _reach(org: str) -> namespace_labels.ReachAt:
+    async def reach(namespace: str, role: Role) -> bool | None:
+        return await authz.row_reach(org, namespace, role)
+
+    return reach
+
+
 async def holds_role(org: str, namespace: str, role: str) -> bool:
-    """Whether the caller holds `namespace`'s declassify role `role`: its admin role
-    ('admin'), or membership of the group `role` names ('group:<id>')."""
-    if role == "admin":
-        return await authz.row_reach(org, namespace, Role.ADMIN) is True
-    auth = current_auth()
-    subject = str(getattr(auth, "subject", "") or "")
-    return bool(subject) and role in await sharing.groups_of(org, subject)
+    """Whether the caller holds `namespace`'s declassify role `role`."""
+    return await namespace_labels.holds_declassify_role(
+        org, namespace, role, subject=_subject(), reach=_reach(org)
+    )
 
 
 async def declassifies(org: str, namespace: str) -> bool:
     """Whether the caller reads `namespace` and holds its declassify role, with no
     refusal."""
-    if await authz.row_reach(org, namespace, Role.VIEWER) is not True:
-        return False
-    role = (await namespace_labels.facts(org, [namespace]))[namespace].declassify_role
-    return await holds_role(org, namespace, role)
+    return await namespace_labels.declassifies_namespace(
+        org, namespace, subject=_subject(), reach=_reach(org)
+    )
 
 
 async def authorize_drop(org: str, names: Iterable[str]) -> None:
@@ -128,6 +145,103 @@ async def answers_for_target(org: str, target: str) -> bool:
     if await authz.row_reach(org, target, Role.ADMIN) is True:
         return True
     return await declassifies(org, target)
+
+
+# --- What the caller reads ------------------------------------------------------------
+
+
+@dataclass
+class Reader:
+    """What the caller reads in one request, each fact decided once: the namespaces it
+    reads, those whose declassify role it holds, and its label scope of each target."""
+
+    org: str
+    _reads: dict[str, bool] = field(default_factory=dict)
+    _roles: dict[str, bool] = field(default_factory=dict)
+    _scopes: dict[str, LabelScope] = field(default_factory=dict)
+
+    async def viewer(self, namespace: str) -> bool:
+        if namespace not in self._reads:
+            self._reads[namespace] = await authz.row_reach(self.org, namespace, Role.VIEWER) is True
+        return self._reads[namespace]
+
+    async def declassifies(self, namespace: str) -> bool:
+        if namespace not in self._roles:
+            self._roles[namespace] = await declassifies(self.org, namespace)
+        return self._roles[namespace]
+
+    async def scope(self, target: str) -> LabelScope:
+        if target not in self._scopes:
+            self._scopes[target] = await label_scope.scope(self.org, [target])
+        return self._scopes[target]
+
+    async def admits(self, row: store.Selected | store.Head) -> bool:
+        """Whether the caller reads `row` whole: its label scope of the row's target admits
+        it, or the row's set is one the caller reads that the request's audience alone
+        does not (the caller decides on it; the audience is not served it)."""
+        scope = await self.scope(naming.target_of(row.namespace))
+        cols = {
+            "namespace": row.namespace,
+            "label_set_id": row.label_set_id,
+            "reach_removed": row.reach_removed,
+        }
+        return label_scope.admits(cols, scope) or row.label_set_id in scope.withhold.get(
+            row.namespace, ()
+        )
+
+    async def split(self, names: Iterable[str]) -> tuple[list[str], int]:
+        """`names` the caller reads, sorted, and how many others."""
+        named: list[str] = []
+        other = 0
+        for n in sorted(set(names)):
+            if await self.viewer(n):
+                named.append(n)
+            else:
+                other += 1
+        return named, other
+
+    async def unread(self, entries: Iterable[str]) -> int:
+        """How many namespaces of `entries` (label entries, removal entries) the caller does
+        not read; a person's entry counts as one."""
+        names: set[str] = set()
+        persons = 0
+        for e in entries:
+            if label_scope.is_person_entry(e):
+                persons = 1
+                continue
+            names.add(label_scope.entry_namespace(e.rpartition(":")[0] if ":" in e else e))
+        return (await self.split(names))[1] + persons
+
+
+def label_names(entries: Iterable[str]) -> list[str]:
+    """The namespaces of label `entries`, a person's entry left out."""
+    return sorted(
+        {label_scope.entry_namespace(e) for e in entries if not label_scope.is_person_entry(e)}
+    )
+
+
+def note_read(row: store.Selected | store.Head) -> None:
+    """Record a row whose title an answer carries as read, with its label columns."""
+    set_id, removed = row.label_set_id, row.reach_removed
+    if row.table == "loom.memory":
+        read_receipts.note_memory(
+            row.namespace,
+            row.item_key,
+            version=row.version,
+            label_set_id=set_id,
+            reach_removed=removed,
+        )
+    elif row.table == "loom.documents":
+        read_receipts.note_document(
+            row.namespace,
+            row.item_key,
+            revision=row.revision,
+            doc_version=row.version,
+            label_set_id=set_id,
+            reach_removed=removed,
+        )
+    else:
+        request_work.note_served_row(row.namespace, label_set_id=set_id, reach_removed=removed)
 
 
 # --- Selection ------------------------------------------------------------------------
@@ -221,91 +335,24 @@ def preview_hash(
 # --- The dry run's view ---------------------------------------------------------------
 
 
-def _admitted(row: store.Selected, scope: LabelScope) -> bool:
-    """Whether the caller reads `row` whole: the label scope admits it, or its set is one
-    the caller reads that the request's audience does not."""
-    if label_scope.admits(
-        {
-            "namespace": row.namespace,
-            "label_set_id": row.label_set_id,
-            "reach_removed": row.reach_removed,
-        },
-        scope,
-    ):
-        return True
-    return row.label_set_id in scope.withhold.get(row.namespace, ())
-
-
-class Readable:
-    """The caller's reach of label namespaces, each decided once per request."""
-
-    def __init__(self, org: str) -> None:
-        self.org = org
-        self._known: dict[str, bool] = {}
-
-    async def reads(self, namespace: str) -> bool:
-        if namespace not in self._known:
-            self._known[namespace] = await authz.row_reach(self.org, namespace, Role.VIEWER) is True
-        return self._known[namespace]
-
-    async def unread(self, entries: Iterable[str]) -> int:
-        """How many namespaces of `entries` (label entries, removal entries) the caller does
-        not read; a person's entry counts as one."""
-        names: set[str] = set()
-        persons = 0
-        for e in entries:
-            if label_scope.is_person_entry(e):
-                persons = 1
-                continue
-            names.add(label_scope.entry_namespace(e.rpartition(":")[0] if ":" in e else e))
-        missing = [n for n in sorted(names) if not await self.reads(n)]
-        return len(missing) + persons
-
-
-def _note(row: store.Selected) -> None:
-    """Record a row whose title the answer carries as read."""
-    if row.table == "loom.memory":
-        read_receipts.note_memory(
-            row.namespace,
-            row.title,
-            version=row.version,
-            label_set_id=row.label_set_id,
-            reach_removed=row.reach_removed,
-        )
-    elif row.table == "loom.documents":
-        read_receipts.note_document(
-            row.namespace,
-            row.id,
-            revision=0,
-            doc_version=row.version,
-            label_set_id=row.label_set_id,
-            reach_removed=row.reach_removed,
-        )
-    else:
-        request_work.note_served_row(
-            row.namespace, label_set_id=row.label_set_id, reach_removed=row.reach_removed
-        )
-
-
 async def _view(
-    org: str, target: str, rows: Sequence[store.Selected]
+    org: str, rows: Sequence[store.Selected]
 ) -> tuple[list[DeclassifyTitle], bool, list[UnreadableGroup]]:
     """The dry run's titles of the rows the caller reads whole, whether more were left out,
     and the rest grouped by how many of their namespaces the caller does not read."""
-    scope = await label_scope.scope(org, [target])
-    readable = Readable(org)
+    reader = Reader(org)
     titles: list[DeclassifyTitle] = []
     truncated = False
     groups: Counter[int] = Counter()
     for row in rows:
-        if _admitted(row, scope):
+        if await reader.admits(row):
             if len(titles) < DRY_RUN_TITLES_MAX:
                 titles.append(DeclassifyTitle(kind=_kind(row), id=row.id, title=row.title))
-                _note(row)
+                note_read(row)
             else:
                 truncated = True
             continue
-        unread = await readable.unread([*row.input_namespaces, *row.reach_removed])
+        unread = await reader.unread([*row.input_namespaces, *row.reach_removed])
         groups[max(1, unread)] += 1
     unreadable = [
         UnreadableGroup(unreadable_namespaces=u, rows=n) for u, n in sorted(groups.items())
@@ -351,7 +398,7 @@ async def handle_governance_declassify(
         raise _too_large(cap)
     preview = preview_hash(input, drop_entries, (r.hashed for r in rows))
     if input.dry_run:
-        titles, truncated, unreadable = await _view(org, target, rows)
+        titles, truncated, unreadable = await _view(org, rows)
         return _answer(
             input,
             count=len(rows),
@@ -363,16 +410,22 @@ async def handle_governance_declassify(
         )
     if input.preview_sha256 != preview:
         raise PreconditionFailedError(CHANGED_TEXT, reason="preview_changed")
-    written, moved = await _rewrite(org, target, rows, drop_entries)
-    await _lower_summary(org, target, written, drop_removals)
-    await _record(input, preview, drop=drop, count=len(rows), moved=moved)
+    written: list[_Written] = []
+    try:
+        await _rewrite(org, target, rows, drop_entries, written)
+    finally:
+        # Every row written widens what its readers are served: its audit row and journal
+        # record are written for it even when a later row refused.
+        if written:
+            await _lower_summary(org, target, [w.row for w in written], drop_removals)
+            await _record(input, preview, drop=drop, written=written)
     return _answer(
         input,
         count=len(rows),
         preview=preview,
         dropped=drop,
         declassified=len(written),
-        moved=moved,
+        moved=_moved(written),
     )
 
 
@@ -402,23 +455,31 @@ def _answer(
     )
 
 
+async def reviewed_writes(org: str, target: str, run: str, *, cap: int) -> list[store.Declared]:
+    """`target`'s Declared complete writes of `run` ('' for none) since the run's last
+    review, at most `cap`: what a reviewed confirm marks, read as a decision with
+    sequential consistency."""
+    bound = datetime.now(UTC) - timedelta(days=LISTS_DAYS_MAX)
+    with ch.sequential_reads(), ch.decision_reads():
+        since = _aware(await store.last_review(org, target, run, bound=bound))
+        writes = await store.declared(
+            org, target, "complete", since=max(since, bound), cap=cap, run=run
+        )
+    return [w for w in writes if _aware(w.ts) > since]
+
+
 async def _reviewed(input: GovernanceDeclassifyInput) -> GovernanceDeclassifyOutput:
     """Mark one run's Declared complete writes into the target reviewed as they are: its
     `labelled_output` item settles until a later declared write of the run. Rewrites
     nothing."""
-    org, target, run = input.org, input.namespace, input.run or ""
+    org, target = input.org, input.namespace
     if not await answers_for_target(org, target):
         raise AuthInsufficientError(
             f"Reviewing the Declared complete writes of {target} needs admin or its "
             "declassify role."
         )
-    bound = datetime.now(UTC) - timedelta(days=LISTS_DAYS_MAX)
-    since = await store.last_review(org, target, run, bound=bound)
     cap = int(settings.declassify_rows_max)
-    writes = await store.declared(
-        org, target, "complete", since=max(_aware(since), bound), cap=cap + 1, run=run
-    )
-    writes = [w for w in writes if _aware(w.ts) > _aware(since)]
+    writes = await reviewed_writes(org, target, input.run or "", cap=cap + 1)
     if len(writes) > cap:
         raise _too_large(cap)
     preview = preview_hash(
@@ -439,12 +500,28 @@ def _aware(at: datetime) -> datetime:
 # --- The confirm ----------------------------------------------------------------------
 
 
+@dataclass(frozen=True, slots=True)
+class _Written:
+    """A row a confirm rewrote, and whether it moved from the shadow to the target."""
+
+    row: store.Selected
+    moved: bool
+
+
+def _moved(written: Sequence[_Written]) -> int:
+    return sum(w.moved for w in written)
+
+
 async def _rewrite(
-    org: str, target: str, rows: Sequence[store.Selected], drop_entries: Sequence[str]
-) -> tuple[list[store.Selected], int]:
-    """Rewrite each row with the drop applied, each new label set stored first. Returns
-    the rows rewritten (a row that moved since the selection is left) and how many moved
-    to the target."""
+    org: str,
+    target: str,
+    rows: Sequence[store.Selected],
+    drop_entries: Sequence[str],
+    written: list[_Written],
+) -> None:
+    """Rewrite each row with the drop applied, each new label set stored first, adding each
+    row rewritten to `written` as it lands: a row that moved since the selection is left,
+    and a refusal stops at the row it refused."""
     from server.memory.app import declassify_places
 
     drop = frozenset(drop_entries)
@@ -469,15 +546,10 @@ async def _rewrite(
         if labels.carries_label(label) and label.label_set_id not in stored:
             stored.add(label.label_set_id)
             await labels.record_write(org, target, label, actor=actor)
-    written: list[store.Selected] = []
-    moved = 0
     for row, label in planned:
-        if not await declassify_places.place(org, target, row, label):
-            continue
-        written.append(row)
-        if not label.entries and naming.is_shadow(row.namespace):
-            moved += 1
-    return written, moved
+        if await declassify_places.place(org, target, row, label):
+            moved = not label.entries and naming.is_shadow(row.namespace)
+            written.append(_Written(row, moved))
 
 
 async def _lower_summary(
@@ -529,9 +601,15 @@ def _body(
 
 
 async def _record(
-    input: GovernanceDeclassifyInput, preview: str, *, drop: Sequence[str], count: int, moved: int
+    input: GovernanceDeclassifyInput,
+    preview: str,
+    *,
+    drop: Sequence[str],
+    written: Sequence[_Written],
 ) -> None:
-    """The confirm's audit row, then its widening record in the governance journal."""
+    """The confirm's audit row, then its widening record in the governance journal, each
+    counting the rows written."""
+    count, moved = len(written), _moved(written)
     await _audit(input, preview, drop=drop, count=count, moved=moved)
     body = _body(input, preview, drop=drop, count=count, moved=moved)
     body.pop("reason")
@@ -553,13 +631,18 @@ __all__ = [
     "CHANGED_TEXT",
     "DRY_RUN_TITLES_MAX",
     "EVENT",
+    "Reader",
     "answers_for_target",
     "authorize_drop",
     "declassifies",
     "drop_terms",
     "handle_governance_declassify",
     "holds_role",
+    "is_bot",
+    "label_names",
+    "note_read",
     "preview_hash",
     "refuse_bots",
+    "reviewed_writes",
     "selector_value",
 ]

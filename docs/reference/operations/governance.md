@@ -20,11 +20,11 @@ Remove namespaces from the labels and removals of a target's rows, selected by i
 | `org` | `str` | required | The org. |
 | `namespace` | `str` | required | The target the rows belong to. |
 | `items` | `list[DeclassifyItem]` | *(computed)* | The rows, by id. |
-| `run` | `str \| None` | `None` | The rows this run wrote. |
+| `run` | `str \| None` | `None` | The rows this run wrote; '' for rows written in no run. |
 | `filter` | `DeclassifyFilter \| None` | `None` | The rows that match. |
 | `drop_namespaces` | `list[str]` | *(computed)* | The namespaces to remove; empty only with filter.lapsed, which then drops the lapsed namespaces whose declassify role you hold. |
 | `reason` | `str` | `''` | Why, for the audit row. |
-| `reviewed` | `bool` | `False` | With run alone: mark the target's Declared complete writes of that run reviewed, which rewrites nothing. |
+| `reviewed` | `bool` | `False` | With run alone: mark the target's Declared complete writes of that run ('' for those written in no run) reviewed, which rewrites nothing. |
 | `dry_run` | `bool` | `True` | Answer what the call would do; true by default. |
 | `preview_sha256` | `str \| None` | `None` | The dry run's preview_sha256, to confirm. |
 

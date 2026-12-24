@@ -1,6 +1,6 @@
 """The validators of `governance.declassify`'s request: one selector, a drop unless a
-lapsed filter or a review implies none, a review of one run alone, a confirm with its
-preview's hash, and no person entry dropped."""
+lapsed filter or a review implies none, a review of one run alone ('' for none), a confirm
+with its preview's hash, and no person entry dropped."""
 
 from __future__ import annotations
 
@@ -60,6 +60,13 @@ def test_a_review_names_one_run_and_nothing_else() -> None:
     _refused(text, reviewed=True, items=[{"kind": "memory", "id": "m1"}])
     _refused(text, reviewed=True, filter={"lapsed": True})
     _refused(text, reviewed=True)
+
+
+def test_a_run_of_no_run_is_the_empty_run() -> None:
+    assert _input(run="", reviewed=True).run == ""
+    assert _input(run="", drop_namespaces=["legal"]).run == ""
+    assert _input(filter={"run": ""}, drop_namespaces=["legal"]).filter.run == ""  # type: ignore[union-attr]
+    _refused("at most 128 characters", run="r" * 129, drop_namespaces=["legal"])
 
 
 def test_the_filter_fields() -> None:

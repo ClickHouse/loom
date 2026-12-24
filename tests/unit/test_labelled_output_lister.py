@@ -1,7 +1,8 @@
 """The `labelled_output` lister alone: one item per run, target and label set of a label
 namespace's rows in a target that asks for review, for a holder of its declassify role;
 one per run with a Declared complete write since its last review, for the target's admins
-and declassify-role holders; nothing for anyone else or for a target that does not ask."""
+and declassify-role holders, a run of '' included; nothing for anyone else, for a caller
+under the bot rules or for a target that does not ask."""
 
 from __future__ import annotations
 
@@ -45,14 +46,17 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     async def sets_naming(org: str, entries: Any) -> dict[str, dict[int, tuple[str, ...]]]:
         return {"team~derived": {7: ("legal#0",)}}
 
-    async def waiting_runs(org: str, shadow: str, sets: Any) -> dict[Any, datetime]:
-        return dict(state["waiting"])
+    async def waiting_runs(org: str, sets: Any) -> dict[Any, datetime]:
+        assert sets == {"team~derived": [7]}
+        return {("team~derived", run, set_id): at for (run, set_id), at in state["waiting"].items()}
 
-    async def declared_runs(org: str, target: str, **kw: Any) -> list[Any]:
-        return list(state["declared"])
+    async def declared_runs(org: str, targets: Any, **kw: Any) -> list[Any]:
+        assert list(targets) == ["team"]
+        return [("team", run, at) for run, at in state["declared"]]
 
     for module in (labelled_list, declassify):
         monkeypatch.setattr(module.authz, "row_reach", row_reach)
+    monkeypatch.setattr(labelled_list, "is_bot", lambda: state.get("bot", False))
     monkeypatch.setattr(namespace_labels, "facts", facts)
     monkeypatch.setattr(namespace_labels, "review_names", review_names)
     monkeypatch.setattr(store, "sets_naming", sets_naming)
@@ -120,19 +124,53 @@ async def test_declared_complete_runs_go_to_the_targets_admins(world: dict[str, 
     assert await _items("team") == []
 
 
-async def test_the_runs_statement_reads_by_the_target_and_sequentially(
+async def test_a_run_of_no_run_is_one_item_too(world: dict[str, Any]) -> None:
+    world["declared"] = [("", SINCE)]
+    world["reach"][("team", Role.ADMIN)] = True
+    assert await _items("team") == [("declared_complete", "team", "")]
+
+
+async def test_a_caller_under_the_bot_rules_reviews_nothing(world: dict[str, Any]) -> None:
+    world["waiting"] = {("r1", 7): SINCE}
+    world["declared"] = [("r2", SINCE)]
+    for ns in ("legal", "team"):
+        world["reach"][(ns, Role.VIEWER)] = True
+        world["reach"][(ns, Role.ADMIN)] = True
+    assert await _items("team") == [("declared_complete", "team", "r2")]
+    world["bot"] = True
+    assert await _items("team") == [] and await _items("legal") == []
+
+
+class _Client:
+    def __init__(self) -> None:
+        self.seen: list[tuple[str, dict[str, Any], bool]] = []
+
+    async def query_all(self, sql: str, params: dict[str, Any], **kw: Any) -> list[Any]:
+        self.seen.append((sql, params, store.ch.sequential_reads_active()))
+        return []
+
+
+async def test_the_runs_statement_reads_by_the_targets_and_sequentially(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    seen: list[tuple[str, dict[str, Any]]] = []
+    client = _Client()
+    monkeypatch.setattr(store.ch, "get_client", lambda: client)
+    await store.declared_runs("acme", ["team", "ops"], bound=SINCE, cap=5)
+    ((sql, params, sequential),) = client.seen
+    assert "namespace IN {targets:Array(String)}" in sql and "ts >= {bound:DateTime64(3)}" in sql
+    assert "JSONExtractBool(subject, 'reviewed')" in sql and "USING (namespace, run)" in sql
+    assert "LIMIT {cap:UInt32} BY target" in sql
+    assert (params["targets"], sequential) == (["ops", "team"], True)
 
-    class _Client:
-        async def query_all(self, sql: str, params: dict[str, Any], **kw: Any) -> list[Any]:
-            seen.append((sql, params))
-            return []
 
-    monkeypatch.setattr(store.ch, "get_client", lambda: _Client())
-    await store.declared_runs("acme", "team", bound=SINCE, cap=5)
-    ((sql, params),) = seen
-    assert "namespace = {target:String}" in sql and "ts >= {bound:DateTime64(3)}" in sql
-    assert "JSONExtractBool(subject, 'reviewed')" in sql
-    assert params["target"] == "team"
+async def test_the_waiting_runs_of_every_shadow_are_one_statement_a_table(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = _Client()
+    monkeypatch.setattr(store.ch, "get_client", lambda: client)
+    monkeypatch.setattr(store.pg, "enabled", lambda: False)
+    await store.waiting_runs("acme", {"team~derived": [7], "ops~derived": [9], "hr~derived": []})
+    assert len(client.seen) == len(store.TABLES)
+    for sql, params, sequential in client.seen:
+        assert "GROUP BY namespace, run, label_set_id" in sql and sequential
+        assert (params["shadows"], params["sets"]) == (["ops~derived", "team~derived"], [7, 9])

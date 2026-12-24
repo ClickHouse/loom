@@ -41327,6 +41327,8 @@ pub struct DeclaredRow {
     pub excluded_namespaces: Vec<String>,
     #[serde(default = "default_declared_row_excluded_unreadable")]
     pub excluded_unreadable: Integer,
+    #[serde(default = "default_declared_row_declassifiable")]
+    pub declassifiable: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -127122,6 +127124,9 @@ fn default_declared_row_excluded_namespaces() -> Vec<String> {
 }
 fn default_declared_row_excluded_unreadable() -> Integer {
     serde_json::from_str("0").expect("schema default")
+}
+fn default_declared_row_declassifiable() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_governance_labelled_list_output_declared() -> Vec<DeclaredRow> {
     serde_json::from_str("[]").expect("schema default")

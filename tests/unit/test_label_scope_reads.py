@@ -542,7 +542,11 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         _BACKGROUND,
     ),
     "server.memory.store.usage:newest_key_ids": _USAGE_LEDGER,
-    "server.memory.store.declassify:cited_titles": _BUILDER,
+    "server.memory.store.declassify:heads": (
+        "builds its statement around the condition its caller passes: the label scope for "
+        "a row's cited items, none for a declared list's rows, which the caller titles only "
+        "when its own scope admits them"
+    ),
     "server.memory.store.declassify:page": (
         "a labelled list's page of the rows a declassify role answers for: it reads every "
         "row of the target and its shadow, and the caller gives a title only for a row its "

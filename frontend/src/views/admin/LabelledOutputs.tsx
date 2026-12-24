@@ -419,14 +419,14 @@ function SegmentList({
                   ].join(", ")}
                 </span>
               )}
-              {d.excluded_namespaces.length > 0 && (
+              {d.declassifiable.length > 0 && (
                 <Button
                   type="secondary"
                   htmlType="button"
                   onClick={() =>
                     onDeclassify({
                       target: namespace,
-                      drop: d.excluded_namespaces,
+                      drop: d.declassifiable,
                       items: [{ kind: d.kind, id: d.id }],
                     })
                   }
@@ -434,7 +434,7 @@ function SegmentList({
                   Declassify
                 </Button>
               )}
-              {view === "declared_complete" && d.run && reviewOn(namespace) && (
+              {view === "declared_complete" && reviewOn(namespace) && (
                 <Button
                   type="empty"
                   htmlType="button"

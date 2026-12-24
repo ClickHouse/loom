@@ -1,7 +1,8 @@
-"""The selection of a declassification: one statement per rewritten table under each
-selector's predicate, the rewritten tables and the others together the labelled tables,
-a filter field a table lacks leaving it out, a cap that refuses, and a lapsed rule that
-narrows the entries a row must carry."""
+"""The selection of a declassification: one decision statement per rewritten table under
+each selector's predicate, read with sequential consistency, the rewritten tables and the
+others together the labelled tables, ids that never name a row's content, a filter field a
+table lacks leaving it out, Postgres's memory heads read from their own table, a cap that
+refuses, and a lapsed rule that narrows the entries a row must carry."""
 
 from __future__ import annotations
 
@@ -10,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from server.core import label_scope, pg
+from server.core import ch, label_scope, pg
 from server.core.errors import ScopeTooLargeError
 from server.core.label_scope import SummaryEntry
 from server.memory.api.models_declassify import GovernanceDeclassifyInput
@@ -55,6 +56,31 @@ def test_each_selector_renders_its_predicate() -> None:
     assert params["sel_since"] == datetime(2026, 1, 1)
 
 
+def test_a_block_and_a_document_are_matched_by_ids_that_name_no_content() -> None:
+    block = store.Selector(items=(("working_memory", "b" * 64),))
+    sql, params = _sql("loom.working_memory", block)
+    assert sql == f"{store.BLOCK_ID_SQL} IN {{sel_ids:Array(String)}}"
+    for part in ("agent", "user_id", "session_id", "run_id", "block_key"):
+        assert (
+            f"SHA256({part})" in store.BLOCK_ID_SQL and f"convert_to({part}," in store.BLOCK_ID_PG
+        )
+    doc = store.Selector(items=(("document", "d" * 64),))
+    assert (
+        _sql("loom.documents", doc)[0]
+        == "lower(hex(SHA256(source_uri))) IN {sel_ids:Array(String)}"
+    )
+    for table in ("loom.working_memory", "loom.documents"):
+        t = store.TABLES[table]
+        for sql in (store.select_sql(t, "1"), store._page_sql(t, "1")):
+            assert f"{t.id_column} AS item_id" in sql
+            assert "block_key AS item_id" not in sql and "source_uri AS item_id" not in sql
+
+
+def test_a_run_of_no_run_selects_the_rows_written_in_none() -> None:
+    sql, params = _sql("loom.memory", store.Selector(run=""))
+    assert sql == "derived_from_run = {sel_run:String}" and params["sel_run"] == ""
+
+
 def test_a_filter_field_a_table_lacks_leaves_it_out() -> None:
     assert _sql("loom.working_memory", store.Selector(tags=("x",)))[0] is None
     assert _sql("loom.working_memory", store.Selector(writer="ana"))[0] is None
@@ -69,12 +95,21 @@ def test_the_statement_reads_live_rows_of_the_target_and_its_shadow() -> None:
 
 
 class _Client:
-    def __init__(self) -> None:
+    """Answers `rows` to every statement and records each with its settings and whether
+    it read with sequential consistency."""
+
+    def __init__(self, rows: list[dict[str, Any]] | None = None) -> None:
+        self.rows = rows or []
         self.statements: list[tuple[str, dict[str, Any]]] = []
+        self.sent: list[tuple[dict[str, Any] | None, bool]] = []
 
     async def query_all(self, sql: str, params: dict[str, Any], **kw: Any) -> list[Any]:
         self.statements.append((sql, params))
-        return []
+        self.sent.append((kw.get("settings"), ch.sequential_reads_active()))
+        return self.rows
+
+
+DECISION = (ch.decision_settings(), True)
 
 
 @pytest.mark.asyncio
@@ -92,29 +127,50 @@ async def test_one_decision_statement_per_table(monkeypatch: pytest.MonkeyPatch)
     )
     assert [p["shadow"] for _, p in client.statements] == ["team~derived"] * 3
     assert all(p["cap"] == 11 for _, p in client.statements)
+    assert client.sent == [DECISION] * 3
 
 
-class _Counts(_Client):
-    def __init__(self, rows: list[dict[str, Any]]) -> None:
-        super().__init__()
-        self.rows = rows
+@pytest.mark.asyncio
+async def test_postgres_reads_memory_heads_from_their_current_table(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, sent = _Client(), []
 
-    async def query_all(self, sql: str, params: dict[str, Any], **kw: Any) -> list[Any]:
-        assert kw["settings"]["select_sequential_consistency"] == 1
-        self.statements.append((sql, params))
-        return self.rows
+    async def fetch_rows(sql: str, *args: Any) -> list[Any]:
+        sent.append((sql, args))
+        return []
+
+    monkeypatch.setattr(store.ch, "get_client", lambda: client)
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetch_rows", fetch_rows)
+    await store.select(
+        "acme",
+        "team",
+        store.Selector(items=(("memory", "m1"), ("working_memory", "b1"), ("document", "d1"))),
+        entries=["legal#0"],
+        removals=["legal#0:public"],
+        cap=11,
+    )
+    (memory, memory_args), (block, block_args) = sent
+    assert " FROM loom.memory_current WHERE " in memory and "row->'input_namespaces'" in memory
+    assert "memory_id::text = ANY(" in memory and ["m1"] in memory_args
+    assert " FROM loom.working_memory WHERE " in block
+    assert f"{store.BLOCK_ID_PG} = ANY(" in block and ["b1"] in block_args
+    ((documents, params),) = client.statements
+    assert "FROM loom.documents FINAL" in documents and params["sel_ids"] == ["d1"]
 
 
 @pytest.mark.asyncio
 async def test_the_target_counts_add_up_every_clickhouse_table(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    client = _Counts([{"unreadable": 2, "lapsed": 1}])
+    client = _Client([{"unreadable": 2, "lapsed": 1}])
     monkeypatch.setattr(store.ch, "get_client", lambda: client)
     monkeypatch.setattr(pg, "enabled", lambda: False)
     counts = await store.target_counts("acme", "team", readable=[7], unheld=["legal#0"])
     assert counts == (2 * len(store.TABLES), len(store.TABLES))
     assert {p["shadow"] for _, p in client.statements} == {"team~derived"}
+    assert client.sent == [(None, False)] * len(store.TABLES)  # a list decides nothing
 
 
 @pytest.mark.asyncio
@@ -124,10 +180,11 @@ async def test_a_run_never_reviewed_answers_the_epoch(monkeypatch: pytest.Monkey
         ([], datetime(1970, 1, 1)),
         ([{"reviewed": datetime(2026, 2, 1)}], datetime(2026, 2, 1)),
     ):
-        client = _Counts(rows)
+        client = _Client(rows)
         monkeypatch.setattr(store.ch, "get_client", lambda c=client: c)
         assert await store.last_review("acme", "team", "r1", bound=since) == want
         assert client.statements[0][1]["run"] == "r1"
+        assert client.sent == [DECISION]
 
 
 def _row(i: int) -> store.Selected:

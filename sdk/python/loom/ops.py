@@ -17955,6 +17955,7 @@ class DeclaredRow(TypedDict, total=False):
     run: NotRequired[str]
     excluded_namespaces: NotRequired[list[str]]
     excluded_unreadable: NotRequired[int]
+    declassifiable: NotRequired[list[str]]
 
 
 class ExternalCount(TypedDict, total=False):

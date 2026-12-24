@@ -32,7 +32,8 @@ LISTS_DAYS_DEFAULT: Final = 30
 LIST_LIMIT_MAX: Final = 200
 
 NamespaceName = Annotated[str, StringConstraints(min_length=1, max_length=NAMESPACE_MAX_LEN)]
-RunId = Annotated[str, StringConstraints(min_length=1, max_length=RUN_MAX)]
+# A run id; '' names the rows written in no run.
+RunId = Annotated[str, StringConstraints(max_length=RUN_MAX)]
 Tag = Annotated[str, StringConstraints(min_length=1, max_length=200)]
 
 _ONE_SELECTOR = "Pick one of items, run or filter."
@@ -53,8 +54,9 @@ class DeclassifyItem(BaseModel):
         min_length=1,
         max_length=1024,
         description=(
-            "The row's id: a memory's memory_id, a working-memory block's block_key or a "
-            "document's source_uri."
+            "The row's id, as the labelled lists name it: a memory's memory_id, a "
+            "document's address hash (the SHA-256 of its source_uri, hex) or a "
+            "working-memory block's hash of its key."
         ),
     )
 
@@ -72,7 +74,9 @@ class DeclassifyFilter(BaseModel):
     writer: str | None = Field(
         default=None, max_length=320, description="Rows this principal wrote (their actor)."
     )
-    run: RunId | None = Field(default=None, description="Rows the run wrote.")
+    run: RunId | None = Field(
+        default=None, description="Rows the run wrote; '' for rows written in no run."
+    )
     since: datetime | None = Field(default=None, description="Rows written at or after it.")
     until: datetime | None = Field(default=None, description="Rows written before it.")
     lapsed: bool = Field(default=False, description="Rows carrying a removal that no longer holds.")
@@ -102,7 +106,9 @@ class GovernanceDeclassifyInput(AudienceInput):
     items: list[DeclassifyItem] = Field(
         default_factory=list, max_length=ITEMS_MAX, description="The rows, by id."
     )
-    run: RunId | None = Field(default=None, description="The rows this run wrote.")
+    run: RunId | None = Field(
+        default=None, description="The rows this run wrote; '' for rows written in no run."
+    )
     filter: DeclassifyFilter | None = Field(default=None, description="The rows that match.")
     drop_namespaces: list[NamespaceName] = Field(
         default_factory=list,
@@ -116,8 +122,8 @@ class GovernanceDeclassifyInput(AudienceInput):
     reviewed: bool = Field(
         default=False,
         description=(
-            "With run alone: mark the target's Declared complete writes of that run "
-            "reviewed, which rewrites nothing."
+            "With run alone: mark the target's Declared complete writes of that run ('' for "
+            "those written in no run) reviewed, which rewrites nothing."
         ),
     )
     dry_run: bool = Field(
@@ -256,7 +262,10 @@ class DerivedItem(BaseModel):
 
 class LabelledRow(BaseModel):
     kind: ItemKind = Field(..., description="The row's kind.")
-    id: str = Field(..., description="The row's id, as declassify's items take it.")
+    id: str = Field(
+        ...,
+        description="The row's id, as declassify's items take it; it never names its content.",
+    )
     target: str = Field(..., description="The target the row belongs to.")
     title: Annotated[str | None, CONTENT] = Field(
         default=None, description="The row's title; null unless you read every label namespace."
@@ -292,7 +301,10 @@ class LabelledCount(BaseModel):
 
 class DeclaredRow(BaseModel):
     kind: ItemKind = Field(..., description="The row's kind.")
-    id: str = Field(..., description="The row's id.")
+    id: str = Field(
+        ...,
+        description="The row's id, as declassify's items take it; it never names its content.",
+    )
     title: Annotated[str | None, CONTENT] = Field(
         default=None, description="Its title, when you read the row."
     )
@@ -304,6 +316,10 @@ class DeclaredRow(BaseModel):
         description="Namespaces its runs read that its label leaves out, of those you read.",
     )
     excluded_unreadable: int = Field(default=0, description="The others, which you do not read.")
+    declassifiable: list[str] = Field(
+        default_factory=list,
+        description="Its label's namespaces whose declassify role you hold: what Declassify drops.",
+    )
 
 
 class ExternalCount(BaseModel):

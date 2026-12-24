@@ -58,8 +58,9 @@ from server.knowledge.store.ingestions import Lane
 from server.knowledge.store.source_retirements import switched_in
 from server.live.store import sources as live_sources
 from server.live.store import specs as live_specs
-from server.memory.app import decision_people_read, decision_versions_read, run_reads
+from server.memory.app import decision_people_read, decision_versions_read, declassify, run_reads
 from server.memory.store import MemoryRow, history
+from server.memory.store import declassify as declassify_store
 
 OFF = {"use_query_condition_cache": 0}
 
@@ -585,6 +586,17 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     ),
     # A run's record labels its writes: its begin row, its levels and its markers.
     "run record": lambda c: run_reads.reads_of("acme", "run:r1"),
+    # A declassification's confirm widens exactly the rows its selection reads, and a
+    # reviewed confirm settles the writes these read.
+    "declassify selection": lambda c: declassify_store.select(
+        "acme",
+        "team",
+        declassify_store.Selector(run="r1"),
+        entries=["legal#0"],
+        removals=["legal#0:public"],
+        cap=11,
+    ),
+    "reviewed declared writes": lambda c: declassify.reviewed_writes("acme", "team", "r1", cap=10),
 }
 
 

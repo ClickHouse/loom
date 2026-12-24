@@ -3096,8 +3096,10 @@ The To decide tabs, in order:
   reviewed**. Under it, **Rows** and **Removal lapsed** list a label namespace's rows,
   each with its cited items and how many it cites that the caller cannot read, and
   **Declared complete** and **External content** list a target's writes, with a target
-  admin's count of the rows it cannot read. A row whose label names a namespace the
-  caller does not read shows how many in place of its title. **Declassify** opens the dry
+  admin's count of the rows it cannot read; a write's **Declassify** drops the namespaces
+  of its label whose declassify role the caller holds, and **Mark reviewed** marks its
+  run's writes reviewed, those made in no run included. A row whose label names a
+  namespace the caller does not read shows how many in place of its title. **Declassify** opens the dry
   run (`governance.declassify`): its count, the titles the caller reads, the rest
   grouped, and the namespaces dropped; the confirm sends the dry run's hash, and a
   selection that changed since is refused, read again and shown with "The selection

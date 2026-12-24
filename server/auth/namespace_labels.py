@@ -40,7 +40,7 @@ from __future__ import annotations
 
 import logging
 import time
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass, fields, replace
 from types import MappingProxyType
@@ -684,43 +684,62 @@ async def _load_review(org: str) -> ReviewNames:
     )
 
 
+# How a caller reaches a namespace at a role: `authz.row_reach` inside a request,
+# `authz.claims_reach` over a token's claims outside one (`whoami`).
+ReachAt = Callable[[str, "Role"], Awaitable[bool | None]]
+
+
+async def holds_declassify_role(
+    org: str, namespace: str, role: str, *, subject: str, reach: ReachAt
+) -> bool:
+    """Whether a caller holds `namespace`'s declassify role `role`: its admin role
+    (`admin`), or membership of the group `role` names (`group:<id>`)."""
+    from server.auth import authz, sharing
+
+    if role == "admin":
+        return await reach(namespace, authz.Role.ADMIN) is True
+    return bool(subject) and role in await sharing.groups_of(org, subject)
+
+
+async def declassifies_namespace(org: str, namespace: str, *, subject: str, reach: ReachAt) -> bool:
+    """Whether a caller reads `namespace` and holds its declassify role, with no refusal:
+    the one check `whoami`, the labelled lists and `governance.declassify` make. Raises
+    `LabelStateUnavailable` when the org's settings cannot be read."""
+    from server.auth import authz
+
+    if await reach(namespace, authz.Role.VIEWER) is not True:
+        return False
+    role = (await facts(org, [namespace]))[namespace].declassify_role
+    return await holds_declassify_role(org, namespace, role, subject=subject, reach=reach)
+
+
 async def declassifies(auth: AuthInfo) -> bool:
     """Whether `auth` has labelled outputs to review in its org, as `whoami` answers it:
     a person who reads a label namespace a live label set names and holds its declassify
     role, or who administers, or holds the declassify role of, a target with a shadow or
     with `declassify_review`. False under the bot rules, in an org with neither, and while
     the label state cannot be read. Stops at the first hit."""
-    from server.auth import authz, sharing
+    from server.auth import authz
 
-    org = str(auth.org or "")
+    org, subject = str(auth.org or ""), str(auth.subject or "")
     if not org or _bot_of(auth):
         return False
+
+    async def reach(namespace: str, role: Role) -> bool | None:
+        return await authz.claims_reach(auth, org, namespace, role)
+
     try:
         names = await review_names(org)
-        state = await _state(org)
+        for name in sorted(names.label_namespaces):
+            if await declassifies_namespace(org, name, subject=subject, reach=reach):
+                return True
+        for target in sorted(names.targets):
+            if await reach(target, authz.Role.ADMIN) is True:
+                return True
+            if await declassifies_namespace(org, target, subject=subject, reach=reach):
+                return True
     except LabelStateUnavailable:
         return False
-    groups: list[str] | None = None
-
-    async def holds(namespace: str) -> bool:
-        nonlocal groups
-        if await authz.claims_reach(auth, org, namespace, authz.Role.VIEWER) is not True:
-            return False
-        role = state.facts.get(namespace, _DEFAULT).declassify_role
-        if role == "admin":
-            return await authz.claims_reach(auth, org, namespace, authz.Role.ADMIN) is True
-        if groups is None:
-            groups = await sharing.groups_of(org, str(auth.subject or ""))
-        return role in groups
-
-    for name in sorted(names.label_namespaces):
-        if await holds(name):
-            return True
-    for target in sorted(names.targets):
-        if await authz.claims_reach(auth, org, target, authz.Role.ADMIN) is True:
-            return True
-        if await holds(target):
-            return True
     return False
 
 

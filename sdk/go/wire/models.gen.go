@@ -7005,6 +7005,7 @@ type DeclaredRow struct {
 	Run                *string          `json:"run,omitempty"`
 	ExcludedNamespaces *[]string        `json:"excluded_namespaces,omitempty"`
 	ExcludedUnreadable *int64           `json:"excluded_unreadable,omitempty"`
+	Declassifiable     *[]string        `json:"declassifiable,omitempty"`
 }
 
 // DeclassifyFilter is a model used by Loom operations.

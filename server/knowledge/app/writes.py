@@ -2534,8 +2534,9 @@ async def relabel_in_place(live: DocumentRow, label: Mapping[str, Any]) -> bool:
         now = heads.rows[uri]
         if now is None or now.superseded_at is not None or now.version != live.version:
             return False
+        # A row stored in a shadow is held by its target's suites.
         admission = await document_gate.admit(
-            org, ns, [(uri, _content_sha256(f"{now.title}\n{now.content}"))]
+            org, naming.target_of(ns), [(uri, _content_sha256(f"{now.title}\n{now.content}"))]
         )
         if admission.held:
             raise document_gate.refusal(admission)

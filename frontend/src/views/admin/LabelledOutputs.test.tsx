@@ -2,7 +2,7 @@ import { act, cleanup, render, screen, waitFor, within } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MyNamespaceEntry, WhoAmI } from "../../api";
-import type { LabelledNamespace, LabelledRow } from "../../api/labels";
+import type { DeclaredRow, LabelledNamespace, LabelledRow } from "../../api/labels";
 import { useStore } from "../../lib/state";
 import { must } from "../../test/must";
 import { LabelledOutputsPanel, NO_ROLE, NO_TARGET, NOTHING_WAITS, targetEntries } from "./LabelledOutputs";
@@ -49,6 +49,7 @@ const HIDDEN: LabelledRow = {
 interface Network {
   names: LabelledNamespace[];
   rows?: LabelledRow[];
+  declared?: DeclaredRow[];
   waiting?: object[];
 }
 
@@ -61,6 +62,7 @@ function stubNetwork(net: Network) {
     if (url.endsWith("/v1/governance.labelled_list")) {
       if (body.view === "namespaces") return ok({ ...empty, view: body.view, namespaces: net.names });
       if (body.view === "rows") return ok({ ...empty, view: body.view, rows: net.rows ?? [] });
+      if (body.view === "declared_complete") return ok({ ...empty, view: body.view, declared: net.declared ?? [] });
       if (body.view === "external_content")
         return ok({ ...empty, view: body.view, external: [{ writer: "sa:feed", day: "2026-11-03", writes: 1000 }] });
       return ok({ ...empty, view: body.view });
@@ -157,6 +159,42 @@ describe("The Review queue's Labelled outputs tab", () => {
     // Back on Rows the label namespace's list reads again.
     await userEvent.click(screen.getByRole("button", { name: "Rows" }));
     expect(await screen.findByText("Label namespace")).toBeInTheDocument();
+  });
+
+  // Fails if a Declared complete row's Declassify drops namespaces its label does not hold
+  // (the ones its write left out), or if the writes of no run cannot be marked reviewed.
+  it("declassifies a Declared complete row's label and reviews the writes of no run", async () => {
+    const written: DeclaredRow = {
+      kind: "document",
+      id: "d".repeat(64),
+      title: "Release notes",
+      writer: "sa:bot",
+      written_at: "2026-11-03T14:00:00Z",
+      run: "",
+      excluded_namespaces: ["hr"],
+      excluded_unreadable: 0,
+      declassifiable: ["legal"],
+    };
+    const fetchMock = stubNetwork({
+      names: [{ namespace: "eng", role: "target_admin", pending: 1 }],
+      declared: [written, { ...written, id: "m-9", kind: "memory", run: "r2", declassifiable: [] }],
+    });
+    seed(person, [member("team", "viewer")]);
+    render(<LabelledOutputsPanel />);
+    await userEvent.click(await screen.findByRole("button", { name: "Declared complete" }));
+    const list = await screen.findByRole("list", { name: "Declared writes" });
+    await userEvent.click(within(list).getByRole("button", { name: "Declassify" }));
+    await waitFor(() => expect(calls(fetchMock, "governance.declassify")).toHaveLength(1));
+    expect(calls(fetchMock, "governance.declassify")[0]).toMatchObject({
+      namespace: "eng",
+      items: [{ kind: "document", id: "d".repeat(64) }],
+      drop_namespaces: ["legal"],
+    });
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    const [noRun] = within(list).getAllByRole("button", { name: "Mark reviewed" });
+    await userEvent.click(noRun);
+    await waitFor(() => expect(calls(fetchMock, "governance.declassify")).toHaveLength(2));
+    expect(calls(fetchMock, "governance.declassify")[1]).toMatchObject({ namespace: "eng", run: "", reviewed: true });
   });
 
   // Fails if a namespace the caller administers is not offered as a target, or one the

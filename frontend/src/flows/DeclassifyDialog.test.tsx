@@ -108,4 +108,28 @@ describe("DeclassifyDialog", () => {
     expect(sent(fetchMock, 0)).not.toHaveProperty("drop_namespaces");
     expect(screen.getByRole("button", { name: "Mark reviewed" })).toBeInTheDocument();
   });
+
+  // Fails if the writes of no run cannot be marked reviewed: the run '' names them.
+  it("marks the Declared complete writes of no run reviewed", async () => {
+    const fetchMock = stubFetch(ok(dryRun({ count: 1, dropped_namespaces: [], titles: [], unreadable: [] })));
+    const onDone = vi.fn();
+    render(
+      <DeclassifyDialog
+        org="acme"
+        selection={{ target: "eng", drop: [], run: "", reviewed: true }}
+        onClose={() => {}}
+        onDone={onDone}
+      />,
+    );
+    expect(await screen.findByText("1 Declared complete write of no run in eng")).toBeInTheDocument();
+    expect(sent(fetchMock, 0)).toMatchObject({ namespace: "eng", run: "", reviewed: true, dry_run: true });
+    await userEvent.click(screen.getByRole("button", { name: "Mark reviewed" }));
+    await waitFor(() => expect(onDone).toHaveBeenCalled());
+    expect(sent(fetchMock, 1)).toMatchObject({
+      run: "",
+      reviewed: true,
+      dry_run: false,
+      preview_sha256: "a".repeat(64),
+    });
+  });
 });

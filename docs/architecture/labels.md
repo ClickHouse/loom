@@ -828,10 +828,11 @@ memory write.
 ## Declassify
 
 `governance.declassify` removes namespaces from the labels of selected rows of one target:
-by `items` (`memory`, `working_memory` or `document`, each by its id: a memory id, a
-block key, a source URI), by the `run` that wrote them, or by a `filter` (tags,
-`source_class`, writer, run, a time range, and `lapsed` for rows carrying a removal entry
-that lapsed). It rewrites the three tables a labelled write stores rows in: `memory`,
+by `items` (`memory`, `working_memory` or `document`, each by its id: a memory id, the
+hash of a block's key, a document's address hash, so an id never names a row's content),
+by the `run` that wrote them (`''` for the rows written in no run), or by a `filter`
+(tags, `source_class`, writer, run, a time range, and `lapsed` for rows carrying a removal
+entry that lapsed). It rewrites the three tables a labelled write stores rows in: `memory`,
 `working_memory` and `documents`. The other labelled tables keep the label columns of the
 head they are built from, so no selection finds a labelled row there
 (`server/memory/store/declassify.py`, `NOT_REWRITTEN`).
@@ -864,13 +865,17 @@ that moves is queued for embedding, as a copy is. A document that stays is store
 with its chunks relabelled; one that moves goes as `knowledge.move` moves it, and a
 document a source sync owns refuses. The confirm lowers each dropped removal entry's
 `est_rows` by the rows rewritten that carried it, and never clears one: the label upkeep
-worker's count does. It is not atomic across rows; once every row landed it writes one
+worker's count does. It is not atomic across rows: a row that fails stops the confirm
+and leaves the rows before it declassified. The confirm writes one
 `governance.declassified` audit row (ids, a digest of the selector, counts, never a
-title) and a widening governance journal record.
+title) and a widening governance journal record for the rows it wrote, also when a later
+row failed, each counting those rows. The selection and the reviewed confirm's read of
+the audit log decide what a confirm does, so they read with the decision settings and
+sequential consistency; the lists read with the defaults.
 
-With `reviewed` and a `run`, the call marks the target's Declared complete writes of that
-run reviewed as they are, which rewrites nothing; the target's admins and its
-declassify-role holders may.
+With `reviewed` and a `run` (`''` for the writes made in no run), the call marks the
+target's Declared complete writes of that run reviewed as they are, which rewrites
+nothing; the target's admins and its declassify-role holders may.
 
 ### Labelled outputs
 
@@ -885,10 +890,13 @@ declassify-role holders may.
 | `declared_complete` | the target's admin or declassify role | its writes declared complete, with the namespaces their runs read that the label left out                                                                |
 | `external_content`  | the same                              | its writes of external content by writer and day, and one writer's day                                                                                   |
 
-A title is served only for a row the caller's own label scope admits; a label namespace or
-a cited item is named only when the caller reads it, and the rest are counted. The audit
-log is read by one target, or a page's targets, from at most 90 days back; the
-`namespaces` view reads no audit row.
+A title is served only for a row the caller's own label scope admits, and a row's id
+never names its content; a label namespace or a cited item is named only when the caller
+reads it, and the rest are counted. A Declared complete row names the namespaces of its
+label whose declassify role the caller holds, which its Declassify drops. The audit log is
+read by namespace, from at most 90 days back: one target, a page's targets, or the review
+targets the `namespaces` view lists, whose Declared complete runs its `pending` counts.
+That view runs a fixed number of statements whatever it lists.
 
 With `declassify_review` on a target, the worklist kind `labelled_output` lists one item
 per run and label set of its labelled rows to the label namespaces' declassify-role

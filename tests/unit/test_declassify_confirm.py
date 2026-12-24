@@ -1,0 +1,189 @@
+"""The confirm of a declassification: it counts the rows it rewrote, a row that moved since
+the selection left out; a refusal part-way still writes the audit row and the journal
+record of the rows already widened, then answers; a reviewed confirm of the writes of no
+run writes its audit row alone; and a row whose title an answer carries is recorded read
+by its whole key and its revision."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from typing import Any
+
+import pytest
+
+from server.auth.namespace_labels import NamespaceLabelFacts
+from server.core.errors import ValidationError
+from server.memory.api.models_declassify import GovernanceDeclassifyInput
+from server.memory.app import declassify, declassify_places, read_receipts
+from server.memory.store import declassify as store
+
+HANDLE = declassify.handle_governance_declassify.__wrapped__  # type: ignore[attr-defined]
+
+
+def _row(i: int) -> store.Selected:
+    return store.Selected(
+        table="loom.memory",
+        key=("team~derived", "-", "-", "-", f"k{i}"),
+        version=i,
+        id=f"m{i}",
+        title=f"k{i}",
+        input_namespaces=("legal#0",),
+        reach_removed=(),
+        label_set_id=7,
+        run="r1",
+        writer="ana",
+        written_at=datetime(2026, 1, 1),
+    )
+
+
+@pytest.fixture
+def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """A caller who reads and holds the role of every namespace; the selection's rows; what
+    each row's writer answers, in order; the audit rows and journal records written."""
+    state: dict[str, Any] = {"rows": [_row(1), _row(2), _row(3)], "placed": [], "audit": []}
+    state["journal"] = []
+
+    async def allowed(*a: Any, **kw: Any) -> None:
+        return None
+
+    async def facts(org: str, names: Any) -> dict[str, Any]:
+        return {n: NamespaceLabelFacts() for n in names}
+
+    async def select(*a: Any, **kw: Any) -> list[Any]:
+        return list(state["rows"])
+
+    async def place(org: str, target: str, row: Any, label: Any) -> bool:
+        answer = state["placed"].pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return bool(answer)
+
+    async def emit(event: str, **kw: Any) -> str:
+        state["audit"].append((event, kw["subject"]))
+        return ""
+
+    async def record(change: Any) -> list[str]:
+        state["journal"].append(change)
+        return []
+
+    monkeypatch.setattr(declassify, "refuse_bots", lambda: None)
+    monkeypatch.setattr(declassify, "authorize_drop", allowed)
+    monkeypatch.setattr(declassify.namespace_labels, "facts", facts)
+    monkeypatch.setattr(store, "select", select)
+    monkeypatch.setattr(declassify_places, "place", place)
+    monkeypatch.setattr(declassify.audit, "emit", emit)
+    monkeypatch.setattr(declassify.governance_journal, "record", record)
+    monkeypatch.setattr(declassify, "writer_actor", lambda: "ana@example.com")
+    return state
+
+
+async def _confirm(**fields: Any) -> Any:
+    body = {"org": "acme", "namespace": "team", "run": "r1", "drop_namespaces": ["legal"]}
+    preview = (await HANDLE(GovernanceDeclassifyInput(**body, **fields))).preview_sha256
+    return await HANDLE(
+        GovernanceDeclassifyInput(**body, **fields, dry_run=False, preview_sha256=preview)
+    )
+
+
+async def test_a_confirm_counts_the_rows_it_rewrote(world: dict[str, Any]) -> None:
+    world["placed"] = [True, False, True]  # the second moved since the selection
+    out = await _confirm()
+    assert (out.count, out.declassified, out.moved_to_target) == (3, 2, 2)
+    ((event, subject),) = world["audit"]
+    assert (event, subject["count"], subject["moved"]) == ("governance.declassified", 2, 2)
+    (change,) = world["journal"]
+    assert (change.body["count"], change.effect) == (2, "widening")
+    assert "reason" not in change.body
+
+
+async def test_a_refusal_part_way_audits_the_rows_already_widened(world: dict[str, Any]) -> None:
+    refused = ValidationError("the document could not be moved")
+    world["placed"] = [True, False, refused]
+    with pytest.raises(ValidationError):
+        await _confirm()
+    ((_, subject),) = world["audit"]
+    assert (subject["count"], subject["moved"]) == (1, 1)
+    assert [c.body["count"] for c in world["journal"]] == [1]
+
+
+async def test_a_refusal_before_any_row_writes_no_audit_row(world: dict[str, Any]) -> None:
+    world["placed"] = [ValidationError("held")]
+    with pytest.raises(ValidationError):
+        await _confirm()
+    assert (world["audit"], world["journal"]) == ([], [])
+
+
+async def test_a_reviewed_confirm_of_no_run_writes_its_audit_row_alone(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    at = datetime(2026, 1, 2, tzinfo=UTC)
+    write = store.Declared(at, "memory.set", "bot", "m1", "k1", "", "", "", ())
+    asked: list[Any] = []
+
+    async def last_review(org: str, target: str, run: str, **kw: Any) -> datetime:
+        asked.append(run)
+        return datetime(1970, 1, 1)
+
+    async def declared(org: str, target: str, declaration: str, **kw: Any) -> list[Any]:
+        asked.append(kw["run"])
+        return [write]
+
+    async def answers(org: str, target: str) -> bool:
+        return True
+
+    monkeypatch.setattr(store, "last_review", last_review)
+    monkeypatch.setattr(store, "declared", declared)
+    monkeypatch.setattr(declassify, "answers_for_target", answers)
+    body = {"org": "acme", "namespace": "team", "run": "", "reviewed": True}
+    preview = (await HANDLE(GovernanceDeclassifyInput(**body))).preview_sha256
+    out = await HANDLE(GovernanceDeclassifyInput(**body, dry_run=False, preview_sha256=preview))
+    assert (out.count, out.declassified, asked) == (1, 0, ["", "", "", ""])
+    ((_, subject),) = world["audit"]
+    assert (subject["run"], subject["reviewed"], subject["count"]) == ("", True, 1)
+    assert world["journal"] == []
+
+
+def test_a_read_receipt_names_the_whole_key_and_the_revision(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    noted: list[tuple[str, Any, Any]] = []
+    monkeypatch.setattr(
+        read_receipts, "note_memory", lambda ns, key, **kw: noted.append(("memory", key, kw))
+    )
+    monkeypatch.setattr(
+        read_receipts, "note_document", lambda ns, uri, **kw: noted.append(("document", uri, kw))
+    )
+    key = "k" * 300
+    memory = store.Selected(
+        table="loom.memory",
+        key=("team~derived", "-", "-", "-", key),
+        version=5,
+        id="m1",
+        title=key[:200],
+        input_namespaces=("legal#0",),
+        reach_removed=(),
+        label_set_id=7,
+        run="",
+        writer="",
+        written_at=datetime(2026, 1, 1),
+    )
+    document = store.Head(
+        table="loom.documents",
+        namespace="team~derived",
+        item_key="kb://acme/plan.md",
+        title="Plan",
+        version=9,
+        revision=4,
+        label_set_id=7,
+        input_namespaces=("legal#0",),
+        reach_removed=(),
+    )
+    declassify.note_read(memory)
+    declassify.note_read(document)
+    (_, memory_key, memory_kw), (_, uri, document_kw) = noted
+    assert (memory_key, memory_kw["version"], memory_kw["label_set_id"]) == (key, 5, 7)
+    assert (uri, document_kw["revision"], document_kw["doc_version"]) == (
+        "kb://acme/plan.md",
+        4,
+        9,
+    )

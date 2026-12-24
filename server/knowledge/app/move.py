@@ -8,6 +8,7 @@ in docs/architecture/failure-and-recovery.md, "Knowledge move"."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import time
 import uuid
@@ -25,7 +26,7 @@ from server.core.errors import HoldsUnreadableError, LegalHoldError, ValidationE
 from server.core.hashing import sha256_document_text
 from server.core.leases import LeaseUnavailable
 from server.core.logging_config import request_id_var
-from server.core.naming import present
+from server.core.naming import present, target_of
 from server.core.object_store import ObjectStoreError
 from server.core.pg_lease import PublicationPending
 from server.core.repo_base import _default_client
@@ -337,26 +338,26 @@ async def _move(
         if await _erasing(doc, arrived, dst, started):
             return "erased"
         originals = await _store_originals(doc, dst) if copying else {}
-        first, second = sorted((src, dst))
-        async with source_claims.claim_source(org, first, uri, wait_s=_CLAIM_WAIT_S) as held_first:
-            if held_first:
-                async with source_claims.claim_source(
-                    org, second, uri, wait_s=_CLAIM_WAIT_S
-                ) as held_second:
-                    if held_second:
-                        reason = await _claimed(
-                            doc,
-                            there,
-                            copying,
-                            dst,
-                            originals,
-                            arrived,
-                            started,
-                            moved,
-                            admission,
-                            suppressed,
-                            label=label,
-                        )
+        # A derived shadow and its target share one claim (`source_claims.claim_name`).
+        async with contextlib.AsyncExitStack() as claims:
+            for name in sorted({target_of(src), target_of(dst)}):
+                claim = source_claims.claim_source(org, name, uri, wait_s=_CLAIM_WAIT_S)
+                if not await claims.enter_async_context(claim):
+                    break
+            else:
+                reason = await _claimed(
+                    doc,
+                    there,
+                    copying,
+                    dst,
+                    originals,
+                    arrived,
+                    started,
+                    moved,
+                    admission,
+                    suppressed,
+                    label=label,
+                )
     except _BUSY:
         reason = "busy"
     except _ServesMore:

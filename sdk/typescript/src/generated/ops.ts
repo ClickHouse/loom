@@ -6618,7 +6618,7 @@ export interface FactsTraverseOutput {
 export interface DeclassifyItem {
   /** The row's kind. */
   kind: "memory" | "working_memory" | "document";
-  /** The row's id: a memory's memory_id, a working-memory block's block_key or a document's source_uri. */
+  /** The row's id, as the labelled lists name it: a memory's memory_id, a document's address hash (the SHA-256 of its source_uri, hex) or a working-memory block's ha */
   id: string;
 }
 
@@ -6629,7 +6629,7 @@ export interface DeclassifyFilter {
   source_class?: string | null;
   /** Rows this principal wrote (their actor). */
   writer?: string | null;
-  /** Rows the run wrote. */
+  /** Rows the run wrote; '' for rows written in no run. */
   run?: string | null;
   /** Rows written at or after it. */
   since?: string | null;
@@ -6650,7 +6650,7 @@ export interface GovernanceDeclassifyInput {
   namespace: string;
   /** The rows, by id. */
   items?: DeclassifyItem[];
-  /** The rows this run wrote. */
+  /** The rows this run wrote; '' for rows written in no run. */
   run?: string | null;
   /** The rows that match. */
   filter?: DeclassifyFilter | null;
@@ -6658,7 +6658,7 @@ export interface GovernanceDeclassifyInput {
   drop_namespaces?: string[];
   /** Why, for the audit row. */
   reason?: string;
-  /** With run alone: mark the target's Declared complete writes of that run reviewed, which rewrites nothing. */
+  /** With run alone: mark the target's Declared complete writes of that run ('' for those written in no run) reviewed, which rewrites nothing. */
   reviewed?: boolean;
   /** Answer what the call would do; true by default. */
   dry_run?: boolean;
@@ -6737,7 +6737,7 @@ export interface LabelledNamespace {
 export interface LabelledRow {
   /** The row's kind. */
   kind: "memory" | "working_memory" | "document";
-  /** The row's id, as declassify's items take it. */
+  /** The row's id, as declassify's items take it; it never names its content. */
   id: string;
   /** The target the row belongs to. */
   target: string;
@@ -6791,7 +6791,7 @@ export interface LabelledCount {
 export interface DeclaredRow {
   /** The row's kind. */
   kind: "memory" | "working_memory" | "document";
-  /** The row's id. */
+  /** The row's id, as declassify's items take it; it never names its content. */
   id: string;
   /** Its title, when you read the row. */
   title?: string | null;
@@ -6805,6 +6805,8 @@ export interface DeclaredRow {
   excluded_namespaces?: string[];
   /** The others, which you do not read. */
   excluded_unreadable?: number;
+  /** Its label's namespaces whose declassify role you hold: what Declassify drops. */
+  declassifiable?: string[];
 }
 
 export interface ExternalCount {

@@ -39,8 +39,9 @@ export interface DeclassifyFilter {
   lapsed_rule?: string;
 }
 
-/** One selection: items, a run or a filter, the namespaces to drop, and whether it is the
- *  dry run. A `reviewed` request marks a run's Declared complete writes reviewed. */
+/** One selection: items, a run ('' for the rows written in no run) or a filter, the
+ *  namespaces to drop, and whether it is the dry run. A `reviewed` request marks a run's
+ *  Declared complete writes reviewed. */
 export interface DeclassifyBody {
   namespace: string;
   items?: DeclassifyItem[];
@@ -91,6 +92,7 @@ export interface DerivedItem {
 
 export interface LabelledRow {
   kind: ItemKind;
+  /** The id `governance.declassify` takes; it never names the row's content. */
   id: string;
   target: string;
   /** Null when the caller does not read every namespace of the label. */
@@ -113,13 +115,18 @@ export interface LabelledCount {
 
 export interface DeclaredRow {
   kind: ItemKind;
+  /** The id `governance.declassify` takes; it never names the row's content. */
   id: string;
   title: string | null;
   writer: string;
   written_at: string;
+  /** '' for a write in no run. */
   run: string;
   excluded_namespaces: string[];
   excluded_unreadable: number;
+  /** The namespaces of its label whose declassify role the caller holds: what Declassify
+   *  drops. */
+  declassifiable: string[];
 }
 
 export interface ExternalCount {

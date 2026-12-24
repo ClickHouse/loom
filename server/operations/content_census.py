@@ -1270,6 +1270,7 @@ NOT_CONTENT: dict[str, str] = {
     "server.memory.api.models_decision:QueueRow.review_refusals": "enum",
     "server.memory.api.models_decision:QueueRow.sensitivity": "enum",
     "server.memory.api.models_decision:SupersedeSkipped.message": "server_text",
+    "server.memory.api.models_declassify:DeclaredRow.declassifiable": "id",
     "server.memory.api.models_declassify:DeclaredRow.run": "id",
     "server.memory.api.models_declassify:DeclaredRow.writer": "id",
     "server.memory.api.models_declassify:ExternalCount.writer": "id",

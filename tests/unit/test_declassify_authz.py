@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 
+from server.auth import sharing
 from server.auth.namespace_labels import NamespaceLabelFacts
 from server.core.errors import AuthInsufficientError, NotFoundError
 from server.memory.api.models_declassify import GovernanceDeclassifyInput
@@ -40,7 +41,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
     monkeypatch.setattr(declassify.authz, "row_reach", row_reach)
     monkeypatch.setattr(declassify.namespace_labels, "facts", facts)
-    monkeypatch.setattr(declassify.sharing, "groups_of", groups_of)
+    monkeypatch.setattr(sharing, "groups_of", groups_of)
     monkeypatch.setattr(declassify, "current_auth", lambda: SimpleNamespace(subject="ana"))
     monkeypatch.setattr(declassify.run_reads, "claims_of", lambda auth: None)
     monkeypatch.setattr(
