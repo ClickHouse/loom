@@ -238,6 +238,7 @@ export const PAGE_OP_MIN_ROLE = {
   "skill.delete": "admin",
   // A skill's page offers Publish and Send back on a draft to this role.
   "skill.decide": "admin",
+  "skill.review": "writer",
   // The Library's draft review and the queue's Document drafts tab offer the decision to a
   // role that publishes drafts.
   "knowledge.draft_decide": "writer",

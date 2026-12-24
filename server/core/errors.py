@@ -2095,7 +2095,11 @@ class OverloadedError(LoomServerError):
     text in a team (`memory.set_from_messages`, `observe.record`, `session.brief_save`,
     `run.complete`, and `working_memory.set`, `.append` and `.replace`) while the person's
     private notes, which it leaves out, cannot be read (`reason: "private_notes_unread"`,
-    `retry_after_s` 5; no memory was stored); a `memory.record.write` of a record whose
+    `retry_after_s` 5; no memory was stored); a `code.index_status` or `code.repos` call
+    whose status computation could not start before the status would be
+    `code_status_ttl_s` old, behind its namespace's earlier computation or with every
+    status slot of the process busy (`reason: "status_busy"`, `retry_after_s` 1; the
+    refused status sent no read); a `memory.record.write` of a record whose
     schema declares a `link`, after its record is stored, while another write of its
     finding held the finding's lease past the 5 s wait (`reason: "finding_busy"`) or when
     the link store failed or refused its link (`reason: "finding_unlinked"`),
@@ -2298,10 +2302,11 @@ class BackendUnavailableError(LoomServerError):
     audit notes answers it with `reason: "audit_key_unavailable"` and a 5 s wait while no
     audit key is active or its private part does not open there.
 
-    The proof is not read when it runs past its deadline, or when the store is too busy
-    to run one of its statements: every pooled connection in use, or ClickHouse short of
-    shared memory or at its limit of simultaneous queries. The session-content gate runs
-    it before the body is validated, so resending that refusal is safe on any op.
+    The proof is not read when it runs past its deadline, when the store could not answer
+    one of its statements (no connection, every pooled connection in use, or a state of
+    the store's own that clears by itself), or when the process's ClickHouse client
+    reconnected while the proof ran. The session-content gate runs it before the body is
+    validated, so resending that refusal is safe on any op.
 
     `entity.decide` answers it with `reason: "identity_unavailable"` when the identity
     of its names could not be read with sequential consistency in its slice, and nothing

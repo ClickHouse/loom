@@ -711,12 +711,13 @@ python scripts/codegen/docs_reference.py
 | `loom whoami` | Show who the server verifies you as, with the credential a call sends. | `--profile`, `--server`, `--on-behalf-of`, `--audience` |
 | `loom call` | Call any operation or API route with the stored session (`loom call --help`). | `--profile`, `--server`, `<target>`, `<fields>`, `--data`, `--org`, `--audience`, `--namespace`, `--method`, `--run-id`, `--show-request-id`, `--list` |
 | `loom token` | Make, list and revoke your own tokens for CI and agents (`loom token --help`). |  |
-| `loom token create` | a token that reads everything you belong to, or only the namespaces named | `--profile`, `--server`, `--name`, `--namespace-role`, `--namespace`, `--saves-to`, `--ttl-days`, `--toolset`, `--personal` |
+| `loom token create` | a token that reads everything you belong to, or only the namespaces named | `--profile`, `--server`, `--name`, `--namespace-role`, `--namespace`, `--saves-to`, `--ttl-days`, `--toolset`, `--personal`, `--no-live-accounts` |
 | `loom token list` | the tokens you made | `--profile`, `--server` |
 | `loom token revoke` | end a token now | `--profile`, `--server`, `--name` |
 | `loom connect` | Print the dashboard link to connect your own Google, Notion or Linear account. | `<provider>`, `--profile`, `--server` |
 | `loom pointers` | Print the code pointer block for the task prompt on standard input. | `--namespace`, `--org`, `--top-k`, `--checkout-prefix`, `--server`, `--profile` |
 | `loom curator` | Report what in a namespace needs a person, ask a model about chosen proposals, set its curator mode and name its reminders inbox (`loom curator --help`). |  |
+| `loom curator run` | preview a team review or apply the changes you selected | `--namespace`, `--weekly`, `--questions`, `--post`, `--json`, `--choose`, `--plan`, `--recover`, `--apply`, `--dry-run`, `--org`, `--server`, `--profile` |
 | `loom curator status` | the proposal queue, the facts that need a second look and the startup budget | `--namespace`, `--section`, `--limit`, `--json`, `--org`, `--server`, `--profile` |
 | `loom curator opinions` | ask the deployment's model for its opinion on chosen pending proposals | `<KEY>`, `--id`, `--namespace`, `--apply`, `--dry-run`, `--json`, `--org`, `--server`, `--profile` |
 | `loom curator mode` | set whether the curator's scheduled pass reads the namespace | `<mode>`, `--namespace`, `--apply`, `--dry-run`, `--org`, `--server`, `--profile` |
@@ -847,6 +848,7 @@ python scripts/codegen/docs_reference.py
 | `loom memory extractions` | list a namespace's deferred extraction batches, newest first | `--namespace`, `--status`, `--limit`, `--json`, `--org`, `--server`, `--profile`, `name=value` [fields](#operation-fields) of `memory.extraction_status` |
 | `loom memory prune` | list the memories to consider removing and why; with --apply, expire one group or lower its confidence | `--namespace`, `--group`, `--demote`, `--apply`, `--json`, `--org`, `--server`, `--profile` |
 | `loom memory copy` | write a live copy of a memory into another namespace now, with no review | `<KEY>`, `--namespace`, `--to`, `--as`, `--reason`, `--agent`, `--user-id`, `--session-id`, `--json`, `--org`, `--server`, `--profile` |
+| `loom memory import` | import a memory store exported as JSON lines in batches of 200: --dry-run previews, --resume continues a stopped import | `--namespace`, `--agent`, `--user-id`, `--file`, `--dry-run`, `--resume`, `--checkpoint`, `--json`, `--org`, `--server`, `--profile` |
 | `loom memory apply` | preview one change over a set of memories to a plan file, or apply a plan file | `--namespace`, `--agent`, `--action`, `--reason`, `--key`, `--query`, `--min-score`, `--tag`, `--any-tag`, `--type`, `--key-prefix`, `--created-before`, `--created-after`, `--confidence-lte`, `--source-trace`, `--pinned`, `--verified`, `--has-files`, `--limit`, `--expire-ttl-seconds`, `--expire-until`, `--spec`, `--user-id`, `--session-id`, `--out`, `--from`, `--json`, `--apply`, `--dry-run`, `--org`, `--server`, `--profile` |
 | `loom namespace` | List the namespaces you reach, show and set a namespace's settings, list and apply its tune drafts, take a namespace up, join one and decide join requests (`loom namespace --help`). |  |
 | `loom namespace list` | one line for each namespace you reach, with whether it is in your sessions; --all: every namespace of the org | `--all`, `--json`, `--org`, `--server`, `--profile` |

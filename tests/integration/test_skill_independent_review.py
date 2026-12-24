@@ -404,3 +404,64 @@ def test_a_fetch_is_counted_once_it_is_flushed(
         ("sa:skill-reader", 1, "http", "service-account"),
         ("sa:skill-reader", 1, "http", "loom-cli-inspect"),
     }
+
+
+def test_peer_and_admin_approval_of_a_writer_draft(space: Space, ch_client: Any) -> None:
+    name = space.name()
+    author = space.person("author@example.test", "writer")
+    peer = space.person("peer@example.test", "writer")
+    admin = space.person("admin@example.test")
+    viewer = space.person("viewer@example.test", "viewer")
+    first = space.save(author, folder(name))
+    target = dict(name=name, revision=1, approved_sha256=first["content_sha256"])
+    read = dict(name=name, revision=1, history=True, include_reviews=True)
+    assert space.ok("skill.get", peer, **read)["can_approve"]
+    for token in (author, viewer, space.token("sa:reviewbot")):
+        refused = space.post("skill.review", token, action="approve", **target)
+        assert refused.status_code == 403, refused.text
+    for _ in range(2):
+        approved = space.ok("skill.review", peer, action="approve", **target)
+        assert not approved["admin_approved"] and not approved["published"]
+    draft = space.ok("skill.get", author, **read)
+    assert len(draft["approvals"]) == 1
+    assert "not reviewed" not in draft["notice"]
+    assert not draft["can_publish_approved"]
+    assert space.post("skill.review", author, action="publish", **target).status_code == 403
+    assert space.ok("skill.get", viewer, name=name)["found"] is False
+    stale = {**target, "approved_sha256": "0" * 64}
+    assert space.post("skill.review", admin, action="approve", **stale).status_code == 409
+    assert space.ok("skill.review", admin, action="approve", **target)["admin_approved"]
+    assert space.ok("skill.get", viewer, name=name)["found"] is False
+    assert space.post("skill.review", peer, action="publish", **target).status_code == 403
+    draft = space.ok("skill.get", author, **read)
+    assert draft["can_publish_approved"]
+    assert not draft.get("no_publisher")
+    assert {r["admin"] for r in draft["approvals"]} == {False, True}
+    for _ in range(2):
+        assert space.ok("skill.review", author, action="publish", **target)["published"]
+    live = space.ok("skill.get", viewer, name=name, include_reviews=True)
+    assert live["revision"] == 1 and not live["approvals"]
+    [log] = _audit_rows(ch_client, space)
+    assert log["approved_by"] == "human:admin@example.test"
+    assert log["actor"] == "human:author@example.test"
+    later = space.save(author, folder(name, "Updated instructions"), expected_revision=1)
+    assert space.post("skill.review", author, action="publish", **target).status_code == 409
+    next_target = dict(name=name, revision=2, approved_sha256=later["content_sha256"])
+    assert space.post("skill.review", author, action="publish", **next_target).status_code == 403
+    assert space.ok("skill.get", viewer, name=name)["revision"] == 1
+
+
+def test_an_admin_can_publish_after_peer_review(space: Space) -> None:
+    name = space.name()
+    author = space.person("owner@example.test")
+    peer = space.person("peer@example.test", "writer")
+    saved = space.save(author, folder(name))
+    space.ok(
+        "skill.review",
+        peer,
+        action="approve",
+        name=name,
+        revision=1,
+        approved_sha256=saved["content_sha256"],
+    )
+    assert space.publish(author, name, saved).json()["self_published"]

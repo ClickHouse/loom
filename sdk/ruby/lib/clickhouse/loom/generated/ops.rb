@@ -556,8 +556,9 @@ module ClickHouse
         "skill.decide" => OpSpec.new("skill.decide", "skill", "decide", true, false, "admin", "experimental", %w[audience org namespace name decision revision approved_sha256 note dry_run include_per_item].freeze, %w[org namespace name decision].freeze),
         "skill.delete" => OpSpec.new("skill.delete", "skill", "delete", true, false, "admin", "experimental", %w[org namespace name revision].freeze, %w[org namespace name].freeze),
         "skill.fork" => OpSpec.new("skill.fork", "skill", "fork", true, false, "writer", "experimental", %w[audience org namespace from_namespace name expected_revision note include_per_item].freeze, %w[org namespace from_namespace name].freeze),
-        "skill.get" => OpSpec.new("skill.get", "skill", "get", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace name kind include_files path revision history known_as_of include_evidence include_per_item].freeze, %w[org namespace name].freeze),
+        "skill.get" => OpSpec.new("skill.get", "skill", "get", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace name kind include_files path revision history include_reviews known_as_of include_evidence include_per_item].freeze, %w[org namespace name].freeze),
         "skill.list" => OpSpec.new("skill.list", "skill", "list", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace namespace_scope kind state open_draft_only query limit cursor count_only include_per_item].freeze, %w[org namespace].freeze),
+        "skill.review" => OpSpec.new("skill.review", "skill", "review", true, false, "writer", "experimental", %w[audience org namespace name revision approved_sha256 action include_per_item].freeze, %w[org namespace name revision approved_sha256 action].freeze),
         "skill.save" => OpSpec.new("skill.save", "skill", "save", true, false, "writer", "experimental", %w[audience org namespace files expected_revision note source source_class evidence include_per_item].freeze, %w[org namespace files].freeze),
         "skill.usage" => OpSpec.new("skill.usage", "skill", "usage", true, true, "viewer", "experimental", %w[reply_chars reply_offset reply_item_offset reply_set org namespace name days by_subject].freeze, %w[org namespace].freeze),
         "stewardship.assign" => OpSpec.new("stewardship.assign", "stewardship", "assign", true, false, "admin", "experimental", %w[audience org namespace target_kind target_key agent steward review_every_days dry_run include_per_item].freeze, %w[org namespace target_kind].freeze),
@@ -4832,6 +4833,13 @@ module ClickHouse
         # Required: org, namespace.
         def list(body = nil, request_options: nil, **fields)
           call_op("skill.list", body, fields, request_options)
+        end
+
+        # `skill.review` (writer, Idempotency-Key, experimental).
+        # Approve another person's draft or publish your draft after an administrator approved it.
+        # Required: org, namespace, name, revision, approved_sha256, action.
+        def review(body = nil, request_options: nil, **fields)
+          call_op("skill.review", body, fields, request_options)
         end
 
         # `skill.save` (writer, Idempotency-Key, experimental).

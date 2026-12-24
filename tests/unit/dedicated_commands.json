@@ -342,6 +342,35 @@
   },
   {
     "cli": "sdk",
+    "words": ["memory", "import"],
+    "ops": ["memory.import"],
+    "json": true,
+    "refusal_exit": 1,
+    "example": [
+      "memory",
+      "import",
+      "--namespace",
+      "team",
+      "--agent",
+      "a",
+      "--file",
+      "tests/unit/fixtures/memory_import/two_rows.jsonl",
+      "--dry-run",
+      "--json"
+    ],
+    "answers": {
+      "memory.import": {
+        "totals": { "written": 2, "held": 0, "skipped": 0, "refused": 0 },
+        "results": [
+          { "index": 0, "key": "k1", "outcome": "written" },
+          { "index": 1, "key": "k2", "outcome": "written" }
+        ],
+        "dry_run": true
+      }
+    }
+  },
+  {
+    "cli": "sdk",
     "words": ["parity", "run"],
     "ops": [
       "/v1/whoami",

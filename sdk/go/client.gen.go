@@ -3158,6 +3158,9 @@ type KnowledgeSourceLiveInput = wire.KnowledgeSourceLiveInput
 // KnowledgeSourceLiveOutput is the response from knowledge.source.live.
 type KnowledgeSourceLiveOutput = wire.KnowledgeSourceLiveOutput
 
+// KnowledgeSourceMissingScope is a model used by Loom operations.
+type KnowledgeSourceMissingScope = wire.KnowledgeSourceMissingScope
+
 // KnowledgeSourceParseLinksInput is the request to knowledge.source.parse_links.
 type KnowledgeSourceParseLinksInput = wire.KnowledgeSourceParseLinksInput
 
@@ -6164,6 +6167,9 @@ type SettledRow = wire.SettledRow
 // Silent is a model used by Loom operations.
 type Silent = wire.Silent
 
+// SkillApproval is a model used by Loom operations.
+type SkillApproval = wire.SkillApproval
+
 // SkillBinding is a model used by Loom operations.
 type SkillBinding = wire.SkillBinding
 
@@ -6247,6 +6253,12 @@ type SkillOperation = wire.SkillOperation
 
 // SkillOrigin is a model used by Loom operations.
 type SkillOrigin = wire.SkillOrigin
+
+// SkillReviewInput is the request to skill.review.
+type SkillReviewInput = wire.SkillReviewInput
+
+// SkillReviewOutput is the response from skill.review.
+type SkillReviewOutput = wire.SkillReviewOutput
 
 // SkillRow is a model used by Loom operations.
 type SkillRow = wire.SkillRow
@@ -14727,6 +14739,17 @@ func (s SkillService) List(ctx context.Context, opts ...Option[SkillListInput]) 
 	return callOperation[SkillListOutput](s.client, ctx, "skill.list", in)
 }
 
+// Review calls skill.review.
+func (s SkillService) Review(ctx context.Context, in SkillReviewInput) (*SkillReviewOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[SkillReviewOutput](s.client, ctx, "skill.review", in)
+}
+
 // Save calls skill.save.
 func (s SkillService) Save(ctx context.Context, in SkillSaveInput) (*SkillSaveOutput, error) {
 	if in.Namespace == "" {
@@ -16104,6 +16127,7 @@ var operationPolicies = map[string]operationPolicy{
 	"skill.fork":                             {idempotent: true, readOnly: false, replays: true},
 	"skill.get":                              {idempotent: true, readOnly: true, replays: true},
 	"skill.list":                             {idempotent: true, readOnly: true, replays: true},
+	"skill.review":                           {idempotent: true, readOnly: false, replays: true},
 	"skill.save":                             {idempotent: true, readOnly: false, replays: true},
 	"skill.usage":                            {idempotent: true, readOnly: true, replays: true},
 	"stewardship.assign":                     {idempotent: true, readOnly: false, replays: true},

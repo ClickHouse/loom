@@ -521,7 +521,7 @@ class MemoryProvenanceOutput(AudienceEcho):
     # False when no live row has the key under the caller's identity; the rest is then empty.
     found: bool
     # The row's raw `source_trace` as written; empty for a memory added manually.
-    source_trace: str = ""
+    source_trace: Annotated[str, CONTENT] = ""
     # conversation | learning | run | contrast | document | memory | extracted | observed |
     # consolidated | app | manual | other (derived at read time from the source_trace
     # convention, as the `source.kind` of `memory.proposals`)

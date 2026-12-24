@@ -691,3 +691,8 @@ def test_a_union_of_models_keeps_each_model_as_a_variant() -> None:
     assert em.wire_type(union, "Either") == "Either"
     assert "Variant0(Named)" in em.declarations["Either"]
     assert "Variant1(Counted)" in em.declarations["Either"]
+    # The variants stay unboxed whatever their sizes, so clippy's size lint is allowed.
+    assert (
+        "#[allow(clippy::large_enum_variant)]\n#[serde(untagged)]\npub enum Either {"
+        in em.declarations["Either"]
+    )

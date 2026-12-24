@@ -1963,6 +1963,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "skill.review": (
+        "sdk_method",
+        "dashboard",
+    ),
     "skill.save": (
         "sdk_method",
         "dashboard",

@@ -88,7 +88,7 @@ op, an HTTP route, a background worker or a CLI command.
 | `record.supersede` | replace | op |  | `pg:loom.records` | closes the record heads of the decisions a `decision.record` supersedes, publishing each one's closed version in its place; the new decision serves |
 | `record.write` | replace | op |  | `pg:loom.records` | a record write replaces its key's head (its writer's own, for a requirement, hypothesis or experiment) with the new version, which serves in its place |
 | `shared.reconcile` | replace | cli |  | `loom.memory_embeddings`, `loom.shared` | brings the shared copies and their search vectors back to their Postgres heads after a restore, run by `loom reconcile` once the erasures ran again |
-| `store.derived` | replace | worker |  | `loom.chunk_term_freq`, `loom.decision_sources`, `loom.entity_communities`, `loom.entity_edge_rows`, `loom.entity_triple_rows`, `loom.memory_code_links`, `loom.memory_event_refs`, `loom.memory_spelling_freq`, `loom.memory_term_freq`, `loom.session_term_freq` | derived rows and term statistics rebuilt from the memories and documents they come from |
+| `store.derived` | replace | worker |  | `loom.chunk_term_freq`, `loom.decision_sources`, `loom.entity_communities`, `loom.entity_edge_rows`, `loom.entity_triple_rows`, `loom.item_link_ends`, `loom.item_links`, `loom.memory_code_links`, `loom.memory_event_refs`, `loom.memory_spelling_freq`, `loom.memory_term_freq`, `loom.session_term_freq` | derived rows and term statistics rebuilt from the memories and documents they come from, and a decision's lineage links rebuilt from the decision |
 | `store.superseded` | replace | worker |  | `loom.instance_transfers`, `loom.legal_holds`, `loom.memory_record_conflicts`, `loom.memory_record_fields`, `loom.memory_record_versions`, `loom.memory_records`, `pg:loom.records` | drops versions below a newer row of the same key, which serves in their place |
 <!-- prettier-ignore-end -->
 <!-- END GENERATED: journalled_removals -->
@@ -138,7 +138,7 @@ burst raised with the rate cut records both.
 | `loom.code_repos` | `classification` | `per_value` (restricted restrictive, standard widening; another value unclassified) | namespace | `code.repo.set_access` | 279 |
 | `loom.code_repos` | `inherits_trunk_access` | `per_value` (0 restrictive, 1 widening, 2 nothing; another value unclassified) | namespace | `code.repo.set_access` | 339 |
 | `loom.code_repos` | `join_policy` | `per_value` (approval restrictive, closed restrictive, open widening; another value unclassified) | namespace | `code.repo.set_access` | 279 |
-| `loom.code_repos` | `org_readable` | `per_value` (0 restrictive, 1 widening; another value unclassified) | namespace | `code.repo.update` | 396 |
+| `loom.code_repos` | `org_readable` | `per_value` (0 restrictive, 1 widening; another value unclassified) | namespace | `code.repo.update` | 398 |
 | `loom.collections` | `deleted` | `flag_on_restrictive` | namespace | `collection.create` | 279 |
 | `loom.collections` | `owner` | `any_restrictive` | namespace | never widens | 279 |
 | `loom.collections` | `parent` | `parent_reach` | namespace | `collection.move` | 279 |

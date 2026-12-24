@@ -157,8 +157,8 @@ _INHERITANCE_SINCE: Final = 339
 _REPO_AUDIENCE_SINCE: Final = 354
 # schemas/migrations/365_source_pause_gate.sql, from which a native source's pause is stored.
 _SOURCE_PAUSE_SINCE: Final = 365
-# schemas/migrations/396_code_repo_entry_settings.sql, which adds a repository's `org_readable`.
-_ORG_READABLE_SINCE: Final = 396
+# schemas/migrations/398_code_repo_entry_settings.sql, which adds a repository's `org_readable`.
+_ORG_READABLE_SINCE: Final = 398
 _LIVE_GRANT = {"status": "active", "revoked_at": None}
 _OPEN_INVITE = {"state": "open"}
 _EXCLUSION = {"kind": EXCLUSION_RULE_KINDS}

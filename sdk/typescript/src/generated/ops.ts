@@ -13069,6 +13069,8 @@ export interface KnowledgeSourceProbe {
   channels?: KnowledgeSourceChannel[];
   participants?: "" | "available" | "unavailable";
   missing_scope?: string;
+  /** Recording source: each option it was given that its credential cannot serve, with the scope it lacks; [] otherwise. The participant scope stays in missing_scope */
+  missing_scopes?: KnowledgeSourceMissingScope[];
   users?: number | null;
   repositories?: KnowledgeSourceRepository[];
   checks?: KnowledgeSourceCheck[];
@@ -13092,6 +13094,13 @@ export interface KnowledgeSourceChannel {
   documents?: number | null;
   listing_state?: string;
   acl_state?: string;
+}
+
+export interface KnowledgeSourceMissingScope {
+  /** What the source cannot do without the scope: read meeting transcripts made without a cloud recording, or read the meeting store's summaries. */
+  feature: "meeting_transcripts" | "summaries";
+  /** The first scope of the feature the credential lacks. */
+  scope: string;
 }
 
 export interface KnowledgeSourceRepository {
@@ -13179,6 +13188,8 @@ export interface KnowledgeSourceCheckOutput {
   channels?: KnowledgeSourceChannel[];
   participants?: "" | "available" | "unavailable";
   missing_scope?: string;
+  /** Recording source: each option it was given that its credential cannot serve, with the scope it lacks; [] otherwise. The participant scope stays in missing_scope */
+  missing_scopes?: KnowledgeSourceMissingScope[];
   users?: number | null;
   repositories?: KnowledgeSourceRepository[];
   checks?: KnowledgeSourceCheck[];
@@ -13294,7 +13305,7 @@ export interface KnowledgeSourceArchiveImport {
   error?: string;
   /** The reason code under error, such as bad_zip, too_many_members or part_not_found; '' when none. */
   error_reason?: string;
-  /** Why the job waits: screen_unavailable, participants_unreadable or publication_pending; '' when it does not. */
+  /** Why the job waits: screen_unavailable, participants_unreadable, state_unreadable or publication_pending; '' when it does not. */
   paused_reason?: string;
   /** Who started the job with a dry run. */
   requested_by?: string;
@@ -13461,6 +13472,14 @@ export interface KnowledgeSourceSync {
   page_token_expired?: number | null;
   /** Recording source read by scope: users the store answered not found for since the current full listing began; not asked again until the next one, and their copie */
   users_not_found?: number | null;
+  /** Recording source: meeting summaries the last sync pass wrote. Null for every other source. */
+  summaries_written?: number | null;
+  /** Recording source: meetings the last sync pass found no summary of at the store; a stored summary stays. Null for every other source. */
+  summary_gone?: number | null;
+  /** Recording source: meeting summaries the last sync pass did not copy, or retired, because the meeting names a person the namespace's attribution opt-out list or  */
+  summary_withheld?: number | null;
+  /** Recording source: meetings the last sync pass found no transcript of, still waiting for one or given up. Null for every other source. */
+  no_transcript?: number | null;
   /** The purge that a revocation of the source's credential started while the source was rolling; null when none was started. */
   revocation?: KnowledgeSourceRevocation | null;
   documents_seen?: number;
@@ -13960,6 +13979,8 @@ export interface KnowledgeSourceInspectOutput {
   participants?: "" | "available" | "unavailable";
   /** With participants `unavailable`: the scope the credential lacks; '' otherwise. */
   missing_scope?: string;
+  /** Recording source: each option it was given that its credential cannot serve, with the scope it lacks; [] otherwise. The participant scope stays in missing_scope */
+  missing_scopes?: KnowledgeSourceMissingScope[];
   /** Meeting and chat documents of the source by the time precision of their turn map: turn, marker, section, and pending for those with no map (an older build's tra */
   time_precision_counts?: Record<string, number>;
   /** Active exclusion rules by kind; served to every reader. */
@@ -14088,6 +14109,8 @@ export interface KnowledgeSourceEntry {
   participants?: "" | "available" | "unavailable";
   /** With participants `unavailable`: the scope the credential lacks; '' otherwise. */
   missing_scope?: string;
+  /** Recording source: each option it was given that its credential cannot serve, with the scope it lacks; [] otherwise. The participant scope stays in missing_scope */
+  missing_scopes?: KnowledgeSourceMissingScope[];
   /** Active exclusion rules by kind; served to every reader. */
   rule_counts?: Record<string, number>;
   /** Items exclusion rules kept out of the store's current listing window, by rule kind; served to every reader. */
@@ -14695,7 +14718,7 @@ export interface KnowledgeSourceUpdateInput {
   crawl_options?: KnowledgeSourceCrawlOptions | null;
   /** gdrive only: the file kinds read, of docs, slides, pdf, pptx, docx, sheets, xlsx, md, txt, csv, html, replacing the stored ones; default unchanged. */
   include?: string[] | null;
-  /** Recording only: the whole config, replacing the stored one and checked as on add; default unchanged. */
+  /** Recording only: the whole config, replacing the stored one and checked as on add (scope, ids, users, exclude_users, backfill_days, participants_notified, transc */
   config?: Record<string, unknown> | null;
   /** Shared source only: whether the sync worker mines the source's documents for decisions; default unchanged. false stops mining from the next document and leaves  */
   mine_decisions?: boolean | null;
@@ -17825,6 +17848,7 @@ export interface ReviewEntry {
   reason?: string;
   note?: string;
   withdraws?: string;
+  source_class?: string;
 }
 
 export interface RecallByAgent {
@@ -17913,6 +17937,7 @@ export interface ChainRow {
   memory_type: string;
   label?: string;
   excerpt?: string;
+  source_class?: string;
   written_by?: string;
   written_at?: string | null;
   state_by?: string;
@@ -22779,7 +22804,7 @@ export interface NamespaceRegisterInput {
   review_policy?: "off" | "independent" | null;
   /** Who may change a memory a person pinned or verified: `off` (the default), any writer, or `people`, only a person on their own call. Under `people` an agent, a s */
   memory_protection?: "off" | "people" | null;
-  /** Whether Loom expires memories here on its own once a day: '' (the default) does not, `misleading` expires those agents reported as misleading at least twice and */
+  /** Whether Loom expires memories here daily; left out keeps the stored choice, the empty string turns it off, `misleading` expires those agents reported as mislead */
   clean_up_auto?: "" | "misleading" | "misleading_and_unused" | null;
   /** The date the namespace is archived from: searches label its hits archived and name its replacements; null clears it. Sync continues. */
   archived_on?: string | null;
@@ -26584,6 +26609,7 @@ export interface SkillGetInput {
   path?: string;
   revision?: number;
   history?: boolean;
+  include_reviews?: boolean;
   known_as_of?: string | null;
   include_evidence?: boolean;
   include_per_item?: boolean | "own" | null;
@@ -26636,6 +26662,12 @@ export interface SkillHistoryEntry {
   note?: string;
 }
 
+export interface SkillApproval {
+  actor: string;
+  admin: boolean;
+  at: string; // date-time
+}
+
 export interface SkillGetOutput {
   audience?: string | null;
   found?: boolean;
@@ -26671,6 +26703,9 @@ export interface SkillGetOutput {
   evidence?: SkillEvidenceEntry[];
   evidence_withheld?: boolean;
   history?: SkillHistoryEntry[];
+  approvals?: SkillApproval[];
+  can_approve?: boolean;
+  can_publish_approved?: boolean;
   recorded_at?: string | null;
   since?: "" | "current" | "changed" | "deleted";
   superseded_at?: string | null;
@@ -26718,6 +26753,25 @@ export interface SkillListOutput {
   next_cursor?: string;
   coverage?: Coverage | null;
   namespaces_not_listed?: string[];
+}
+
+export interface SkillReviewInput {
+  /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
+  audience?: string | null;
+  org: string;
+  namespace: string;
+  name: string;
+  revision: number;
+  approved_sha256: string;
+  action: "approve" | "publish";
+  include_per_item?: boolean | "own" | null;
+}
+
+export interface SkillReviewOutput {
+  audience?: string | null;
+  revision: number;
+  admin_approved: boolean;
+  published: boolean;
 }
 
 export interface SkillEvidence {
@@ -28775,6 +28829,7 @@ export type OpName =
   | "skill.fork"
   | "skill.get"
   | "skill.list"
+  | "skill.review"
   | "skill.save"
   | "skill.usage"
   | "stewardship.assign"
@@ -29381,6 +29436,7 @@ export interface OpMap {
   "skill.fork": { input: SkillForkInput; output: SkillForkOutput };
   "skill.get": { input: SkillGetInput; output: SkillGetOutput };
   "skill.list": { input: SkillListInput; output: SkillListOutput };
+  "skill.review": { input: SkillReviewInput; output: SkillReviewOutput };
   "skill.save": { input: SkillSaveInput; output: SkillSaveOutput };
   "skill.usage": { input: SkillUsageInput; output: SkillUsageOutput };
   "stewardship.assign": { input: StewardshipAssignInput; output: StewardshipAssignOutput };
@@ -29987,6 +30043,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "skill.fork", group: "skill", method: "fork", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "skill.get", group: "skill", method: "get", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true, timeFields: ["known_as_of"], coverageField: "coverage", appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "skill.list", group: "skill", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
+  { name: "skill.review", group: "skill", method: "review", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 600, audit: false, readOnly: false },
   { name: "skill.save", group: "skill", method: "save", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 600, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "skill.usage", group: "skill", method: "usage", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1000, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "stewardship.assign", group: "stewardship", method: "assign", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false, appliedFields: {"dry_run": "dry_run", "audience": "audience"} },

@@ -115,12 +115,14 @@ from server.knowledge.app import (
     copy_freshness,
     findings,
     item_links_write,
+    recording_summaries,
     restore_reconcile,
     revocation_purge,
     source_access,
     source_search,
     vector_ivf_maintenance,
 )
+from server.knowledge.app import document_removals as removals_app
 from server.knowledge.app import legal_holds as legal_holds_app
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.copy_freshness import Withheld
@@ -128,8 +130,10 @@ from server.knowledge.app.search import HybridSearchQuery
 from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.domain.access_list import AccessList, to_json
 from server.knowledge.domain.addresses import decision_address
+from server.knowledge.domain.discussion import Turn, section_map
 from server.knowledge.domain.item_links import ItemRef, Writer
 from server.knowledge.domain.sources import KnowledgeSource
+from server.knowledge.domain.speaker_text import PLACEHOLDER
 from server.knowledge.domain.vector_copy import CopyRows
 from server.knowledge.store import (
     archive_imports,
@@ -1190,6 +1194,13 @@ _REVOCATION = revocation_queue.Revocation(
 _ASSIGNED = KnowledgeSource(
     "acme", "docs", "notes", "gdrive", "s1", credential_mode="worker", worker_subject="agent:w"
 )
+# A recording source, whose transcripts' removals take their summaries.
+_CALLS = KnowledgeSource("acme", "docs", "calls", "recording", "s2")
+# A stored meeting map with a turn of the suppression placeholder's shape.
+_REMOVED_TURN = dataclasses.replace(
+    section_map(kind="meeting", item_type="meeting_transcript", item_time=None),
+    turns=(Turn(1, "", -1, None, None, None, 0, len(PLACEHOLDER), "", None),),
+)
 _SPEC = "a" * 64
 _HANDLE = "lh_t5m2k0_" + "0" * 32
 _REDUCTION = live_reduce.resolve(
@@ -1858,6 +1869,16 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ch=c,  # type: ignore[arg-type]
     ),
     "archive import jobs of an org": lambda c: archive_imports.active_in_org("acme", ch=c),  # type: ignore[arg-type]
+    # Where a preview resumes, and whether it starts over.
+    "archive import index": lambda c: archive_imports.index_of("acme", "docs", "chat", _JOB, ch=c),  # type: ignore[arg-type]
+    # Whether a preview stops for a person's cancel.
+    "archive import cancel": lambda c: archive_imports.cancel_requested(
+        "acme",
+        "docs",
+        "chat",
+        _JOB,
+        ch=c,  # type: ignore[arg-type]
+    ),
     "archive import copies": lambda c: archive_imports.import_copies(
         "acme",
         "docs",
@@ -1903,6 +1924,31 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         "acme", "docs", "source:notes", ch=c
     ),  # type: ignore[arg-type]
     "source item count": lambda c: source_store.count_items("acme", "docs", "source:pages", ch=c),  # type: ignore[arg-type]
+    # The summaries a recording turn retires, and those a transcript's removal takes.
+    "summaries whose transcript is gone": lambda c: source_store.summary_orphans(
+        "acme",
+        "docs",
+        "source:calls",
+        limit=500,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "summaries behind their transcript": lambda c: source_store.summaries_moved(
+        "acme",
+        "docs",
+        "source:calls",
+        after=(datetime(2026, 12, 1, 10, tzinfo=UTC), "https://api.example.com/v2/meetings/m1"),
+        limit=100,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "a stored transcript's map a summary is judged on": lambda c: recording_summaries._stored_maps(
+        "acme", [("docs", "https://api.example.com/v2/meetings/m1/recordings", 1)]
+    ),
+    "summaries a transcript's removal takes": lambda c: removals_app._summaries_of(
+        "acme", "docs", _CALLS, ["https://api.example.com/v2/meetings/m1/recordings"]
+    ),
+    "a stored transcript's turns an erasure took out": lambda c: recording_summaries._lost_turns(
+        _CALLS, "https://api.example.com/v2/meetings/m1/recordings", _REMOVED_TURN
+    ),
     "source container counts": lambda c: source_store.container_counts(
         "acme", "docs", "source:tracker", ch=c
     ),  # type: ignore[arg-type]

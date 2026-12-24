@@ -23,6 +23,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 from fastapi import HTTPException
+from starlette.requests import Request
 
 from server.auth import authz, context, delegation, fail_closed, sharing, tenancy
 from server.auth import directory as directory_module
@@ -235,7 +236,7 @@ class _Restricted:
 async def _top_k_ceiling(auth: AuthInfo) -> int:
     asked = MemorySearchInput(org=HOME, namespace="personal", agent="*", query="q", top_k=500)
     with acting_as(auth):
-        return _apply_top_k_ceiling(asked)[1]
+        return (await _apply_top_k_ceiling(asked))[1]
 
 
 async def _restricted_admin(auth: AuthInfo) -> bool:
@@ -261,6 +262,11 @@ def role_readers(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "restricted_serve", True)
     monkeypatch.setattr(settings, "memory_search_top_k_ceiling_viewer", 10)
     monkeypatch.setattr(settings, "memory_search_top_k_ceiling_writer", 30)
+
+    async def creator_role(org: str, namespace: str, creator: str) -> Role:
+        return Role.ADMIN  # a creator who caps nothing: the token's own role decides
+
+    monkeypatch.setattr(delegation, "creator_role", creator_role)
 
 
 @pytest.mark.parametrize("site", list(ROLE_READERS))
@@ -592,6 +598,19 @@ async def _bearer(header: str | None) -> AuthInfo | None:
     return context.current_auth()
 
 
+def _bearer_request() -> Request:
+    """A request with a bearer header, routed to no endpoint, so no gate reads a settings
+    body."""
+    return Request(
+        {
+            "type": "http",
+            "method": "POST",
+            "path": "/",
+            "headers": [(b"authorization", b"Bearer t")],
+        }
+    )
+
+
 def _cross_promote(from_namespace: str) -> Awaitable[Any]:
     asked = MemoryCrossPromoteInput(
         from_org=HOME, from_namespace=from_namespace, from_memory_id="m-1", to_namespace="personal"
@@ -690,9 +709,7 @@ NOTED: dict[str, Callable[[AuthInfo], Any]] = {
         MemoryOwnerReportInput(org=HOME, namespace="team", user_id="u-1")
     ),
     "admin endpoint": lambda a: _auth_on(
-        lambda: admin_routes._verified_admin(
-            SimpleNamespace(headers={"Authorization": "Bearer t"}), Role.PLATFORM_ADMIN
-        )
+        lambda: admin_routes._verified_admin(_bearer_request(), Role.PLATFORM_ADMIN)
     ),
     "instance transfer": lambda a: _auth_on(instance_transfers._admin),
     "org administration": lambda a: _auth_on(org_admin._admin),

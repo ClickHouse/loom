@@ -183,6 +183,7 @@ for (const width of [1400, 375]) {
     await check();
     await visit("curator");
     await expect(page.getByText("Schedule off")).toBeVisible();
+    await expect(button("Copy team review command")).toBeVisible();
     await expect(button("hint:current")).toHaveCount(0);
     await check();
     await button("Out of date (1)").press("Enter");

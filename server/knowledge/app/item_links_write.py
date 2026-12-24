@@ -929,14 +929,15 @@ async def assert_lineage_links(
     owner: ItemRef, links: Sequence[LineageLink], *, writer: Writer, erase: bool = False
 ) -> WriteCounts:
     """Replace the live lineage links of the decision `owner` with `links`, its whole
-    set: what is new is written and what is gone tombstoned, each row `declared`, settled
-    strong by the decision relations' class and asserted by LINEAGE_ASSERTER. Only
-    decision lineage calls it, holding the decision's own lease. With `erase`, every
-    version of each lineage key the decision holds outside the set is deleted, live or
-    tombstoned by this call or an earlier one, so no row names a removed item. Links past
-    `knowledge_links_per_item_max` are not written: counted in `capped` and logged. A
-    `links` that does not fit its owner raises ValueError (`check_lineage`); before the
-    gate it raises as `assert_links` does."""
+    set: what is new is written and what is gone tombstoned, each row `declared`,
+    settled strong by the decision relations' class and asserted by LINEAGE_ASSERTER.
+    Only decision lineage calls it, holding the decision's own lease. With `erase`,
+    every version of each lineage key the decision holds that the write does not keep
+    (outside the set, or dropped from it by the checks or the item cap) is deleted, live
+    or tombstoned by this call or an earlier one, so no row names a removed item. Links
+    past `knowledge_links_per_item_max` are not written: counted in `capped` and logged.
+    A `links` that does not fit its owner raises ValueError (`check_lineage`); before
+    the gate it raises as `assert_links` does."""
     check_lineage(owner.owner_uri, links)
     if not await links_open():
         raise not_ready()

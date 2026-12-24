@@ -10562,6 +10562,24 @@ impl crate::Client {
     ) -> Result<crate::CallResult<crate::SkillDecideOutput>, crate::CallFailure> {
         self.call("skill.decide", &request, options).await
     }
+    /// Call `skill.review`.
+    pub async fn skill_review(
+        &self,
+        request: crate::SkillReviewInput,
+    ) -> Result<crate::SkillReviewOutput, crate::Error> {
+        self.skill_review_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `skill.review` with per-request options and metadata.
+    pub async fn skill_review_with_options(
+        &self,
+        request: crate::SkillReviewInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::SkillReviewOutput>, crate::CallFailure> {
+        self.call("skill.review", &request, options).await
+    }
     /// Call `skill.usage`.
     pub async fn skill_usage(
         &self,

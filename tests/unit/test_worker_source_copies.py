@@ -1546,7 +1546,9 @@ async def test_worker_copies_take_their_turn_past_the_document_bound(monkeypatch
     monkeypatch.setattr(settings, "knowledge_source_mirror_documents_per_pass", 0)
     started = time.monotonic()
     whole = PassBudget(started, started + 60)
-    await source_sync._sync_mirrored([native, copied], {}, whole, source_sync.PassResult())
+    await source_sync._sync_mirrored(
+        [native, copied], {}, source_sync.Pass(budget=whole, left=0), source_sync.PassResult()
+    )
     assert turned == [copied.source_id]
 
 

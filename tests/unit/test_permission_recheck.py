@@ -461,7 +461,7 @@ async def test_only_a_list_that_leaves_the_caller_out_revokes_a_hit(
             )
         except LegFailure:  # the leg ends unavailable, as the broker answers it
             return FreshUnavailable(reason="unavailable")
-        return permission_recheck.fresh._fresh(copy, read)
+        return await permission_recheck.fresh._fresh(copy, src, read)
 
     monkeypatch.setattr(source_access, "resolve_reader", resolve_reader)
     monkeypatch.setattr(access_store, "group_members", group_members)

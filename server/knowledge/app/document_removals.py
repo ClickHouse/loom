@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
+from server.core.ch import decision_reads
 from server.core.datetimes import utc_now
 from server.core.errors import HoldsUnreadableError, LegalHoldError
 from server.core.logging_config import log_value
@@ -34,6 +35,7 @@ from server.knowledge.domain.assigned_source import AssignedSourceRefused, assig
 from server.knowledge.domain.corrections import is_uuid
 from server.knowledge.domain.legal_holds import HoldsUnreadable, source_names_of
 from server.knowledge.domain.mcp_worker_source import WorkerSourceRefused, worker_config
+from server.knowledge.domain.recording_copies import summary_address
 from server.knowledge.domain.removals import (
     MAX_CANDIDATES,
     NIL_DOC_ID,
@@ -52,9 +54,10 @@ from server.knowledge.domain.removals import (
     removal_id_for,
     retirement_id,
 )
-from server.knowledge.domain.sources import KnowledgeSource
+from server.knowledge.domain.sources import KnowledgeSource, home
 from server.knowledge.store import document_purge as purge_store
 from server.knowledge.store import document_removals as store
+from server.knowledge.store import sources as source_store
 from server.knowledge.store.document_purge import PurgeResult
 from server.memory.domain.lineage import item_time_of, item_type_of
 from server.memory.domain.provenance import pipeline_actor
@@ -248,11 +251,14 @@ async def privacy_remove(
     With `expected` (address -> the doc_id the caller read at its head), an address whose
     head is now another document, or that `expected` does not name, is left alone and
     answered in `moved`: what was written there since is not what the caller decided to
-    remove. One it names with no row left is removed as without it. Writes the
+    remove. One it names with no row left is removed as without it. A recording source's
+    transcript takes its live summary with it (`_summaries_of`). Writes the
     `knowledge.document.removed` and `.deferred` audit rows."""
     if cause not in PRIVACY_CAUSES:
         raise ValueError(f"not a privacy cause: {cause!r}")
     wanted = _unique(uris, MAX_ADDRESSES, "privacy_remove")
+    if source is not None and source.kind == "recording":
+        wanted += await _summaries_of(org, namespace, source, wanted)
     result = RemoveResult()
     if not wanted:
         return result
@@ -341,6 +347,21 @@ async def privacy_remove(
         org, namespace, [store.removal(r) for r in rows if r["state"] == "removed"]
     )
     return result
+
+
+async def _summaries_of(
+    org: str, namespace: str, source: KnowledgeSource, uris: Sequence[str]
+) -> list[str]:
+    """The live summary copies (`recording_copies.summary_address`) of the recording
+    transcripts at `uris` that `uris` does not name: one read of the source's copies, a
+    decision statement, since its answer is removed."""
+    named = set(uris)
+    summaries = {a for u in uris if (a := summary_address(u)) is not None and a not in named}
+    if not summaries:
+        return []
+    with decision_reads():
+        live = await source_store.copies_at(org, namespace, home(source)[1], sorted(summaries))
+    return sorted(live)
 
 
 async def _tombstone(org: str, namespace: str, uris: Sequence[str], actor: str) -> list[str]:

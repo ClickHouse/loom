@@ -16,6 +16,8 @@ The parser's canonical behaviour:
 
 from __future__ import annotations
 
+import sys
+import time
 from datetime import UTC, datetime, timedelta
 from typing import Any, overload
 
@@ -104,6 +106,20 @@ def utc_now() -> datetime:
 def naive_utc_now() -> datetime:
     """Now as naive UTC, the shape a ClickHouse DateTime column stores."""
     return datetime.now(UTC).replace(tzinfo=None)
+
+
+# The clock `elapsed_s` reads: Linux's CLOCK_BOOTTIME, and macOS's CLOCK_MONOTONIC, which
+# counts sleep there (`time.monotonic` counts neither system's suspend).
+_ELAPSED_CLOCK: int | None = getattr(time, "CLOCK_BOOTTIME", None)
+if _ELAPSED_CLOCK is None and sys.platform == "darwin":
+    _ELAPSED_CLOCK = time.CLOCK_MONOTONIC
+
+
+def elapsed_s() -> float:
+    """Seconds on a clock that a step of the wall clock does not move and that counts the
+    time the host was suspended, so the difference of two readings is the time that passed
+    between them; `time.monotonic` where the platform has no such clock."""
+    return time.monotonic() if _ELAPSED_CLOCK is None else time.clock_gettime(_ELAPSED_CLOCK)
 
 
 def to_whole_ms(dt: datetime) -> datetime:

@@ -31,8 +31,9 @@ async def require(auth: AuthInfo | None) -> None:
         elif declared or not await mirror_latch.enabled():
             return
     except mirror_latch.LatchUnreadable:
-        # Refused like any failed proof, but as a 503: an operator's fix ends the 409, and
-        # a busy store passes. The hint is the proof's deadline, since a resend runs it whole.
+        # Refused like any failed proof, but as a 503: a 409 resent unchanged cannot pass; a
+        # store that is busy or does not answer recovers. The hint is the proof's deadline,
+        # since a resend runs it whole.
         raise BackendUnavailableError(
             "Session protection state could not be confirmed; retry shortly",
             operation="session_protection",
