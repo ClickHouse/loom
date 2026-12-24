@@ -710,6 +710,8 @@ export const DOCS_TEXT = {
   "ui.structure.moved_row": "{by} changed {name} {ago}, after this list was read; try again on the updated row.",
   "ui.structure.moved": "{by} changed this term {ago}, after you opened it.",
   "ui.structure.moved_someone": "Someone",
+  // A tune draft's accept or reject refused because the namespace stored the name since.
+  "ui.tune.moved": "{by} changed {name} {ago}, after these drafts were read.",
   "ui.structure.moved_checking": "Checking what changed…",
   "ui.structure.moved_unread": "Couldn't read the term as it is now.",
   "ui.structure.moved_unshown": "The change is to fields this dialog does not show, such as the entity kind.",
