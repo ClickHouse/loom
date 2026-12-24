@@ -71,6 +71,14 @@ class World:
             self.snapshot.ch_embeddings[replica][w.ident()] = (w.version, 1024)
         self.snapshot.present.add(w.sentinel)
 
+    def head(self, ident: Ident, head: tuple[str, int, bool] | None) -> None:
+        """Postgres and both replicas hold `head` at `ident`, or no row."""
+        for heads in (self.snapshot.pg_heads, *self.snapshot.ch_heads):
+            if head is None:
+                heads.pop(ident, None)
+            else:
+                heads[ident] = head
+
     def judge(self) -> Report:
         return judge(
             self.writes,
@@ -121,9 +129,7 @@ def test_an_acknowledged_delete_reads_back_gone_or_tombstoned_and_live_fails() -
     world = _world()
     world.writes.append(_set(3, "k-1", at=20.0, op="memory.delete", sentinel=""))
     world.readback[_ident("k-1")] = ReadBack(False)
-    world.snapshot.pg_heads[_ident("k-1")] = ("m-1", 300, True)
-    for replica in range(2):
-        world.snapshot.ch_heads[replica][_ident("k-1")] = ("m-1", 300, True)
+    world.head(_ident("k-1"), ("m-1", 300, True))
     _passes(world)
     world.readback[_ident("k-1")] = ReadBack(True, 300, "m-1", "tombstoned")
     _passes(world)
@@ -173,18 +179,24 @@ def test_a_pending_write_still_open_may_follow_the_last_answered_version() -> No
     _fails(world, "I1", "request 4")
 
 
+@pytest.mark.parametrize("last_pending", [False, True])
 @pytest.mark.parametrize("kind", ["timed out", "pending"])
-def test_an_open_write_read_back_below_the_last_answered_version_landed_first(kind: str) -> None:
-    """A write still open when the last one was sent replaced it only at a later version:
-    below it, the open write landed first and the acknowledged write is lost."""
+def test_an_open_write_read_back_below_the_last_answered_version_landed_first(
+    kind: str, last_pending: bool
+) -> None:
+    """A write still open when the last one was sent replaced it only at a later version, or
+    for a pending last one, one drawn after its send: below it, the open write landed first
+    and the acknowledged write is lost."""
     world = _world()
     if kind == "pending":
         slow = _pending(3, "k-3", at=0.0)
     else:
         slow = _set(3, "k-3", at=0.0, answered=60.0, status=0, version=0, memory_id="")
     last = _set(4, "k-3", at=50.0, version=50_050_000_000)
+    if last_pending:
+        last = _pending(4, "k-3", at=50.0)
     world.writes += [slow, last]
-    world.stored(last)
+    world.stored(last, version=50_050_000_000)
     _passes(world)
     world.stored(slow, version=55_000_000_000)
     _passes(world)
@@ -193,19 +205,26 @@ def test_an_open_write_read_back_below_the_last_answered_version_landed_first(ki
 
 
 def test_an_open_delete_explains_a_key_gone_or_tombstoned_after_the_last_version() -> None:
+    """memory.bulk_get reports a deleted key as missing: its Postgres head gives the
+    tombstone's version."""
     world = _world()
     last = _set(3, "k-3", at=50.0, version=50_050_000_000)
     world.writes.append(last)
     world.stored(last)
     world.readback[_ident("k-3")] = ReadBack(True, 60_000_000_000, "m-3", "tombstoned")
+    world.head(_ident("k-3"), ("m-3", 60_000_000_000, True))
     _fails(world, "I1", "request 3")
     timed_out = _set(
-        4, "k-3", at=49.0, answered=109.0, op="memory.delete", sentinel="", status=0, version=0
+        4, "k-3", at=5.0, answered=65.0, op="memory.delete", sentinel="", status=0, version=0
     )
     world.writes.append(timed_out)
     _passes(world)
     world.readback[_ident("k-3")] = ReadBack(False)
     _passes(world)
+    world.head(_ident("k-3"), None)
+    _passes(world)
+    world.head(_ident("k-3"), ("m-3", 10_000_000_000, True))
+    _fails(world, "I1", "request 3")
     world.readback[_ident("k-3")] = ReadBack(True, 10_000_000_000, "m-3", "tombstoned")
     _fails(world, "I1", "request 3")
 

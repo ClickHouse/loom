@@ -355,26 +355,28 @@ def invariant_1(
     writes: Sequence[Write],
     readback: Mapping[Ident, ReadBack],
     docs: Mapping[tuple[str, str, str], ReadBack],
-    present: set[str],
+    snapshot: Snapshot,
     erasures: Sequence[Erasure],
     deleted: set[str],
     report: Report,
 ) -> None:
-    """After a quiesce: memory keys (`readback`, memory.bulk_get), documents (`docs`,
-    knowledge.get) and conversation turns (`present`, the sentinels the store scan found)."""
+    """After a quiesce: memory keys (`readback`, memory.bulk_get, and their Postgres heads),
+    documents (`docs`, knowledge.get) and conversation turns (the sentinels the store scan
+    found)."""
     by_ident: dict[Ident, list[Write]] = defaultdict(list)
     for w in writes:
         if w.op in MEMORY_WRITES:
             by_ident[w.ident()].append(w)
     for ident, ws in by_ident.items():
-        _memory_key(ident, ws, readback, erasures, deleted, report)
+        head = snapshot.pg_heads.get(ident)
+        _memory_key(ident, ws, readback, head, erasures, deleted, report)
     _elsewhere(writes, readback, erasures, deleted, report)
     _unknown_requests(writes, readback, by_ident, erasures, deleted, report)
     _documents(writes, docs, erasures, deleted, report)
     for w in writes:
         if w.op != "conversation.append" or not w.acknowledged():
             continue
-        if not _shielded(w, erasures, deleted) and w.sentinel not in present:
+        if not _shielded(w, erasures, deleted) and w.sentinel not in snapshot.present:
             report.add("I1", request_ref(w), "acknowledged turn not found in either store")
 
 
@@ -382,6 +384,7 @@ def _memory_key(
     ident: Ident,
     ws: list[Write],
     readback: Mapping[Ident, ReadBack],
+    head: tuple[str, int, bool] | None,
     erasures: Sequence[Erasure],
     deleted: set[str],
     report: Report,
@@ -394,15 +397,20 @@ def _memory_key(
         return
     rb = readback.get(ident, ReadBack(found=False))
     # A write whose outcome or version is not known, still open when `last` was sent, may
-    # have landed after it, at a later version than `last` answered: its text, or for a
-    # delete a tombstone or no row. One read back below that version landed first, and
-    # `last` is lost.
+    # have landed after it, above `since`: the version `last` answered, or for a pending
+    # `last` its send less open_after's second, which its version follows. It holds its
+    # text, or for a delete a tombstone; memory.bulk_get reports a deleted key as missing,
+    # so the Postgres head gives the tombstone's version, and no head means no row. Below
+    # `since` the open write landed first, and `last` is lost.
     opened = open_after(ws, last)
-    later = rb.found and (not last.version or rb.version > last.version)
+    since = last.version or (last.sent - 1.0) * 1e9
+    later = rb.found and rb.version > since
     if later and set(rb.sentinels) & {u.sentinel for u in opened}:
         return
     if any(u.op == "memory.delete" for u in opened):
-        if not rb.found or (later and rb.status == "tombstoned"):
+        if later and rb.status == "tombstoned":
+            return
+        if not rb.found and (head is None or (head[2] and head[1] > since)):
             return
     if last.op == "memory.delete":
         if rb.found and rb.status != "tombstoned":
@@ -549,12 +557,9 @@ def _deleted_since(ws: Sequence[Write], floor: Write, r: Read) -> bool:
     """Whether a delete sent before `r` answered may have removed the key after `floor`: one
     at a later version, or one with no version (pending, or of unknown outcome) still open
     when `floor` was sent."""
-    opened = open_after(ws, floor)
+    later = [u for u in ws if u.version > floor.version]
     return any(
-        u.op == "memory.delete"
-        and u.sent < r.answered
-        and (u.version > floor.version or u in opened)
-        for u in ws
+        u.op == "memory.delete" and u.sent < r.answered for u in open_after(ws, floor) + later
     )
 
 
@@ -757,7 +762,7 @@ def judge(
     released: Sequence[Released] = (),
 ) -> Report:
     report = Report()
-    invariant_1(writes, readback, docs, snapshot.present, erasures, deleted, report)
+    invariant_1(writes, readback, docs, snapshot, erasures, deleted, report)
     during_reads(reads, writes, erasures, report)
     invariant_2(writes, erasures, snapshot, deleted, report)
     keys = {w.ident() for w in writes if w.op in MEMORY_WRITES and w.org not in deleted}
