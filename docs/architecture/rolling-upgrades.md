@@ -19813,6 +19813,30 @@ in ClickHouse as before.
      `tests/unit/test_knowledge_reports.py`, `tests/unit/test_removal_requests.py` and
      `tests/unit/test_removal_report_hook.py` check N's side; the mixed-version gate does
      not check this rule.
+599. **An erasure tells a table or push source's owner webhook once every process sends
+     its notice as one** (`378_owner_notice_gate.sql`, no statement;
+     `owner_notices.OWNER_NOTICE_MIGRATION`). N's namespace and person erasure sagas run
+     `source_owner.capture` and `source_owner.notify`, which record the notices to the
+     owners of the table and push sources they reach in the ledger row's `detail`
+     (`owner_notices`, and `owner_notices_cut` past 1000) and enqueue a
+     `source.erasure_notice` for each owner webhook. N-1's delivery worker reads such an
+     event as a memory event: under the ClickHouse authority it finds no history for the
+     key column, which holds the source's name, and gives the event up as erased; under
+     the Postgres authority N files the job in namespace '' with the source's name as the
+     payload's `memory_key`, which N-1 does not read, so N-1 would POST it with an empty
+     `source`. So N leaves a webhook notice `pending` until `machines.fleet_at` says every
+     live process runs migration 378, and N's `erasure_recovery` pass sends the pending
+     notices of completed erasures then; N sends an email notice at once, since no other
+     build takes part in it. N-1 knows neither step: a saga N captured that N-1 resumes
+     completes without the notify step, its notices left `pending` for N's recovery pass to
+     send, and a saga N-1 started records none, as before. N-1 reads the receipt by its
+     own keys and ignores these, and the status fields `owner_notices` and
+     `owner_notices_cut` are additions an N-1 client ignores. After a rollback, N-1 gives
+     up or sends without a source name each notice still in the outbox or the job table,
+     as above, and settles none: their receipts read `enqueued` until N's recovery pass,
+     after a new upgrade, settles them from their deliveries, or `webhook_unknown` once
+     the delivery records are gone. `tests/unit/test_owner_notices.py` checks the gate;
+     the mixed-version gate does not check this rule.
 
 823. **A chunk or summary hit names the class of the text it repeats** (no migration).
      N's chunk hits of `memory.search`, the neighbours served beside them and the chunks

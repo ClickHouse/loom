@@ -9314,6 +9314,7 @@ type ErasureStatusOutput struct {
 	OutsideLine                   Optional[string]                 `json:"outside_line,omitempty"`
 	UserErasureSentence           Optional[string]                 `json:"user_erasure_sentence,omitempty"`
 	OwnerNotices                  *[]OwnerNotice                   `json:"owner_notices,omitempty"`
+	OwnerNoticesCut               *int64                           `json:"owner_notices_cut,omitempty"`
 }
 
 // ErasureStepResult is a model used by Loom operations.

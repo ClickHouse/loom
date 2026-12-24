@@ -1358,19 +1358,29 @@ rewriting or removing. Each notice takes the source's owner webhook when the car
 one that still takes the notice, else an email to the verified address of the account
 that assigned the source when the server sends mail, else none, which is recorded failed
 with `reason: "no_channel"`. The record holds no address: the email's is read again when
-it is sent. After every delete, the outbox's among them, `source_owner.notify` enqueues
-each webhook notice (`state: "enqueued"`) and sends each email (`delivered`, or failed
-`mail_off` or `mail_refused`). A notice that cannot be stored fails the step, which runs
-again; a repeat has the same event id, one per webhook, erasure and source. Each
-`erasure_recovery` pass settles up to 200 completed erasures' webhook notices by their
-deliveries: `delivered`, or failed `webhook_missing` (the webhook was removed),
-`webhook_dead` (the delivery was given up) or `webhook_unknown` (no outcome within the 3
-days the delivery records are kept). The row is rewritten only while its `detail` reads
-as it did, so a run of the saga that wrote since keeps its own. `erasure.status` answers
-the notices as `owner_notices`, a person receipt's limited to the namespaces in the
-reader's view and a mirror receipt's without counts; a notice is no residue: the census
-leaves the outbox's notices out, and under the Postgres authority each is a job filed in
-namespace '' as `memory.erased` is. A restore's replay sends none again.
+it is sent. One erasure records 1000 notices at most; the sources past them are counted
+by namespace and answered as `owner_notices_cut`, and their owners are not told. After
+every delete, the outbox's among them, `source_owner.notify` enqueues each webhook notice
+(`state: "enqueued"`) and sends each email (`delivered`, or failed `mail_off` or
+`mail_refused`). A webhook notice is enqueued only once every live process runs
+migration 378 (`machines.fleet_at`), since an older build's delivery worker reads the
+event as a memory event ([rolling upgrades](rolling-upgrades.md), rule 599); until then it
+stays `pending`. What the step sent is checkpointed before it ends, also when the call's
+write deadline stops it, so a run again sends none of it twice. A notice that cannot be
+stored fails the step, which runs again; a repeat has the same event id, one per webhook,
+erasure and source, so even a repeat after a crash reaches the receiver as one event,
+while an email sent just before a crash may go out again. Each `erasure_recovery` pass
+reads up to 200 completed erasures with open notices, on from where the last full pass
+stopped. It settles each webhook notice by its delivery: `delivered`, or failed
+`webhook_missing` (the webhook was removed), `webhook_dead` (the delivery was given up)
+or `webhook_unknown` (no outcome within the 3 days the delivery records are kept). It
+sends each notice still `pending`, one held for the rollout or one a build without the
+notify step completed past. The row is rewritten only while its `detail` reads as it did,
+so a run of the saga that wrote since keeps its own. `erasure.status` answers the notices
+as `owner_notices`, a person receipt's limited to the namespaces in the reader's view and
+a mirror receipt's without counts; a notice is no residue: the census leaves the outbox's
+notices out, and under the Postgres authority each is a job filed in namespace '' as
+`memory.erased` is. A restore's replay sends none again.
 
 The card's `derived` flag says the source's documents are produced from Loom reads: every
 document it stores declares the namespaces it came from (`labels`) or a run whose reads

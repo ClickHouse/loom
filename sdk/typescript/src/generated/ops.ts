@@ -7697,6 +7697,7 @@ export interface ErasureStatusOutput {
   outside_line?: string | null;
   user_erasure_sentence?: string | null;
   owner_notices?: OwnerNotice[];
+  owner_notices_cut?: number;
 }
 
 export interface ErasureSuppressionsListInput {

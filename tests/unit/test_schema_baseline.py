@@ -518,6 +518,7 @@ def test_the_journal_files() -> None:
         "418_knowledge_source_card_owner.sql",
         "419_document_removal_version.sql",
         "420_derived_label_columns.sql",
+        "378_owner_notice_gate.sql",
     ]
 
 

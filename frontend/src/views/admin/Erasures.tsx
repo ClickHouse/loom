@@ -922,11 +922,13 @@ function ownerNoticeText(n: OwnerNotice): string {
 }
 
 /** The owners of the table and push sources whose copies the erasure reached: how each was
- *  told and how far the notice got. The owner keeps the raw records the source copied.
- *  Nothing when there are none, or from a server a release behind. */
+ *  told and how far the notice got, and how many sources past the notices one erasure
+ *  sends were not told. The owner keeps the raw records the source copied. Nothing when
+ *  there are none, or from a server a release behind. */
 function OwnerNotices({ status }: { status: ErasureStatus }) {
   const notices = status.owner_notices ?? [];
-  if (notices.length === 0) return null;
+  const cut = status.owner_notices_cut ?? 0;
+  if (notices.length === 0 && cut === 0) return null;
   return (
     <MetaRow label="Source owners told">
       {notices.map((n) => (
@@ -934,6 +936,11 @@ function OwnerNotices({ status }: { status: ErasureStatus }) {
           {ownerNoticeText(n)}
         </div>
       ))}
+      {cut > 0 && (
+        <div className="text-xs">
+          {`${cut.toLocaleString()} more ${cut === 1 ? "source" : "sources"} past the notices one erasure sends: owners not told`}
+        </div>
+      )}
     </MetaRow>
   );
 }

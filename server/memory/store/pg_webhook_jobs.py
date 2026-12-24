@@ -196,19 +196,19 @@ async def give_up(
     return int(await pg.fetchval(_GIVE_UP.format(older=older), *args) or 0)
 
 
-async def ended(org: str, event_ids: Sequence[str]) -> dict[str, tuple[str, str]]:
-    """{event id: (status, last_error)} of the events among `event_ids` whose job is done
-    or failed, its status as webhook.deliveries says it; an open event, or one whose job
-    is gone, is absent. One statement on the jobs' key."""
-    ids = [i for i in (job_id(e) for e in event_ids) if i is not None]
-    if not ids:
+async def ended(events: Sequence[tuple[str, str]]) -> dict[str, tuple[str, str]]:
+    """{event id: (status, last_error)} of `events`, (org, event id), whose job is done or
+    failed, its status as webhook.deliveries says it; an open event, or one whose job is
+    gone, is absent. One statement on the jobs' key."""
+    keys = [(org, i) for org, e in events if (i := job_id(e)) is not None]
+    if not keys:
         return {}
     rows = await pg.fetch(
-        "SELECT id, state, last_error FROM loom.jobs "
-        "WHERE org = $1 AND id = ANY($2::uuid[]) AND kind = 'webhook' "
-        "AND state IN ('done', 'failed')",
-        org,
-        ids,
+        "SELECT j.id, j.state, j.last_error FROM loom.jobs j "
+        "JOIN unnest($1::text[], $2::uuid[]) AS k(org, id) ON j.org = k.org AND j.id = k.id "
+        "WHERE j.kind = 'webhook' AND j.state IN ('done', 'failed')",
+        [org for org, _ in keys],
+        [i for _, i in keys],
     )
     return {r["id"].hex: (STATUS[r["state"]], str(r["last_error"])) for r in rows}
 

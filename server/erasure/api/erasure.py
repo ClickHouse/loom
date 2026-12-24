@@ -598,6 +598,9 @@ class ErasureStatusOutput(BaseModel):
     # raw records it keeps are its own to erase; [] when it reached none. A person
     # receipt lists the sources of the namespaces in your view.
     owner_notices: list[OwnerNotice] = Field(default_factory=list)
+    # The sources it reached past the 1000 an erasure tells, whose owners were not told;
+    # 0 for none. A person receipt counts those of the namespaces in your view.
+    owner_notices_cut: int = 0
 
     @model_serializer(mode="wrap")
     def _omit_hold_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:

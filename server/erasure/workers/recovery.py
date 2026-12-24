@@ -64,7 +64,8 @@ class RecoveryResult:
     # and ledger rows past LOOM_ERASURE_LEDGER_DAYS swept.
     ledger_copied: int = 0
     ledger_swept: int = 0
-    # Completed erasures whose owner notices a delivery's end settled.
+    # Completed erasures whose owner notices the pass rewrote, or tried to: settled by
+    # their deliveries' ends, or sent.
     notices_settled: int = 0
 
 
@@ -176,7 +177,8 @@ async def _keep_pg_ledger(result: RecoveryResult, cfg: RecoveryConfig) -> None:
 
 
 async def _settle_owner_notices(result: RecoveryResult) -> None:
-    """The owner notices of completed erasures settled by their deliveries' ends."""
+    """The owner notices of completed erasures settled by their deliveries' ends, and the
+    pending ones sent."""
     from server.erasure.app import owner_notices
 
     try:

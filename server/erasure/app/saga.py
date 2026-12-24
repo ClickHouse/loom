@@ -1380,8 +1380,15 @@ async def _saga_namespace(
                 await _step(name, _marked, _held(fn))
             else:
                 await _step(name, _marked, fn)
-    # Once every delete is done, the outbox's among them: each owner told.
-    await _step(owner_notices.NOTIFY_STEP, owner_notices.notify_namespace, org, row)
+    # Once every delete is done, the outbox's among them: each owner told, and what was
+    # sent checkpointed even when the call's deadline stops the step.
+    await _step(
+        owner_notices.NOTIFY_STEP,
+        owner_notices.notify_namespace,
+        org,
+        row,
+        lambda: _checkpoint_running(row, completed),
+    )
 
     # External backends fail closed — see _saga_user_id. A namespace_list erasure may
     # run loom-only (`external=false`): the backends erase per namespace — Langfuse

@@ -830,7 +830,8 @@ describe("ErasuresPanel", () => {
   });
 
   // Fails when the details leave out a source owner the erasure told, its channel, how far
-  // the notice got and why it failed, or show a count a mirror receipt withholds.
+  // the notice got and why it failed, show a count a mirror receipt withholds, or leave
+  // out the sources past the notices one erasure sends.
   it("lists each source owner the erasure told, and how far the notice got", async () => {
     vi.mocked(api.listErasures).mockResolvedValueOnce({ rows: [ROW] });
     vi.mocked(api.getErasureStatus).mockResolvedValueOnce({
@@ -867,11 +868,15 @@ describe("ErasuresPanel", () => {
           raw_copy: "owner_managed",
         },
       ],
+      owner_notices_cut: 3,
     });
     render(<ErasuresPanel />);
     fireEvent.click(await screen.findByRole("button", { name: /Details of the erasure of namespace ns1/ }));
     const dialog = await screen.findByRole("dialog", { name: "Erasure details" });
     expect(await within(dialog).findByText("Source owners told")).toBeInTheDocument();
+    expect(
+      within(dialog).getByText("3 more sources past the notices one erasure sends: owners not told"),
+    ).toBeInTheDocument();
     expect(
       within(dialog).getByText("ns1/pages · 12 copies · owner webhook · delivered · raw records kept by the owner"),
     ).toBeInTheDocument();

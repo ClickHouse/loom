@@ -397,7 +397,8 @@ def _derived_lines(s: Mapping[str, Any]) -> list[str]:
 def _owner_lines(s: Mapping[str, Any]) -> list[str]:
     """One line for each table or push source whose owner the erasure told: the source,
     its copies reached, the channel and how far the notice got. The owner keeps the raw
-    records the source copied."""
+    records the source copied. Then one for the sources past the notices an erasure sends,
+    whose owners were not told."""
     lines = []
     for n in s.get("owner_notices") or []:
         copies = n.get("documents")
@@ -407,6 +408,9 @@ def _owner_lines(s: Mapping[str, Any]) -> list[str]:
             f"Owner of {_line(n.get('namespace'))}/{_line(n.get('source'))}{reached}: "
             f"{_line(n.get('channel'))}, {_line(n.get('state'))}{why}; raw records owner managed"
         )
+    if cut := int(s.get("owner_notices_cut") or 0):
+        sources = _plural(cut, "source", "sources")
+        lines.append(f"Owners not told: {sources} past the notices one erasure sends")
     return lines
 
 

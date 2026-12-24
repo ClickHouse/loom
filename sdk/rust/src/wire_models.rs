@@ -50423,6 +50423,8 @@ pub struct ErasureStatusOutput {
     pub user_erasure_sentence: Option<String>,
     #[serde(default = "default_erasure_status_output_owner_notices")]
     pub owner_notices: Vec<OwnerNotice>,
+    #[serde(default = "default_erasure_status_output_owner_notices_cut")]
+    pub owner_notices_cut: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -163600,6 +163602,9 @@ fn default_owner_notice_raw_copy() -> OwnerNoticeRawCopy {
 }
 fn default_erasure_status_output_owner_notices() -> Vec<OwnerNotice> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_erasure_status_output_owner_notices_cut() -> Integer {
+    serde_json::from_str("0").expect("schema default")
 }
 fn default_suppression_identifier_counts_upstream_ids() -> Integer {
     serde_json::from_str("0").expect("schema default")

@@ -620,17 +620,28 @@ async def stamp_storage_clear(
 
 
 async def completed_detail_with(
-    needle: str, *, limit: int, ch: _CHClient | None = None
+    needles: Sequence[str],
+    *,
+    after: tuple[datetime, str] | None,
+    limit: int,
+    ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """id, org, detail and completed_at of the completed sagas whose `detail` holds
-    `needle`, oldest completion first, `limit` at most."""
+    """id, org, detail and completed_at of the completed sagas whose `detail` holds one of
+    `needles`, by completion time and id from the first past `after`, (completed_at, id)
+    of the last one an earlier page read, or from the first of all; `limit` at most."""
     ch = ch or _default_client()
+    params: dict[str, Any] = {"needles": list(needles), "limit": limit}
+    past = ""
+    if after is not None:
+        past = " AND (completed_at, id) > ({at:DateTime}, {last:UUID})"
+        params["at"], params["last"] = after
     return await ch.query_all(
-        "SELECT toString(id) AS id, org, detail, completed_at FROM loom.erasure_requests FINAL "
-        "WHERE status = 'completed' AND position(detail, {needle:String}) > 0 AND "
+        "SELECT id, org, detail, completed_at FROM loom.erasure_requests FINAL "
+        "WHERE status = 'completed' AND multiSearchAny(detail, {needles:Array(String)}) AND "
         + LIVE_LEDGER
-        + " ORDER BY completed_at LIMIT {limit:UInt32}",
-        params={"needle": needle, "limit": limit},
+        + past
+        + " ORDER BY completed_at, id LIMIT {limit:UInt32}",
+        params=params,
     )
 
 

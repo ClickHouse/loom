@@ -154,12 +154,17 @@ async def subscribers(org: str, namespace: str, event: str) -> list[str]:
     return [wid for wid, events in hooks.get((org, namespace), ()) if event in events]
 
 
-async def takes(org: str, namespace: str, webhook_id: str, event: str) -> bool:
-    """Whether `webhook_id` is a live webhook of the namespace that takes `event`, read
-    from the registry itself, so a webhook registered on another process a moment ago
-    counts."""
+async def taking(org: str, namespace: str, event: str) -> frozenset[str]:
+    """The ids of the namespace's live webhooks that take `event`, read from the registry
+    itself, so a webhook registered on another process a moment ago counts."""
     rows = await store.namespace_webhooks(org, namespace)
-    return any(r["webhook_id"] == webhook_id and event in r["events"] for r in rows)
+    return frozenset(str(r["webhook_id"]) for r in rows if event in r["events"])
+
+
+async def takes(org: str, namespace: str, webhook_id: str, event: str) -> bool:
+    """Whether `webhook_id` is a live webhook of the namespace that takes `event`
+    (`taking`)."""
+    return webhook_id in await taking(org, namespace, event)
 
 
 async def namespaces_with_hooks(org: str) -> list[str]:
@@ -330,14 +335,17 @@ async def announce_notice(
 EVENTS_KEPT = timedelta(days=store.KEEP_DAYS)
 
 
-async def notice_outcomes(org: str, event_ids: Sequence[str]) -> dict[str, NoticeOutcome]:
-    """How the delivery of each of `event_ids` ended: `delivered`, `removed` (its webhook
-    was removed) or `dead` (given up); an event still open, or past `EVENTS_KEPT`, is
-    absent."""
+async def notice_outcomes(events: Sequence[tuple[str, str]]) -> dict[str, NoticeOutcome]:
+    """How the delivery of each of `events`, (org, event id), ended, by event id:
+    `delivered`, `removed` (its webhook was removed) or `dead` (given up); an event still
+    open, or past `EVENTS_KEPT`, is absent. One statement."""
+    if not events:
+        return {}
     if pg.enabled():
-        ended = await pg_webhook_jobs.ended(org, event_ids)
+        ended = await pg_webhook_jobs.ended(events)
     else:
-        ended = await store.ended_events(event_ids, since=naive_utc_now() - EVENTS_KEPT)
+        since = naive_utc_now() - EVENTS_KEPT
+        ended = await store.ended_events([eid for _org, eid in events], since=since)
     return {eid: _outcome(status, error) for eid, (status, error) in ended.items()}
 
 

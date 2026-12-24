@@ -9,7 +9,8 @@ channel is the source's owner webhook when its card names one that takes
 `source.erasure_notice`, else an email to the verified address of the account that
 assigned the source, else none. After its deletes, the saga sends each notice, and the
 recovery worker later settles a webhook's notice by the delivery's end. The record names
-no person: the address is read again when the email is sent.
+no person: the address is read again when the email is sent. One erasure records
+MAX_NOTICES notices at most, and counts the sources past them by namespace.
 
 Pure and I/O-free.
 """
@@ -34,17 +35,22 @@ FailReason = Literal[
     "mail_off",
     "mail_refused",
 ]
-# The ledger row's `detail` key the notices are kept under.
+# The ledger row's `detail` keys the notices are kept under, and the count by namespace of
+# the sources past MAX_NOTICES, whose owners are not told.
 DETAIL_KEY: Final = "owner_notices"
+CUT_KEY: Final = "owner_notices_cut"
 # The notices one erasure records, at most: they live in its ledger row.
 MAX_NOTICES: Final = 1000  # not a setting: bounds the ledger row's detail
+# The build whose delivery worker sends a notice's outbox row as a notice: an older one
+# reads it as a memory event, so a webhook notice waits until every live process runs it.
+OWNER_NOTICE_MIGRATION: Final = 378
 
 _CHANNELS: frozenset[str] = frozenset(get_args(Channel))
 _STATES: frozenset[str] = frozenset(get_args(NoticeState))
 
 
 @dataclass(frozen=True)
-class OwnerNotice:
+class NoticeRecord:
     """One source's notice: what it tells, how, and how far it got."""
 
     source_id: str
@@ -70,18 +76,18 @@ def channel_for(webhook_id: str, mailbox: bool) -> Channel:
     return "mail" if mailbox else "none"
 
 
-def captured(notice: OwnerNotice) -> OwnerNotice:
+def captured(notice: NoticeRecord) -> NoticeRecord:
     """`notice` as first recorded: a notice with no channel has failed already."""
     if notice.channel == "none":
         return replace(notice, state="failed", reason="no_channel")
     return notice
 
 
-def failed(notice: OwnerNotice, reason: FailReason) -> OwnerNotice:
+def failed(notice: NoticeRecord, reason: FailReason) -> NoticeRecord:
     return replace(notice, state="failed", reason=reason)
 
 
-def settled(notice: OwnerNotice, outcome: NoticeOutcome | None, *, expired: bool) -> OwnerNotice:
+def settled(notice: NoticeRecord, outcome: NoticeOutcome | None, *, expired: bool) -> NoticeRecord:
     """An enqueued webhook notice once its delivery's `outcome` is known: delivered, or
     failed for a webhook removed or given up; one with no outcome fails as unknown once
     the delivery records are `expired`. Any other notice is returned as it is."""
@@ -96,16 +102,16 @@ def settled(notice: OwnerNotice, outcome: NoticeOutcome | None, *, expired: bool
     return failed(notice, "webhook_unknown") if expired else notice
 
 
-def notices_of(detail: Mapping[str, Any]) -> list[OwnerNotice] | None:
+def notices_of(detail: Mapping[str, Any]) -> list[NoticeRecord] | None:
     """The notices a ledger row's parsed `detail` holds; None when it holds none, which a
     capture has not run for. An entry that does not parse is left out."""
     raw = detail.get(DETAIL_KEY)
     if not isinstance(raw, list):
         return None
-    out: list[OwnerNotice] = []
+    out: list[NoticeRecord] = []
     for entry in raw:
         try:
-            notice = OwnerNotice(
+            notice = NoticeRecord(
                 source_id=str(entry["source_id"]),
                 namespace=str(entry["namespace"]),
                 source=str(entry["source"]),
@@ -123,17 +129,41 @@ def notices_of(detail: Mapping[str, Any]) -> list[OwnerNotice] | None:
     return out
 
 
-def encoded(notices: Iterable[OwnerNotice]) -> list[dict[str, Any]]:
+def encoded(notices: Iterable[NoticeRecord]) -> list[dict[str, Any]]:
     """`notices` as a ledger row's `detail` keeps them under DETAIL_KEY, each with only its
     set fields."""
     return [{k: v for k, v in asdict(n).items() if v != ""} for n in notices]
 
 
-def with_notices(detail: Mapping[str, Any], notices: Iterable[OwnerNotice]) -> dict[str, Any]:
-    """`detail` with `notices` under DETAIL_KEY."""
-    return {**detail, DETAIL_KEY: encoded(notices)}
+def with_notices(
+    detail: Mapping[str, Any],
+    notices: Iterable[NoticeRecord],
+    *,
+    cut: Mapping[str, int] | None = None,
+) -> dict[str, Any]:
+    """`detail` with `notices` under DETAIL_KEY, and the sources `cut` past them by
+    namespace under CUT_KEY when there are any; a `detail` that holds a cut keeps it."""
+    out = {**detail, DETAIL_KEY: encoded(notices)}
+    if cut:
+        out[CUT_KEY] = dict(sorted(cut.items()))
+    return out
 
 
-def waiting(notices: Iterable[OwnerNotice]) -> list[str]:
+def cut_of(detail: Mapping[str, Any]) -> dict[str, int]:
+    """The sources past MAX_NOTICES by namespace that a ledger row's parsed `detail`
+    holds; {} for none. An entry that does not parse is left out."""
+    raw = detail.get(CUT_KEY)
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, int] = {}
+    for namespace, n in raw.items():
+        try:
+            out[str(namespace)] = int(n)
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
+def waiting(notices: Iterable[NoticeRecord]) -> list[str]:
     """The event ids of the notices still waiting for their delivery's end."""
     return [n.event_id for n in notices if n.state == "enqueued" and n.event_id]

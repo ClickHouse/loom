@@ -1249,6 +1249,9 @@ export interface ErasureStatus extends ErasureHoldFields, MemoriesWrittenLeftFie
   /** The owners of the table and push sources whose copies the erasure reached, each told
    *  the raw records it keeps are its own to erase; absent from a server a release behind. */
   owner_notices?: OwnerNotice[];
+  /** The sources it reached past the notices one erasure sends, whose owners were not
+   *  told; absent from a server a release behind. */
+  owner_notices_cut?: number;
 }
 
 /** Mirrors `server/erasure/api/erasure.py::OwnerNotice`. */

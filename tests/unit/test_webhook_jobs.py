@@ -253,10 +253,16 @@ async def test_a_notice_outcome_reads_the_jobs_by_their_ids(
         ]
 
     monkeypatch.setattr(pg, "fetch", fetch)
-    got = await app.notice_outcomes("acme", ["a" * 32, "b" * 32, "c" * 32, "not-an-id"])
+    events = [("acme", "a" * 32), ("globex", "b" * 32), ("acme", "c" * 32), ("acme", "x")]
+    got = await app.notice_outcomes(events)
     assert got == {"a" * 32: "delivered", "b" * 32: "removed", "c" * 32: "dead"}
-    ((org, ids),) = asked
-    assert org == "acme" and len(ids) == 3
+    # One statement for every org's events, each id read with its own org.
+    ((orgs, ids),) = asked
+    assert orgs == ["acme", "globex", "acme"] and [i.hex for i in ids] == [
+        "a" * 32,
+        "b" * 32,
+        "c" * 32,
+    ]
 
 
 @pytest.mark.parametrize(

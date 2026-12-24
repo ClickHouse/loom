@@ -232,8 +232,9 @@ async def test_a_notice_outcome_is_its_newest_attempts_end(monkeypatch: pytest.M
         }
 
     monkeypatch.setattr(store, "ended_events", ended_events)
-    got = await app.notice_outcomes("acme", ["ev-1", "ev-2", "ev-3", "ev-4"])
+    got = await app.notice_outcomes([("acme", e) for e in ("ev-1", "ev-2", "ev-3", "ev-4")])
     assert got == {"ev-1": "delivered", "ev-2": "removed", "ev-3": "dead"}
+    assert await app.notice_outcomes([]) == {}
 
 
 def test_an_event_type_outside_the_fixed_set_is_refused() -> None:

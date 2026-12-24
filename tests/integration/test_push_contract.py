@@ -10,8 +10,9 @@ take answers `none`, as for a source that does not exist, and a commit of anothe
 caller's turn answers `CLAIM_LOST`. An owner webhook is stored only when it is a webhook
 of the source's namespace that takes `source.erasure_notice`, and is shown to the
 namespace's admins alone. A namespace erasure that removes the source's copies enqueues
-one notice to that webhook, and its receipt lists the notice; with no owner webhook and no
-address to mail, the receipt records the notice failed.
+one notice to that webhook, and its receipt lists the notice, delivered once the delivery
+worker sent it and the recovery pass settled it; with no owner webhook and no address to
+mail, the receipt records the notice failed.
 
 Who reads a mirrored copy is checked where the server requires sign-in, so that half of
 its case runs in CI's auth-on step. A table source's load signalled with
@@ -19,6 +20,10 @@ its case runs in CI's auth-on step. A table source's load signalled with
 
 from __future__ import annotations
 
+import asyncio
+import base64
+import hashlib
+import hmac
 import json
 import secrets
 import time
@@ -30,11 +35,15 @@ from loom import Agent
 from loom.push_session import PUSH_PROFILE_DIGEST, PushDocument, PushSession
 
 from server.core.webhook_secrets import webhook_secret_org_prefix
+from server.erasure.app import owner_notices
 from server.memory.domain.webhook_events import ERASURE_NOTICE
+from server.memory.workers import webhook_deliver
+from server.settings import settings
+from tests.integration import _in_process
 from tests.integration._eventually import until_searchable
 from tests.integration._resources import auth_on_sync, unique_org
 from tests.integration.fixtures.access import READER, Principal, access, session
-from tests.integration.test_memory_webhooks import STARTED_WITH_ALLOWLIST
+from tests.integration.test_memory_webhooks import STARTED_WITH_ALLOWLIST, Receiver
 from tests.integration.test_source_worker_turn_ch import (
     HOME,
     HOST,
@@ -51,6 +60,8 @@ PUSH = {
     "items": [{"id": "*"}],
 }
 SOURCE = {"namespace": HOME, "name": "notes"}
+# The owner webhook's signing secret, as this process's delivery pass reads it.
+OWNER_SECRET = "whsec_" + base64.b64encode(b"owner-notice-test-secret-32byte!").decode()
 
 
 def _owner(
@@ -356,8 +367,11 @@ def test_an_owner_webhook_is_the_namespaces_and_shown_to_its_admins_alone(
     assert mine not in json.dumps(shown)
 
 
-def _register_owner_hook(base: str, token: str, org: str) -> str:
-    """A webhook of the home taking `source.erasure_notice`, at a port nothing answers."""
+def _register_owner_hook(
+    base: str, token: str, org: str, url: str = "http://127.0.0.1:9/hooks/loom"
+) -> str:
+    """A webhook of the home taking `source.erasure_notice`, at `url`: by default a port
+    nothing answers."""
     made = _post(
         base,
         token,
@@ -365,7 +379,7 @@ def _register_owner_hook(base: str, token: str, org: str) -> str:
         {
             "org": org,
             "namespace": HOME,
-            "url": "http://127.0.0.1:9/hooks/loom",
+            "url": url,
             "secret_ref": webhook_secret_org_prefix(org) + "OWNER",
             "events": [ERASURE_NOTICE],
         },
@@ -456,3 +470,71 @@ async def test_a_notice_with_no_way_to_its_owner_is_recorded_failed(
     (notice,) = _erase_home(base, host, org)["owner_notices"]
     assert (notice["source"], notice["documents"], notice["channel"]) == ("notes", 1, "none")
     assert (notice["state"], notice["reason"]) == ("failed", "no_channel")
+
+
+async def test_a_notice_the_owner_webhook_takes_reads_delivered_once_settled(
+    control_plane_url: str,
+    mint_test_token: Any,
+    ch_client: Any,
+    worker_source_org: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the owner webhook does not receive one signed `source.erasure_notice`
+    naming the source, the copies the erasure reached and the erasure, or when the
+    recovery pass does not then record the notice delivered on the receipt. The delivery
+    worker and the recovery pass run in this process, against the server's stores."""
+    # This process sends the notice: it may reach the receiver too.
+    monkeypatch.setattr(settings, "memory_webhook_allow_http", True)
+    monkeypatch.setattr(settings, "memory_webhook_private_hosts", "127.0.0.1")
+    receiver = Receiver()
+    try:
+        base = control_plane_url
+        org, token = _owner(base, mint_test_token, ch_client, worker_source_org, "push-told")
+        host = mint_test_token(org=org, namespaces=[HOME], roles=["admin"], subject=HOST)
+        hook = _register_owner_hook(base, host, org, receiver.url)
+        assignment = {"org": org, **SOURCE, "worker_subject": WORKER, "ref": "notes-1"}
+        named = _post(
+            base,
+            host,
+            "knowledge.source.worker_assign",
+            {**assignment, "generation": 1, **PUSH, "owner_webhook": hook},
+        )
+        assert named.status_code == 200, named.text[:300]
+        await _push_pages(base, org, token, "page-a", "page-b")
+        receipt = _erase_home(base, host, org)
+        assert [n["state"] for n in receipt["owner_notices"]] == ["enqueued"]
+
+        env = {webhook_secret_org_prefix(org) + "OWNER": OWNER_SECRET}
+        async with _in_process.stores():
+            for _ in range(40):
+                await webhook_deliver.deliver_once(env=env, org=org, namespace=HOME)
+                if receiver.requests:
+                    break
+                await asyncio.sleep(0.25)
+            ((headers, body),) = receiver.requests
+            key = base64.b64decode(OWNER_SECRET.removeprefix("whsec_"))
+            signed = f"{headers['webhook-id']}.{headers['webhook-timestamp']}.".encode() + body
+            mac = base64.b64encode(hmac.new(key, signed, hashlib.sha256).digest()).decode()
+            assert headers["webhook-signature"] == f"v1,{mac}"
+            event = json.loads(body)
+            assert (event["type"], event["source"], event["documents"]) == (
+                ERASURE_NOTICE,
+                "notes",
+                2,
+            )
+            assert (event["erasure_id"], event["raw_copy"]) == (
+                receipt["erasure_id"],
+                "owner_managed",
+            )
+            # The pass reads up to a batch of open receipts at a time, on from the last.
+            for _ in range(20):
+                await owner_notices.settle()
+                status = _post(base, host, "erasure.status", {"erasure_id": event["erasure_id"]})
+                assert status.status_code == 200, status.text[:300]
+                (notice,) = status.json()["owner_notices"]
+                if notice["state"] != "enqueued":
+                    break
+        assert (notice["state"], notice["reason"], notice["documents"]) == ("delivered", "", 2)
+    finally:
+        receiver.server.shutdown()
+        receiver.server.server_close()

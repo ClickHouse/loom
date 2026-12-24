@@ -59,13 +59,9 @@ async def active_in(org: str, namespaces: Sequence[str]) -> list[OwnerSource]:
 async def by_ids(org: str, source_ids: Collection[str]) -> list[OwnerSource]:
     """The table and push sources among `source_ids`, active or retired, as the latest row
     of each one's name records it: a source whose name was assigned again since is
-    another source, and left out."""
-    out: list[KnowledgeSource] = []
-    for source_id, namespace, name in await store.names_by_id(org, sorted(source_ids)):
-        src = await store.latest_source(org, namespace, name)
-        if src is not None and src.source_id == source_id and holds_owner_data(src):
-            out.append(src)
-    return await _with_webhooks(org, out)
+    another source, and left out. One read of the registry and one of the cards."""
+    found = await store.latest_by_id(org, sorted(source_ids))
+    return await _with_webhooks(org, [s for s in found if holds_owner_data(s)])
 
 
 async def copies_in(org: str, namespaces: Sequence[str], source_ids: Sequence[str]) -> Counter[str]:
@@ -79,8 +75,9 @@ async def copies_in(org: str, namespaces: Sequence[str], source_ids: Sequence[st
     return counts
 
 
-async def registrant_of(org: str, namespace: str, name: str, source_id: str) -> str:
-    """The subject that assigned the source, from the latest row of its name; '' when the
-    name now holds another source or none."""
-    src = await store.latest_source(org, namespace, name)
-    return src.registrant_subject if src is not None and src.source_id == source_id else ""
+async def registrants(org: str, source_ids: Collection[str]) -> dict[str, str]:
+    """{source id: the subject that assigned it} of `source_ids`, from the latest row of
+    each one's name; a source whose name now holds another source, or none, is absent.
+    One read."""
+    found = await store.latest_by_id(org, sorted(set(source_ids)))
+    return {s.source_id: s.registrant_subject for s in found}
