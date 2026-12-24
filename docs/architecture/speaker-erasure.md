@@ -633,15 +633,22 @@ label set carries items ([labels](labels.md)). Every surface of a person erasure
 a row only to a requester whom every item's list admits; any other reader learns nothing of
 it, not even a count. `server/erasure/domain/per_item_rows.py` holds the rule:
 
-- A row's items are its label set's items, read once for every row the blocks found
-  (`namespace_labels.shadow_sets`, then `item_sets`). A set that loads fewer items than it
-  counts or holds the retired marker, and a label set the read does not find, carry the
-  retired marker, which no list admits. A row stored in a mirror has one item, its mirror
-  with no address, which no list admits either: no preview lists a mirror's row.
-- Once every block has ended, the preview runs the request's per-item check once over the
-  distinct items of the rows with a basis (`namespace_labels.items_admitted`, as a read
-  does, with the caller's token). A check that cannot verify admits none. A platform
-  admin's role admits no item: the check alone decides.
+- A row's items are its label set's items. Once every block has ended, the preview reads
+  the label sets of every row the blocks found (`namespace_labels.shadow_sets`); a shadow
+  whose copy in this process lacks a row's set, which another replica may have added
+  since, is read again once without the copy. A row is per-item when its set carries an
+  item set, whatever that set loads. A set that loads fewer items than it counts, or none,
+  or holds the retired marker, and a label set still not found carry the retired marker,
+  which no list admits. A row stored in a mirror has one item, its mirror with no address,
+  which no list admits either: no preview lists a mirror's row.
+- The preview takes the rows a page at a time (`speaker_derived.BATCH`): one load of a
+  page's item sets (`namespace_labels.item_sets`) and one run of the request's per-item
+  check over the distinct items of its rows with a basis
+  (`namespace_labels.items_admitted`, as a read does, with the caller's token). A preview
+  loads at most as many item rows as a read (`label_scope.LABEL_ITEM_ROWS_LOADED_MAX`,
+  charged by a set's count before its load); a set past that is not loaded and its row
+  carries the retired marker, so it is hidden and counts on no line. A check that cannot
+  verify admits none. A platform admin's role admits no item: the check alone decides.
 - A per-item row the check admits follows the rules above. One it does not admit is
   recorded with the state `per_item` and is in no figure of a block: not in
   `derived_rows`, `derived_more`, `derived_outside_scope` or `truncated`. It counts on one
@@ -657,10 +664,12 @@ or not the requester's lists admit it, since erasing shows nothing. Its decision
 its line alone (`mirror_derived:<code>` in the saga's counts), never in `derived_erased`,
 `derived_scrubbed`, `derived_outside_scope`, the step's row count or the namespaces
 reached. One left outside the reach is recorded with `per_item` = 1, which a later preview
-neither lists nor counts and a later confirmation still judges. A held per-item document's
-wait row carries `per_item`, so the receipt neither names it in `held_derived` nor counts
-its release. `erasure.status` and `erasure.list` answer `mirror_lines`, each mirror's
-`code` with its `derived` figure, to a platform admin alone.
+neither lists nor counts and a later confirmation still judges. A held per-item document
+counts as any held document does, only once its hold's release erased it and never when
+its writer revised it during the hold: its wait row carries `per_item:` and its line, so
+the receipt neither names it in `held_derived` nor counts it in `derived_erased`, and
+counts its release on its line. `erasure.status` and `erasure.list` answer
+`mirror_lines`, each mirror's `code` with its `derived` figure, to a platform admin alone.
 
 The person export serves a derived row, a decision or an added row only as a read serves
 it to the requester: never a row stored in a mirror, and a shadow row only when the label
@@ -1244,7 +1253,9 @@ outside its reach with `per_item` = 0, for any admin of its namespace to list. U
 it answers the same 503 `rollout_incomplete`, erasing nothing; the preview is served
 meanwhile, and a replica below it reads no `per_item` key of the record. Migration 400
 adds `per_item` to `loom.speaker_outside_rows` with a default of 0, which N-1 writes and
-never reads ([rolling upgrades](rolling-upgrades.md), rule 601).
+never reads. After a rollback, N-1's preview lists and counts the rows N recorded there
+with `per_item` = 1, as it lists any row left outside, to any admin of their namespace
+([rolling upgrades](rolling-upgrades.md), rule 601).
 
 Migration 364 adds `loom.speaker_outside_rows`, which only build N reads and writes. A
 build N-1 records no copy left outside and lists none; a saga it resumes leaves the rows N

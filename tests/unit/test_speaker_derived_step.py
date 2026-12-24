@@ -755,34 +755,45 @@ async def test_a_per_item_row_left_outside_is_judged_per_item_by_a_later_confirm
     assert speaker_derived.line_counts(run.counts) == {}
 
 
+async def _held_per_item(d: DerivedWorld, line: str) -> tuple[Any, ...]:
+    """A per-item document on hold with its mirror line `line`: the step's line counts, its
+    wait row's keys, and the receipt's fields while it waits, once its release erased it,
+    and once a release kept it, revised during the hold."""
+    run = _run(d)
+    d.page(NOTES, f"Summary: {SHIP}", held=(7,))
+    d.preview_row(dw.doc_key(NOTES), "document", WIKI, [PLANNING], state="per_item", line=line)
+    await speaker_derived.step(run)
+    [wait] = d.waits
+    keys = tuple(wait["decision_keys"][NOTES])
+    d.wait_rows = [_wait(WIKI, NOTES, "speaker_derived", "waiting", keys=keys)]
+    waiting = await speaker_derived.status_fields(sw.ORG, {sw.ERASURE_ID: run.counts})
+    d.wait_rows = [{**d.wait_rows[0], "state": "done"}]
+    released = await speaker_derived.status_fields(sw.ORG, {sw.ERASURE_ID: run.counts})
+    d.wait_rows = [{**d.wait_rows[0], "decision_keys": [*keys, speaker_derived.KEPT_KEY]}]
+    kept = await speaker_derived.status_fields(sw.ORG, {sw.ERASURE_ID: run.counts})
+    lines = speaker_derived.line_counts(run.counts)
+    return lines, keys, *(f[sw.ERASURE_ID] for f in (waiting, released, kept))
+
+
 async def test_a_held_per_item_document_is_neither_named_nor_counted_on_the_receipt(
     d: DerivedWorld,
 ) -> None:
-    run = _run(d)
-    d.page(NOTES, f"Summary: {SHIP}", held=(7,))
-    d.preview_row(dw.doc_key(NOTES), "document", WIKI, [PLANNING], state="per_item", line="")
-    await speaker_derived.step(run)
-    [wait] = d.waits
-    assert wait["decision_keys"] == {NOTES: ["revision:1", speaker_derived.PER_ITEM_KEY]}
-    d.wait_rows = [
-        _wait(WIKI, NOTES, "speaker_derived", "waiting", keys=("revision:1", "per_item"))
-    ]
-    waiting = await speaker_derived.status_fields(sw.ORG, {sw.ERASURE_ID: {}})
-    d.wait_rows = [{**d.wait_rows[0], "state": "done"}]
-    released = await speaker_derived.status_fields(sw.ORG, {sw.ERASURE_ID: {}})
-    assert waiting == released
-    assert released[sw.ERASURE_ID].held == [] and released[sw.ERASURE_ID].erased["document"] == 0
+    lines, keys, waiting, released, kept = await _held_per_item(d, "")
+    assert lines == {} and keys == ("revision:1", speaker_derived.PER_ITEM_KEY)
+    assert waiting == released == kept
+    assert released.held == [] and released.erased["document"] == 0 and released.lines == {}
 
 
-def test_the_per_item_gate_adds_the_outside_rows_column() -> None:
-    from server.erasure.domain.per_item_rows import PERSON_PER_ITEM_MIGRATION
-
-    [path] = (ROOT / "schemas" / "migrations").glob(f"{PERSON_PER_ITEM_MIGRATION}_*.sql")
-    assert path.name == f"{PERSON_PER_ITEM_MIGRATION}_person_erasure_per_item_rows.sql"
-    statements = [ln.strip() for ln in path.read_text().splitlines() if not ln.startswith("--")]
-    assert " ".join(s for s in statements if s) == (
-        "ALTER TABLE loom.speaker_outside_rows ADD COLUMN IF NOT EXISTS `per_item` UInt8 DEFAULT 0;"
-    )
+async def test_a_held_per_item_document_counts_on_its_line_only_once_released(
+    d: DerivedWorld,
+) -> None:
+    """As an ordinary held document counts only at its release, and never once its writer
+    revised it during the hold, so does its mirror line's figure."""
+    lines, keys, waiting, released, kept = await _held_per_item(d, MIRROR)
+    assert lines == {} and keys == ("revision:1", f"{speaker_derived.PER_ITEM_KEY}{MIRROR}")
+    assert (waiting.lines, released.lines, kept.lines) == ({}, {MIRROR: 1}, {})
+    for fields in (waiting, released, kept):
+        assert fields.held == [] and fields.erased["document"] == 0
 
 
 async def test_a_confirmation_holding_a_per_item_row_waits_for_the_rollout(

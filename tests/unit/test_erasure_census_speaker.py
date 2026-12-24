@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from server.erasure.domain.per_item_rows import PERSON_PER_ITEM_MIGRATION
 from server.erasure.domain.scopes import SPEAKER_ERASURE_MIGRATION
 from server.erasure.store import census
 
@@ -16,6 +17,17 @@ MIGRATIONS = Path(__file__).resolve().parents[2] / "schemas" / "migrations"
 def test_the_speaker_erasure_gate_names_its_migration() -> None:
     [migration] = MIGRATIONS.glob("*_speaker_suppressions.sql")
     assert int(migration.name.split("_", 1)[0]) == SPEAKER_ERASURE_MIGRATION
+
+
+def test_the_per_item_gate_names_the_migration_that_adds_the_outside_rows_column() -> None:
+    [migration] = MIGRATIONS.glob("*_person_erasure_per_item_rows.sql")
+    assert int(migration.name.split("_", 1)[0]) == PERSON_PER_ITEM_MIGRATION
+    statements = [
+        ln.strip() for ln in migration.read_text().splitlines() if not ln.startswith("--")
+    ]
+    assert " ".join(s for s in statements if s) == (
+        "ALTER TABLE loom.speaker_outside_rows ADD COLUMN IF NOT EXISTS `per_item` UInt8 DEFAULT 0;"
+    )
 
 
 def test_eight_tables_belong_to_a_speaker_step() -> None:

@@ -19,9 +19,8 @@ from server.core.naming import is_mirror_name, target_of
 
 # The migration that adds `per_item` to loom.speaker_outside_rows: the first build whose
 # person erasure tells per-item rows apart. A confirmation whose preview record holds one
-# is accepted only once every live replica runs it, and a writer of per-item label
-# entries waits for it too. tests/unit/test_erasure_census_speaker.py ties it to the
-# file. Not a setting.
+# is accepted only once every live replica runs it. tests/unit/test_erasure_census_speaker.py
+# ties it to the file. Not a setting.
 PERSON_PER_ITEM_MIGRATION: Final = 400
 
 

@@ -61,7 +61,11 @@ class Fake:
         # Per shadow, its label sets as `namespace_labels.shadow_sets` reads them; by
         # default each label a row of it carries, with no item.
         self.sets: dict[str, tuple[ShadowSet, ...]] = {}
+        # Per shadow, the sets this process's copy holds until it is dropped.
+        self.stale: dict[str, tuple[ShadowSet, ...]] = {}
+        self.dropped: list[str] = []
         self.items: dict[int, tuple[ItemRef, ...]] = {}  # item set id -> its items
+        self.loads: list[list[int]] = []  # each load of item sets
         self.admitted: set[ItemRef] = set()  # what the per-item check admits
         self.checks: list[list[ItemRef]] = []  # each call of the check
 
@@ -174,9 +178,14 @@ def fake(monkeypatch: pytest.MonkeyPatch) -> Fake:
             ids = sorted({h.label_set_id for h in f.heads if h.namespace == shadow})
             return tuple(ShadowSet(i, ()) for i in ids if i)
 
-        return {s: f.sets.get(s, default(s)) for s in shadows}
+        return {s: f.stale[s] if s in f.stale else f.sets.get(s, default(s)) for s in shadows}
+
+    def drop_shadow_sets(org: str, shadow: str) -> None:
+        f.dropped.append(shadow)
+        f.stale.pop(shadow, None)
 
     async def item_sets(org: str, ids: Any) -> dict[int, tuple[ItemRef, ...]]:
+        f.loads.append(sorted(ids))
         return {i: f.items.get(i, ()) for i in ids}
 
     async def items_admitted(org: str, items: Any) -> frozenset[ItemRef]:
@@ -191,6 +200,7 @@ def fake(monkeypatch: pytest.MonkeyPatch) -> Fake:
     monkeypatch.setattr(speaker_documents, "derived_heads", derived_heads)
     monkeypatch.setattr(speaker_derived.label_scope, "scope", scope)
     monkeypatch.setattr(namespace_labels, "shadow_sets", shadow_sets)
+    monkeypatch.setattr(namespace_labels, "drop_shadow_sets", drop_shadow_sets)
     monkeypatch.setattr(namespace_labels, "item_sets", item_sets)
     monkeypatch.setattr(namespace_labels, "items_admitted", items_admitted)
     monkeypatch.setattr(speaker_derived.auth_context, "current_auth", lambda: f.caller)
@@ -579,6 +589,61 @@ async def test_a_set_that_loads_short_or_a_label_set_not_found_admits_no_one(
     rows = await _finish_lines(fake)
     assert rows.listed == [] and rows.more == 0
     assert {v["state"] for v in _recorded(rows).values()} == {"per_item"}
+
+
+async def test_a_label_set_missing_from_this_processs_copy_is_read_again(
+    fake: Fake,
+) -> None:
+    """Another replica added the set after this process read the shadow: the row is
+    judged by the set read again, never taken as per-item for want of it."""
+    fake.memo("notes/ship", f"Decided: {SAID}", PLANNING, ns=SHADOW, label=5)
+    fake.shadow_ids[SHADOW] = (5,)
+    fake.stale[SHADOW] = ()
+    rows = await _finish_lines(fake)
+    assert [r.key for r in rows.listed] == ["notes/ship"] and rows.lines == {}
+    [value] = _recorded(rows).values()
+    assert value["state"] == "listed" and "per_item" not in value
+    assert fake.dropped == [SHADOW]
+
+
+async def test_a_label_set_with_an_item_set_and_no_item_is_per_item(fake: Fake) -> None:
+    """A set that carries an item set is per-item whatever it loads: one that counts and
+    loads no item is never admitted, and never in `derived_more`."""
+    fake.memo("notes/ship", f"Decided: {SAID}", PLANNING, ns=SHADOW, label=9)
+    fake.sets[SHADOW] = (ShadowSet(9, ("eng#0",), 90, 0),)
+    fake.shadow_ids[SHADOW] = (9,)
+    rows = await _finish_lines(fake)
+    assert _shown(rows) == ([], 0, 0) and rows.lines == {}
+    [value] = _recorded(rows).values()
+    assert (value["state"], value["per_item"]) == ("per_item", True)
+    assert fake.loads == []
+
+
+async def test_item_sets_past_the_load_bound_hide_their_rows_unloaded(
+    fake: Fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(speaker_derived.label_scope, "LABEL_ITEM_ROWS_LOADED_MAX", 2)
+    second = ItemRef(MIRROR, "drive://acme/thread-2")
+    _per_item(fake, "notes/a", 9)
+    _per_item(fake, "notes/b", 10, ITEM, second)
+    fake.admitted = {ITEM, second}
+    rows = await _finish_lines(fake)
+    # The set left unloaded names no item, so no line counts its row.
+    assert [r.key for r in rows.listed] == ["notes/a"] and rows.lines == {}
+    assert sorted(_states(rows).values()) == ["listed", "per_item"]
+    assert fake.loads == [[90]]
+
+
+async def test_the_check_runs_once_a_page_of_rows(
+    fake: Fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(speaker_derived, "BATCH", 1)
+    second = ItemRef(MIRROR, "drive://acme/thread-2")
+    _per_item(fake, "notes/a", 9)
+    _per_item(fake, "notes/b", 10, second)
+    rows = await _finish_lines(fake)
+    assert rows.lines == {MIRROR: 2}
+    assert (fake.loads, fake.checks) == ([[90], [100]], [[ITEM], [second]])
 
 
 async def test_an_unverifiable_check_hides_every_per_item_row(

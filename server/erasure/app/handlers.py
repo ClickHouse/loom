@@ -12,7 +12,7 @@ import json
 import logging
 import time
 import uuid
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any, cast
@@ -218,38 +218,36 @@ async def require_speaker_rollout() -> None:
     await machines.require_fleet(ch.get_client(), gate)
 
 
-async def require_derived_rollout(input: ErasureRequestInput) -> None:
-    """A confirmation of a preview whose record holds a derived document, memory or
-    shadow row, other than a decision, in any state (a kept row's earlier versions are
-    scrubbed too), is accepted only once every live replica runs the step that judges
-    them (`PERSON_DERIVED_MIGRATION`): a build before it would resume the saga without
-    `speaker.derived` and pass its census with the rows left. Until then a retryable 503
-    `rollout_incomplete`, nothing erased; the preview is served meanwhile. The record is
-    read only while the fleet is behind."""
-    if await machines.fleet_at(ch.get_client(), PERSON_DERIVED_MIGRATION):
+async def _require_preview_rollout(
+    input: ErasureRequestInput,
+    migration: int,
+    holds: Callable[[str, str, Sequence[str]], Awaitable[bool]],
+) -> None:
+    """A confirmation whose preview record holds a row `holds` finds, in any state, is
+    accepted only once every live replica runs `migration`; until then a retryable 503
+    `rollout_incomplete`, nothing erased, while the preview is served. The record is read
+    only while the fleet is behind."""
+    if await machines.fleet_at(ch.get_client(), migration):
         return
     scope = parse_speaker_scope(input.scope_value)
-    if scope.preview_id and await speaker_derived.holds_derived(
-        input.org, scope.preview_id, scope.namespaces
-    ):
-        await machines.require_fleet(ch.get_client(), PERSON_DERIVED_MIGRATION)
+    if scope.preview_id and await holds(input.org, scope.preview_id, scope.namespaces):
+        await machines.require_fleet(ch.get_client(), migration)
+
+
+async def require_derived_rollout(input: ErasureRequestInput) -> None:
+    """A preview record holding a derived document, memory or shadow row, other than a
+    decision (a kept row's earlier versions are scrubbed too), waits for the step that
+    judges them (`PERSON_DERIVED_MIGRATION`): a build before it would resume the saga
+    without `speaker.derived` and pass its census with the rows left."""
+    await _require_preview_rollout(input, PERSON_DERIVED_MIGRATION, speaker_derived.holds_derived)
 
 
 async def require_per_item_rollout(input: ErasureRequestInput) -> None:
-    """A confirmation of a preview whose record holds a per-item derived row (one stored
-    in a mirror, or whose label carries items), in any state, is accepted only once every
-    live replica tells such rows apart (`PERSON_PER_ITEM_MIGRATION`): a build before it
-    would count the row in the receipt's derived figures and record it outside its reach
-    for any admin to list. Until then a retryable 503 `rollout_incomplete`, nothing
-    erased; the preview is served meanwhile. The record is read only while the fleet is
-    behind."""
-    if await machines.fleet_at(ch.get_client(), PERSON_PER_ITEM_MIGRATION):
-        return
-    scope = parse_speaker_scope(input.scope_value)
-    if scope.preview_id and await speaker_derived.holds_per_item(
-        input.org, scope.preview_id, scope.namespaces
-    ):
-        await machines.require_fleet(ch.get_client(), PERSON_PER_ITEM_MIGRATION)
+    """A preview record holding a per-item derived row (one stored in a mirror, or whose
+    label carries items) waits until every replica tells such rows apart
+    (`PERSON_PER_ITEM_MIGRATION`): a build before it would count the row in the receipt's
+    derived figures and record it outside its reach for any admin to list."""
+    await _require_preview_rollout(input, PERSON_PER_ITEM_MIGRATION, speaker_derived.holds_per_item)
 
 
 async def require_reference_rollout() -> None:
@@ -1399,9 +1397,7 @@ async def _derived_fields(
 
 
 def _set_derived_counts(
-    out: ErasureStatusOutput | ErasureListRow,
-    fields: speaker_derived.DerivedFields,
-    counts: Mapping[str, int],
+    out: ErasureStatusOutput | ErasureListRow, fields: speaker_derived.DerivedFields
 ) -> None:
     """A person receipt's derived counts, and for a platform admin alone the mirror lines
     that count its per-item rows: no other reader learns such a row exists."""
@@ -1411,8 +1407,7 @@ def _set_derived_counts(
     auth = auth_context.current_auth()
     if auth is None or authz.is_platform_admin(auth):
         out.mirror_lines = [
-            SpeakerReceiptMirror(code=code, derived=n)
-            for code, n in sorted(speaker_derived.line_counts(counts).items())
+            SpeakerReceiptMirror(code=code, derived=n) for code, n in sorted(fields.lines.items())
         ]
 
 
@@ -1425,7 +1420,7 @@ async def _set_derived_fields(
     out.derived_line = DERIVED_LINE
     found = await _derived_fields("erasure.status", org, {out.erasure_id: counts})
     fields = found[out.erasure_id]
-    _set_derived_counts(out, fields, counts)
+    _set_derived_counts(out, fields)
     out.held_derived = [HeldDerived(namespace=ns, source_uri=uri) for ns, uri in fields.held]
 
 
@@ -1736,7 +1731,7 @@ async def _erasure_list(input: ErasureListInput) -> ErasureListOutput:
         if row_out.erasure_id in counts:
             _set_speaker_counts(row_out, counts[row_out.erasure_id])
         if row_out.erasure_id in derived:
-            _set_derived_counts(row_out, derived[row_out.erasure_id], counts[row_out.erasure_id])
+            _set_derived_counts(row_out, derived[row_out.erasure_id])
         if (f := fields.get(row_out.erasure_id)) is not None:
             _set_hold_fields(row_out, f)
     return out

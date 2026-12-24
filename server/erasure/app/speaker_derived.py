@@ -93,9 +93,10 @@ REVISION_KEY: Final = "revision:"
 # On a done erase wait row: its document was revised during the hold, so the release
 # deleted only the revisions up to the one judged and the receipt counts it nowhere.
 KEPT_KEY: Final = "kept"
-# On a wait row of a per-item document: the receipt neither names it nor counts its
-# release, as it counts the row only on its mirror line.
-PER_ITEM_KEY: Final = "per_item"
+# On a wait row of a per-item document: this prefix and its mirror line ('' for none).
+# The receipt neither names it nor counts its release in a derived figure; the release
+# counts on its line alone.
+PER_ITEM_KEY: Final = "per_item:"
 # A saga count of the per-item rows erased, scrubbed or left outside on one mirror line:
 # this prefix and the mirror's code.
 LINE_COUNT: Final = "mirror_derived:"
@@ -327,38 +328,84 @@ class _Labels:
         return label_set_id in ids
 
 
-async def _with_items(org: str, rows: Iterable[_Found]) -> None:
-    """Each of `rows` with its items (`_Found.per_item`): a mirror's row its mirror, a
-    shadow row whose label set carries items those items, read once for every row. A set
-    that does not load as many items as it counts, or holds the retired marker, and a
-    label set the read does not find, carry the retired marker too: no list admits it."""
-
-    def labelled(f: _Found) -> bool:
-        target = target_of(f.namespace)
-        return is_shadow(f.namespace) and bool(f.label_set_id) and not is_mirror_name(target)
-
-    rows = list(rows)
-    shadows = sorted({f.namespace for f in rows if labelled(f)})
-    held = await namespace_labels.shadow_sets(org, shadows) if shadows else {}
-    sets = {(shadow, s.label_set_id): s for shadow, of in held.items() for s in of}
-    loaded = await namespace_labels.item_sets(
-        org, {s.item_set_id for s in sets.values() if s.item_set_id}
+def _labelled(f: _Found) -> bool:
+    """Whether `f` is a shadow row with a label outside a mirror: one whose label set may
+    carry items."""
+    return (
+        is_shadow(f.namespace)
+        and bool(f.label_set_id)
+        and not is_mirror_name(target_of(f.namespace))
     )
-    for f in rows:
-        items: tuple[ItemRef, ...] = ()
-        if labelled(f):
+
+
+async def _label_sets(
+    org: str, rows: Sequence[_Found]
+) -> dict[tuple[str, int], namespace_labels.ShadowSet]:
+    """(shadow, label set id) -> the label set of each labelled row of `rows`. This
+    process's copy of a shadow's sets may predate a set another replica added since, so
+    the shadows a row's set is missing from are read again, once, without the copy."""
+    wanted = {(f.namespace, f.label_set_id) for f in rows if _labelled(f)}
+    if not wanted:
+        return {}
+
+    async def read(shadows: Iterable[str]) -> dict[tuple[str, int], namespace_labels.ShadowSet]:
+        held = await namespace_labels.shadow_sets(org, sorted(shadows))
+        return {(shadow, s.label_set_id): s for shadow, sets in held.items() for s in sets}
+
+    found = await read({shadow for shadow, _id in wanted})
+    if missed := {shadow for shadow, i in wanted if (shadow, i) not in found}:
+        for shadow in missed:
+            namespace_labels.drop_shadow_sets(org, shadow)
+        found |= await read(missed)
+    return found
+
+
+async def _per_item_admitted(org: str, rows: Sequence[_Found]) -> frozenset[ItemRef]:
+    """Each of `rows` with its items (`_Found.per_item`), and the items of those with a
+    basis that the request's per-item check admits, a page of rows (`BATCH`) at a time:
+    one load of the page's item sets and one check of its distinct items (none under a
+    `none` ceiling, where no item is checked). A row stored in a mirror has its mirror;
+    a shadow row whose label set carries an item set has its items. A set that does not
+    load as many items as it counts, or holds the retired marker, one past the item rows
+    a preview loads (`LABEL_ITEM_ROWS_LOADED_MAX`, charged by count before the load, as a
+    read charges them), and a label set not found carry the retired marker too: no list
+    admits them, so the row is hidden."""
+    sets = await _label_sets(org, rows)
+    left = label_scope.LABEL_ITEM_ROWS_LOADED_MAX
+    loaded: dict[int, tuple[ItemRef, ...]] = {}
+    admitted: set[ItemRef] = set()
+    for start in range(0, len(rows), BATCH):
+        page = rows[start : start + BATCH]
+        new: set[int] = set()
+        for f in page:
             s = sets.get((f.namespace, f.label_set_id))
-            items = loaded.get(s.item_set_id, ()) if s is not None else (RETIRED_ITEM,)
-            if s is not None and s.item_set_id and len(items) != s.item_count:
-                items = (*items, RETIRED_ITEM)
-        if per_item_rows.is_per_item(f.namespace, items):
-            f.per_item = per_item_rows.row_items(f.namespace, items)
+            if s is None or not s.item_set_id or s.item_set_id in loaded or s.item_set_id in new:
+                continue
+            if 0 < s.item_count <= left:
+                left -= s.item_count
+                new.add(s.item_set_id)
+        if new:
+            loaded |= await namespace_labels.item_sets(org, new)
+        for f in page:
+            items: tuple[ItemRef, ...] = ()
+            if _labelled(f):
+                s = sets.get((f.namespace, f.label_set_id))
+                if s is None:
+                    items = (RETIRED_ITEM,)
+                elif s.item_set_id:
+                    items = loaded.get(s.item_set_id, ())
+                    if not items or len(items) != s.item_count:
+                        items = (*items, RETIRED_ITEM)
+            if per_item_rows.is_per_item(f.namespace, items):
+                f.per_item = per_item_rows.row_items(f.namespace, items)
+        admitted |= await _items_admitted(org, [f for f in page if f.basis is not None])
+    return frozenset(admitted)
 
 
-async def _items_admitted(org: str, rows: Iterable[_Found]) -> frozenset[ItemRef]:
+async def _items_admitted(org: str, rows: Sequence[_Found]) -> frozenset[ItemRef]:
     """The items of `rows` the request's per-item check admits, checked in one call; none
     under a `none` ceiling, where no item is checked."""
-    wanted = per_item_rows.distinct_items(list(rows))
+    wanted = per_item_rows.distinct_items(rows)
     if not wanted or not label_scope.lets_in_per_item():
         return frozenset()
     return await namespace_labels.items_admitted(org, wanted)
@@ -379,13 +426,14 @@ async def finish_blocks(
     both are dropped. A row several blocks found is judged on all their sources, listed and
     counted in the first of them by namespace, and recorded in each, so a confirmation that
     leaves one of their namespaces out still judges it. A per-item row with a basis that
-    the request's per-item check does not admit (`per_item_rows`: one stored in a mirror
-    never is) is `per_item`: in no figure of a block, counted only on the mirror line
-    `line_of` picks of `lines` (the mirror codes in reach), and on none when none holds
-    its items. Any other row with a basis is `outside` when its namespace is outside the
-    erasure's reach (`in_reach`, the reach the request will carry), `hidden` (counted in
-    `more`) where the caller may not read it, and listed up to LISTED_MAX of each kind a
-    block, the rest `past_cap`. Every per-item row is recorded with its line."""
+    the request's per-item check does not admit (`_per_item_admitted`, a page of rows at a
+    time; one stored in a mirror never is) is `per_item`: in no figure of a block, counted
+    only on the mirror line `line_of` picks of `lines` (the mirror codes in reach), and
+    on none when none holds its items. Any other row with a basis is `outside` when its
+    namespace is outside the erasure's reach (`in_reach`, the reach the request will
+    carry), `hidden` (counted in `more`) where the caller may not read it, and listed up
+    to LISTED_MAX of each kind a block, the rest `past_cap`. Every per-item row is
+    recorded with its line."""
     decisions = set().union(*(f.decisions for f in finders))
     merged: dict[str, _Found] = {}
     blocks_of: dict[str, list[str]] = defaultdict(list)  # record key -> block namespaces
@@ -400,8 +448,7 @@ async def finish_blocks(
                 merged[key].merge(f)
             else:
                 merged[key] = dataclasses.replace(f, sources=set(f.sources))
-    await _with_items(org, merged.values())
-    checked = await _items_admitted(org, (f for f in merged.values() if f.basis is not None))
+    checked = await _per_item_admitted(org, [f for _key, f in sorted(merged.items())])
     labels = _Labels(org)
     out = {f.namespace: BlockRows() for f in finders}
     per_kind: dict[tuple[str, str], int] = defaultdict(int)
@@ -516,12 +563,19 @@ class _Pending:
         return {PER_ITEM: True, LINE: self.line} if self.per_item else {}
 
 
-def _marked(kind: DerivedKind, ns: str, key: str, v: Mapping[str, Any], **kw: Any) -> _Pending:
-    """A row as a recorded value (`v`) names it, per-item or not."""
+def _marked(
+    kind: DerivedKind,
+    ns: str,
+    key: str,
+    v: Mapping[str, Any],
+    *,
+    runs: frozenset[str] = frozenset(),
+) -> _Pending:
+    """A row as a recorded value (`v`) names it, per-item or not, judged against `runs`."""
     sources = {(str(n), str(u)) for n, u in v.get("sources") or ()}
     per_item = bool(v.get(PER_ITEM))
     line = str(v.get(LINE) or "") if per_item else ""
-    return _Pending(kind, ns, key, sources, per_item=per_item, line=line, **kw)
+    return _Pending(kind, ns, key, sources, runs, per_item=per_item, line=line)
 
 
 def _pending(rows: Iterable[Item]) -> dict[str, list[_Pending]]:
@@ -1090,7 +1144,7 @@ async def _wait(
         decision_keys={
             str(v["uri"]): [
                 *(f"{REVISION_KEY}{r}" for r in _wait_revisions(v)),
-                *([PER_ITEM_KEY] if v.get(PER_ITEM) else []),
+                *([f"{PER_ITEM_KEY}{v.get(LINE) or ''}"] if v.get(PER_ITEM) else []),
             ]
             for _k, v in group
         },
@@ -1134,7 +1188,8 @@ async def _counts(run: saga.SpeakerRun) -> tuple[dict[str, int], set[str]]:
     document is counted erased only at its release, by `status_fields`), and those outside
     the reach; and the namespaces where it erased or scrubbed a row, held ones included. A
     per-item row is in none of them: one erased, scrubbed or left outside is counted on
-    its mirror line alone (`LINE_COUNT`), and on none when it has none."""
+    its mirror line alone (`LINE_COUNT`), a held document only at its release, and on
+    none when it has none."""
     out = dict.fromkeys(sm.DERIVED_COUNT_KEYS, 0)
     reached: set[str] = set()
     async for rows in run.recorded(ITEM, None, limit=BATCH):
@@ -1143,7 +1198,7 @@ async def _counts(run: saga.SpeakerRun) -> tuple[dict[str, int], set[str]]:
             action, kind = v.get("action"), str(v.get("kind") or "")
             if v.get(PER_ITEM):
                 line = str(v.get(LINE) or "")
-                if line and action in ("erase", "scrub", "outside"):
+                if line and action in ("erase", "scrub", "outside") and not v.get("held"):
                     out[LINE_COUNT + line] = out.get(LINE_COUNT + line, 0) + 1
                 continue
             if action == "outside":
@@ -1240,23 +1295,41 @@ class DerivedFields:
     scrubbed: dict[str, int]
     outside: int
     held: list[tuple[str, str]]  # (namespace, address) still waiting, where readable
+    # mirror code -> the per-item rows counted on its line, released documents included
+    lines: dict[str, int] = field(default_factory=dict)
 
     @classmethod
     def of(
-        cls, counts: Mapping[str, int], held: list[tuple[str, str]], *, released: int = 0
+        cls,
+        counts: Mapping[str, int],
+        held: list[tuple[str, str]],
+        *,
+        released: int = 0,
+        released_lines: Mapping[str, int] | None = None,
     ) -> DerivedFields:
         """The saga's counts by kind, with `released` held documents erased at their
-        release, and `held`."""
+        release, and `held`; its mirror lines' counts, with the per-item documents
+        `released_lines` erased at their release on each line."""
         erased: dict[str, int] = {
             k: int(counts.get(f"derived_erased_{k}", 0)) for k in sm.DERIVED_KINDS
         }
         erased["document"] += released
+        lines = line_counts(counts)
+        for code, n in (released_lines or {}).items():
+            lines[code] = lines.get(code, 0) + n
         return cls(
             erased=erased,
             scrubbed={k: int(counts.get(f"derived_scrubbed_{k}", 0)) for k in sm.DERIVED_KINDS},
             outside=int(counts.get("derived_outside_scope", 0)),
             held=held,
+            lines=lines,
         )
+
+
+def _per_item_line(keys: Iterable[str]) -> str | None:
+    """The mirror line a wait row's `decision_keys` name for a per-item document ('' for
+    none), or None for any other document."""
+    return next((k.removeprefix(PER_ITEM_KEY) for k in keys if k.startswith(PER_ITEM_KEY)), None)
 
 
 async def status_fields(
@@ -1268,7 +1341,10 @@ async def status_fields(
     both only in namespaces the caller administers (`hold_waits.admin_namespaces`); a held
     document the caller cannot read is neither named nor counted, before or after its
     release, and neither is a kept one the release scrubs or one revised during its hold
-    (`KEPT_KEY`). A done wait row outlives the receipt (`DONE_KEPT_DAYS`)."""
+    (`KEPT_KEY`). A per-item document is neither named nor counted in a derived figure:
+    its release counts on its mirror line alone (`PER_ITEM_KEY`), whatever the caller
+    administers, since only a platform admin is answered the lines. A done wait row
+    outlives the receipt (`DONE_KEPT_DAYS`)."""
     rows = [
         r
         for r in await waits_store.derived_waits(org, sorted(counts))
@@ -1276,21 +1352,27 @@ async def status_fields(
     ]
     held: dict[str, list[tuple[str, str]]] = defaultdict(list)
     released: dict[str, int] = defaultdict(int)
+    lines: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
     if rows:
         namespaces = sorted({str(r["namespace"]) for r in rows})
         readable = await hold_waits.admin_namespaces(org, namespaces)
         for r in rows:
             eid, ns = str(r["erasure_id"]), str(r["namespace"])
-            if readable is None or ns not in readable:
+            keys = [str(k) for k in r.get("decision_keys") or ()]
+            erased = r["state"] == hold_waits.DONE and KEPT_KEY not in keys
+            if (line := _per_item_line(keys)) is not None:
+                if line and erased:
+                    lines[eid][line] += 1
                 continue
-            if PER_ITEM_KEY in (r.get("decision_keys") or ()):
+            if readable is None or ns not in readable:
                 continue
             if r["state"] != hold_waits.DONE:
                 held[eid].append((ns, str(r["source_uri"])))
-            elif KEPT_KEY not in (r.get("decision_keys") or ()):
+            elif erased:
                 released[eid] += 1
     return {
-        eid: DerivedFields.of(c, held[eid], released=released[eid]) for eid, c in counts.items()
+        eid: DerivedFields.of(c, held[eid], released=released[eid], released_lines=lines[eid])
+        for eid, c in counts.items()
     }
 
 

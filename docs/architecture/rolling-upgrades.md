@@ -13143,14 +13143,16 @@ in ClickHouse as before.
      `rollout_incomplete`, the text `machines.ROLLOUT_INCOMPLETE` and a retry in 30
      seconds, erasing nothing, until `machines.fleet_at` says every live process runs
      migration 400 (`handlers.require_per_item_rollout`); the preview is served
-     meanwhile. A writer of per-item label entries waits for this migration too, so no
-     row whose label carries items exists while N-1 runs; a row stored in a mirror can,
-     and N-1 has no gate: a confirmation sent to an N-1 replica counts such a row as any
-     derived row. The new answer and status fields (`mirrors[].derived`,
-     `mirror_lines`) are additions an N-1 client ignores. A rollback keeps the column,
-     which N-1 writes as 0 and never reads.
-     `tests/unit/test_speaker_derived_step.py` checks the gate; the mixed-version gate
-     does not check this rule.
+     meanwhile. No write stores a label that carries items yet. A row stored in a mirror
+     can exist while N-1 runs, and N-1 has no gate: a confirmation sent to an N-1 replica
+     counts such a row as any derived row. The new answer and status fields
+     (`mirrors[].derived`, `mirror_lines`) are additions an N-1 client ignores. A
+     rollback keeps the column, which N-1 writes as 0 and never reads: N-1's
+     `outside_rows.listed` and `counts` filter on no `per_item`, so its preview lists and
+     counts the rows N recorded with `per_item` = 1 to any admin of their namespace, as
+     it lists any row left outside. `tests/unit/test_speaker_derived_step.py` checks the
+     gate and `tests/unit/test_erasure_census_speaker.py` ties the constant to the file;
+     the mixed-version gate does not check this rule.
 
 ## What checks them
 

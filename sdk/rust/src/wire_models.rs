@@ -3011,12 +3011,8 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     ("entity.decide", &[("audience", "audience")]),
     ("entity.history", &[("audience", "audience")]),
     ("erasure.export", &[("audience", "audience")]),
-    (
-        "erasure.list",
-        &[("person_email", ""), ("audience", "audience")],
-    ),
+    ("erasure.list", &[("person_email", "")]),
     ("erasure.speaker_preview", &[("audience", "audience")]),
-    ("erasure.status", &[("audience", "audience")]),
     ("experiment.record", &[("audience", "audience")]),
     ("facts.list", &[("audience", "audience")]),
     ("facts.path", &[("audience", "audience")]),
