@@ -965,6 +965,7 @@ async def test_a_user_saga_rewrites_the_users_name_on_documents_after_every_step
     monkeypatch.setattr(pg, "enabled", lambda: postgres)
     monkeypatch.setattr(saga, "_do_step", recorded)
     monkeypatch.setattr("server.core.namespace_write_marks.bump", noop)
+    monkeypatch.setattr(saga, "pin_person_hashes", noop)  # no directory to read
     names = [name for name, _ in saga_steps.authority_steps(saga_steps.USER_STEPS)]
     copy = [] if postgres else [COPY]
     assert names[names.index(PEOPLE) :] == [PEOPLE, *copy] and names.count(PEOPLE) == 1

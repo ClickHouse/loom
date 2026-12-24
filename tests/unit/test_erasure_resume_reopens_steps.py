@@ -345,6 +345,7 @@ def _steps_over_a_ledger_row(
     monkeypatch.setattr(h, "_do_step", do_step)
     monkeypatch.setattr(eb, "all_backends", list)
     monkeypatch.setattr("server.core.namespace_write_marks.bump", _async_noop)
+    monkeypatch.setattr(h, "pin_person_hashes", _async_noop)  # no directory to read
     return ran, skipped, checkpoints
 
 

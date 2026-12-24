@@ -1145,7 +1145,9 @@ async def test_a_users_erasure_takes_a_head_naming_them_as_another_memorys_write
     spellings = await saga_steps.census_spellings(org, "user_id", bo)
 
     async def copied() -> int:
-        counts = await census.residue_census(org, "user_id", bo, ch=stores, spellings=spellings)
+        counts = await census.residue_census(
+            org, "user_id", bo, ch=stores, contact_keys=[], spellings=spellings
+        )
         return counts["copy:loom.memory_current"]
 
     assert await copied() == 1, "the census counted Bo's own memory, or not Ana's"

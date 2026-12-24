@@ -287,9 +287,11 @@ class Plane:
             return out
 
         async def decisions_among(
-            org: str, namespaces: Sequence[str], kind: str, ends: Sequence[str]
+            org: str, kind: str, groups: Sequence[tuple[str, Sequence[str]]]
         ) -> list[PairRow]:
-            p.bound.append(("decisions_among", list(namespaces)))
+            namespaces = [ns for ns, _ in groups]
+            ends = {e for _, group in groups for e in group}
+            p.bound.append(("decisions_among", namespaces))
             newest: dict[tuple[str, str, str, str], PairRow] = {}
             for r in p.pairs:
                 k = (r.namespace, r.left, r.right, r.decision_id)

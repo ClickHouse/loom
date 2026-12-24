@@ -184,6 +184,7 @@ from server.erasure.app.saga_steps import (
     PG_ONLY_STEPS,
     ErasureStepError,
     beside_holds,
+    census_contact_keys,
     census_spellings,
     erased_scope,
     folded_spellings,
@@ -645,14 +646,14 @@ async def replay(
 async def census(entry: Mapping[str, Any]) -> dict[str, int]:
     """The residue census of a completed erasure `entry` that `replay` ran again on a
     restored ClickHouse, per table, counted as its saga's `verify.residue` counts the
-    tables: a user's under every spelling the directory ties to them, a namespace scope
-    with its mirrors, a speaker's by its own census. It is bounded as the replay's steps
-    are, by the second the erasure was recorded in (`recorded_scope`): what the user wrote
-    after asking is not the erasure's to delete, and counting it would find residue on
-    every run. The document bucket is not counted: a restore does not take it back, so it
-    holds what the scope wrote after the erasure. Only `loom reconcile` of a deployment
-    with no other store calls it: over one that was not restored, it would count the
-    user's later writes too."""
+    tables: a user's under every spelling the directory ties to them and the person hashes
+    its saga pinned, a namespace scope with its mirrors, a speaker's by its own census. It
+    is bounded as the replay's steps are, by the second the erasure was recorded in
+    (`recorded_scope`): what the user wrote after asking is not the erasure's to delete,
+    and counting it would find residue on every run. The document bucket is not counted: a
+    restore does not take it back, so it holds what the scope wrote after the erasure.
+    Only `loom reconcile` of a deployment with no other store calls it: over one that was
+    not restored, it would count the user's later writes too."""
     input, row = _request(entry)
     scope_type = census_scope_type(input.scope_type)
     with erasure_mutations.recorded_scope(row["requested_at"]):
@@ -665,9 +666,11 @@ async def census(entry: Mapping[str, Any]) -> dict[str, int]:
         if input.scope_type == "namespace_list":
             scope = parse_namespace_list(input.scope_value)
         spellings = await census_spellings(input.org, scope_type, scope)
+        with pinning_in(row) if scope_type == "user_id" else contextlib.nullcontext():
+            contact_keys = await census_contact_keys(input.org, scope_type, scope)
         async with erased_scope(input.org, scope_type, scope) as expanded:
             return await erasure_census.residue_census(
-                input.org, scope_type, expanded, spellings=spellings
+                input.org, scope_type, expanded, spellings=spellings, contact_keys=contact_keys
             )
 
 

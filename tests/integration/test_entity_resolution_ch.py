@@ -433,10 +433,12 @@ async def test_a_user_erasure_leaves_no_pair_row_in_the_users_census(ch_client: 
     async with _in_process.stores() as ch:
         await entity_pairs.insert([row])
         before = await census.table_residue(
-            org, "user_id", spellings[0], ch=ch, spellings=spellings
+            org, "user_id", spellings[0], ch=ch, contact_keys=[], spellings=spellings
         )
         assert await steps_ledgers.scrub_entity_pairs_by_user(org, spellings) == 1
-        after = await census.table_residue(org, "user_id", spellings[0], ch=ch, spellings=spellings)
+        after = await census.table_residue(
+            org, "user_id", spellings[0], ch=ch, contact_keys=[], spellings=spellings
+        )
         [kept] = [
             r
             for r in await entity_pairs.decisions_among(org, "service", [(ns, list(e.ends))], ch=ch)

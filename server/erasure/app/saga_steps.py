@@ -723,16 +723,24 @@ async def pin_person_hashes(org: str, user_id: str, row: RequestRow) -> None:
     hashes = pinned_person_hashes(row)
     if hashes is None:
         hashes = await _verified_person_hashes(org, user_id)
-        row["detail"] = pin_detail(hashes)
+        row["detail"] = pin_detail(hashes, str(row.get("detail") or ""))
     if pg.enabled():
         await erasure_pg_ledger.pin_person_hashes(org, str(row["id"]), hashes)
 
 
-def pin_detail(hashes: Sequence[str] | None) -> str:
-    """The ledger row `detail` of a user saga that pins `hashes`; '' for None, no pin."""
+def pin_detail(hashes: Sequence[str] | None, detail: str = "") -> str:
+    """The ledger row `detail` of a user saga that pins `hashes`, with every other key of
+    `detail` kept, such as a run's record of the copies it reached (`receipts.with_reach`);
+    `detail` as it is for None, no pin."""
     if hashes is None:
-        return ""
-    return json.dumps({PINNED_PERSON_HASHES: list(hashes)}, separators=(",", ":"))
+        return detail
+    try:
+        kept = json.loads(detail) if detail else {}
+    except ValueError:
+        kept = {}
+    if not isinstance(kept, dict):
+        kept = {}
+    return json.dumps({**kept, PINNED_PERSON_HASHES: list(hashes)}, separators=(",", ":"))
 
 
 @contextmanager

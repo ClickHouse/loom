@@ -200,7 +200,7 @@ async def _differents(
             ends[(ns, kind)].update(h.address for h in held)
     out: dict[tuple[str, str], set[tuple[str, str]]] = {}
     for (ns, kind), addresses in ends.items():
-        rows = await pairs_store.decisions_among(org, [ns], kind, sorted(addresses))
+        rows = await pairs_store.decisions_among(org, kind, [(ns, sorted(addresses))])
         out[(ns, kind)] = {r.ends for r in rows if r.state == "different"}
     return out
 

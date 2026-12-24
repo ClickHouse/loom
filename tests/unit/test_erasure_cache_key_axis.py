@@ -168,6 +168,7 @@ async def test_user_saga_runs_the_cache_steps_after_the_tombstone_with_no_commun
     monkeypatch.setattr(h, "_do_step", fake_do_step)
     monkeypatch.setattr(eb, "all_backends", list)
     monkeypatch.setattr("server.core.namespace_write_marks.bump", _noop)
+    monkeypatch.setattr(h, "pin_person_hashes", _noop)  # no directory to read
     await h._saga_user_id("o", "alice", completed=set(), row={})
     for step in ("graph_links.delete", "llm_response_cache.delete", "ask_precedents.delete"):
         assert step in calls, step

@@ -18,6 +18,7 @@ ClickHouse restore still key them once the directory unties the emails."""
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 import pytest
@@ -486,19 +487,19 @@ async def test_the_keys_are_the_verified_emails_and_match_a_record_and_a_speaker
 async def test_a_root_rotation_keeps_the_keys_a_record_written_before_it_holds(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The entity hash key is sealed under the root secret, never derived from it: after
+    """The entity hash key is sealed under the sealing root, never derived from it: after
     the root is replaced, the key's row resealed with the old root as the previous one,
     and the previous one unset, the person keys a user erasure binds and the match key of
     a verified login are those a record written before the rotation holds, so the erasure
     still finds the record and a mention of the login still reaches it."""
     from server.auth import aliases
     from server.cli import secrets as cli_secrets
-    from server.core import sealed_keys
+    from server.core import sealed_columns, sealed_keys
     from server.core.secrets_at_rest import seal
     from server.settings import settings
 
-    monkeypatch.setattr(settings, "jwt_secret", "old-root")
-    monkeypatch.setattr(settings, "jwt_secret_previous", "")
+    monkeypatch.setattr(settings, "sealing_secret", "old-root")
+    monkeypatch.setattr(settings, "sealing_secret_previous", "")
     table = {"sealed": seal(entity_key.KEY.purpose, "cd" * 32)}
 
     async def stored(key: Any, **_: Any) -> str:
@@ -518,17 +519,15 @@ async def test_a_root_rotation_keeps_the_keys_a_record_written_before_it_holds(
     values = {"email": ["ana@acme.com"], "login": ["ana-l"]}
     await entity_key.ensure()
     before = ek.record_input(ORG, "employee", spec, key="ana", match_values=values)
-    monkeypatch.setattr(settings, "jwt_secret", "new-root")
-    monkeypatch.setattr(settings, "jwt_secret_previous", "old-root")
+    monkeypatch.setattr(settings, "sealing_secret", "new-root")
+    monkeypatch.setattr(settings, "sealing_secret_previous", "old-root")
     [(path, purpose)] = [
-        (path, purpose)
-        for t, _column, path, purpose, _where in cli_secrets.SEALED
-        if t == entity_key.KEY.table
+        (c.path, c.purpose) for c in sealed_columns.STORED if c.table == entity_key.KEY.table
     ]
     resealed, opens = cli_secrets._resealed_value(table["sealed"], path, purpose)
     assert opens and resealed is not None
     table["sealed"] = resealed
-    monkeypatch.setattr(settings, "jwt_secret_previous", "")
+    monkeypatch.setattr(settings, "sealing_secret_previous", "")
     monkeypatch.setattr(keyed_hash, "_label_keys", {})  # a process started after it
     assert await saga_steps.verified_contact_keys(ORG, "ana") == list(before.person_keys)
     after = ek.record_input(ORG, "employee", spec, key="ana", match_values=values)
@@ -616,11 +615,16 @@ async def test_a_user_saga_pins_its_keys_so_its_census_counts_a_record_left_afte
     async def nothing(*a: Any, **kw: Any) -> Any:
         return 0
 
+    async def unheld(org: str, scope_type: str, scope: Any, run: Any, **kw: Any) -> int:
+        return int(await run())
+
     steps = (
         ("entity.erase_person", saga_steps._step_erase_entity_person_by_user),
         ("personal.retire", retire),
+        (saga_steps.DOCUMENT_PEOPLE_STEP, nothing),
     )
     monkeypatch.setattr(saga, "USER_STEPS", steps)
+    monkeypatch.setattr(saga, "beside_holds", unheld)  # no legal hold to read
     monkeypatch.setattr(saga_steps, "erase_entity_person", erase)
     monkeypatch.setattr(saga_steps, "folded_spellings", folded)
     monkeypatch.setattr(census, "residue_census", residue)
@@ -683,6 +687,20 @@ async def test_the_saga_pins_once_and_records_the_pin_in_its_postgres_ledger_row
     with saga_steps.pinning_in(unpinned):
         assert await saga_steps.verified_contact_keys(ORG, "ana") == []
     assert unpinned["detail"] == ""
+
+
+def test_a_pin_keeps_the_other_keys_of_the_ledger_detail() -> None:
+    """A run's record of the copies it reached shares the ledger row's `detail` with the
+    pin: a saga that an earlier build's run left with such a record keeps it when pinned."""
+    from datetime import datetime
+
+    from server.erasure.domain import receipts
+
+    detail = receipts.with_reach("", [], datetime(2026, 1, 2))
+    pinned = json.loads(saga_steps.pin_detail(["h1"], detail))
+    assert pinned == {**json.loads(detail), saga_steps.PINNED_PERSON_HASHES: ["h1"]}
+    assert saga_steps.pin_detail(None, detail) == detail
+    assert saga_steps.pin_detail(None) == ""
 
 
 async def test_a_replay_after_a_clickhouse_restore_keys_the_hashes_the_saga_pinned(
