@@ -554,7 +554,7 @@ The code index's network git (clone, fetch, ls-remote, submodule update) through
 | --- | --- | --- | --- | --- |
 | `LOOM_CODE_COMPACT_AFTER_BULK_ROWS` | `int` | `10000` |  | A bulk `loom code` pass that wrote at least this many chunk rows ends by compacting the prefix/twin vector tables past code_compact_min_ratio. 0 = off; loom.code_chunks is compacted only by the CLI. |
 | `LOOM_CODE_COMPACT_MIN_RATIO` | `float` | `1.5` |  | Copies per key (active rows / distinct keys) at which a code vector table is OPTIMIZE ... FINAL'd. |
-| `LOOM_CODE_TWIN_PURGE_INTERVAL_SECONDS` | `int` | `21600` |  | Seconds between the ingest pass's purges of a namespace's prefix twin, which drop the rows FINAL no longer serves (older copies, dropped keys) written up to this long ago. 0 = off; otherwise at least an hour and `code_ingest_max_pass_seconds`, longer than a writer holds a chunk row it built before it inserts it. |
+| `LOOM_CODE_TWIN_PURGE_INTERVAL_SECONDS` | `int` | `21600` |  | Seconds between the ingest pass's purges of the prefix twin rows FINAL no longer serves. 0 = off; otherwise at least 3600 and `code_ingest_max_pass_seconds`. |
 | `LOOM_CODE_TWIN_PURGE_MIN_RATIO` | `float` | `1.5` |  | Rows per live key at which the ingest pass purges a namespace's prefix twin. |
 
 ### An index another Loom instance ships

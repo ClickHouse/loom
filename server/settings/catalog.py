@@ -1943,10 +1943,8 @@ class CodeSettings(BaseModel):
     # Copies per key (active rows / distinct keys) at which a code vector table
     # is OPTIMIZE ... FINAL'd.
     code_compact_min_ratio: float = Field(default=1.5, gt=0.0)
-    # Seconds between the ingest pass's purges of a namespace's prefix twin, which drop the
-    # rows FINAL no longer serves (older copies, dropped keys) written up to this long ago.
-    # 0 = off; otherwise at least an hour and `code_ingest_max_pass_seconds`, longer than a
-    # writer holds a chunk row it built before it inserts it.
+    # Seconds between the ingest pass's purges of the prefix twin rows FINAL no longer
+    # serves. 0 = off; otherwise at least 3600 and `code_ingest_max_pass_seconds`.
     code_twin_purge_interval_seconds: int = Field(default=21600, ge=0)
     # Rows per live key at which the ingest pass purges a namespace's prefix twin.
     code_twin_purge_min_ratio: float = Field(default=1.5, gt=1.0)

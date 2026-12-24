@@ -3,9 +3,10 @@
 On clickhouse-local, the purge leaves one row per key the twin and `loom.code_chunks` both
 serve and the rows written since its cutoff, every column of a kept row as it was, and
 another namespace's rows; a key the twin serves and the index dropped goes, and below the
-ratio nothing is written. On fakes, the pass step records its time before it purges, runs
-once an interval per namespace, and reports a failed purge as a pass error. The interval
-setting refuses a value shorter than a pass."""
+ratio nothing is written. On fakes, each statement ends by the purge's stop, and the pass
+step records its time before it purges, runs once an interval per namespace, ends by the
+pass's deadline and reports a failed purge as a pass error. The interval setting refuses a
+value shorter than a pass."""
 
 from __future__ import annotations
 
@@ -29,7 +30,8 @@ from server.core.ch import statement_timeout_var
 from server.core.vectors import code_tables as vt
 from server.settings import settings
 from server.settings.catalog import CodeSettings
-from server.workers.registry import DEADLINE_CAP_SECONDS
+from server.workers import pass_context
+from server.workers.registry import pass_deadline_seconds
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 from tests.unit.clock_fake import ManualClock
 
@@ -139,6 +141,14 @@ def _stored(rows: list[dict[str, Any]]) -> list[tuple[str, int, bool]]:
     return [(r["path"], int(r["version"]), bool(r["dead"])) for r in rows]
 
 
+def _purge(
+    ch: Any, cutoff: int = CUTOFF, ratio: float = 1.5, *, stop_at: float | None = None
+) -> Any:
+    """The test twin's purge, with ten minutes to run unless `stop_at` says otherwise."""
+    stop = time.monotonic() + 600 if stop_at is None else stop_at
+    return CodeRepo(ch).purge_twin("o", "n", LABEL, cutoff, ratio, stop_at=stop)
+
+
 @local_only
 async def test_the_purge_leaves_one_row_per_served_key_and_the_rows_since_its_cutoff(
     twin_configured: None, tmp_path: Path
@@ -147,7 +157,7 @@ async def test_the_purge_leaves_one_row_per_served_key_and_the_rows_since_its_cu
     served = await ch.query_all(SERVED, {"ns": "n"})
     other = await ch.query_all(STORED, {"ns": "other"})
 
-    assert await CodeRepo(ch).purge_twin("o", "n", LABEL, CUTOFF, 1.5) == (12, 5)
+    assert await _purge(ch) == (12, 5)
 
     # Every column of each kept key as it was; the key the index dropped is gone.
     assert await ch.query_all(SERVED, {"ns": "n"}) == [
@@ -163,7 +173,7 @@ async def test_the_purge_leaves_one_row_per_served_key_and_the_rows_since_its_cu
     ]
     assert await ch.query_all(STORED, {"ns": "other"}) == other
     # Five rows over four live keys are below the ratio: nothing is written.
-    assert await CodeRepo(ch).purge_twin("o", "n", LABEL, CUTOFF + 10, 1.5) is None
+    assert await _purge(ch, CUTOFF + 10) is None
     assert _stored(await ch.query_all(STORED, {"ns": "n"})) == stored
 
 
@@ -174,13 +184,15 @@ async def test_below_the_ratio_the_purge_writes_nothing(
     ch = await _twin(tmp_path)
     stored = await ch.query_all(STORED, {"ns": "n"})
     # 12 rows over 5 live keys
-    assert await CodeRepo(ch).purge_twin("o", "n", LABEL, CUTOFF, 3.0) is None
+    assert await _purge(ch, ratio=3.0) is None
     assert await ch.query_all(STORED, {"ns": "n"}) == stored
 
 
 async def test_the_purge_refuses_a_label_that_is_not_a_twin(twin_configured: None) -> None:
     with pytest.raises(ValueError, match="not a configured prefix twin"):
-        await CodeRepo(SimpleNamespace()).purge_twin("o", "n", BASE, 1, 1.5)
+        await CodeRepo(SimpleNamespace()).purge_twin(
+            "o", "n", BASE, 1, 1.5, stop_at=time.monotonic() + 600
+        )
 
 
 def test_the_copy_names_every_twin_column_once_and_aliases_none() -> None:
@@ -195,16 +207,26 @@ def test_the_copy_names_every_twin_column_once_and_aliases_none() -> None:
 
 
 class _Statements:
-    """The statements a purge sends, over a twin heavy enough to purge."""
+    """The statements a purge sends, over a twin heavy enough to purge, and the deadline
+    each runs under; each takes `takes` seconds of `clock`."""
 
-    def __init__(self) -> None:
+    def __init__(self, clock: ManualClock | None = None, takes: float = 0.0) -> None:
         self.sent: list[str] = []
+        self.bounds: list[float | None] = []
+        self.clock, self.takes = clock, takes
+
+    def _send(self, sql: str) -> None:
+        self.sent.append(sql)
+        self.bounds.append(statement_timeout_var.get())
+        if self.clock is not None:
+            self.clock.advance(self.takes)
 
     async def query_one(self, sql: str, params: dict[str, Any]) -> dict[str, int]:
+        self._send(sql)
         return {"rows": 12, "live": 5}
 
     async def execute(self, sql: str, params: dict[str, Any], **_: Any) -> None:
-        self.sent.append(sql)
+        self._send(sql)
 
 
 async def test_the_copy_keeps_the_keys_the_base_labels_own_table_serves(
@@ -215,10 +237,10 @@ async def test_the_copy_keeps_the_keys_the_base_labels_own_table_serves(
     vt.reset()
     ch = _Statements()
     try:
-        assert await CodeRepo(ch).purge_twin("o", "n", LABEL, CUTOFF, 1.5) == (12, 5)
+        assert await _purge(ch) == (12, 5)
     finally:
         vt.reset()
-    copy, delete = ch.sent
+    _weight, copy, delete = ch.sent
     assert "SELECT path, chunk_id FROM loom.code_chunks_large FINAL" in copy
     assert delete.startswith("DELETE FROM loom.code_chunks_prefix")
 
@@ -235,11 +257,28 @@ async def test_a_lease_lost_after_the_copy_stops_the_delete(twin_configured: Non
     token = write_fence.set(fence)
     try:
         with pytest.raises(RuntimeError, match="lease lost"):
-            await CodeRepo(ch).purge_twin("o", "n", LABEL, CUTOFF, 1.5)
+            await _purge(ch)
     finally:
         write_fence.reset(token)
-    (copy,) = ch.sent
+    _weight, copy = ch.sent
     assert copy.startswith("INSERT INTO loom.code_chunks_prefix")
+
+
+async def test_each_statement_ends_by_the_purges_stop(
+    twin_configured: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = ManualClock(0.0)
+    monkeypatch.setattr(pt_store.time, "monotonic", clock.monotonic)
+    ch = _Statements(clock, takes=30.0)
+    await _purge(ch, stop_at=100.0)
+    # The time left when each is sent, not the purge's whole span three times.
+    assert ch.bounds == [100.0, 70.0, 40.0]
+
+    late = _Statements(clock, takes=30.0)
+    with pytest.raises(TimeoutError):
+        await _purge(late, stop_at=clock.monotonic() + 50.0)
+    # The delete is not sent once the stop has passed.
+    assert len(late.sent) == 2
 
 
 class _Repo:
@@ -256,10 +295,11 @@ class _Repo:
         self.calls.append(("state", org, ns, key, value))
 
     async def purge_twin(
-        self, org: str, ns: str, label: str, cutoff: int, ratio: float
+        self, org: str, ns: str, label: str, cutoff: int, ratio: float, *, stop_at: float
     ) -> tuple[int, int] | None:
-        # The deadline its statements run under.
-        self.calls.append(("purge", org, ns, label, cutoff, ratio, statement_timeout_var.get()))
+        # The seconds its statements have left.
+        left = round(stop_at - time.monotonic())
+        self.calls.append(("purge", org, ns, label, cutoff, ratio, left))
         if self.fails:
             raise RuntimeError("down")
         return 12, 5
@@ -285,6 +325,7 @@ async def test_the_step_records_its_time_then_purges_each_twin_once_an_interval(
     repo = _Repo(last=str(int(NOW) - 7200))
     with caplog.at_level("INFO", logger=twin_purge.__name__):
         assert not (await _step(repo, monkeypatch)).errors
+    # Outside a pass, `code_compaction_timeout_s` bounds the purge.
     ratio, deadline = settings.code_twin_purge_min_ratio, settings.code_compaction_timeout_s
     assert repo.calls == [
         ("state", "o", "n", "twin_purge", str(int(NOW))),
@@ -297,19 +338,25 @@ async def test_the_step_records_its_time_then_purges_each_twin_once_an_interval(
     assert not recent.calls
 
 
-async def test_the_statements_end_by_the_pass_budgets_stop(
+async def test_a_purge_started_by_the_budgets_stop_ends_by_the_passs_deadline(
     twin_configured: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(settings, "code_twin_purge_interval_seconds", 3600)
     started = time.monotonic()
-    repo = _Repo()
-    await _step(repo, monkeypatch, PassBudget(started, started + 100))
-    (state, purge) = repo.calls
-    assert state[0] == "state" and 0 < purge[-1] <= 100
-    # A budget already spent leaves the purge, and its time, to a later pass.
-    spent = _Repo()
-    await _step(spent, monkeypatch, PassBudget(started, started - 1))
-    assert not spent.calls
+    ctx = pass_context.begin("code_ingest")
+    try:
+        ctx.deadline_at = started + 200
+        repo = _Repo()
+        # A second before the budget's stop, the purge still has the deadline's tail.
+        await _step(repo, monkeypatch, PassBudget(started, started + 1))
+        (state, purge) = repo.calls
+        assert state[0] == "state" and 190 <= purge[-1] <= 200
+        # A budget already spent leaves the purge, and its time, to a later pass.
+        spent = _Repo()
+        await _step(spent, monkeypatch, PassBudget(started, started - 1))
+        assert not spent.calls
+    finally:
+        pass_context.clear()
 
 
 @pytest.mark.parametrize("interval, twin", [(0, True), (3600, False)])
@@ -360,5 +407,7 @@ def test_the_interval_is_off_or_at_least_an_hour_and_a_pass(
     else:
         with pytest.raises(ValidationError, match="must be 0, or at least 3600"):
             load()
-    # The hour covers the other chunk writers, which stop at the supervisor's cap.
-    assert DEADLINE_CAP_SECONDS < 3600
+
+
+def test_the_hour_covers_embed_recovery_the_other_chunk_writer() -> None:
+    assert pass_deadline_seconds("code_embed_recovery") < 3600

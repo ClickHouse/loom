@@ -4,10 +4,14 @@ served rows, and the purge of the twin rows FINAL no longer serves (see
 
 from __future__ import annotations
 
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 
 from server.code.domain.index.prefix_twin import TWIN_COLUMNS
 from server.code.store.index.base import CodeRepoBase, _fenced
+from server.core.ch import statement_timeout
 from server.core.vectors.code_tables import code_vector_table, mapping
 from server.core.vectors.prefix import parse_prefix_label
 
@@ -86,31 +90,44 @@ SETTINGS lightweight_deletes_sync = 0"""
     return copy, delete
 
 
+@contextmanager
+def _until(stop_at: float) -> Iterator[None]:
+    """The statements of the block end by `stop_at` (`time.monotonic()`); past it, the block
+    raises TimeoutError before it sends one."""
+    left = stop_at - time.monotonic()
+    if left <= 0:
+        raise TimeoutError("the purge's time ran out")
+    with statement_timeout(left):
+        yield
+
+
 class PrefixTwinMixin(CodeRepoBase):
     async def purge_twin(
-        self, org: str, ns: str, label: str, cutoff: int, min_ratio: float
+        self, org: str, ns: str, label: str, cutoff: int, min_ratio: float, *, stop_at: float
     ) -> tuple[int, int] | None:
         """Purge `label`'s twin rows of one namespace up to the version `cutoff`
-        (`purge_sql`) when its rows reach `min_ratio` times its live keys. Returns the
-        rows and live keys it counted, or None below the ratio. Raises when the label is
-        not a configured prefix twin."""
+        (`purge_sql`) when its rows reach `min_ratio` times its live keys, each statement
+        ending by `stop_at` (`time.monotonic()`). Returns the rows and live keys it counted,
+        or None below the ratio. Raises when the label is not a configured prefix twin, and
+        TimeoutError when `stop_at` passes before a statement."""
         parsed = parse_prefix_label(label)
         if parsed is None or label not in mapping():
             raise ValueError(f"{label!r} is not a configured prefix twin (LOOM_CODE_VECTOR_TABLES)")
         table = code_vector_table(label)
         base = parsed[1]
         params = {"org": org, "ns": ns, "label": label, "base": base, "cutoff": cutoff}
-        weight = await self._ch.query_one(weight_sql(table), params)
+        with _until(stop_at):
+            weight = await self._ch.query_one(weight_sql(table), params)
         assert weight is not None  # two scalar subqueries answer one row
         rows, live = int(weight["rows"]), int(weight["live"])
         if rows < min_ratio * max(live, 1):
             return None
         copy, delete = purge_sql(table, code_vector_table(base))
-        with _fenced():
+        with _fenced(), _until(stop_at):
             # No token: a retry selects again, and a token would drop its first blocks as
             # the cut attempt's, whatever rows they hold, and the delete would take theirs.
             await self._ch.execute(copy, params, dedup=False)
-        with _fenced():
+        with _fenced(), _until(stop_at):
             await self._ch.execute(delete, params)
         return rows, live
 

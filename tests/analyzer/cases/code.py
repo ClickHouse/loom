@@ -5,6 +5,7 @@ and without the lexeme fallback, and the long tail of point readers."""
 
 from __future__ import annotations
 
+import time
 from datetime import UTC, date, datetime
 from typing import Any
 
@@ -801,7 +802,7 @@ _TWIN = "prefix:2:code-embed"
 
 async def _twin_purge(ch: RecordingCH, c: dict[str, Any]) -> None:
     # Three rows over one live key reach the copy and the delete.
-    await _repo(ch).purge_twin(ORG, NS, _TWIN, 1, 1.5)
+    await _repo(ch).purge_twin(ORG, NS, _TWIN, 1, 1.5, stop_at=time.monotonic() + 600)
 
 
 def cases() -> list[Case]:
