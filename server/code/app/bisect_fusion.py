@@ -367,7 +367,7 @@ async def rerank_stage(
                 ),
             )
         body = result.text[result.text.find("{") : result.text.rfind("}") + 1]
-        ranking = json.loads(body)["ranking"]
+        ranking = json.loads(body).get("ranking")
         if not isinstance(ranking, list):
             raise ValueError("the reply's ranking is not a list")
         ranking = [x for x in ranking if isinstance(x, dict)]
@@ -399,7 +399,7 @@ async def rerank_stage(
         by_number[n].why = ["llm_rerank", *by_number[n].why]
     top_p = picked[0][1] if picked else 0.0
     return [by_number[n] for n in order if n in by_number], {
-        # the model that answered, which a fallback makes another than the setting's
+        # the model that answered: the fallback's when the configured one was down
         "model": str(getattr(result, "model", "") or model),
         "reranked": len(picked),
         "trigger": "weak" if weak else "asked",

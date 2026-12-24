@@ -1482,7 +1482,8 @@ broader and less precise investigation window.
    (12 releases, or `LOOM_CODE_BISECT_WIDE_DAYS`) joins and one LLM call reranks the top
    20 (`LOOM_CODE_BISECT_LLM_RERANK_MODEL`), or `rerank: true` asks for it. A call that
    fails or times out, or a reply with no ranking, keeps the fused order, and
-   `fusion.rerank.status` is `failed`.
+   `fusion.rerank.status` is `failed`, or `deadline` when the request's `deadline_ms` ran
+   out.
 5. A report naming no fix and no issue borrows the fix of the issue the duplicate check
    matches, inside `LOOM_CODE_BISECT_DUPCHECK_TIMEOUT_S`.
 

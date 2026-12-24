@@ -55,6 +55,7 @@ def test_parse_tells_an_unreadable_reply_from_one_with_no_picks() -> None:
     assert dr.parse_top('{"top": 5}', [1]) is None
     assert dr.parse_top('{"top": []}', [1]) == []
     assert dr.parse_top('{"top": [{"n": "x"}]}', [1]) == []
+    assert dr.parse_top('{"top": [[1e999, "s", 0.9], [1, "s", 0.9]]}', [1]) == [(1, "same", 0.9)]
 
 
 class _LLM:

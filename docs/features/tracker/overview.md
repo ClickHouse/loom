@@ -138,8 +138,8 @@ stored logistic fit:
    `LOOM_TRACKER_DUPCHECK_DUPLICATE_THRESHOLD_MIN` / `_MAX`.
 3. **Judge and rerank.** On a `related` answer one LLM call may promote a same-defect
    candidate to `duplicate` (never demote); a rerank call orders the `nearest` leads but
-   never changes the verdict. Both need a real LLM provider and fail open: when no model
-   answered or its reply could not be read, `judge.ran` or `rerank.ran` is false with an
+   never changes the verdict. Both need a real LLM provider and fail open: when the call
+   failed or its reply could not be read, `judge.ran` or `rerank.ran` is false with an
    `error`, and `degraded` names `dupcheck_judge_skipped` or `dupcheck_rerank_skipped`.
 4. **Links.** Issue rows carry their linked PRs, the release a fix ships in and its
    backports; on `none` or `related`, `related_prs` lists PRs that may already address the

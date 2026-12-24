@@ -142,7 +142,7 @@ def parse_top(text: str, numbers: list[int]) -> list[tuple[int, str, float]] | N
         try:
             n = int(x.get("n") or x.get("number") or 0)
             conf = max(0.0, min(1.0, float(x.get("c") or x.get("confidence") or 0.0)))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):  # JSON reads 1e999 as infinity
             continue
         lab = _SHORT.get(str(x.get("l") or x.get("label") or "").strip().lower(), "")
         if n in wanted and n not in seen and lab in _LABELS:

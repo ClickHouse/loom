@@ -61,6 +61,11 @@ def test_verdicts_parse_only_the_numbers_asked_and_known_labels() -> None:
     assert dj.parse_verdicts(
         '{"verdicts": [{"number": 1, "label": "duplicate", "reason": "  "}]}', [1]
     ) == ({1: "related"}, {1: ""})
+    # a number no int holds skips its own entry alone
+    assert dj.parse_verdicts(
+        '{"verdicts": [{"number": 1e999, "label": "related"}, {"number": 1, "label": "related"}]}',
+        [1],
+    ) == ({1: "related"}, {1: ""})
     assert dj.parse_verdicts('{"verdicts": []}', [1]) == ({}, {})
     # no answer, told from one that labels nothing
     assert dj.parse_verdicts("no json here", [1]) is None

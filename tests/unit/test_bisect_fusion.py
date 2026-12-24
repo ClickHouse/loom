@@ -310,7 +310,7 @@ async def test_a_reply_with_no_ranking_is_a_failed_rerank(monkeypatch, reply: st
         got, info = await cbf.rerank_stage(pool, text="report", force=True, carried=())
         notes = degradations.current()
     assert got == pool and info == {"status": "failed", "trigger": "asked"}
-    assert [n.split(" (")[0] for n in notes] == ["llm: bisect_rerank_skipped"]
+    assert notes == ["llm: bisect_rerank_skipped (ValueError)"]
 
 
 @pytest.mark.asyncio

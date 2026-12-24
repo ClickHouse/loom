@@ -95,7 +95,7 @@ def parse_verdicts(text: str, numbers: list[int]) -> tuple[dict[int, str], dict[
             continue
         try:
             n = int(v.get("number") or 0)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):  # JSON reads 1e999 as infinity
             continue
         lab = str(v.get("label") or "").strip().lower()
         reason = clip(str(v.get("reason") or ""), 240)
