@@ -4136,7 +4136,7 @@ class KnowledgeSettings(BaseModel):
     )
     # The Wilson lower bound an extractor version's audited precision must reach to serve
     # strong links, 0.5 to 1.0: a deployment extractor serves leads until it does, a
-    # default one once its labels show it below.
+    # default one once its labels put it under the floor.
     knowledge_extractor_precision_floor: Annotated[float, LIVE] = Field(
         default=0.95, ge=0.5, le=1.0
     )
@@ -4928,8 +4928,8 @@ class MemorySettings(BaseModel):
     # UTC day in each namespace that turned it on (`clean_up_auto`).
     memory_clean_up_interval_s: int = Field(default=86400, ge=3600)
     # Seconds the automatic clean-up waits, instead of `memory_clean_up_interval_s`, after a
-    # pass that left namespaces for the next one: 500 done, or the pass's time over (1 to
-    # 3600).
+    # pass that stopped with namespaces left: more than its page of 500, or too little time
+    # before its deadline to take another (1 to 3600).
     memory_clean_up_behind_interval_s: int = Field(default=300, ge=1, le=3600)
     # `demote` multiplies confidence by this factor, never below
     # `memory_expiry_demote_floor`.

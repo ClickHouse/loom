@@ -533,6 +533,79 @@ def test_a_build_that_answers_no_next_cursor_fails_the_gate() -> None:
     assert calls == ["knowledge.add", "knowledge.add", "knowledge.search"]
 
 
+_LISTED_URI = "gate://listing-filters"
+_LISTED = {
+    "knowledge": {"results": [{"source_uri": _LISTED_URI, "matched_by": ["filter"]}]},
+    "applied": [{"field": "order", "served": "recent", "reason": "no_query"}],
+}
+_NEEDS_A_WORD = (422, {"code": "ORDER_RECENT_NEEDS_A_WORD"})
+
+
+@pytest.mark.parametrize(
+    ("answers", "failures"),
+    [
+        pytest.param({"N-1": _NEEDS_A_WORD, "N": _LISTED}, 0, id="older"),
+        pytest.param({"N-1": _LISTED, "N": _LISTED}, 0, id="both-list"),
+        pytest.param(
+            {"N-1": (422, {"code": "VALIDATION_FAILED"}), "N": _LISTED}, 1, id="refused-otherwise"
+        ),
+        pytest.param(
+            {"N-1": {**_LISTED, "ignored_args": ["not_linked"]}, "N": _LISTED},
+            1,
+            id="filter-ignored",
+        ),
+        pytest.param({"N-1": _NEEDS_A_WORD, "N": _NEEDS_A_WORD}, 1, id="n-refuses"),
+        pytest.param({"N-1": _NEEDS_A_WORD, "N": {**_LISTED, "applied": []}}, 1, id="no-order"),
+        pytest.param(
+            {
+                "N-1": _NEEDS_A_WORD,
+                "N": {
+                    **_LISTED,
+                    "knowledge": {
+                        "results": [{"source_uri": _LISTED_URI, "matched_by": ["words"]}]
+                    },
+                },
+            },
+            1,
+            id="ranked",
+        ),
+        pytest.param({"N-1": _NEEDS_A_WORD, "N": {**_LISTED, "knowledge": {}}}, 1, id="no-hit"),
+    ],
+)
+def test_each_build_lists_an_empty_query_by_a_link_filter_or_refuses_it(
+    monkeypatch: pytest.MonkeyPatch, answers: dict[str, object], failures: int
+) -> None:
+    """Fails when a build that refuses for another reason, lists with the filter named
+    in `ignored_args`, ranks the document or names no order passes the gate, or when N
+    passes without listing the document it wrote."""
+    monkeypatch.setattr(mixed_version, "LINK_WAIT_S", 0.0)
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = dict.fromkeys(answers)  # type: ignore[assignment]
+    scenario.org, scenario.failures = "org", []
+    scenario.ident = {"org": "org", "namespace": "mixed", "agent": "gate"}
+    calls = []
+
+    def answer(build: str, op: str, body: dict[str, object], **_: object) -> object:
+        reply = answers[build]
+        return reply if isinstance(reply, tuple) else (200, {})
+
+    def call(build: str, op: str, body: dict[str, object]) -> dict[str, object]:
+        calls.append((build, op, body))
+        if op == "knowledge.add":
+            return {"source_uri": body["source_uri"]}
+        return dict(answers[build])  # type: ignore[call-overload]
+
+    scenario.answer = answer  # type: ignore[method-assign]
+    scenario.call = call  # type: ignore[method-assign]
+    scenario.listing_filters_across()
+    assert len(scenario.failures) == failures, scenario.failures
+    (build, op, written), *searches = calls
+    assert (build, op, written["source_uri"]) == ("N", "knowledge.add", _LISTED_URI)
+    for _, op, body in searches:
+        assert op == "search.query" and body["query"] == ""
+        assert set(body) - {"org", "namespace", "sections", "top_k"} == {"query", "not_linked"}
+
+
 class _Catalog:
     """A replica of N serving a catalogue of three pushed sets, one a page under any
     budget, each page's cursor the index of the next set; `knows_cursor` False answers
