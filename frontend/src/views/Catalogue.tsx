@@ -13,10 +13,14 @@ import { CatalogueComposites } from "./CatalogueComposites";
 const SourceCardDialog = lazy(() => import("../flows/SourceCardDialog").then((m) => ({ default: m.SourceCardDialog })));
 
 export const CATALOGUE_EMPTY_TITLE = "No source in this namespace yet";
-export const CATALOGUE_EMPTY_ADMIN = "Add a source from the Sources tab.";
-export const CATALOGUE_EMPTY_READER = "Ask a namespace admin to add a source.";
 export const CATALOGUE_CUT = "More cards than this view reads. List them all with";
 export const LINT_ABSENT = "Lint findings are not available from this server.";
+
+/** What the Sources tab answers about adding a source here: `offered` when it offers this
+ *  reader Add a source, `others` when only the namespace's writers and admins can, and null
+ *  when adding is turned off on the deployment, the namespace takes no new sources, or the
+ *  list is not read yet. */
+export type SourceAdding = "offered" | "others" | null;
 
 type Read =
   | { kind: "loading" }
@@ -37,12 +41,18 @@ export function Catalogue({
   org,
   namespace,
   admin,
+  adding,
+  onShowSources,
   onApplied,
   onAbsent,
 }: {
   org: string;
   namespace: string;
   admin: boolean;
+  /** What the empty tab says about adding a source, as the Sources tab answers it. */
+  adding: SourceAdding;
+  /** Opens the Sources tab, where Add a source is: the empty tab's action. */
+  onShowSources: () => void;
   /** A move of a card's mode advice was applied: the source's mode changed. */
   onApplied: () => void;
   onAbsent: () => void;
@@ -114,7 +124,14 @@ export function Catalogue({
           kind="empty"
           icon="cards"
           title={CATALOGUE_EMPTY_TITLE}
-          description={admin ? CATALOGUE_EMPTY_ADMIN : CATALOGUE_EMPTY_READER}
+          description={
+            adding === "offered"
+              ? "Add a source from the Sources tab."
+              : adding === "others"
+                ? "The namespace's writers and admins add them."
+                : undefined
+          }
+          action={adding === "offered" ? { label: "Show Sources", onClick: onShowSources } : undefined}
         />
       ) : (
         <>

@@ -17,7 +17,7 @@ import fixture from "../api/catalog.fixture.json";
 import { updateKnowledgeSource, type KnowledgeSourceUpdateResult } from "../api/knowledgeSources";
 import { ApiError } from "../lib/errors";
 import { EMPTY as LIVE_EMPTY } from "../lib/liveSources";
-import { CATALOGUE_EMPTY_TITLE } from "./Catalogue";
+import { CATALOGUE_EMPTY_TITLE, type SourceAdding } from "./Catalogue";
 import { SourcesTabs } from "./SourcesTabs";
 
 const live = vi.hoisted(() => ({ list: vi.fn() }));
@@ -38,8 +38,16 @@ const moved = vi.fn();
 const tabNames = () => screen.getAllByRole("tab").map((t) => t.textContent);
 const EMPTY_PAGE = { sources: [], repository_sets: [], pushed_sets: [], summary: [], next: null, ignored_args: [] };
 const onChanged = vi.fn();
-const tabs = (admin = false) => (
-  <SourcesTabs list={LIST} org="acme" namespace="team" admin={admin} onTabChange={moved} onChanged={onChanged} />
+const tabs = (admin = false, adding: SourceAdding = null) => (
+  <SourcesTabs
+    list={LIST}
+    org="acme"
+    namespace="team"
+    admin={admin}
+    adding={adding}
+    onTabChange={moved}
+    onChanged={onChanged}
+  />
 );
 
 // In braces: a hook that returns a function has it called as its teardown.
@@ -122,6 +130,19 @@ describe("the Sources panel's tabs", () => {
     // press may report its tab twice: on the press and on the focus it moves).
     const heard = moved.mock.calls.map(([tab]) => tab).filter((tab, i, all) => tab !== all[i - 1]);
     expect(heard).toEqual(["catalogue", "live", "catalogue", "sources"]);
+  });
+
+  // Fails when the empty Catalogue's Show Sources does not open the Sources tab, write it to
+  // the address, or move the focus to its tab, since the button leaves with the Catalogue.
+  it("opens the Sources tab from the empty Catalogue's Show Sources, with the focus on its tab", async () => {
+    history.replaceState(null, "", "/library?sources=open&sources_tab=catalogue");
+    const user = userEvent.setup();
+    render(<main>{tabs(false, "offered")}</main>);
+    await user.click(await screen.findByRole("button", { name: "Show Sources" }));
+    expect(screen.getByRole("tab", { name: "Sources" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByText("The namespace's sources")).toBeInTheDocument();
+    expect(window.location.search).toBe("?sources=open");
+    await waitFor(() => expect(screen.getByRole("tab", { name: "Sources" })).toHaveFocus());
   });
 
   // Fails when a move applied on the Catalogue does not tell the page, whose Sources list

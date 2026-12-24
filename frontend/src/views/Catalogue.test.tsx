@@ -10,7 +10,7 @@ import type { CatalogCard, KnowledgeCatalogOutput } from "../api/catalog";
 import fixture from "../api/catalog.fixture.json";
 import { axeViolations } from "../test/axe";
 import { cleanup, render, screen, within } from "../test/rtl";
-import { Catalogue, CATALOGUE_CUT, CATALOGUE_EMPTY_TITLE, LINT_ABSENT } from "./Catalogue";
+import { Catalogue, CATALOGUE_CUT, CATALOGUE_EMPTY_TITLE, LINT_ABSENT, type SourceAdding } from "./Catalogue";
 
 // The dialog has its own tests: here it only has to open and close.
 vi.mock("../flows/SourceCardDialog", () => ({
@@ -54,10 +54,19 @@ const sent = () =>
 
 const onApplied = vi.fn();
 const onAbsent = vi.fn();
-const show = (admin: boolean) =>
+const onShowSources = vi.fn();
+const show = (admin: boolean, adding: SourceAdding = null) =>
   render(
     <main>
-      <Catalogue org="acme" namespace="eng" admin={admin} onApplied={onApplied} onAbsent={onAbsent} />
+      <Catalogue
+        org="acme"
+        namespace="eng"
+        admin={admin}
+        adding={adding}
+        onShowSources={onShowSources}
+        onApplied={onApplied}
+        onAbsent={onAbsent}
+      />
     </main>,
   );
 
@@ -101,17 +110,27 @@ describe("the Catalogue tab", () => {
     expect(await axeViolations(baseElement)).toEqual([]);
   });
 
-  // Fails when the empty state names the operation instead of the step in words, or tells a
-  // viewer to use a tab their role cannot add from.
+  // Fails when the empty state names the operation instead of the step in words, offers Show
+  // Sources to a reader the Sources tab offers no Add a source, or words an instruction while
+  // adding is turned off.
   it.each([
-    [true, "Add a source from the Sources tab."],
-    [false, "Ask a namespace admin to add a source."],
-  ])("says how a source is added when there is none (admin %s)", async (admin, line) => {
+    ["offered", "Add a source from the Sources tab.", true],
+    ["others", "The namespace's writers and admins add them.", false],
+    [null, null, false],
+  ] as const)("says how a source is added when there is none (adding %s)", async (adding, line, offered) => {
     answers = [page(EMPTY)];
-    const { baseElement } = show(admin);
+    const { baseElement } = show(false, adding);
     expect(await screen.findByText(CATALOGUE_EMPTY_TITLE, {}, WAIT)).toBeInTheDocument();
-    expect(screen.getByText(line)).toBeVisible();
+    if (line) expect(screen.getByText(line)).toBeVisible();
+    for (const other of ["Add a source from the Sources tab.", "The namespace's writers and admins add them."])
+      if (other !== line) expect(screen.queryByText(other)).toBeNull();
     expect(screen.queryByText(/knowledge\.source\.add/)).toBeNull();
+    const button = screen.queryByRole("button", { name: "Show Sources" });
+    expect(!!button).toBe(offered);
+    if (button) {
+      await userEvent.click(button);
+      expect(onShowSources).toHaveBeenCalledTimes(1);
+    }
     expect(await axeViolations(baseElement)).toEqual([]);
   });
 

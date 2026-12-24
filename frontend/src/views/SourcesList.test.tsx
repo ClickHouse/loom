@@ -69,6 +69,18 @@ vi.mock("../api/live", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api/live")>()),
   listLiveSources: vi.fn(async () => ({ sources: [] })),
 }));
+// An open Catalogue tab reads an empty catalogue and no composite read.
+vi.mock("../api/catalog", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../api/catalog")>()),
+  readCatalog: vi.fn(async () => ({
+    pages: [{ sources: [], repository_sets: [], pushed_sets: [], summary: [], next: null }],
+    cut: false,
+  })),
+}));
+vi.mock("../api/composites", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../api/composites")>()),
+  listComposites: vi.fn(async () => ({ composites: [] })),
+}));
 // No repository is offered to describe unless a case lists one.
 const repos = vi.hoisted(() => ({ sharedCodeRepos: vi.fn(async (): Promise<CodeRepoSummary[]> => []) }));
 vi.mock("../lib/sharedReads", async (importOriginal) => ({
@@ -3734,5 +3746,57 @@ describe("a source's retention", () => {
     render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
     await row();
     expect(screen.queryByText(/deferred by legal holds/)).toBeNull();
+  });
+});
+
+describe("the empty Catalogue's words for adding a source", () => {
+  afterEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+    history.replaceState(null, "", "/");
+  });
+  const OFFERED = "Add a source from the Sources tab.";
+  const OTHERS = "The namespace's writers and admins add them.";
+
+  // Fails when the empty Catalogue tells a reader something the Sources tab does not offer
+  // them: a writer, whom the Sources tab offers Add a source, told to ask someone else, or a
+  // viewer offered it, or an instruction while adding is turned off or the namespace takes
+  // no new sources.
+  it.each([
+    ["a writer", false, true, {}, OFFERED],
+    ["an admin", true, false, {}, OFFERED],
+    ["a viewer", false, false, {}, OTHERS],
+    ["a writer, with adding turned off on the deployment", false, true, { self_service: false }, null],
+    ["an admin, in a namespace that takes no new sources", true, false, { accepts_sources: false }, null],
+  ] as const)("as %s", async (_who, manageable, connected, answer, line) => {
+    sources.listKnowledgeSources.mockResolvedValue({ enabled: true, sources: [], ...answer });
+    history.replaceState(null, "", "/library?namespace=docs&sources=open&sources_tab=catalogue");
+    const panel = document.createElement("div");
+    document.body.append(panel);
+    render(
+      <SourcesList
+        org="acme"
+        namespace="docs"
+        place={place}
+        manageable={manageable}
+        connectedManageable={connected}
+        section="Sources"
+        panel={panel}
+      />,
+    );
+    expect(await within(panel).findByText("No source in this namespace yet")).toBeInTheDocument();
+    await act(async () => {
+      await sources.listKnowledgeSources.mock.results[0]?.value;
+    });
+    if (line) expect(await within(panel).findByText(line)).toBeInTheDocument();
+    for (const other of [OFFERED, OTHERS]) if (other !== line) expect(within(panel).queryByText(other)).toBeNull();
+    expect(!!within(panel).queryByRole("button", { name: "Show Sources" })).toBe(line === OFFERED);
+    if (line === OFFERED) {
+      // Show Sources lands on the tab whose Add a source the line names.
+      await userEvent.click(within(panel).getByRole("button", { name: "Show Sources" }));
+      expect(within(panel).getByRole("tab", { name: "Sources" })).toHaveAttribute("aria-selected", "true");
+      expect(await within(panel).findByRole("button", { name: "Add a source" })).toBeInTheDocument();
+    }
+    panel.remove();
   });
 });
