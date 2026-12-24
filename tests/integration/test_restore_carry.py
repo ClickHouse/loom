@@ -2988,7 +2988,16 @@ async def test_a_copy_head_s_search_row_of_its_text_stays_with_the_head_s_terms(
     assert not _count(ch_client, extracted, o.org, k=key, s=head_text), out
 
 
-@pytest.mark.parametrize("status", ["active", "conflicted"])
+@pytest.mark.parametrize(
+    ("status", "stored"),
+    [
+        ("active", "its hash"),
+        ("conflicted", "its hash"),
+        ("active", "no hash"),
+        ("conflicted", "no hash"),
+        ("active", "another excerpt"),
+    ],
+)
 async def test_a_held_version_s_search_row_of_the_head_s_text_keeps_none_of_its_entities(
     control_plane_url: str,
     mint_test_token: Any,
@@ -2998,14 +3007,19 @@ async def test_a_held_version_s_search_row_of_the_head_s_text_keeps_none_of_its_
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
     status: str,
+    stored: str,
 ) -> None:
     """The store wrote a version with an entity, another text, then the first text again
     without it, and redacted the first. The backup copied the search rows after the first
     write and the memory tables after the third: the copy holds the redacted version below
     a head of the same text, and the version's search row with its entity, that version's
-    status mirrored on it or another. The apply's redaction call leaves that row to the
-    head, with the head's entities and status: a search row whose status is not its head's
-    is refused."""
+    status mirrored on it or another, and its content hash or none, as a build before
+    hashes wrote it. The apply's redaction call leaves that row to the head, with the
+    head's entities, status and hash: a search row whose status is not its head's, or
+    whose hash is not that of its head's value, is refused. A row without a hash is the
+    head's by its excerpt, the one the head's value builds. One whose excerpt another
+    build cut is proved of no text: the entry fails and the row stays, until
+    `memory.reindex` rebuilds the key's rows from its head and an apply again ends it."""
     from server.cli import restore_carry
     from server.core import instances
     from server.knowledge.store import connected_accounts
@@ -3028,8 +3042,14 @@ async def test_a_held_version_s_search_row_of_the_head_s_text_keeps_none_of_its_
     entity = "only-the-redacted-version"
     first = await o.call("memory.set", {**k, "value": text, "entities": [entity]})
     searched = _rows(ch_client, o.org, "memory_embeddings")
-    at = list(searched.column_names).index("status")
-    vectors = [(*r[:at], status, *r[at + 1 :]) for r in searched.result_rows]
+    saved = {"status": status} | ({} if stored == "its hash" else {"content_sha256": ""})
+    if stored == "another excerpt":
+        saved["content_excerpt"] = text
+    columns = list(searched.column_names)
+    vectors = [
+        tuple(saved.get(c, v) for c, v in zip(columns, r, strict=True))
+        for r in searched.result_rows
+    ]
     await o.set("u", key, "another text")
     await o.call("memory.set", {**k, "value": text})
     backup = {t: _rows(ch_client, o.org, t) for t in _TABLES if t != "memory_embeddings"}
@@ -3037,32 +3057,44 @@ async def test_a_held_version_s_search_row_of_the_head_s_text_keeps_none_of_its_
     scrub = {"memory_id": first["memory_id"], "version": str(first["version"]), "reason": "leak"}
     assert (await o.call("memory.redact", scrub))["redacted"]
     rows = (
-        "SELECT countIf(has(entities, {e:String})), countIf(status = 'active'), count() "
+        "SELECT countIf(has(entities, {e:String})), countIf(status = 'active'), "
+        "countIf(content_sha256 = {h:String}), count() "
         "FROM loom.memory_embeddings FINAL WHERE org = {o:String} AND scope = 'private' "
         "AND memory_key = {k:String} AND tombstoned_at IS NULL"
     )
+    sha = str(first["content_sha256"])
 
-    def held() -> tuple[int, int, int]:
-        got = ch_client.query(
-            rows, settings=_SEQUENTIAL, parameters={"o": o.org, "k": key, "e": entity}
-        )
+    def held() -> tuple[int, int, int, int]:
+        params = {"o": o.org, "k": key, "e": entity, "h": sha}
+        got = ch_client.query(rows, settings=_SEQUENTIAL, parameters=params)
         return tuple(int(v) for v in got.result_rows[0])  # type: ignore[return-value]
 
-    assert held() == (0, 1, 1)  # the store's
+    assert held() == (0, 1, 1, 1)  # the store's
     _proved(monkeypatch, datetime.now(UTC) - timedelta(days=30))
     record = tmp_path / "carry.jsonl"
     assert await restore_carry.export(store, record, orgs={o.org}) == 0
     _put_back(ch_client, o.org, "memory_embeddings", vectors, searched.column_names)
     for t, rows_of in backup.items():
         _put_back(ch_client, o.org, t, rows_of.result_rows, rows_of.column_names)
-    assert held() == (1, int(status == "active"), 1)
-    with pipeline_actor(cli_actor("restore-carry")):
-        rc = await restore_carry.apply_record(
-            record, point, apply=True, ch=store, backup_end=ended, orgs={o.org}
-        )
-    out = capsys.readouterr().out
+    assert held() == (1, int(status == "active"), int(stored == "its hash"), 1)
+
+    async def applied() -> tuple[int, str]:
+        with pipeline_actor(cli_actor("restore-carry")):
+            rc = await restore_carry.apply_record(
+                record, point, apply=True, ch=store, backup_end=ended, orgs={o.org}
+            )
+        return rc, capsys.readouterr().out
+
+    rc, out = await applied()
+    if stored == "another excerpt":
+        assert rc == 1 and "failed: SearchRowUnproven" in out, out
+        assert held() == (1, int(status == "active"), 0, 1), out
+        body: dict[str, Any] = {"force": True}
+        while cursor := (await o.call("memory.reindex", body)).get("next_cursor"):
+            body["cursor"] = cursor
+        rc, out = await applied()
     assert rc == 0, out
-    assert held() == (0, 1, 1), out
+    assert held() == (0, 1, 1, 1), out
 
 
 async def test_a_request_on_a_profile_built_from_a_redacted_memory_asked_since_stays(

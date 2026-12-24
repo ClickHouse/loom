@@ -2146,7 +2146,14 @@ namespace a pattern's sweep reached once each of its tombstones stands, and the 
 A later apply of the file trusts a tombstone by its row written since. A failed write of
 the rows derived from a deleted value (its vectors, chunks, run ledger, decision record or
 summaries), which `memory.delete` logs and passes, fails the entry, and the next run
-finishes it, the vectors of a summary the delete tombstoned included. While an entry of a
+finishes it, the vectors of a summary the delete tombstoned included. A search row a build
+before content hashes wrote, which a redaction rewrites with its head's terms (a later
+version's of the head's text, or one beside a value the store's head keeps), is that head's
+text when its excerpt is the one the head's value builds, whole, and takes the head's hash
+too, since the write refuses a search row without it. One whose excerpt proves no text,
+another build's or a clipped one, fails the entry (`SearchRowUnproven`) and keeps what the
+redaction removed: run `memory.reindex` with `force:=true` on its namespace, which rebuilds
+the key's search rows from its head, then the apply again. While an entry of a
 sweep fails, each run finishes the sweep's other tombstones again, and lists each as
 issued. Its deletes and redactions announce no webhook event: receivers heard of each when
 the store made it. A completed erasure run again announces `memory.erased` under its first

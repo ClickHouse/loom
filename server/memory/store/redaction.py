@@ -137,6 +137,8 @@ from server.memory.domain.delete_marks import (
     TRACE_BODY_SQL,
     restore_carry_copied,
 )
+from server.memory.domain.embed_text import embedding_texts
+from server.memory.domain.excerpt import EXCERPT_LIMIT
 from server.memory.domain.record_kinds import SET_ASIDE_NOTE
 from server.memory.domain.redaction_lineage import (
     REDACTED_VALUE,
@@ -149,7 +151,7 @@ from server.memory.domain.search_types import SHARED_AGENT
 from server.memory.domain.set_chunk_session import set_chunk_session_id
 from server.memory.domain.vector_index import MEMORY_INDEX
 from server.memory.store import pg_memory, pg_records
-from server.memory.store.rows import MEMORY_PERSISTED_COLS, IdentityKey
+from server.memory.store.rows import MEMORY_PERSISTED_COLS, IdentityKey, stored_value_text
 from server.memory.store.sql import _SEQUENTIAL
 
 # The tags a scrub keeps: every one but a set-aside note, free text a person wrote.
@@ -682,6 +684,47 @@ class SearchRowUnwritten(RuntimeError):
     prints no error's text."""
 
 
+class SearchRowUnproven(RuntimeError):
+    """A search row stored without a content hash that holds what a carried redaction
+    removes from the head's rows, and whose excerpt does not prove it of the head's text
+    (`_hashed_as_head`): the write refuses a row without its head's hash, and another
+    text's row must not take that hash, so the row keeps what the redaction removed and a
+    run again fails on it until `memory.reindex` with `force` rebuilds the key's rows from
+    its head. Its type names it on the apply's line, which prints no error's text."""
+
+
+def _hashed_as_head(
+    rows: list[dict[str, Any]], head: Any
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """The key's live search `rows`, each private one stored without a real content hash (by
+    a build before hashes, or copied from such a row) that holds the text of `head` given
+    the head's hash, and apart, those of them it does not prove so. The write refuses a
+    search row whose hash does not hash its head's value (`refusals._embedding_sources`),
+    which such a row's placeholder never does. A row is the head's when its excerpt is the
+    one the head's value builds (`embedding_texts`) and holds that text whole: the row's
+    vector embeds that excerpt too. A clipped excerpt is the start of every text that starts
+    so, and another build's excerpt of the same text differs, which proves no other text
+    either. A head without a real hash proves no row."""
+    if head is None or not is_content_hash(hash_text(head.content_sha256)):
+        return rows, []
+    excerpt: str | None = None
+    out: list[dict[str, Any]] = []
+    unproven: list[dict[str, Any]] = []
+    for r in rows:
+        if r.get("scope") == "private" and not is_content_hash(hash_text(r.get("content_sha256"))):
+            if excerpt is None:
+                value_text = stored_value_text(head)
+                excerpt = embedding_texts(
+                    str(head.memory_type), head.value, value_text, str(head.memory_key)
+                )[0]
+            if len(excerpt) < EXCERPT_LIMIT and str(r.get("content_excerpt") or "") == excerpt:
+                r = r | {"content_sha256": hash_text(head.content_sha256)}
+            else:
+                unproven.append(r)
+        out.append(r)
+    return out, unproven
+
+
 async def reemit_head_terms(
     key: IdentityKey, head: Any, *, apply: bool, ch: _CHClient | None = None
 ) -> bool:
@@ -693,23 +736,30 @@ async def reemit_head_terms(
     and status and without those notes, as `heal_divergent_entities` re-emits a row whose
     entities left its head's and `_reemit_beside` one whose note was cleared: the head
     stays searchable. The write refuses a search row whose status is not its head's
-    (`refusals._embedding_sources`), and that version's may be another. A tag but a note is
-    the caller's label, which a redaction leaves. Returns whether any is held; without
-    `apply`, counted and left. Raises `SearchRowUnwritten` when a row is not written."""
+    (`refusals._embedding_sources`), and that version's may be another. A row stored
+    without a content hash is of the head's text by its excerpt, and takes the head's hash
+    (`_hashed_as_head`). A tag but a note is the caller's label, which a redaction leaves.
+    Returns whether any is held; without `apply`, counted and left. Raises
+    `SearchRowUnproven`, with or without `apply`, when a row without a hash that names
+    such a term or note is not proved of the head's text, before any row is written, and
+    `SearchRowUnwritten` when a row is not written."""
     from server.memory.store.embeddings import live_embedding_rows_for_key, reemit_rows
 
     if head is None or not is_content_hash(str(head.content_sha256 or "")):
         return False
     org, namespace, agent, user_id, session_id, memory_key = key
     ch = ch or _default_client()
-    rows = await live_embedding_rows_for_key(
-        ch,
-        org=org,
-        namespace=namespace,
-        agent=agent,
-        user_id=user_id,
-        session_id=session_id,
-        memory_key=memory_key,
+    rows, unproven = _hashed_as_head(
+        await live_embedding_rows_for_key(
+            ch,
+            org=org,
+            namespace=namespace,
+            agent=agent,
+            user_id=user_id,
+            session_id=session_id,
+            memory_key=memory_key,
+        ),
+        head,
     )
     # A search row stores its entities lowercased.
     entities = {str(e).lower() for e in head.entities or ()}
@@ -719,16 +769,21 @@ async def reemit_head_terms(
     def foreign_notes(r: dict[str, Any]) -> list[str]:
         return [t for t in r.get("tags") or () if t.startswith(SET_ASIDE_NOTE) and t not in notes]
 
+    def names_more(r: dict[str, Any]) -> bool:
+        return bool(
+            not {str(e).lower() for e in r.get("entities") or ()} <= entities
+            or not {str(c) for c in r.get("concepts") or ()} <= concepts
+            or foreign_notes(r)
+        )
+
+    if any(names_more(r) for r in unproven):
+        raise SearchRowUnproven("a search row without a hash is not proved of the head's text")
     stale = [
         r
         for r in rows
         if r.get("scope") == "private"
         and str(r.get("content_sha256") or "") == head.content_sha256
-        and (
-            not {str(e).lower() for e in r.get("entities") or ()} <= entities
-            or not {str(c) for c in r.get("concepts") or ()} <= concepts
-            or foreign_notes(r)
-        )
+        and names_more(r)
     ]
     if apply:
         terms = {
@@ -747,23 +802,36 @@ async def _reemit_beside(key: IdentityKey, *, quotes: bool, terms: bool, ch: _CH
     """The key's live search rows, which copy the head's terms and tags, re-emitted without
     what `scrub_beside_value` clears on the head, and with the head's status, since the
     write refuses a search row whose status is not its head's: with `terms` the terms,
-    every row, and with `quotes` the set-aside note, each row that holds one. Raises when a
-    row of the head's text is not written, before the version rows are rewritten: a run
-    again finds them holding what is cleared, and reaches the row."""
+    every row, and with `quotes` the set-aside note, each row that holds one. A row stored
+    without a content hash is of the head's text by its excerpt, and takes the head's hash
+    (`_hashed_as_head`). Raises before the version rows are rewritten, so that a run again
+    finds them holding what is cleared and reaches the row: `SearchRowUnproven`, before any
+    row is written, when a row without a hash that holds what is cleared is not proved of
+    the head's text, and `SearchRowUnwritten` when a row of the head's text is not
+    written."""
     from server.memory.store.embeddings import live_embedding_rows_for_key, reemit_rows
     from server.memory.store.reads import memory_rows_by_identity_keys
 
     org, namespace, agent, user_id, session_id, memory_key = key
     head = (await memory_rows_by_identity_keys([key], ch=ch, sequential=True)).get(key)
-    rows = await live_embedding_rows_for_key(
-        ch,
-        org=org,
-        namespace=namespace,
-        agent=agent,
-        user_id=user_id,
-        session_id=session_id,
-        memory_key=memory_key,
+    rows, unproven = _hashed_as_head(
+        await live_embedding_rows_for_key(
+            ch,
+            org=org,
+            namespace=namespace,
+            agent=agent,
+            user_id=user_id,
+            session_id=session_id,
+            memory_key=memory_key,
+        ),
+        head,
     )
+    if any(
+        (terms and (r.get("entities") or r.get("concepts")))
+        or (quotes and any(t.startswith(SET_ASIDE_NOTE) for t in r.get("tags") or ()))
+        for r in unproven
+    ):
+        raise SearchRowUnproven("a search row without a hash is not proved of the head's text")
     by_tags: dict[tuple[str, ...], list[dict[str, Any]]] = {}
     for r in rows:
         by_tags.setdefault(tuple(r.get("tags") or ()), []).append(r)

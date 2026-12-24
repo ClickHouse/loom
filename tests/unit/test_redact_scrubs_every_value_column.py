@@ -25,6 +25,7 @@ import pytest
 
 from server.core.vectors.index import state as index_state
 from server.memory import store as mr
+from server.memory.domain.excerpt import build_excerpt
 from server.memory.domain.vector_index import MEMORY_INDEX
 from server.memory.store import redaction
 from server.memory.store.rows import MEMORY_PERSISTED_COLS
@@ -335,6 +336,126 @@ async def test_a_head_s_search_row_takes_its_terms_and_status_or_the_call_fails(
         with pytest.raises(redaction.SearchRowUnwritten):
             await redaction.reemit_head_terms(_KEY, head, apply=True, ch=_StubCH())
     assert calls == [{"entities": [], "concepts": [], "status": "active", "tags": ["t"]}]
+
+
+# A head's value long enough that its excerpt is clipped.
+_LONG = "approved " * 200
+
+
+def _unhashed_head_rows(
+    monkeypatch: pytest.MonkeyPatch, value: str, excerpt: str, entities: list[str]
+) -> tuple[Any, list[tuple[list[dict[str, Any]], dict[str, Any]]]]:
+    """A live head of `value` at `_KEY` with no entities and a real content hash, the key's
+    one live private search row stored without a hash, with `excerpt`, `entities` and the
+    note of `_TAGS`, and the re-emits written, each as the rows and overrides it took."""
+    from server.memory.store import embeddings, reads
+    from tests.unit.test_embedding_reemit import _LIVE
+
+    identity = ("org", "namespace", "agent", "user_id", "session_id", "memory_key")
+    row = _LIVE | dict(zip(identity, _KEY, strict=True)) | {"tags": _TAGS}
+    row |= {"content_sha256": "", "content_excerpt": excerpt, "entities": entities}
+    head = SimpleNamespace(
+        memory_key=_KEY[-1],
+        memory_type="semantic",
+        value=value,
+        value_text=json.dumps(value),
+        content_sha256=_TEXT_SHA,
+        entities=[],
+        concepts=[],
+        tags=[],
+        status="active",
+    )
+    calls: list[tuple[list[dict[str, Any]], dict[str, Any]]] = []
+
+    async def live(ch: Any, **key: Any) -> list[dict[str, Any]]:
+        return [dict(row)]
+
+    async def reemit(rows: list[dict[str, Any]], overrides: dict[str, Any], *, ch: Any) -> int:
+        calls.append((rows, overrides))
+        return len(rows)
+
+    async def heads(keys: Any, **_: Any) -> dict[Any, Any]:
+        return {_KEY: head}
+
+    monkeypatch.setattr(embeddings, "live_embedding_rows_for_key", live)
+    monkeypatch.setattr(embeddings, "reemit_rows", reemit)
+    monkeypatch.setattr(reads, "memory_rows_by_identity_keys", heads)
+    return head, calls
+
+
+# A head's value, its search row's excerpt, and whether the excerpt proves the row of the
+# head's text.
+_EXCERPTS = [
+    pytest.param("approved", '"approved" (#customer)', True, id="the head's"),
+    pytest.param("approved", "approved", False, id="another build's"),
+    pytest.param(
+        _LONG,
+        build_excerpt(json.dumps(_LONG), memory_key="customer"),
+        False,
+        id="the head's clipped",
+    ),
+]
+
+
+@pytest.mark.parametrize(("value", "excerpt", "proved"), _EXCERPTS)
+async def test_a_search_row_without_a_hash_is_the_head_s_by_its_whole_excerpt(
+    monkeypatch: pytest.MonkeyPatch, value: str, excerpt: str, proved: bool
+) -> None:
+    """`reemit_head_terms`: a live private search row stored without a content hash that
+    names an entity the head does not is of the head's text when its excerpt is the one
+    the head's value builds, whole, which the row's vector embeds too. It is re-emitted
+    with the head's terms, status and hash: the write refuses a row whose hash does not
+    hash its head's value. Another build's excerpt of the text, or a clipped one, which
+    starts every text that starts so, proves no text: the call raises with or without
+    `apply` and writes nothing, so the entry fails. A row without a hash that names
+    nothing the head does not is left."""
+    from server.memory.store import embeddings
+
+    head, calls = _unhashed_head_rows(monkeypatch, value, excerpt, ["078-05-1120"])
+    for apply in (False, True):
+        if not proved:
+            with pytest.raises(redaction.SearchRowUnproven):
+                await redaction.reemit_head_terms(_KEY, head, apply=apply, ch=_StubCH())
+        else:
+            assert await redaction.reemit_head_terms(_KEY, head, apply=apply, ch=_StubCH())
+    if proved:
+        ((rows, overrides),) = calls
+        copy = embeddings._copy_row(rows[0], overrides)
+        assert copy is not None
+        assert (copy["content_sha256"], copy["content_excerpt"]) == (_TEXT_SHA, excerpt)
+        assert (copy["entities"], copy["status"], copy["tags"]) == ([], "active", _KEPT)
+    else:
+        assert calls == []
+    head, calls = _unhashed_head_rows(monkeypatch, value, "approved", [])
+    head.tags = [_TAGS[-1]]
+    assert not await redaction.reemit_head_terms(_KEY, head, apply=True, ch=_StubCH())
+    assert calls == []
+
+
+@pytest.mark.parametrize(("value", "excerpt", "proved"), _EXCERPTS)
+async def test_the_beside_value_scrub_gives_a_search_row_without_a_hash_the_head_s(
+    monkeypatch: pytest.MonkeyPatch, value: str, excerpt: str, proved: bool
+) -> None:
+    """`scrub_beside_value`: a search row stored without a content hash whose excerpt is
+    the one the head's value builds, whole, is re-emitted without what is cleared and with
+    the head's hash, which the write requires of it. One whose excerpt proves no text and
+    that holds what is cleared fails the call before any search or version row is
+    written, so a run again finds the head holding it."""
+    from server.memory.store import embeddings
+
+    calls = _unhashed_head_rows(monkeypatch, value, excerpt, ["078-05-1120"])[1]
+    ch = _StubCH()
+    if not proved:
+        with pytest.raises(redaction.SearchRowUnproven):
+            await redaction.scrub_beside_value(_KEY, _MID, 17, quotes=True, terms=True, ch=ch)
+        assert (calls, ch.statements) == ([], [])
+        return
+    assert await redaction.scrub_beside_value(_KEY, _MID, 17, quotes=True, terms=True, ch=ch)
+    ((rows, overrides),) = calls
+    copy = embeddings._copy_row(rows[0], overrides)
+    assert copy is not None
+    assert (copy["content_sha256"], copy["entities"], copy["tags"]) == (_TEXT_SHA, [], _KEPT)
+    assert [_table(sql) for sql, _ in ch.statements] == ["loom.memory_versions", "loom.memory"]
 
 
 async def test_a_rollback_to_a_redacted_version_never_revives_the_object() -> None:
