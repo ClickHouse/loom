@@ -46,6 +46,7 @@ import {
   envSwitch,
   gitToplevel,
   holdsSecret,
+  hookLine,
   okBody,
   planeEnabled,
   postBoundedResult,
@@ -186,6 +187,8 @@ async function main() {
   // The search reads every tracked settings file, so it runs only where a file could go.
   const maySend = mayAsk && (unknown || changedHere().some(bears));
   const asks = maySend && !offView(payload).off && workingTreeMode({ root, deadline }).mode === "send";
+  // The requests' line headers ask git: asked here, so that their time counts.
+  if (asks) hookLine(payload);
   if (asks && unknown) state = await compare(asOf || (await servedCommit(root, short, entry, { deadline })), false);
   const mine = new Set(changedHere());
   const wanted = new Set(isList || asks ? [...paths, ...mine] : paths);

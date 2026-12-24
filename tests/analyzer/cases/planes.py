@@ -2040,13 +2040,30 @@ async def _rebuild_session_chunks(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _clean_up(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The clean-up report: a group's rows, the last day each was served, and since when
-    the org's reads are kept."""
+    the org's reads are kept; and what the automatic clean-up reads beside it: its
+    namespaces, its own audit rows, and the list and count of what it expired."""
+    from server.insights.store import audit as A
     from server.memory.store import clean_up
+    from server.memory.store.reads import Identity, count_by_namespace, list_by_namespace
 
     await clean_up.group_rows(
-        ORG, NS, c["group"], since=_DT, operations=["memory.search"], limit_s=2.0, ch=ch
+        ORG,
+        NS,
+        c["group"],
+        since=_DT,
+        operations=["memory.search"],
+        limit_s=2.0,
+        only_takeable=c["only_takeable"],
+        ch=ch,
     )
     await clean_up.kept_since(ORG, limit_s=2.0, ch=ch)
+    await clean_up.clean_up_namespaces((ORG, NS), limit=500, refused=["x"], ch=ch)
+    scope = {"scope_where": " AND namespace = {ns:String}", "scope_params": {"ns": NS}}
+    await A.list_page(ORG, **scope, reasons=["clean_up_unused"], limit=1600, ch=ch)
+    ident = Identity(org=ORG, namespace=NS, agent="a", user_id="-", session_id="-")
+    gone = {"deleted_only": True, "include_tombstoned": True, "scope": WHOLE_NAMESPACE}
+    await list_by_namespace(ident, preview=True, limit=101, ch=ch, **gone)
+    await count_by_namespace(ident, ch=ch, **gone)
 
 
 _CLEAN_UP_ROW = {
@@ -4127,7 +4144,7 @@ def cases() -> list[Case]:
             "clean_up.report",
             "server.memory.store.clean_up",
             _clean_up,
-            {"group": GROUPS},
+            {"group": GROUPS, "only_takeable": (False, True)},
             rows=rows_by_substring(
                 {"OVER () AS total": [_CLEAN_UP_ROW], "minOrNull(ts)": [{"since": _DT}]}
             ),

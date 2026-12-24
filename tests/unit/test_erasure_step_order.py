@@ -291,6 +291,7 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ("entity_name_keys.delete", ((D, "loom.entity_name_keys"),)),
     ("entity_decisions.delete", ((D, "loom.entity_decisions"),)),
     ("entity_records.delete", ((D, "loom.entity_records"),)),
+    ("entity_pairs.delete", ((D, "loom.entity_pairs"),)),
     ("derived_facts.delete", ((D, "loom.derived_facts"),)),
     ("memory_reinforcement.delete", ((D, "loom.memory_reinforcement"),)),
     (
@@ -761,6 +762,7 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
         ),
     ),
     ("entity_decisions.scrub", ((U, "loom.entity_decisions"),)),
+    ("entity.erase_person", (("OTHER", "INSERT"), (D, "loom.entity_pairs"))),
     (
         "tasks.person_delete",
         (("OTHER", "INSERT"), (D, "loom.tasks"), (D, "loom._migration_lock")),

@@ -8,7 +8,7 @@ caller's checked input.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from typing import Any, Final
 
 from server.core import ch_params
@@ -246,6 +246,22 @@ async def read_vocabulary(
         params={"org": org, "ns": namespace, "chars": chars, "cap": cap},
     )
     return rows
+
+
+async def next_entity_namespace(
+    org: str, namespace: str, refused: Collection[str], *, ch: _CHClient | None = None
+) -> tuple[str, str] | None:
+    """The first `(org, namespace)` after (`org`, `namespace`) with an accepted entity
+    type that carries a spec, leaving out the orgs `refused` lists; None past the last."""
+    row = await (ch or _default_client()).query_one(
+        f"SELECT org, namespace FROM {TABLE} FINAL "
+        "WHERE (org > {org:String} OR (org = {org:String} AND namespace > {ns:String})) "
+        "AND org NOT IN {refused:Array(String)} "
+        "AND kind = 'entity_type' AND status = 'accepted' AND entity_spec != '' "
+        "ORDER BY org, namespace LIMIT 1",
+        params={"org": org, "ns": namespace, "refused": sorted(refused)},
+    )
+    return (str(row["org"]), str(row["namespace"])) if row else None
 
 
 async def insert_entry(row: Mapping[str, Any], *, ch: _CHClient | None = None) -> None:

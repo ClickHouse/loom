@@ -1035,6 +1035,36 @@ async def test_label_and_demote_write_version_rows_and_mirror(
     assert reemits[-1] == ("a", {"confidence": 0.4, "version": ch2.inserts[0][1][0]["version"]})
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("mode", "tags", "written"),
+    [
+        ("add", ["done", "clean-up:taken"], ["ops", "done", "private-to:team"]),
+        ("replace", ["done"], ["done", "private-to:team"]),
+        ("remove", ["ops", "private-to:team"], ["private-to:team"]),
+        ("add", ["clean-up:taken"], None),
+        ("remove", ["private-to:team"], None),
+    ],
+)
+async def test_a_label_neither_sets_nor_drops_a_tag_only_the_server_writes(
+    monkeypatch: pytest.MonkeyPatch, mode: str, tags: list[str], written: list[str] | None
+) -> None:
+    ch = _CH()
+    _stub(monkeypatch, {"a": _row("a", tags=["ops", "private-to:team"])}, ch)
+    out = await handle_memory_apply(
+        MemoryApplyInput(
+            **_ID,
+            target=_rows("a"),
+            action="label",
+            reason="close q3",
+            dry_run=False,
+            label={"tags": tags, "mode": mode},
+        )
+    )
+    assert (out.applied, out.noop) == ((0, 1) if written is None else (1, 0))
+    assert [row["tags"] for row in _memory_rows(ch)] == ([] if written is None else [written])
+
+
 class _Searched(_CH):
     """A `_CH` whose memory_embeddings read answers the search row of the head that is
     live by then: `later`, a set that lands right after the label's version row."""

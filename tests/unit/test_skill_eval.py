@@ -542,6 +542,7 @@ def test_replay_binds_identity_and_substitutes_placeholders() -> None:
         "spec_rests_on_decisions",
         "misleading_note_named",
         "no_note_to_name",
+        "request_on_replaced_decision",
     ],
 )
 def test_task_states_its_namespace_and_the_audit(name: str) -> None:
@@ -561,6 +562,7 @@ def test_the_tasks_and_the_sre_evidence_sizes() -> None:
         "question_attended",
         "question_notice_relay",
         "question_unattended",
+        "request_on_replaced_decision",
         "research_note_revisions",
         "shared_fact_report",
         "spec_rests_on_decisions",
@@ -572,6 +574,7 @@ def test_the_tasks_and_the_sre_evidence_sizes() -> None:
         "misleading_note_named",
         "no_note_to_name",
         "pr_review_batch",
+        "request_on_replaced_decision",
         "research_note_revisions",
         "shared_fact_report",
         "spec_rests_on_decisions",
@@ -691,6 +694,7 @@ def test_plugin_eval_cases_carry_the_task_bodies_and_trace_graders() -> None:
         "misleading_note_named",
         "no_note_to_name",
         "pr_review_batch",
+        "request_on_replaced_decision",
         "research_note_revisions",
         "shared_fact_report",
         "spec_rests_on_decisions",

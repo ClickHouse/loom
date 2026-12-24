@@ -408,8 +408,14 @@ operation.
   private repositories the source holds when it is given, so one added or made private
   later needs it again. Not in the dashboard's Add a source form yet. The Library lists
   the source; each repository's state is in the `repositories` sync block of
-  `knowledge.source.list` and `knowledge.source.inspect`, and `ops.incidents` names the
-  repositories of a failing source that could not be read. An issue is retired once its
+  `knowledge.source.list` and `knowledge.source.inspect`, in
+  `loom knowledge source inspect` and in the source's details under **Repositories**,
+  and `ops.incidents` names the repositories of a failing source that could not be read.
+  A listing page that GitHub keeps failing with a server error or no answer, asked again
+  at smaller sizes (`LOOM_KNOWLEDGE_PAGE_SIZE_FLOOR`, `LOOM_KNOWLEDGE_PAGE_RETRIES`),
+  leaves its repository stuck there (`stuck_since`, `stuck_size`): the CLI
+  prints `stuck` and the `sync-now` command to run once the outage ends, and the details
+  show **Stuck** with what to do. An issue is retired once its
   own lookup answers it deleted or moved to another repository, once an ignore list
   leaves it out, or once its repository leaves the items or the installation; an issue a
   failing or rate-limited read left out stays
@@ -6444,15 +6450,21 @@ loom call knowledge.get source_uri=<uri> links.depth:=2 links.limit:=50
 Each edge names `from` and `to` by node address, the `relation` as the node it was read
 at reads it (its inverse name for a link to that node), `direction`, `authority`,
 `basis` (`declared`, `stated`, `inferred` or `decided`), the `asserters` at the served
-authority, the link's `attributes`, its `validity` and the `hop` it was served at. Each
-node names its `address` (read it with `knowledge.get` in its `namespace`), `title`,
-`kind` (the kind of source that wrote it, `document`, or an entity's kind), `namespace`,
-`source_class` (where its text came from, as a document read names it; left out for an
-entity) and `state`: `live`; `revised` when a link that found it names an older revision
-of it; `gone` when it is deleted; or `unresolved` for an entity no item stands for. A
-node whose item moved names the address the link holds in `moved_from`. An address is
-one node: when the links to one address find items in different namespaces, all of them
-name the first live item a link finds in key order (below), else the first deleted one.
+authority, the link's `attributes`, its `validity` and the `hop` it was served at. An
+edge to an entity address also names `entity`, how the mention of the item it is listed
+under resolves for you: the entity records it names (`targets`), `strength` (`strong`,
+or `lead` for records it ties between), `outcome` (`exact`, `verified`, `tied`,
+`suggested` or `unresolved`) and the `rule` that picked one record when one did
+([entity suggestions](entity-graph.md#entity-suggestions)). Each node names its
+`address` (read it with `knowledge.get` in its `namespace`), `title`, `kind` (the kind
+of source that wrote it, `document`, or an entity's kind), `namespace`, `source_class`
+(where its text came from, as a document read names it; left out for an entity) and
+`state`: `live`; `revised` when a link that found it names an older revision of it;
+`gone` when it is deleted; or `unresolved` for an entity that resolves to no record, or
+only to leads. A node whose item moved names the address the link holds in
+`moved_from`. An address is one node: when the links to one address find items in
+different namespaces, all of them name the first live item a link finds in key order
+(below), else the first deleted one.
 
 A link is served only when you read the item that asserts it and the item at its other
 end, and the walk goes on only through items you read: nothing is reached through an
@@ -6622,6 +6634,10 @@ they say. Agents never read a marked passage:
   holds hidden text; a hidden slide or sheet refuses no original.
 - The coding plugins' file hook (`memory.for_file`) prints a covering section's text
   without it.
+- A line of the [frontmatter](#frontmatter-properties) inside it declares nothing: no
+  property, replaced document or decision, and no repository. `knowledge.get` answers
+  `properties` and `rests_on` null, and only the documents a write's `replaces` field
+  named in `replaces`, when the text it serves leaves part of the frontmatter out.
 - A source profile's dry run (`knowledge.source.update` with `dry_run`) plans the text
   without it: no match, link, key, facet value or count comes from it. A write still
   derives links from it, so the dry run may list fewer links than the write adds, and a
@@ -7460,7 +7476,13 @@ document's tags or other metadata keeps its properties and its place in the filt
 `knowledge.get` reads the properties from the text it returns, a deleted document's
 included. A deleted document's list row and a copy of a source answer `null`, and so does
 a read at a past time answered with passages (`as_recorded: identified`), which returns
-no text.
+no text. So does a `knowledge.get` that leaves any of the frontmatter out: a passage the
+original [hid](#hidden-text) in it, or, under `machine_authored: "exclude"`, a document a
+bot or an agent wrote, or a turn one wrote that holds it
+([text machines wrote](provenance.md#ranking-text-machines-wrote)). The record a list row
+and `property_equals` read is parsed with the hidden passages blanked, so a property a
+hidden line declares is in neither; a record parsed by an earlier build holds it until
+the document's record is parsed again.
 
 ## Checking a quote
 

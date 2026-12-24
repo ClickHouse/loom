@@ -34,7 +34,6 @@ from __future__ import annotations
 import asyncio
 import functools
 import hmac
-import ipaddress
 import logging
 import re
 import ssl
@@ -260,18 +259,11 @@ async def _pool(row: SourceRow, pinned: Pinned) -> AsyncIterator[asyncpg.Pool]:
         _POOLS.release(held)
 
 
-def _plain_off_loopback(row: SourceRow, pinned: Pinned) -> bool:
-    """Whether a connection to `pinned` would go in plain text to an address that is not
-    loopback, which the TLS item refuses: the host may resolve elsewhere than it did when
-    the checklist ran."""
-    return not row.secure and not ipaddress.ip_address(pinned.address).is_loopback
-
-
 async def _pinned(row: SourceRow) -> Pinned:
-    """The registration's host vetted again; a refusal, or a plain connection to an
-    address that is not loopback, refuses the leg."""
+    """The registration's host vetted again (`registrations.pin`); a refusal, which a
+    plain connection of a host that resolves off loopback is, refuses the leg."""
     pinned = await registrations.pin(row)
-    if pinned.refusal or _plain_off_loopback(row, pinned):
+    if pinned.refusal:
         raise LegFailure("unavailable", "registration_refused", breaker=False)
     return pinned
 
@@ -693,15 +685,14 @@ async def check_spec(
     draws no budget and holds no result bytes. A failure names the first operation that
     failed and its fixed code; a deadline met once the connection is open reads `timeout`,
     naming the operation it cut, or the first when none had started. A connection that
-    cannot be made fails the item of its cause instead: the host (1), TLS (2) for a plain
-    connection to an address that is not loopback, or the login (3). A login refused at
-    the role's connection limit, with no idle connection of this process's pool to
-    borrow (`_session`), raises `ConnectionsInUse`. `principal` is unused."""
+    cannot be made fails the item of its cause instead: the item a refused pin fails
+    (`Pinned.failed_item`: the host, 1, or TLS, 2, for a plain connection of a host that
+    resolves off loopback) or the login (3). A login refused at the role's connection
+    limit, with no idle connection of this process's pool to borrow (`_session`), raises
+    `ConnectionsInUse`. `principal` is unused."""
     pinned = await registrations.pin(row)
     if pinned.refusal:
-        return checks.result("host", False, detail=pinned.refusal)
-    if _plain_off_loopback(row, pinned):
-        return checks.result("tls", False)
+        return pinned.failed_item("postgres")
     password = unseal(CREDENTIAL_PURPOSE, row.credential_enc)
     if not password:
         return checks.result("login", False, detail=checks.CREDENTIAL_UNOPENED)

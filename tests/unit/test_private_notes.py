@@ -4,6 +4,8 @@ who it is for, what the tag that marks it is worth, and what a refusal says."""
 from __future__ import annotations
 
 import asyncio
+import re
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -122,6 +124,13 @@ def test_every_refusal_starts_and_ends_as_ruled(why: str) -> None:
     said = private_notes.refusal(why, home=HOME, team=TEAM, key="k")
     assert said.startswith("Not saved. ") and "{" not in said
     assert said.endswith("Do not save it to the team instead; tell the user.")
+
+
+def test_the_dashboard_drops_the_step_meant_for_an_agent() -> None:
+    """The Add memory dialog shows a refusal less its last sentence, which it finds by its text."""
+    dialog = Path(__file__).resolve().parents[2] / "frontend/src/flows/AddMemoryDialog.tsx"
+    step = re.search(r'const FOR_AGENTS = "(.+)";', dialog.read_text(encoding="utf-8"))
+    assert step and private_notes.refusal("busy").endswith(f"second.{step[1]}")
 
 
 @pytest.mark.parametrize("op", ["memory.set", "memory.pin"])
