@@ -1189,21 +1189,26 @@ stores none of them twice. A batch is also sent with the turn's first upload to
 a document Loom holds no copy of, so a source at its cap or a namespace over its
 budget stops those fetches after one, and when the turn's uploads, the queued
 ones included, reach `documents_per_turn`, so a mirrored list read again and
-answered unchanged counts against none of them. A reader failure that ends the
-turn sends the batch before the last commit, except when the reader must be
-connected again. What a batch held when a turn ended without sending it, as at a
-lost claim, is read again by the next turn from the checkpoint. A batch carries
-an `Idempotency-Key` made from the claim and the batch's number, and is given
-180 seconds to answer. A batch whose answer was lost goes out again once under
-the same key, and while Loom still runs the first copy it is asked again at
-doubling waits for 180 seconds in all. A batch Loom refuses whole for its size
-or its input is halved until the document at fault goes alone, which is then
-counted as too large or failed. An entry answered `failed` for its own document
-is counted and the rest go in the next batch; one answered `failed` with a wait
-goes again after that wait, and a second wait in the same flush ends the turn as
-a rate limit does. Against a server that answers the op 404, or a claim that
-does not list the word, the turn sends one `knowledge.source.worker.put` a
-document, none after the turn's deadline.
+answered unchanged counts against none of them. A turn that sends batches stops
+listing and fetching 180 seconds before a turn of puts would, or halfway through
+its reading time in a turn too short for that, so the batch its deadline cuts is
+answered before the 30 seconds kept for the last commit; the absence check after
+a completed listing gets that time back. A reader failure that ends the turn
+sends the batch before the last commit, except when the reader must be connected
+again or the upstream revoked its access, whose last commit retires every copy.
+What a batch held when a turn ended without sending it, as at a lost claim, is
+read again by the next turn from the checkpoint. A batch carries an
+`Idempotency-Key` made from the claim and the batch's number, and is given 180
+seconds to answer. A batch whose answer was lost goes out again once under the
+same key, and while Loom still runs the first copy it is asked again at doubling
+waits for 180 seconds in all. A batch Loom refuses whole for its size or its
+input is halved until the document at fault goes alone, which is then counted as
+too large or failed. An entry answered `failed` for its own document is counted
+and the rest go in the next batch; one answered `failed` with a wait goes again
+after that wait, and a second wait in the same flush ends the turn as a rate
+limit does. Against a server that answers the op 404, or a claim that does not
+list the word, the turn sends one `knowledge.source.worker.put` a document, none
+after the turn's deadline.
 
 The process reads one settings file, named by the environment variable
 `LOOM_SOURCE_SYNC_CONFIG`. It is a JSON object; an unknown or repeated key

@@ -4,8 +4,9 @@ A claim answer lists `put_batch` among its `server_features` when the server tak
 500 uploads a call. The engine sends the batch before each commit, so no checkpoint
 passes an upload that was not answered, counts each entry's answer as a put's, and keys
 each call with a digest of the claim and the batch's number. The turn's first upload to
-an id with no copy is answered before the turn fetches more. A server that answers the
-op as unknown, or lists no such word, takes every upload by put.
+an id with no copy is answered before the turn fetches more, and the batch a deadline
+cuts is answered before the last commit's reserve. A server that answers the op as
+unknown, or lists no such word, takes every upload by put.
 """
 
 from __future__ import annotations
@@ -16,8 +17,9 @@ from collections.abc import Callable
 from typing import Any
 
 import pytest
-from loom_source_worker.sync import PUT_BATCH, SyncLimits, TurnReport
-from loom_source_worker.sync_types import ReaderError, SyncAccess
+from loom_source_worker.loom_client import BATCH_TIMEOUT_S
+from loom_source_worker.sync import COMMIT_RESERVE_S, PUT_BATCH, SyncLimits, TurnReport
+from loom_source_worker.sync_types import ReaderError, SyncAccess, SyncDocument
 from test_sync_engine import (
     _NO_COUNTS,
     _Clock,
@@ -552,28 +554,31 @@ async def test_a_reader_failure_keeps_what_the_turn_read(batching: bool) -> None
     assert _current(server, upstream) == sorted(upstream.documents)
 
 
-async def test_a_binding_that_is_gone_sends_none_of_the_batch() -> None:
+@pytest.mark.parametrize("code", ["reconnect_required", "access_revoked"])
+async def test_a_binding_gone_or_revoked_sends_none_of_the_batch(code: str) -> None:
     """Fails when the uploads a batch holds are sent after the reader said the binding
-    must be connected again: they were read under a binding that no longer holds."""
+    must be connected again, or that the upstream revoked its access: they were read
+    under a binding that no longer holds, and a revoked one's last commit retires every
+    copy of the source, so the batch would be embedded and stored to be retired."""
     upstream = _ids(6)
-    upstream.fails = {"doc-03": "reconnect_required"}
+    upstream.fails = {"doc-03": code}
     server = _held(_batching(), upstream)
 
     report = await _turn(server, upstream)
 
-    assert (report.outcome, report.error) == ("done", "reconnect_required")
+    assert (report.outcome, report.error) == ("done", code)
     assert server.sent("put_batch") == [] and _current(server, upstream) == []
 
 
 async def test_puts_after_a_404_stop_at_the_deadline() -> None:
     """A page of six uploads, a replica of an older build that answers put_batch 404, and
-    puts that take 100 s each of a turn 270 s from its deadline. Fails when the puts go
-    on past the deadline into the seconds the last commit needs, where the claim lapses
-    and the turn ends lost, or when the page's checkpoint is committed over the uploads
-    that were not sent."""
+    puts that take 100 s each of a turn 270 s from its deadline, which a batching turn
+    sets 210 s before its claim ends. Fails when the puts go on past the deadline into
+    the seconds the last commit needs, where the claim lapses and the turn ends lost, or
+    when the page's checkpoint is committed over the uploads that were not sent."""
     upstream, clock = _ids(6), _Clock()
     server = _held(_batching(), upstream)
-    server.serves_batches, server.turn_ends_in_s = False, 300
+    server.serves_batches, server.turn_ends_in_s = False, 480
 
     def slow(op: str, arguments: dict[str, Any]) -> None:
         if op == "put":
@@ -587,3 +592,75 @@ async def test_puts_after_a_404_stop_at_the_deadline() -> None:
     assert [put["document_id"] for put in server.sent("put")] == ["doc-00", "doc-01", "doc-02"]
     assert _current(server, upstream) == ["doc-00", "doc-01", "doc-02"]
     assert server.checkpoint == "" and server.commits[-1]["done"]
+
+
+class _CutAtDeadline(_Upstream):
+    """A reader whose fetch the turn's deadline cuts with `timeout`, at the deadline."""
+
+    async def fetch(self, document_id: str, *, deadline: float) -> SyncDocument:
+        assert self.clock is not None
+        if self.clock.t + self.fetch_s > deadline:
+            self.clock.t = deadline
+            raise ReaderError("timeout")
+        return await super().fetch(document_id, deadline=deadline)
+
+
+@pytest.mark.parametrize(
+    ("fetch_s", "error", "stored"),
+    [(30.0, "", 13), (40.0, "timeout", 9)],
+    ids=["deadline", "reader-timeout"],
+)
+async def test_the_batch_a_deadline_cuts_is_answered_before_the_last_commit(
+    fetch_s: float, error: str, stored: int
+) -> None:
+    """Thirty documents on one page of a 600 s turn, every fetch queued, and a batch whose
+    write lands at the end of the 180 s the client waits for its answer. The turn's
+    deadline cuts the page, or a fetch's timeout at the deadline before any commit ends
+    the turn. Fails when the turn reads until 30 s before its claim ends and sends the
+    batch there: the claim lapses before the batch's write, nothing is stored, the turn
+    ends lost, and every turn fetches the same documents again."""
+    clock = _Clock()
+    upstream = _CutAtDeadline({f"doc-{i:02d}": f"text {i}" for i in range(30)}, page_size=30)
+    upstream.clock, upstream.fetch_s = clock, fetch_s
+    server = _held(_batching(), upstream)
+
+    def embed(entries: list[dict[str, Any]]) -> None:
+        # The batch writes when its embedding ends, which a claim lapsed by then refuses.
+        clock.t += BATCH_TIMEOUT_S
+        if clock.t >= server.turn_ends_in_s:
+            server.claim = ""
+
+    server.batch_refusal = embed
+
+    report = await _turn(server, upstream, clock=clock)
+
+    assert (report.outcome, report.listing, report.error) == ("done", "partial", error)
+    assert len(server.sent("put_batch")) == 1 and server.commits[-1]["done"]
+    assert len(_current(server, upstream)) == stored and server.checkpoint == ""
+    assert clock.t == server.turn_ends_in_s - COMMIT_RESERVE_S
+
+
+async def test_a_batching_turns_absence_check_has_the_time_of_a_turn_of_puts() -> None:
+    """A full listing of current copies whose last page ends 400 s into a 600 s turn,
+    past the time a batching turn lists and fetches until. Fails when the absence check
+    still keeps the time kept for a last batch, which a listing that completed leaves
+    none of: the check would be cut where a turn of puts runs it, on every pass, and the
+    copy no page lists would never be retired."""
+    upstream, server, clock = _four(), _batching(), _Clock()
+    for key, text in upstream.documents.items():
+        server.hold(key, upstream.revision(key), text)
+    server.hold("delisted", "r-1", "text delisted")
+
+    def slow(op: str, arguments: dict[str, Any]) -> None:
+        if op == "stored" and "document_ids" in arguments:
+            clock.t += 200.0
+
+    server.seam = slow
+
+    report = await _turn(server, upstream, clock=clock)
+
+    assert clock.t == 400.0 and server.sent("put_batch") == []
+    assert (report.outcome, report.listing, report.error) == ("done", "complete", "")
+    assert server.commits[-1].get("absence_checked") is True
+    assert "absence_cut" not in server.commits[-1]
+    assert server.observed() == [("delisted", "absent")]
