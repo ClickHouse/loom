@@ -414,7 +414,8 @@ SDK](./docs/getting-started/first-agent.md), are covered there too.
 
 - **Memory that carries forward.** Share decisions and findings across agents and
   sessions. Each fact records who wrote it, version history and conflict review make
-  corrections traceable, and a namespace can be rolled back to any point in time.
+  corrections traceable, and a namespace can be read as it was recorded at a past time
+  and rolled back to one.
   [Memory](./docs/concepts/memory.md)
 - **Code intelligence with evidence.** Find definitions, callers, change impact and
   relevant tests; connect code to commits, pull requests and issues. Use source

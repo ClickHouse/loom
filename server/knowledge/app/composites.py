@@ -459,14 +459,15 @@ async def handle_list(input: CompositeListInput) -> CompositeListOutput:
     return CompositeListOutput(composites=entries, applied=applied, truncated=truncated)
 
 
-# The audit builders read the answer as the transport passes it, the dumped response body.
+# The audit builders read the answer as the transport passes it, the dumped response body,
+# by index: a renamed answer field raises rather than audits a null.
 def set_audit_subject(i: CompositeSetInput, response: dict[str, Any]) -> dict[str, Any]:
     """The name and the digest: never the description or a request, since the audit log
     outlives erasures and the digest names the version."""
     return {
         "name": i.name,
-        "digest": response.get("digest"),
-        "state": response.get("state"),
+        "digest": response["digest"],
+        "state": response["state"],
         "dry_run": i.dry_run,
         "parts": len(i.parts),
     }
@@ -476,13 +477,13 @@ def approve_audit_subject(i: CompositeApproveInput, response: dict[str, Any]) ->
     return {
         "name": i.name,
         "digest": i.digest,
-        "superseded": response.get("superseded"),
-        "changed": response.get("changed"),
+        "superseded": response["superseded"],
+        "changed": response["changed"],
     }
 
 
 def remove_audit_subject(i: CompositeRemoveInput, response: dict[str, Any]) -> dict[str, Any]:
-    return {"name": i.name, "digest": i.digest, "removed": response.get("removed")}
+    return {"name": i.name, "digest": i.digest, "removed": response["removed"]}
 
 
 # ---- the catalogue cards ----------------------------------------------------------------

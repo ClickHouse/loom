@@ -379,8 +379,8 @@ operation.
   ([private channels](../guides/slack-channels.md#private-channels)). A tracker source's
   private teams are chosen in the dashboard's **Private teams** choice, whose members
   option is shown where the deployment offers it, or with the `private_teams` kind
-  option, and the attestation that namespace access needs with
-  `loom knowledge source add --private-teams-attested`
+  option. The attestation that namespace access needs is the statement ticked under that
+  choice, or `loom knowledge source add --private-teams-attested`
   ([syncing a tracker's teams](#syncing-a-trackers-teams)).
 - `knowledge.source.held` ([reference](../reference/operations/knowledge.md#knowledgesourceheld)):
   in the dashboard, the Document sources page, where a source's **Held (N)** link (or
@@ -5116,10 +5116,12 @@ loom knowledge source update --namespace eng --name tracker --item team:ENG --in
   customer requests no public team of the source reaches. A team that drops out of what
   the key's account sees, and none of whose issues the key can open any more, is taken
   as private too: that is how a team made private to accounts the key's is not among
-  looks. To read private teams, choose at add who reads their issues: in the dashboard,
-  Add a source's **Private teams** choice (**Members of each private team**, shown where
-  the deployment runs sign-in and mirrored sources, or **Every reader of the namespace**,
-  with the attestation to tick), or with the CLI:
+  looks. To read private teams, choose at add who reads their issues, in the dashboard or
+  with the CLI. Add a source's **Private teams** choice offers **Members of each private
+  team** where the deployment runs sign-in and mirrored sources, to a namespace admin
+  only, and never in a dialog with a **Destination** select, such as the one **My files**
+  opens; **Every reader of the namespace** comes with the attestation to tick. With the
+  CLI:
 
   ```bash
   # Each private team's issues for that team's members (needs sign-in and mirrored sources).
@@ -7953,6 +7955,13 @@ sources, or those the set's `sources` and `kinds` select, before any document is
 holds the items a search ordered by date with the same filters lists, the items the same
 filters count.
 
+**People.** A count over a field the sources declare as `person` is refused with
+`person_grouping_denied` where a namespace the search reads turned
+[person grouping](namespaces-and-sharing.md#person-grouping) off, naming the refused
+`fields` and the namespaces (`denied_in`), and each of those namespaces gets an audit
+row. A filter on one person still works there: `facets: {"assignee": "<address>"}`
+keeps that person's items, and the other fields are counted.
+
 `knowledge.source.list` answers `facet_fields`, each field the namespace's active
 sources declare with its declared `types` (null when they could not be read), and
 `facet_count_fields_max`, the most fields one search counts. The dashboard's **Find a
@@ -8018,8 +8027,10 @@ for a field no selected source declares, with `declared` and `declared_more`;
 `facet_type_conflict` for a field the selected sources declare as two types, with `types`
 (`sources` names the ones that agree); `facet_filter_op` for a filter other than those
 above; `aggregate_type` for an aggregate over a field of a type it does not take, with
-`field` and `fn`; and `facet_value_invalid` and `facet_range_type` as for a search's facet
-filter.
+`field` and `fn`; `facet_value_invalid` and `facet_range_type` as for a search's facet
+filter; and `person_grouping_denied` for a `group_by` over a person field where the
+namespace turned [person grouping](namespaces-and-sharing.md#person-grouping) off, while a
+`where` on one person and an aggregate over the field are served.
 
 ```bash
 loom call knowledge.query \

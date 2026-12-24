@@ -11,6 +11,8 @@ import logging
 from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any, Final
 
+from fastapi import HTTPException
+
 from server.code.domain.units import reply_chars
 from server.core import llm_free, request_work
 from server.core.invisible_chars import json_literal
@@ -20,7 +22,7 @@ from server.memory.app import read_receipts
 from server.memory.domain import prompt_fence
 from server.observability import degradations, genai
 from server.transport import mcp_tools, reply_budget
-from server.transport._common import ledger_identity
+from server.transport._common import http_exception_note, ledger_identity
 from server.transport.arg_check import _note, attach, search_ignored_block, served
 from server.transport.code_answers import with_source
 from server.transport.lean_results import (
@@ -583,7 +585,10 @@ def _handler_failed(
         success=False,
         error_code=error_code,
         request_id=request_id,
-        error=e,
+        # A handler's HTTPException is recorded by its status and code, as over HTTP;
+        # the request metrics read the code of the exception itself.
+        error=http_exception_note(e) if isinstance(e, HTTPException) else e,
+        answered=e,
     )
     try:
         from server.observability import otel as _otel
