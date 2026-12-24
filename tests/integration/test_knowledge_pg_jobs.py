@@ -233,23 +233,40 @@ async def test_postgres_tells_an_earlier_open_job_of_the_source(stores: None) ->
 async def test_a_user_erasure_keeps_an_original_another_writer_s_open_job_reads(
     stores: None,
 ) -> None:
-    """`_others_owed_originals` on real rows: another writer's open job names its
-    original; the erased user's own job and an ended one do not."""
+    """`_others_owed_originals` on real rows: another writer's open job names the file it
+    was uploaded with, the transcript it reads and the artifact it stored, an absent one
+    left out; the erased user's own job and an ended one name none."""
+    from server.core import pg
     from server.erasure.store import steps_memory
     from server.knowledge.store import ingestions, pg_jobs
 
     org = unique_org("pgjobs-others")
-    theirs = _job(org, sha256="c" * 64, user_id="bob")
-    mine = _job(org, sha256="d" * 64, user_id="alice")
-    for row in (theirs, mine):
+    media = _job(org, sha256="1" * 64, user_id="bob", transcript_sha256="2" * 64)
+    parsed = _job(org, sha256="3" * 64, user_id="bob", artifact_sha256="4" * 64)
+    bare = _job(org, sha256="c" * 64, user_id="bob")
+    mine = _job(org, sha256="d" * 64, user_id="alice", transcript_sha256="5" * 64)
+    for row in (media, parsed, bare, mine):
         await pg_jobs.insert(row)
-    pairs = [("docs", "c" * 64), ("docs", "d" * 64)]
-    assert await steps_memory._others_owed_originals(org, "alice", pairs) == {("docs", "c" * 64)}
-    taken = await pg_jobs.take(*_key(theirs), ttl_s=60)
-    assert taken is not None
-    await pg_jobs.save(ingestions.ingestion_row(theirs, state="ready"), taken.token)
-    await taken.release()
-    assert await steps_memory._others_owed_originals(org, "alice", pairs) == set()
+    # A job's row may hold no transcript or artifact key: it names its file alone.
+    await pg.execute(
+        "UPDATE loom.knowledge_jobs SET row = row - 'transcript_sha256' - 'artifact_sha256' "
+        "WHERE org = $1 AND namespace = $2 AND ingestion_id = $3",
+        *_key(bare),
+    )
+    pairs = [("docs", digit * 64) for digit in "1234cd5"]
+
+    async def named() -> str:
+        owed = await steps_memory._others_owed_originals(org, "alice", pairs)
+        assert all(namespace == "docs" for namespace, _ in owed)
+        return "".join(sorted(sha[0] for _, sha in owed))
+
+    assert await named() == "1234c"
+    for row, left in ((media, "34c"), (parsed, "c"), (bare, "")):
+        taken = await pg_jobs.take(*_key(row), ttl_s=60)
+        assert taken is not None
+        await pg_jobs.save(ingestions.ingestion_row(row, state="ready"), taken.token)
+        await taken.release()
+        assert await named() == left
     await _end(mine)
 
 
