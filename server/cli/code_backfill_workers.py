@@ -26,7 +26,8 @@ Each worker caches what it reads of the index (header texts, the live path set, 
 resolver's layouts and listings), and another worker's writes do not reach those caches.
 A worker forgets them whenever it moves to the next group of batches: the sources once
 the headers are written, then the edge pass, which therefore reads the finished index,
-then the edge pass's second resolution (`SEQUENTIAL_EDGES`), whose reads are sequential.
+then the edge pass's second resolution (`REBIND_EDGES`). Every edge batch reads
+sequentially: the rows it resolves against came from other connections.
 """
 
 from __future__ import annotations
@@ -55,9 +56,9 @@ _SPAWN = multiprocessing.get_context("spawn")  # a fresh interpreter: no copy of
 
 # (first index, paths, counters, why it stops the run: "" once written)
 Done = tuple[int, list[str], dict[str, int], str]
-# The batch group whose edge batches a worker reads sequentially: the backfill's second
-# resolution of subclasses, right after the pass's writes from other connections
-SEQUENTIAL_EDGES = "edges-sequential"
+# The batch group of the backfill's second resolution of subclasses: a group of its own,
+# so each worker forgets what it cached of the index before the pass's writes
+REBIND_EDGES = "edges-rebind"
 
 
 @dataclass(frozen=True)
@@ -127,11 +128,11 @@ class Workers:
                 yield ready[b]
 
     async def edge_batches(
-        self, batches: list[tuple[int, list[str]]], *, sequential: bool = False
+        self, batches: list[tuple[int, list[str]]], *, rebind: bool = False
     ) -> list[dict[str, int]]:
-        """The edge pass's batches, in any order, their reads sequential if asked; each
-        one's counters."""
-        group = SEQUENTIAL_EDGES if sequential else "edges"
+        """The edge pass's batches, or with `rebind` its second resolution's, in any
+        order; each one's counters."""
+        group = REBIND_EDGES if rebind else "edges"
         async with contextlib.aclosing(self._run("edges", group, batches)) as finished:
             return [counters async for _b, _p, counters, _h in finished]
 
@@ -314,7 +315,7 @@ async def serve(run: Any, assignment: Assignment) -> int:
             held = await run.batch(paths)
             return run.counters, held
         run.edges = edge_counters()
-        with sequential_reads() if group == SEQUENTIAL_EDGES else contextlib.nullcontext():
+        with sequential_reads():  # the index's rows came from other connections
             held = await run.edge_batch(paths)
         return run.edges, held
 

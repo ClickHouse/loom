@@ -250,6 +250,30 @@ def test_the_edge_pass_runs_in_slices_before_the_watermark(
     assert repo.state[bs.CURSOR_KEY] == repo.state[edge_pass.EDGES_OWED_KEY] == ""
 
 
+def test_the_edge_pass_resolves_against_the_name_table_with_sequential_reads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The slice's index phase inserted the last symbols a moment ago: a lookup on a
+    replica that has yet to receive them binds nothing, and the entry would be published
+    ready with those calls unbound. A file tried again reads the same way."""
+    from server.code.app.index import ingest as ing
+
+    _wire(monkeypatch, ["a.cpp", "b.cpp"], _Real())
+    resolved: list[tuple[str, bool]] = []
+
+    async def ingest_file(repo: Any, org: str, ns: str, **kw: Any) -> Any:
+        if kw.get("edges_only"):
+            resolved.append((kw["path"], sequential_reads_active()))
+            if resolved == [("a.cpp", True), ("b.cpp", True)]:
+                raise TimeoutError("name table read timed out")  # tried once more
+        return SimpleNamespace(embedded=0, embed_stubs=0, error="")
+
+    monkeypatch.setattr(ing, "ingest_file", ingest_file)
+    progress = asyncio.run(bs.index_slice(_cfg(), _Repo(), "f" * 40, max_files=4))
+    assert progress["stage"] == "ready"
+    assert resolved == [("a.cpp", True), ("b.cpp", True), ("b.cpp", True)]
+
+
 def test_an_edge_slice_neither_picks_a_reuse_source_nor_an_embedder(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

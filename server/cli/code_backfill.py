@@ -1035,7 +1035,7 @@ async def _rebind_subclasses(
         since = stamp
         print(f"second edge pass: {len(paths)} files below a class whose bases it wrote")
         batches = _cursor_batches(paths, size=size)
-        if await _edge_round(run, workers, batches, counters, sequential=True):
+        if await _edge_round(run, workers, batches, counters, rebind=True):
             break
     if counters["files"] or counters["errors"]:
         print(
@@ -1051,18 +1051,20 @@ async def _edge_round(
     batches: list[tuple[int, list[str]]],
     counters: dict[str, int],
     *,
-    sequential: bool = False,
+    rebind: bool = False,
 ) -> str:
-    """Edges-only batches into `counters`, across `workers` when the run has them, their
-    reads sequential if asked: "" once written, else why the run stops."""
+    """Edges-only batches into `counters`, across `workers` when the run has them, those
+    of the second resolution with `rebind`: "" once written, else why the run stops. Their
+    reads are sequential: the index phase's rows came from other connections, and a
+    replica that has yet to receive the last of them binds nothing."""
 
     if workers is not None:
-        for part in await workers.edge_batches(batches, sequential=sequential):
+        for part in await workers.edge_batches(batches, rebind=rebind):
             add_counters(counters, part)
         return write_failed(counters)
     kept, run.edges = run.edges, counters
     try:
-        with sequential_reads() if sequential else contextlib.nullcontext():
+        with sequential_reads():
             for _b, chunk in batches:
                 if await run.edge_batch(chunk):
                     break

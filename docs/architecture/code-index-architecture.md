@@ -721,7 +721,9 @@ A first index has no finished name table to resolve against, so it runs no depen
 Once every file is indexed, and before the `git_head` watermark, it resolves the edges of
 every file again (`code/app/index/edge_pass.py`). `loom code backfill` does so in one run
 and the ingest worker in slices, whose position is in `code_index_state`
-(`backfill_edges_owed:index`). Every slice of the worker's first index, of the files and of
+(`backfill_edges_owed:index`). Both read the name table sequentially in the pass: its last
+rows came from other connections, and a replica that has yet to receive them would bind
+nothing. Every slice of the worker's first index, of the files and of
 their edges, reads one commit (`backfill_head:index`), which becomes the watermark; the
 commit walk then takes what the branch gained meanwhile. Every full `loom code backfill`
 pins its commit there too, beside a watermark as well, and resumes a cursor only at its

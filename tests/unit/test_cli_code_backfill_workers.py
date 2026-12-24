@@ -745,7 +745,7 @@ def test_the_files_below_a_rewritten_class_are_resolved_again_across_the_workers
     again = [e for e in edges if e["first"] == "f7.py"]
     assert len(again) == 1 and again[0]["role"] == "worker"
     assert edges[-1] == again[0]  # after every batch of the pass
-    assert again[0]["seq"] and not any(e["seq"] for e in edges[:-1])
+    assert all(e["seq"] for e in edges)  # read after the other worker's inserts
 
 
 def test_a_write_that_fails_when_a_file_is_resolved_again_fails_the_run_and_keeps_the_pass_owed(
