@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import logging
 import time
+from collections.abc import Awaitable, Iterable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -267,30 +268,33 @@ async def _guard_existing_row(
 
 async def _guard_heads(
     existing: Any,
-    own: Any,
-    head: Any,
+    others: Iterable[Any],
     input: MemorySetInput,
     retyped_from: str,
     holder: PinnedHolder | None,
 ) -> tuple[bool, MemorySetOutput | None]:
-    """`_guard_existing_row` over the write's own live head (`existing`), then, when the
-    head at the key is another label set's (`own` is None), `_guard_other_head` over it."""
+    """`_guard_existing_row` over the write's own live head (`existing`), then
+    `_guard_other_head` over each head of `others`: the key's head of another label set
+    where the row lands, and for a write stored apart the target's own head."""
     restated, refusal = await _guard_existing_row(existing, input, retyped_from, holder)
-    if own is None and refusal is None:
-        refusal = _guard_other_head(head, input, retyped_from)
+    for head in others:
+        if refusal is None:
+            refusal = _guard_other_head(head, input, retyped_from)
     return restated, refusal
 
 
 def _guard_other_head(
     head: Any, input: MemorySetInput, retyped_from: str
 ) -> MemorySetOutput | None:
-    """What a live head another label set wrote under the key permits: the write continues
-    none of it (`_own_head`) but replaces it, so the head's own protection applies as it
-    does to a changed value of the write's own head. A code-namespace member replaces only
-    a head they wrote. A lock in force of either mode refuses the write, since the row's
-    readers lose it as by a deletion, and a pin refuses a write that does not itself pin.
-    Each refusal names only the key the caller sent, nothing of the row, which the caller
-    may not read. A dry run answers the pin as a verdict."""
+    """What a live head the write does not continue but is served in place of permits: one
+    another label set wrote under the key where the row lands (`_own_head`), or, for a
+    write stored apart, the target's own head, which a reader of both names no longer
+    meets. The head's own protection applies as it does to a changed value of the write's
+    own head. A code-namespace member replaces only a head they wrote. A lock in force of
+    either mode refuses the write, since the row's readers lose it as by a deletion, and a
+    pin refuses a write that does not itself pin. Each refusal names only the key the
+    caller sent, nothing of the row, which the caller may not read. A dry run answers the
+    pin as a verdict."""
     if head is None or getattr(head, "tombstoned_at", None) is not None:
         return None
     assert_own_unread_row(head, input.memory_key, op="memory.set")
@@ -521,15 +525,20 @@ async def _set_resolve_type(input: MemorySetInput) -> tuple[MemorySetInput, str,
 
 async def _set_fetch_existing(
     input: MemorySetInput, ch: Any
-) -> tuple[Any, Any, PinnedHolder | None]:
+) -> tuple[Any, Any, PinnedHolder | None, Any]:
     """Phase 2 of memory.set: the row under this key, the pinned row that holds the key and
-    scope under any identity, and the write-config prefetch.
+    scope under any identity, the target's head for a write stored apart, and the
+    write-config prefetch.
 
     Returns (the scheduled write-config task, the key's head or None, that pinned row or
-    None): its live head, or under Postgres its deleted head too. Read whatever the
-    caller's label scope leaves out, on either authority: the write goes above the head,
-    keeps its memory_id and label columns, and answers to its lock and pin. A write that
-    pins asks for no pinned row, but for an agent's, which may stand beside no protected one.
+    None, the target's live head or None): the key's live head where the row lands, or
+    under Postgres its deleted head too. Read whatever the caller's label scope leaves out,
+    on either authority: the write goes above the head, keeps its memory_id and label
+    columns, and answers to its lock and pin. A write stored apart (`_stored_in`) is served
+    in place of the target's head to a reader of both names, so it answers to that head's
+    lock, pin and writer too (`_guard_other_head`); any other write reads no second head. A
+    write that pins asks for no pinned row, but for an agent's, which may stand beside no
+    protected one.
     """
     # Fetch existing up front to preserve fields that survive an update
     # (created_at, expires_at). Single read, reused below. The namespace's
@@ -542,7 +551,7 @@ async def _set_fetch_existing(
         input.org, input.namespace, input.memory_type, input.memory_key
     )
     with traced("ch.query.existing_memory"):
-        reads: list[Any] = await gather_or_cancel(
+        reads: list[Awaitable[Any]] = [
             # The key's head where the row lands, of whichever label set wrote it.
             _mr.get_by_key_for_write(
                 _stored_identity(input),
@@ -554,9 +563,19 @@ async def _set_fetch_existing(
                 include_tombstoned=pg.enabled(),
             ),
             _key_holder(input, input.tags, ch),
-        )
-    head, holder = reads
-    return _cfg_task, head, holder
+        ]
+        if _stored_in(input) != input.namespace:
+            reads.append(
+                _mr.get_by_key_for_write(
+                    _writer(input),
+                    memory_key=input.memory_key,
+                    fresh=True,
+                    strong=True,
+                    scope=request_scope(),
+                )
+            )
+        head, holder, *target = await gather_or_cancel(*reads)
+    return _cfg_task, head, holder, target[0] if target else None
 
 
 async def _set_expiry(
@@ -1108,7 +1127,7 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
     version = next_version()
 
     input, resolved_memory_type, retyped_from = await _set_resolve_type(input)
-    _cfg_task, head, holder = await _set_fetch_existing(input, ch)
+    _cfg_task, head, holder, target_head = await _set_fetch_existing(input, ch)
     own = _own_head(input, head)
     existing = own if own is not None and own.tombstoned_at is None else None
     input, holder = await _over_note(input, existing, holder, ch)
@@ -1126,8 +1145,10 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
     # holds the write to.
     policy = await pg_memory.policy_generations(input.org) if pg.enabled() else {}
     # Same key, same bytes → a reinforcement. A lock or a pin refuses a changed value before
-    # anything is embedded, and a head of another label set any write that replaces it.
-    _restated, _pin_refusal = await _guard_heads(existing, own, head, input, retyped_from, holder)
+    # anything is embedded, and a head the row is served in place of (another label set's,
+    # or the target's for a write stored apart) any write that replaces it.
+    others = (target_head,) if own is not None else (head, target_head)
+    _restated, _pin_refusal = await _guard_heads(existing, others, input, retyped_from, holder)
     held = _restated and protection_gate.holds(existing)
     if held and existing is not None:
         resolved_memory_type = existing.memory_type  # `_as_held` keeps it

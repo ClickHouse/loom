@@ -372,13 +372,18 @@ class _SetWrite:
     inserted: bool = False
 
     @property
+    def stored_in(self) -> str:
+        """The namespace the row lands in: the target, or its derived shadow."""
+        return str(self.memory_row.get("namespace", self.input.namespace))
+
+    @property
     def stored_apart(self) -> bool:
         """The row lands in the target's derived shadow (a labelled write): what would
         derive from it in the target's own tables (entity edges, stated relations, the
         retirement or flag of the target's rows it would supersede, refine, contradict or
-        restate) is not written, so no reader of the target meets it."""
-        stored: str = self.memory_row.get("namespace", self.input.namespace)
-        return stored != self.input.namespace
+        restate) is not written, so no reader of the target meets it. Rows of its own label
+        set, stored beside it, it flags and retires as any write does (`_within_shadow`)."""
+        return self.stored_in != self.input.namespace
 
 
 async def settled[T](w: _SetWrite, step: Awaitable[T]) -> T:
@@ -488,7 +493,7 @@ async def _lift_before_insert(w: _SetWrite, ch: Any) -> None:
     removed, so it is refused."""
     await lift_before_insert(
         w.input.org,
-        w.memory_row["namespace"],
+        w.stored_in,
         [w.memory_row],
         [],
         conditional=bool(w.input.if_match_sha256),
@@ -507,7 +512,7 @@ async def _lift_after_insert(
     a copy does not."""
     await lift_after_insert(
         w.input.org,
-        w.memory_row["namespace"],
+        w.stored_in,
         [w.memory_row],
         embedding_rows or [],
         read=_read(w),
@@ -582,7 +587,8 @@ async def _revision_graph_beside(w: _SetWrite, ch: Any) -> None:
 
     input = w.input
     moves = not _only_reinforces(w)
-    if w.stored_apart:
+    if w.stored_apart:  # no graph of its own: the follow of the rows it retired alone
+        await _relations_and_follow(w, ch)
         return
 
     async def graph() -> None:
@@ -623,7 +629,7 @@ async def _relations_and_follow(w: _SetWrite, ch: Any) -> None:
         )
     follow_beside_response(
         org=input.org,
-        namespace=input.namespace,
+        namespace=w.stored_in,  # the rows the write retired are stored beside it
         pairs=w.follows,
         op="memory.set",
         agent=input.agent,
@@ -949,6 +955,8 @@ async def _set_conflict_verdict(
     )
     if w.held and conflict_result.verdict != "merge":  # a merge leaves the row as it is
         conflict_result = protection.undemoted(conflict_result, w.existing)
+    if w.stored_apart:
+        conflict_result = _within_shadow(conflict_result, w.stored_in)
     # The rows the verdict was reached against ride the response so the caller can act on
     # the verdict without a second read.
     peers_out = set_peers(conflict_result)
@@ -1023,6 +1031,20 @@ async def _pg_peer_rows(w: _SetWrite, cfg: Any) -> str:
                         label_set_id=_label_set_id(input),
                     )
     return str(policy)
+
+
+def _within_shadow(result: Any, shadow: str) -> Any:
+    """`result` for a write stored in `shadow`: a `conflict` or `refines` verdict over the
+    peers stored there alone, the rows of the write's own label set, which have its readers.
+    A mark or a retirement of a row of the target would show a reader of the target alone
+    a change made from what it may not read. With no such peer left the write is clear."""
+    if result.verdict not in ("conflict", "refines"):
+        return result
+    peers = [p for p in result.peers if p.namespace == shadow]
+    refined = [p for p in result.refined_peers if p.namespace == shadow]
+    if refined if result.verdict == "refines" else peers:
+        return replace(result, peers=peers, refined_peers=refined)
+    return replace(result, verdict="clear", peers=[], refined_peers=[])
 
 
 def _label_set_id(input: MemorySetInput) -> int:
@@ -1347,19 +1369,16 @@ async def _set_dual_write(w: _SetWrite, ch: Any, _cfg: Any, conflict_result: Any
     if not pg.enabled():
         after_write.index_late_rows([embedding_row], ch=ch)
 
-    if w.stored_apart and conflict_result.verdict in ("conflict", "refines"):
-        # A row in the shadow neither flags nor retires a row of the target: a reader of
-        # the target alone would meet the change.
-        return replace(conflict_result, verdict="clear", peers=[], refined_peers=[])
     # Post-insert (so the new row's UUID exists for the cross-link): flag
-    # both the new row and every close-but-different peer as conflicted.
+    # both the new row and every close-but-different peer as conflicted, where they are
+    # stored (a write stored apart is judged beside its own shadow's rows alone).
     if conflict_result.verdict == "conflict":
         with traced("conflicts.mark_peers", peers=len(conflict_result.peers)):
             landed = await mark_peers_conflicted(
                 org=input.org,
                 new_memory_id=memory_id,
                 peer_ids=[p.memory_id for p in conflict_result.peers],
-                namespace=input.namespace,
+                namespace=w.stored_in,
             )
         if landed == "conflict":
             w.flagged.add(memory_id)
@@ -1377,7 +1396,7 @@ async def _set_dual_write(w: _SetWrite, ch: Any, _cfg: Any, conflict_result: Any
         with traced("conflicts.apply_refines", peers=len(conflict_result.refined_peers)):
             await apply_refines(
                 org=input.org,
-                namespace=input.namespace,
+                namespace=w.stored_in,
                 new_memory_id=memory_id,
                 new_memory_key=input.memory_key,
                 refined_peers=conflict_result.refined_peers,
@@ -1433,7 +1452,7 @@ async def _set_after_write(
             return 0
         stored = input
         if w.stored_apart:  # the chunks of a row in a shadow are the shadow's
-            stored = input.model_copy(update={"namespace": w.memory_row["namespace"]})
+            stored = input.model_copy(update={"namespace": w.stored_in})
         return await _set_chunks.write_set_chunks_fail_open(
             stored, ch=ch, embedder=embedder, head=w.memory_row
         )

@@ -542,7 +542,10 @@ some of its readers cannot see; a `knowledge.upsert` is judged by the target's r
 and required suites, and keeps the source tags the target's legal holds cover
 (`legal_holds.assert_tags_kept` with `holds_of`). What would derive from the row in the
 target's own tables is not written: a row in a shadow flags, retires and refines no row of
-the target, projects no entity edge or stated relation, and runs no restate probe. A
+the target, projects no entity edge or stated relation, and runs no restate probe. Its
+`conflict` and `refines` verdicts keep the shadow rows of its own label set alone, which it
+flags and retires in the shadow as any write does, and with none of them left the write is
+clear (`set_commit._within_shadow`). A
 labelled write that merges into a target row adds that row no evidence and links none of
 its relations to it, since the row's readers may not read what the write was derived from.
 
@@ -556,7 +559,10 @@ still holds: a code-namespace member replaces only a head they wrote (403
 since `memory.unlock` reads the key through the caller's label scope), a pin refuses a
 write that does not pin (409 `PINNED_CONFLICT`), and a legal hold of the target refuses a
 document that drops a held source tag, each refusal naming only the key or address the
-caller sent (`write._guard_other_head`). The reply's `chunks_superseded` counts the chunks
+caller sent (`write._guard_other_head`). The target's own live head at the key holds the
+same way: a reader of both names is served the shadow's row in place of it, so a
+`memory.set` stored apart reads it beside the shadow's head and meets its lock, pin and
+code-namespace writer as it would another set's. The reply's `chunks_superseded` counts the chunks
 of the write's own label set alone. A conditional `memory.set` compares its hash against
 the head it would continue. A document stored in a shadow keeps its claim, head and own
 effects there; a `derived_from` entry that names no namespace still names the target; a
@@ -632,9 +638,11 @@ handler noted no row records, for each shadow the request's label scopes admitte
 set the request reads there, which over-records and never under-records. A reply whose
 answer holds no row records none of them: a `memory.get` or `knowledge.get` that found
 nothing, a `memory.search` or `knowledge.search` with no hit, an empty `memory.history`
-page or `memory.timeline`.
+page or `memory.timeline`. A `memory.get` miss that names the user who holds the key
+records that row as served, since its hint is read from it.
 Each such fallback is counted (`loom.run.reads_label_fallback{kind}`, `shadow` or
-`target`), so a read path that does not select the columns shows there. A set or summary
+`target`), so a read path that does not select the columns shows there
+([monitoring](../operations/monitoring.md#watch)). A set or summary
 that cannot be read refuses the record, which fails closed as any record does.
 
 MCP lists `labels` on the memory writes and hides `derived_from`, `derived_from_run` and

@@ -1483,6 +1483,31 @@ async def test_a_reply_whose_answer_holds_no_row_records_no_shadows_sets(store: 
     assert _recorded(store) == [("r1", 0), ("team", 0)] and FALLBACKS == ["shadow"]
 
 
+async def test_a_get_miss_that_names_the_user_of_a_shadow_row_records_its_set(
+    store: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A memory.get that finds no row of the caller's user tells which user holds the key.
+    The hint is read from that row, so a shadow row's set is recorded as a served row's,
+    though the answer serves no row."""
+    import server.memory.store as memory_repo
+    from server.memory.app import handlers
+
+    held = {**_MEMORY_ROW, "user_id": "ana", "label_set_id": 41, "reach_removed": []}
+
+    async def get_by_key(*_: Any, **__: Any) -> MemoryRow:
+        return MemoryRow.model_validate(held)
+
+    monkeypatch.setattr(memory_repo, "get_by_key", get_by_key)
+    monkeypatch.setattr(handlers, "request_scope", lambda: None)
+    SETS["team~derived"] = ((41, ("r1#0",)),)
+    caller = memory_repo.Identity(org=ORG, namespace="team", agent="a")
+    with request_work.collect_served() as served:
+        miss = await handlers._get_miss(caller, "k")
+    assert not miss.found and "'ana'" in miss.next
+    await _record(_bot(), served, op=OPERATIONS_BY_NAME["memory.get"], answer=miss)
+    assert _recorded(store) == [("r1", 0), ("team", 0)] and FALLBACKS == []
+
+
 async def test_a_row_of_a_capped_shadow_records_every_entry_its_statement_could_admit(
     store: _CH,
 ) -> None:

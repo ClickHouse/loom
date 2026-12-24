@@ -4,7 +4,8 @@ namespace it came from, read back by a follow-up call that names the target, and
 `<target>~derived` by no answer of HTTP or MCP. A later write that read or cites it
 carries its label on; a citation spelled with the shadow's name is refused; a parked page
 withholds it once its reader loses one of the namespaces it came from; another org with the
-same names reads none of it (docs/architecture/labels.md).
+same names reads none of it; a key the target holds locked takes no labelled write
+(docs/architecture/labels.md).
 
 Skips without LOOM_BASE_URL and LOOM_CH_HOST. The ClickHouse reads of where a row is
 stored skip under the Postgres authority, whose heads live in Postgres.
@@ -227,6 +228,33 @@ def test_a_row_of_two_restricted_namespaces_needs_both(world: World) -> None:
     assert "joined" not in w.listed(w.token(w.c, w.r1, role="viewer"), w.c)
     outline = w.ok(w.token(w.c, w.r1, w.r2, role="viewer"), "memory.outline", {"namespace": w.c})
     assert SHADOW not in json.dumps(outline)
+
+
+@pytest.mark.slow
+def test_a_locked_key_of_the_target_takes_no_labelled_write(world: World, ch_client: Any) -> None:
+    """A reader of both namespaces would be served the labelled row in place of the
+    target's locked one: the write is refused as the same write unlabelled is, and nothing
+    is stored apart."""
+    w = world
+    x = w.token(w.r1, w.c, subject=f"sa:x-{uuid.uuid4().hex[:6]}")
+    w.set(x, w.r1, "incident")
+    w.set(x, w.c, "held")
+    lock = {"namespace": w.c, "agent": "x", "memory_key": "held", "reason": "kept as written"}
+    assert w.ok(x, "memory.lock", lock)["locked"] is True
+    run = w.begin(x, "x")
+    assert w.get(x, w.r1, "incident", run)["found"] is True
+    changed = {"namespace": w.c, "agent": "x", "memory_key": "held", "value": "A new summary."}
+    refused = w.post(x, "memory.set", changed, run)
+    assert refused.status_code == 423, refused.text[:300]
+    assert refused.json()["detail"]["code"] == "LOCKED"
+    # The same run's write to a key the target does not hold is stored apart.
+    fresh = w.set(x, w.c, "fresh", run, value="The r1 review moved the release to Thursday.")
+    assert fresh["input_namespaces"] == [w.r1], fresh
+    both = w.token(w.c, w.r1, role="viewer")
+    got = w.get(both, w.c, "held")
+    assert (got["found"], got["value"]) == (True, VALUE)
+    if not _postgres(w.base):
+        assert _stored(ch_client, w.org, f"{w.c}{SHADOW}", "held") == []
 
 
 QUERY = "harbor ledger"

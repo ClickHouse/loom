@@ -550,6 +550,7 @@ def _peer_of(r: dict[str, Any]) -> ConflictPeer:
         valid_at=_as_datetime(r.get("valid_at")),
         undecided=bool(r.get("undecided")),
         scope_tags=tuple(r.get("scope_tags") or ()),
+        namespace=str(r.get("namespace") or ""),
     )
 
 

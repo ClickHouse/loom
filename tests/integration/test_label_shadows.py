@@ -9,7 +9,11 @@ reads `pending` and a labelled `memory.set` answers 503 `rollout_incomplete` and
 nothing; while one lacks the label columns, so does a write whose only change is a removal
 (an org-readable code namespace, which every member reaches). Once every replica runs
 them, the capability reads `enforced`, the labelled write is served only to a reader of
-both namespaces, and the removal is stored on an unlabelled row of the target."""
+both namespaces, and the removal is stored on an unlabelled row of the target.
+
+For an audience, over HTTP and MCP: a labelled row is served only when the audience reads
+every namespace of its label as well as the target, and the target's own rows stay
+served."""
 
 from __future__ import annotations
 
@@ -30,6 +34,7 @@ from server.memory.app import labels
 from server.memory.domain.labels import LabelSet
 from server.memory.store import label_sets
 from tests.integration import _in_process
+from tests.integration._eventually import eventually
 from tests.integration._resources import unique_org
 
 pytestmark = pytest.mark.asyncio
@@ -123,8 +128,8 @@ async def test_a_shadow_past_the_id_bound_reads_its_sets_in_a_subquery(client: A
 
 @dataclass
 class Served:
-    """The operations over HTTP in this process, for one org; `behind` holds the migrations
-    some live replica does not run yet."""
+    """The operations over HTTP and MCP in this process, for one org; `behind` holds the
+    migrations some live replica does not run yet."""
 
     http: httpx.AsyncClient
     org: str
@@ -161,9 +166,22 @@ class Served:
         answer: dict[str, Any] = r.json()
         return answer
 
-    async def found(self, token: str, namespace: str, key: str) -> dict[str, Any]:
-        at = {"namespace": namespace, "agent": "x", "memory_key": key}
+    async def found(self, token: str, namespace: str, key: str, **more: Any) -> dict[str, Any]:
+        at = {"namespace": namespace, "agent": "x", "memory_key": key, **more}
         return await self.ok(token, "memory.get", at)
+
+    async def mcp(self, token: str, op: str, body: dict[str, Any]) -> str:
+        """The result of a `loom_op` call of `op` over MCP, as JSON text."""
+        call = {"name": "loom_op", "arguments": {"op": op, "arguments": {"org": self.org, **body}}}
+        r = await self.http.post(
+            "/mcp",
+            json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": call},
+            headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
+        )
+        assert r.status_code == 200, r.text[:400]
+        result = r.json()["result"]
+        assert result.get("isError") is not True, result
+        return json.dumps(result)
 
     async def capability(self, token: str) -> str:
         return str((await self.ok(token, "ops.capabilities", {}))["write_labels"])
@@ -171,8 +189,8 @@ class Served:
 
 @pytest.fixture
 async def served(monkeypatch: pytest.MonkeyPatch, mint_test_token: Any) -> AsyncIterator[Served]:
-    """The real operations, gates and handlers over HTTP in this process, on a server that
-    requires a token. This process sends no heartbeat, so the fleet is what the test sets,
+    """The real operations, gates and handlers over HTTP and MCP in this process, on a
+    server that requires a token. This process sends no heartbeat, so the fleet is what the test sets,
     and records no read: each write here declares its label."""
     os.environ.get("LOOM_CH_HOST") or pytest.skip("LOOM_CH_HOST not set")
     from fastapi import FastAPI
@@ -182,6 +200,7 @@ async def served(monkeypatch: pytest.MonkeyPatch, mint_test_token: Any) -> Async
     from server.memory.app import run_reads
     from server.settings import settings
     from server.transport import http as http_transport
+    from server.transport import mcp as mcp_transport
 
     behind: set[int] = set()
 
@@ -200,6 +219,7 @@ async def served(monkeypatch: pytest.MonkeyPatch, mint_test_token: Any) -> Async
         await revocation.refresh()
         app = FastAPI()
         http_transport.attach(app)
+        mcp_transport.attach(app)
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(
             transport=transport, base_url="http://test", timeout=60.0
@@ -317,3 +337,64 @@ async def test_a_write_that_only_removes_waits_for_every_replica_to_apply_remova
     if stored is not None:
         assert stored == [(c, 0, [], [f"{code}#0:org_readable"])]
         assert await _label_state(s.org) == (0, 1)
+
+
+async def test_an_audience_is_served_a_labelled_row_only_when_it_reads_its_whole_label(
+    served: Served, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A reader of `c`, `r1` and `r2` is served the rows of `c` labelled `{r1}` and
+    `{r1, r2}` beside its own. For an audience that reads `c` and `r1` only, the read serves
+    the `{r1}` row and withholds the `{r1, r2}` one, over HTTP and MCP, and a search reads
+    partial for the audience. For the public, which reads `c` only, it serves neither
+    labelled row. The target's own row is served to each. What each audience reads is set
+    by the test: the grants that decide it are the directory's."""
+    from server.auth import reach
+
+    s, tag = served, uuid.uuid4().hex[:6]
+    r1, r2, c = f"r1-{tag}", f"r2-{tag}", f"c-{tag}"
+    plain, one, both = f"plain-{tag}", f"one-{tag}", f"both-{tag}"
+    reads = {"everyone": frozenset({c, r1}), "public": frozenset({c})}
+
+    async def audience_reads(org: str, audience: reach.Audience) -> frozenset[str]:
+        return reads[audience.kind]
+
+    monkeypatch.setattr(reach, "_namespaces", audience_reads)
+    bot = s.bot(r1, r2, c)
+    for ns in (r1, r2):
+        source = {"namespace": ns, "agent": "x", "memory_key": "source", "value": VALUE}
+        await s.ok(bot, "memory.set", source)
+    # Unrelated texts, so no write is folded into another's row.
+    for key, label, value in (
+        (plain, [], "The platform team rotates the on-call schedule every Monday."),
+        (one, [r1], VALUE),
+        (both, [r1, r2], "The budget plan moves the database upgrade to the autumn."),
+    ):
+        write = {"namespace": c, "agent": "x", "memory_key": key, "value": value}
+        out = await s.ok(bot, "memory.set", {**write, "labels": label} if label else write)
+        assert set(out.get("input_namespaces") or ()) == set(label), out
+
+    reader = s.reader(c, r1, r2)
+    served_to = {None: {plain, one, both}, "everyone": {plain, one}, "public": {plain}}
+    for audience, keys in served_to.items():
+        sent = {"audience": audience} if audience else {}
+        listed = await s.ok(reader, "memory.list", {"namespace": c, "agent": "x", **sent})
+        assert {e["memory_key"] for e in listed.get("entries", [])} & {plain, one, both} == keys
+        text = await s.mcp(reader, "memory.list", {"namespace": c, "agent": "x", **sent})
+        assert {k for k in (plain, one, both) if k in text} == keys, audience
+        assert "~derived" not in text
+        for key in (plain, one, both):
+            got = await s.found(reader, c, key, **sent)
+            assert got["found"] is (key in keys), (audience, key)
+
+    query = {"namespace": c, "query": "incident review follow-ups"}
+
+    async def searched() -> dict[str, Any] | None:
+        out = await s.ok(reader, "memory.search", {**query, "audience": "everyone"})
+        hits = {h.get("memory_key") for h in out.get("results", [])}
+        return out if one in hits else None
+
+    out = await eventually(searched, max_wait=60.0, description="the {r1} row searchable")
+    assert both not in {h.get("memory_key") for h in out["results"]}
+    coverage = out["coverage"]
+    assert coverage["complete"] is False, coverage
+    assert any(leg.get("reason") == "audience" for leg in coverage["legs"]), coverage
