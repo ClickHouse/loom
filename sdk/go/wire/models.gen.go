@@ -19118,6 +19118,7 @@ type MemorySetFromMessagesOutput struct {
 	PremiseFacts          *int64              `json:"premise_facts,omitempty"`
 	LearningCandidates    *int64              `json:"learning_candidates,omitempty"`
 	Adopted               *int64              `json:"adopted,omitempty"`
+	DroppedPrivate        *int64              `json:"dropped_private,omitempty"`
 	Segmenter             *string             `json:"segmenter,omitempty"`
 	CachedTokensIn        *int64              `json:"cached_tokens_in,omitempty"`
 	OntologyNotes         *[]OntologyNote     `json:"ontology_notes,omitempty"`

@@ -2201,7 +2201,8 @@ async def purge_replaced(src: KnowledgeSource, turn: TurnResult) -> None:
     a turn that raises records none of its state, so an address it wrote and did not
     purge waits for its next write. A held address leaves the queue, since a hold keeps
     it, and holds that cannot be read purge nothing. The oldest `ROLLING_PURGE_PER_TURN`
-    are purged a turn."""
+    are purged a turn, after a read of the holds by address beside the purge
+    (`legal_holds.held_documents`): the turn's own set was read at its start."""
     clock = turn.rolling
     if clock is None:
         return
@@ -2222,20 +2223,25 @@ async def purge_replaced(src: KnowledgeSource, turn: TurnResult) -> None:
     ]
     if not part:
         return
+    done: Sequence[str] = ()
     try:
-        res = await document_purge.purge_documents(
-            src.org,
-            namespace,
-            part,
-            below_revision={u: int(queue[u][0]) for u in part},
-            vectors="window",
-            due_by=utc_now() + PURGE_DUE_BY,
-        )
-    except Exception as e:  # noqa: BLE001 — a failed purge must not lose the turn's state; the queue stays
+        # Read here, beside the delete: the turn's own set was read at its start.
+        kept = await legal_holds.held_documents(src.org, namespace, part)
+        if free := [u for u in part if u not in kept]:
+            res = await document_purge.purge_documents(
+                src.org,
+                namespace,
+                free,
+                below_revision={u: int(queue[u][0]) for u in free},
+                vectors="window",
+                due_by=utc_now() + PURGE_DUE_BY,
+            )
+            done = res.done
+    except Exception as e:  # noqa: BLE001 — a failed purge, or holds unread beside it, must not lose the turn's state; the queue stays
         log.warning("source %s: replaced versions not purged: %s", src.source_id, type(e).__name__)
         return
-    for uri in res.done:
-        queue.pop(uri, None)
+    for uri in (*kept, *done):
+        queue.pop(uri, None)  # purged, or a hold wins: the address keeps its older versions
 
 
 async def _queue_heads(

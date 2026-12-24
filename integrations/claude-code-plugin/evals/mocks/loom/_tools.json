@@ -263,6 +263,10 @@
             ],
             "type": "string"
           },
+          "private": {
+            "description": "Save this for the person only: their own namespace, shown beside this one.",
+            "type": "boolean"
+          },
           "entities": {
             "items": {
               "type": "string"

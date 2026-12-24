@@ -129,6 +129,8 @@ UNKNOWN_ARGUMENT = "unknown_argument"
 DEFAULT_OP = "knowledge.search"
 # The reads that rank copies for a question, each of which ranks some copy for any.
 _SEARCH_OPS: Final = frozenset({"search.query", "knowledge.search"})
+# A `knowledge.get` call's refused `fields`, said without the names it sent.
+_UNKNOWN_FIELD: Final = "fields names a field the op does not answer"
 # The reason of an example whose expected call sets a value its op refuses.
 _UNFIT: Final = CALL_REFUSED + ValidationError.code
 # What a `knowledge.list` row shows that the property reads (`check_property`), which a
@@ -327,13 +329,26 @@ def call_input(src: KnowledgeSource, example: CardExample) -> tuple[str, BaseMod
 
 
 def check_before_read(payload: BaseModel) -> None:
-    """Raise ValidationError for an expected call's input that its model takes and its
-    op's handler refuses before any read: a `knowledge.get` that names no document, or
-    `items` that call refuses (`document_reads.check_items`). The card write refuses such
-    a call (`catalog_admin._check_calls`); the probe sends it, and the handler's 422
-    flags the card."""
-    if isinstance(payload, KnowledgeGetInput):
-        document_reads.check_items(payload)
+    """Raise ValidationError for a `knowledge.get` input its handler refuses before any
+    read, recording no budget shape: `document_reads.check_items`, `check_fresh`,
+    `fetch_projection` and, for an address that is no card of the namespace,
+    `check_document`."""
+    from server.knowledge.app import catalog_fetch  # catalog_fetch imports this module
+
+    if not isinstance(payload, KnowledgeGetInput):
+        return
+    document_reads.check_items(payload)
+    document_reads.check_fresh(payload)
+    try:
+        document_reads.fetch_projection(payload)
+    except ValidationError as e:
+        # The projection's message lists the names sent; this one names the argument alone.
+        raise ValidationError(_UNKNOWN_FIELD) from e
+    # The handler reads a card of the namespace the reader is shown without this check, so
+    # a card's address is left to it.
+    if payload.items is None and catalog_fetch.card_of(payload) is None:
+        past = payload.known_as_of is not None or payload.revision is not None
+        document_reads.check_document(payload, past=past)
 
 
 def _refusal(e: Exception) -> str | None:

@@ -2011,8 +2011,8 @@ class DocumentAnswer(FetchEvidence):
     hold_ids: list[str] | None = None
 
     # The item's current facet values by field, each list sorted: the values its source's
-    # profile read of it. Absent when it has none, and on a read with `known_as_of` or
-    # `revision`.
+    # profile read of it, but none read from text the answer leaves out. Absent when it
+    # has none, and on a read with `known_as_of` or `revision`.
     facets: Annotated[dict[str, list[str]] | None, CONTENT] = None
     # With `explain: "facets"`: one entry per facet value, naming its rule and where it
     # came from. Absent otherwise.

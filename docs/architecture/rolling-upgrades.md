@@ -17372,6 +17372,25 @@ in ClickHouse as before.
      `tests/integration/test_names_replaced_reads.py` check N's side; the mixed-version gate
      does not check this rule.
 
+743. **Private notes** (`377_private_notes_gate.sql`, no statement;
+     `private_notes.PRIVATE_NOTES_MIGRATION`). N saves a `memory.set` or `memory.pin` with
+     `private: true` in the person's own namespace, and cuts what a session repeats of a
+     person's notes before it files the session's text in a team. N-1 ignores the field,
+     names it in `ignored_args` and saves the text in the team's namespace, and it files a
+     session's text whole. So N opens private saves only once every live server runs the
+     migration (`machines.fleet_at_cached`): until then such a call answers 503
+     `OVERLOADED` (`reason: "rollout_incomplete"`) and saves nothing, the MCP listing
+     leaves `private` out and `GET /v1/whoami` says `why: "rollout"`. The cutting does not
+     wait for the fleet: N cuts what repeats a note that exists, whatever servers run. A
+     call that reaches N-1 all the same raises the not-applied error of every SDK, which
+     in Python is `PrivateNotKept` and names where the text is. Rolled back to N-1 with
+     notes stored: they stay in their owners' own namespaces under the reserved tag
+     `private-to:<team>`, and N-1 serves them to whoever reads those, but it saves a new
+     private note in the team's namespace and files what a session repeats of an old one
+     there. `tests/integration/test_private_notes.py` and
+     `tests/integration/test_private_capture.py` check N's side; the mixed-version gate
+     does not check this rule.
+
 743. **Entity mentions resolve on read, and names give suggestions** (`377_entity_pairs.sql`:
      the table `loom.entity_pairs` and the index `idx_version` of `loom.item_links`;
      `entity_kinds.ENTITY_PAIRS_MIGRATION`): N answers each entity edge of a links read
