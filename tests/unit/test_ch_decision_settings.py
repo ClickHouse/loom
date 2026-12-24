@@ -156,6 +156,7 @@ from server.knowledge.store import catalog as catalog_store
 from server.knowledge.store import composites as composite_store
 from server.knowledge.store import facet_query as facet_query_store
 from server.knowledge.store import field_classes as field_class_store
+from server.knowledge.store import group_members as identity_groups
 from server.knowledge.store import rolling as rolling_store
 from server.knowledge.store import sources as source_store
 from server.knowledge.store.ingestions import Lane
@@ -245,6 +246,10 @@ class _Counts(dict[str, Any]):
 
     def __missing__(self, key: str) -> int:
         return 0
+
+
+# The start of the membership statement, which the recorder keeps of each statement.
+_MEMBERSHIPS = "deleted, arrayExists(m -> lowerUTF8(trimBoth(m))"
 
 
 class _SettingsRecorder:
@@ -357,7 +362,7 @@ async def _mirror_admission(client: _SettingsRecorder) -> None:
         patch.setattr(ReadPlan, "_refresh_scope", refresh_scope)
         assert await plan.admits([("acl-mirror", "s1", team)]) == frozenset()
     assert not plan.failed
-    assert any("loom.knowledge_group_members" in sql for sql, _ in client.sent)
+    assert any(_MEMBERSHIPS in sql for sql, _ in client.sent)
 
 
 async def _fresh_access_check(client: _SettingsRecorder) -> None:
@@ -385,10 +390,10 @@ async def _fresh_access_check(client: _SettingsRecorder) -> None:
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(client, "query_all", query_all)
         admitted = await source_access.current_access_admits(
-            "acme", "acl-mirror", "s1", access, reader="ada"
+            "acme", "acl-mirror", "s1", access, reader="ada", bound_s=3600
         )
     assert not admitted
-    assert any("loom.knowledge_group_members" in sql for sql, _ in client.sent)
+    assert any(_MEMBERSHIPS in sql for sql, _ in client.sent)
 
 
 async def _access_explanation(client: _SettingsRecorder) -> None:
@@ -436,7 +441,7 @@ async def _access_explanation(client: _SettingsRecorder) -> None:
         patch.setattr(client, "query_all", query_all)
         patch.setattr("server.core.org_admins.get_client", lambda: client)
         await access_explain.handle_knowledge_access_explain(body)
-    assert any("loom.knowledge_group_members" in sql for sql, _ in client.sent)
+    assert any(_MEMBERSHIPS in sql for sql, _ in client.sent)
     assert any("loom.org_admins" in sql for sql, _ in client.sent)
 
 
@@ -1690,6 +1695,28 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     ),
     "access explanation": _access_explanation,
     "retirement page": lambda c: source_retirements.page(("", ""), ch=c),  # type: ignore[arg-type]
+    "identity stream group retirement": lambda c: identity_groups.older_than(
+        "acme",
+        "acl-mirror",
+        "s1",
+        datetime(2026, 1, 1, tzinfo=UTC),
+        limit=10,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "identity stream over-cap presence": lambda c: identity_groups.holds_cap(
+        "acme",
+        "acl-mirror",
+        "s1",
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "identity stream over-cap count": lambda c: identity_groups.over_cap_members(
+        "acme",
+        "acl-mirror",
+        "s1",
+        cap=2,
+        bound=10,
+        ch=c,  # type: ignore[arg-type]
+    ),
     "retirement pending": lambda c: source_retirements.pending(_ITEM, ch=c),  # type: ignore[arg-type]
     "withheld sources": _withheld_sources,
     # The tags that say whether an address a read holds is a withheld source's document.

@@ -248,8 +248,11 @@ def cli_actor(command: str) -> str:
 # pipeline, never a principal. A model call for such a row is made for the row's namespace
 # (server/llm/identity.py), not for the pipeline. Every `process:<name>` literal under
 # server/ is one of these, or a `loom` command's (tests/unit/test_model_call_writers.py).
+# A source's identity stream, which records the source's users as entity records.
+IDENTITY_STREAM_ACTOR: Final = "process:identity-stream"
 PIPELINE_ACTORS: Final = frozenset(
     {
+        IDENTITY_STREAM_ACTOR,
         "process:memory_refusal",
         "process:session_contrast",
         # The rewrite of the stored meeting maps a namespace's attribution opt-out names.

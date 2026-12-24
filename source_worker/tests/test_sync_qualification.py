@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -22,7 +22,7 @@ from loom_source_worker import sync, sync_main
 from loom_source_worker.conformance.fake_upstream import Faults, Recorded
 from loom_source_worker.conformance.harness import Subject
 from loom_source_worker.conformance.spec import Conformance
-from loom_source_worker.loom_client import ClaimLost
+from loom_source_worker.loom_client import DOCUMENT_TURNS, ClaimLost
 from loom_source_worker.readers.table import TableSource
 from loom_source_worker.service_backend import ServiceBackend, parse_profile
 from loom_source_worker.sync import SyncLimits, TurnReport, run_turn
@@ -197,8 +197,10 @@ class _Shares(Loom):
     """A server that answers each turn a share of one upstream step a second, for an
     hour."""
 
-    async def claim(self, readers: list[str], digests: list[str]) -> dict[str, Any]:
-        answer = await super().claim(readers, digests)
+    async def claim(
+        self, readers: list[str], digests: list[str], kinds: Sequence[str] = DOCUMENT_TURNS
+    ) -> dict[str, Any]:
+        answer = await super().claim(readers, digests, kinds)
         if answer["status"] == "claimed":
             answer["budget"] = {"rps": 1.0, "ends_in_s": 3600}
         return answer
@@ -312,8 +314,10 @@ class _Lost(Loom):
     """A server whose share of a turn is due for renewal at once, and that answers the
     renewal `CLAIM_LOST`: the source is no longer this turn's."""
 
-    async def claim(self, readers: list[str], digests: list[str]) -> dict[str, Any]:
-        answer = await super().claim(readers, digests)
+    async def claim(
+        self, readers: list[str], digests: list[str], kinds: Sequence[str] = DOCUMENT_TURNS
+    ) -> dict[str, Any]:
+        answer = await super().claim(readers, digests, kinds)
         if answer["status"] == "claimed":
             answer["budget"] = {"rps": 1.0, "ends_in_s": 0}
         return answer

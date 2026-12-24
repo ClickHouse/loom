@@ -18442,7 +18442,6 @@ in ClickHouse as before.
      dashboard of N-1 knows no `outcome` and words an `unconfirmed` row as a memory that
      was deleted, until the browser loads N's bundle.
      `tests/unit/test_forget_and_switch.py` checks N's side, and the mixed-version gate
-     does not check this rule.
 
 777. **Field classes are written once every replica masks them**
      (`393_grant_field_classes.sql` and `pg_migrations/160_grant_field_classes.sql`;
@@ -18508,6 +18507,44 @@ in ClickHouse as before.
      erasure by that email matches: a participant holding keys and no id or email an
      erasure path finds would outlive the person's erasure.
      `tests/unit/test_schema_baseline.py` ties the mark to the file; the mixed-version gate
+     does not check this rule.
+
+780. **Identity turns and the per-reader group cap** (no migration; `kinds` on
+     `knowledge.source.worker.claim` and `turn_kind` in its answer; the op
+     `knowledge.source.worker.put_identities`; `identity_stream` and `identity_kind` on
+     `knowledge.source.worker_assign` and its preview, and in the answer of
+     `knowledge.source.inspect`; `identities` in an assigned source's sync answer; the
+     explanation codes `group_cap_exceeded` and `group_cap_unknown`; the stored option
+     keys of the same names, the sync state key `identities` and a source's over-cap row,
+     the group `''` of `loom.knowledge_group_members`). A dashboard of N-1 shows a code
+     it has no words for as such. N-1 names `kinds` in `ignored_args` and offers
+     document turns only, and its claim answer carries no `turn_kind`, which N's worker
+     reads as a document turn. A worker of N-1 sends no `kinds`, so N offers it document
+     turns only and the source's groups, which no identity turn wrote, admit nobody. N-1
+     names `identity_stream` and `identity_kind` in `ignored_args` and stores neither,
+     and each assignment, pause or resume of an assigned source it writes stores the
+     options without them, which ends the source's identity turns, and its groups admit
+     nobody, until the stream is assigned again; its update of the source's
+     `discover_org_wide` or `reads_as` keeps every other stored option. No new field is a
+     close match of a field N-1 declares on the op that takes it, so none is refused as
+     a misspelling. While both builds serve, an N-1 replica refuses an identity turn's
+     `renew` as `CLAIM_LOST`, since it does not parse the claim, and answers its
+     `put_identities` 404, after which the worker stops the turn without its last put;
+     the source's turn lease then runs out within
+     `knowledge_source_sync_max_pass_seconds`, as after a document turn an N-1 answer
+     stopped, the identity turn then waits as a failed one (its claim recorded that
+     wait), and the memberships keep the `read_at` of the last whole turn.
+     N-1 copies the sync state's other keys when it writes one, so it keeps
+     `identities`. N-1 reads no membership of an assigned source, so a group entry of
+     one admits nobody on an N-1 replica, and it never reads the over-cap row: it
+     applies no per-reader cap, and its crawl publication tombstones a crawl source's
+     over-cap row, which leaves that source uncapped until N's next publication. N-1
+     journals that tombstone by a group row's rules, as a restriction, although it lifts
+     the cap, so no widening record is written for a restore to make again. A
+     rollback leaves the option keys, which N-1 ignores, the memberships, which it reads
+     for no assigned source, and the entity records of origin `stream:<source name>`.
+     `tests/unit/test_source_worker_identities.py` and
+     `tests/unit/test_crawl_group_membership.py` check N's side; the mixed-version gate
      does not check this rule.
 
 ## What checks them

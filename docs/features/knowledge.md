@@ -366,6 +366,11 @@ operation.
   presses **Confirm** and signs in with the alias. `loom call person.alias_confirm`
   answers only the ticket that starts the proof, from the person's own sign-in session,
   and finishes nothing. Not served over MCP: only the person proves an alias.
+- `knowledge.source.worker.put_identities` ([reference](../reference/operations/knowledge.md#knowledgesourceworkerput_identities)):
+  the worker package sends a source's users and groups with it in an identity turn;
+  `loom call knowledge.source.worker.put_identities` with the worker subject's token;
+  over MCP, through `loom_op`, as `knowledge.source.worker.put`. Not in the dashboard:
+  no person sends them ([identity turns](#identity-turns)).
 - `knowledge.source.worker.renew` ([reference](../reference/operations/knowledge.md#knowledgesourceworkerrenew)):
   the worker package calls it while a turn's reader holds a page;
   `loom call knowledge.source.worker.renew`; over MCP, through `loom_op`. Not in the
@@ -1479,16 +1484,18 @@ nothing was written." and exits 2.
   (`--permission-lag-bound-s`; by default `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`, at
   least twice the sync interval and at most the cap
   `LOOM_KNOWLEDGE_SOURCE_PERMISSION_LAG_MAX_SECONDS`, 6 hours unless it is raised):
-  `access_rule` answers `source_permission_checked`, and a group admits nobody
-  (`groups_not_expanded`). The preview answers the deployment's limits on the bound, and
-  a bound above the cap answers `BAD_CONFIG` (422) with reason `bound_above_cap`, naming
-  the setting and its value. Inspect answers the bound reads apply as
-  `access_rule.permission_lag_bound_s`, and `capped: true` while the source's own is
-  above the cap: reads apply the cap until it is raised. At runtime a platform admin
-  changes the cap, and the governance journal records each change. `changed_since` on a
-  mirrored source answers `BAD_CONFIG` (422): it lists every document each turn. Until every
-  process runs the build that stores lists, `access: mirrored` answers `OVERLOADED`
-  (503, `rollout_incomplete`) ([access lists on worker uploads](../architecture/access-lists.md)).
+  `access_rule` answers `source_permission_checked`. A group admits nobody
+  (`groups_not_expanded`) unless the source's [identity stream](#identity-turns) is on,
+  which stores its groups' members. The preview answers the deployment's limits on the
+  bound, and a bound above the cap answers `BAD_CONFIG` (422) with reason
+  `bound_above_cap`, naming the setting and its value. Inspect answers the bound reads
+  apply as `access_rule.permission_lag_bound_s`, and `capped: true` while the source's
+  own is above the cap: reads apply the cap until it is raised. At runtime a platform
+  admin changes the cap, and the governance journal records each change. `changed_since`
+  on a mirrored source answers `BAD_CONFIG` (422): it lists every document each turn.
+  Until every process runs the build that stores lists, `access: mirrored` answers
+  `OVERLOADED` (503, `rollout_incomplete`)
+  ([access lists on worker uploads](../architecture/access-lists.md)).
   The source worker reads a list through its mapping's access paths and sends it only on
   a mirrored turn of a server that stores lists; a document that carries a list is not
   uploaded to any other server, and the turn counts it `withheld_n1`
@@ -1808,6 +1815,50 @@ or is paused. `sync.cut_reason` is `reader_bound` after a listing that stopped p
 `rate_limited` after a turn that failed on a rate limit, `absence_check` after a turn
 whose time ended inside the absence check of its complete listing, and empty otherwise
 ([which bound cut a turn](../architecture/document-sources.md#which-bound-cut-a-turn)).
+
+#### Identity turns
+
+A namespace administrator turns a source's identity stream on by assigning it with
+`identity_stream: true` (`loom knowledge source assign --identity-stream`);
+`identity_kind` (`--identity-kind`, default `person`) names the
+[entity kind](../architecture/access-lists.md#identity-stream) its users are recorded as,
+a kind the namespace's ontology defines. A call that leaves either out keeps the held
+source's value, and `knowledge.source.inspect` answers both. The worker then also claims
+identity turns for the source when its backend reads users and groups (the backends the
+worker package ships read none): its claim lists `identities` in `kinds` and sends
+`budget_want_rps`, the claim answers `turn_kind: identities`, and the worker reads the
+source's users and groups and sends them in pages with
+`knowledge.source.worker.put_identities` (experimental), at most 1,000 users and 500
+groups with 50,000 members in all a page, the last page with `done`.
+An identity turn draws on the source's upstream budget under its own method class,
+`identity`, and starts before a due document turn. One runs half the source's bound
+after the last whole one; a budget that grants nothing, or a turn that did not end
+whole, waits longer.
+
+- Each user becomes an entity record of the source's namespace, keyed by the upstream
+  id, with the user's address as its contact match value only when the upstream
+  verified it. `users_status` answers `kind_unknown` while the namespace defines no
+  such kind, and `records_pending` while records cannot be written; the next turn sends
+  them again.
+- On a mirrored source each group's members are stored with the turn's start as the
+  time they were read. An access list that names the group admits them while that time
+  is within the source's `permission_lag_bound_s`, and nobody after, or once the stream
+  is turned off. A group sent with `complete: false`, or with more than 20,000 members,
+  admits nobody; a group past the bound of 50,000 on one source's groups is not stored.
+  A page with a member longer than 320 characters is refused (`VALIDATION_FAILED`).
+- The last page of a turn counts the readers in more of the source's groups than
+  `LOOM_KNOWLEDGE_IDENTITY_MAX_GROUPS_PER_READER`: a group entry of that source no
+  longer admits them, only an entry that names them. Until a source's first count, no
+  group entry of it admits anyone. The last page of a turn that sent every user and
+  group (`complete: true`) first retires the groups the turn did not send.
+
+`sync.identities` shows the identity clock of such a source: `read_at`, when the last
+whole turn started; `status` (`ok`, `partial`, `rate_limited`, `failed` or
+`no_identity_reader`); the users and groups the last turn sent; `users_status`, how it
+recorded its users; and `due_at`. A turn is `failed` from its claim until its last page
+lands, with the users and groups it sent so far: one whose last page never lands waits as
+a failed one before the next identity turn, and the source's document turns run
+meanwhile.
 
 #### The reader's report
 

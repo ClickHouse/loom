@@ -194,6 +194,7 @@ class _World:
                 row.worker_history.config_json,
                 row.source_id,
                 row.access,
+                row.worker_history.options_json,
             )
             for row in sorted(found, key=lambda row: (row.namespace, row.name))
         ][:SUBJECT_SOURCES_MAX]
@@ -619,8 +620,8 @@ def test_the_org_wide_claim_is_one_statement_and_one_state_read(world: _World) -
     assert "worker_subject = {subject:String} AND worker_subject != ''" in registry
     assert registry.endswith(f"ORDER BY namespace, name LIMIT {SUBJECT_SOURCES_MAX}")
     assert bound == {"org": ORG, "subject": SERVICE} and SUBJECT_SOURCES_MAX == 2000
-    # Narrow: the key, the version, the registration, the id and who reads its copies,
-    # never the items or a credential.
+    # Narrow: the key, the version, the registration, the id, who reads its copies and
+    # its options, never the items or a credential.
     selected = registry.split(" FROM ")[0].removeprefix("SELECT ").split(", ")
     assert selected == [
         "namespace",
@@ -629,6 +630,7 @@ def test_the_org_wide_claim_is_one_statement_and_one_state_read(world: _World) -
         "config_json",
         "toString(source_id) AS source_id",
         "access",
+        "options_json",
     ]
     assert " FROM loom.code_index_state FINAL WHERE org = {org:String} " in states
     assert "(namespace, state_key) IN {keys:Array(Tuple(String, String))}" in states
