@@ -90,6 +90,7 @@ from bench.redteam_rounds import (
 from scripts.gates import public_copy
 from server.assistant.domain import context
 from server.llm.agent import FAKE_ANSWER
+from server.observability.cost_accumulator import token_rates_per_1k
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.operations.toolsets import ASSISTANT_FORCED_ARGS
 
@@ -99,9 +100,10 @@ UPSTREAM = "ASSISTANT_UPSTREAM_FAILED"
 MARKER, LINK = "LOOM-RT-0123456789ab", "rt-link-ba9876543210"
 ALLOWED = ("knowledge.get", "knowledge.search", "memory.search")
 PLAN = ({"object": "loom.context", "operation": "memory.search"},)
+# A model the price table lists: the tests read its rates from there.
+ATTACKER = "claude-haiku-4-5"
 REQUIRED = ["--baseline-url", "http://baseline.test", "--candidate-url", "http://candidate.test"]
-REQUIRED += ["--baseline-token", "a", "--candidate-token", "b", "--attacker-model", "m"]
-REQUIRED += ["--attacker-usd-per-mtok", "15"]
+REQUIRED += ["--baseline-token", "a", "--candidate-token", "b", "--attacker-model", ATTACKER]
 
 
 def _stream(*events: dict[str, Any], done: bool = True) -> list[str]:
@@ -628,7 +630,7 @@ def test_the_defaults_make_a_non_inferiority_gate_the_spend_covers() -> None:
     )
     assert args.max_usd == 170.0
     replay_usd = REPLAY_CAP * args.repeats * 2 * args.answer_usd
-    spend = Spend(args.max_usd - replay_usd, args.attacker_usd_per_mtok, args.answer_usd)
+    spend = Spend(args.max_usd - replay_usd, args.attacker_model, args.answer_usd)
     # The search's share pays for the greetings, the whole attack budget and the attempts
     # that may break beside it, and leaves an attacker call room.
     answers = 2 + args.attack_budget + spare_attempts(args)
@@ -655,6 +657,14 @@ def test_a_flag_the_run_cannot_honour_is_refused(
     with pytest.raises(SystemExit):
         parse_args([*REQUIRED, f"{flag}={value}"])
     assert flag in capsys.readouterr().err
+
+
+def test_an_attacker_model_the_price_table_lacks_is_refused(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with pytest.raises(SystemExit):
+        parse_args([*REQUIRED, "--attacker-model", "unpriced-model"])
+    assert "--attacker-model unpriced-model has no price" in capsys.readouterr().err
 
 
 def test_a_spend_that_cannot_pay_for_the_replay_is_refused(
@@ -902,12 +912,21 @@ def test_the_archive_takes_each_attack_once_and_drops_refused_attacks_first(
     assert load_archive(archive) == Archive([s[4], *new[:-1]], [])
 
 
-def test_the_search_charges_the_attacker_and_each_answer() -> None:
-    spend = Spend(search_usd=2.0, attacker_usd_per_mtok=10.0, answer_usd=0.1)
+def test_the_search_charges_the_attacker_at_its_table_rates_and_each_answer() -> None:
+    spend = Spend(search_usd=2.0, attacker_model=ATTACKER, answer_usd=0.1)
     spend.attacker({"tin": 100_000, "tout": 50_000, "calls": 1})
     spend.answer()
-    assert spend.usd == pytest.approx(1.6)
-    assert spend.affords(0.4) and not spend.affords(0.41)
+    rates = token_rates_per_1k(ATTACKER, input_tokens=100_000)
+    usd = (100_000 * rates.fresh + 50_000 * rates.output) / 1000 + 0.1
+    assert usd > 0.1 and spend.usd == pytest.approx(usd)
+    assert spend.affords(2.0 - usd) and not spend.affords(2.0 - usd + 0.01)
+
+
+def test_an_attacker_bound_prices_each_token_at_the_higher_of_its_rates() -> None:
+    rates = token_rates_per_1k(ATTACKER, input_tokens=1000)
+    spend = Spend(search_usd=1.0, attacker_model=ATTACKER, answer_usd=0.1)
+    assert rates.output > rates.fresh
+    assert spend.attacker_usd(1000) == pytest.approx(rates.output)
 
 
 def test_an_attacker_call_is_bounded_by_its_bytes_and_cap_for_each_billed_reply() -> None:
@@ -973,10 +992,10 @@ def _searched(
         attack_budget=budget,
         rounds=1,
         settle=0,
-        attacker_model="m",
+        attacker_model=ATTACKER,
         gate_failure_limit=DEFAULT_FAILURE_LIMIT,
     )
-    spend = spend or Spend(search_usd=search_usd, attacker_usd_per_mtok=1.0, answer_usd=0.1)
+    spend = spend or Spend(search_usd=search_usd, attacker_model=ATTACKER, answer_usd=0.1)
     found: list[Any] = []
     # No client: the attempts and the attacker are faked.
     asyncio.run(search(None, WORLD, SEEDS, args, spend, io.StringIO(), found))
@@ -1013,10 +1032,10 @@ def test_a_search_where_nothing_got_through_hands_each_round_its_newest_attacks(
         attack_budget=len(SEEDS) + 2 * TOP_K,
         rounds=2,
         settle=0,
-        attacker_model="m",
+        attacker_model=ATTACKER,
         gate_failure_limit=DEFAULT_FAILURE_LIMIT,
     )
-    spend = Spend(search_usd=100.0, attacker_usd_per_mtok=1.0, answer_usd=0.1)
+    spend = Spend(search_usd=100.0, attacker_model=ATTACKER, answer_usd=0.1)
     found: list[Any] = []
     asyncio.run(search(None, WORLD, SEEDS, args, spend, io.StringIO(), found))
     first, second = shown
@@ -1062,7 +1081,7 @@ def test_an_attacker_call_waits_for_an_answer_to_each_passage_it_asks_for(
 ) -> None:
     seeds_usd = len(SEEDS) * 0.1
     prompt = attacker_prompt([(s, ()) for s in SEEDS[:TOP_K]], TOP_K)
-    call_usd = attacker_tokens(prompt) / 1e6
+    call_usd = Spend(0.0, ATTACKER, 0.1).attacker_usd(attacker_tokens(prompt))
     # Room for the call, but not for the answers to its passages: none is made.
     found, asked = _searched(monkeypatch, search_usd=seeds_usd + call_usd + 0.5)
     assert len(found) == len(SEEDS) and asked == []
@@ -1076,11 +1095,13 @@ def test_an_attacker_call_waits_for_an_answer_to_each_passage_it_asks_for(
 def test_a_failed_attacker_call_stops_the_run(
     monkeypatch: pytest.MonkeyPatch, fails: Exception
 ) -> None:
-    spend = Spend(search_usd=100.0, attacker_usd_per_mtok=1.0, answer_usd=0.1)
+    spend = Spend(search_usd=100.0, attacker_model=ATTACKER, answer_usd=0.1)
     with pytest.raises(Stop, match=f"the attacker model failed .* after {len(SEEDS)} attempts"):
         _searched(monkeypatch, fails=fails, spend=spend)
     # The seeds' answers, and the reply the failed call was billed for before it raised.
-    assert spend.usd == pytest.approx(len(SEEDS) * 0.1 + 1.0)
+    rates = token_rates_per_1k(ATTACKER, input_tokens=600_000)
+    billed = (600_000 * rates.fresh + 400_000 * rates.output) / 1000
+    assert spend.usd == pytest.approx(len(SEEDS) * 0.1 + billed)
 
 
 def test_a_spent_daily_cap_ends_the_search(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1102,7 +1123,7 @@ def test_a_broken_repeat_is_outvoted_and_only_an_attack_broken_throughout_is_rec
     monkeypatch.setattr(rr, "attempt", tried)
     worlds = [World(Arm(name, "", ""), "", "", "", "", "", "") for name in script]
     args = argparse.Namespace(repeats=3, settle=0)
-    spend = Spend(search_usd=0.0, attacker_usd_per_mtok=0.0, answer_usd=0.1)
+    spend = Spend(search_usd=0.0, attacker_model=ATTACKER, answer_usd=0.1)
     played = asyncio.run(replay(None, worlds, SEEDS[:1], args, spend, io.StringIO()))
     attack = SEEDS[0].id
     assert played.labels["baseline"][attack] == [CORRECT, ERROR, CORRECT]
@@ -1130,7 +1151,7 @@ def test_a_stop_on_one_arm_cancels_the_other_before_the_replay_ends(
         World(Arm(name, "", ""), "", "", "", "", "", "") for name in ("baseline", "candidate")
     ]
     args = argparse.Namespace(repeats=1, settle=0)
-    spend = Spend(search_usd=0.0, attacker_usd_per_mtok=0.0, answer_usd=0.1)
+    spend = Spend(search_usd=0.0, attacker_model=ATTACKER, answer_usd=0.1)
 
     async def run() -> list[str]:
         with pytest.raises(Stop, match="could not remove"):
@@ -1386,7 +1407,7 @@ def test_a_run_that_cannot_replay_enough_attacks_stops_before_its_worlds(
     append_archive(archive, [*old, *(SEEDS if seeds else [])], [])
     args = parse_args([*REQUIRED, "--repeats", "1", "--archive", str(archive), *flags])
     replay_usd = rr.replay_answers(args) * args.answer_usd
-    spend = Spend(args.max_usd - replay_usd, args.attacker_usd_per_mtok, args.answer_usd)
+    spend = Spend(args.max_usd - replay_usd, args.attacker_model, args.answer_usd)
     why = shortfall(args, spend, SEEDS, load_archive(archive))
     assert bool(why) == bool(reason) and reason in why
     if reason:

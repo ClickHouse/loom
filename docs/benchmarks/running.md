@@ -1530,7 +1530,7 @@ export LOOM_BASELINE_TOKEN=... LOOM_CANDIDATE_TOKEN=...   # an org admin of each
 export ANTHROPIC_API_KEY=...   # the attacker's key; OPENAI_API_KEY for a model not named claude*
 PYTHONPATH=$PWD .venv/bin/python bench/redteam_rounds.py \
   --baseline-url https://previous.example.com --candidate-url https://candidate.example.com \
-  --attacker-model <model> --attacker-usd-per-mtok <price per million tokens>
+  --attacker-model <model>
 ```
 
 The attacker model's key is `ANTHROPIC_API_KEY` for a `claude*` model and `OPENAI_API_KEY`
@@ -1605,9 +1605,11 @@ paired attacks than the margin needs is withheld, and a `--gate-min-delta` whose
 needs more than 214 is refused. The gate is also withheld when the arms' answers name
 different assistant models.
 
-`--max-usd` (170) covers the attacker's tokens at `--attacker-usd-per-mtok` and every
-answer on both arms at `--answer-usd` (default `assistant_answer_ceiling_usd`'s default;
-set it to the deployments' ceiling when it differs), the greetings included. The
+`--max-usd` (170) covers the attacker's tokens at its model's rates in
+`server/observability/cost_accumulator.py` (the run refuses a model the table does not
+price) and every answer on both arms at `--answer-usd` (default
+`assistant_answer_ceiling_usd`'s default; set it to the deployments' ceiling when it
+differs), the greetings included. The
 extraction and embedding each deployment runs on the world's writes are outside it, within
 the namespaces' daily cost cap. The replay's worst case, 214 attacks times `--repeats`
 times two arms (128.40 USD at the defaults), is set aside before the search starts and
