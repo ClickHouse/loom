@@ -1386,7 +1386,8 @@ serve() {   # serve <checkout> <port>
         --loop asyncio) &
     echo $! >> "$pids"
 }
-serve ../loom-base 7872   # a checkout of the base commit
+# a checkout of the base commit with its own .venv: run uv sync --locked --extra dev in it
+serve ../loom-base 7872
 serve . 7871
 # two minutes for each server; a server that did not start fails measure, and the last line
 # still stops the others

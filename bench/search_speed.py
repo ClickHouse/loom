@@ -58,7 +58,6 @@ import httpx
 from bench import _http
 from bench._gate import measurement_fields
 from bench.scale_load import (
-    EMBED_DIM,
     WORDS,
     _insert_keys,
     _key_cte,
@@ -70,6 +69,7 @@ from bench.scale_load import (
     harness_env,
     own_stores,
     quantile_ci,
+    random_vector,
 )
 
 ORG = "scale-speed"
@@ -112,7 +112,7 @@ def keys_sql(namespace: str, start: int, count: int) -> str:
 
 # Each row's key vector is drawn apart from its content vector (`RANDOM_VECTOR`), as a
 # written memory's key embedding differs from its content's.
-KEY_VECTOR = f"arrayMap(j -> toBFloat16(randNormal(0, 1, (n, j, 'key'))), range({EMBED_DIM}))"
+KEY_VECTOR = random_vector("key")
 
 
 def load(args: argparse.Namespace, ch: Any = None) -> None:

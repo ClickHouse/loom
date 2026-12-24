@@ -222,8 +222,14 @@ async def own_pg_stores(pg: Any) -> None:
 # one vector for a whole block, as `range` is a constant array; naming the key's number `n`
 # and the element draws each element of each key. The key's number, not its name: the lambda
 # copies what it names once per element. Two columns drawn by the same expression are drawn
-# once, so a second random vector of the key needs an expression of its own.
-RANDOM_VECTOR = f"arrayMap(j -> toBFloat16(randNormal(0, 1, (n, j))), range({EMBED_DIM}))"
+# once, so a second random vector of the key names a salt of its own.
+def random_vector(salt: str = "") -> str:
+    """The SQL of a random vector of each key; vectors of different `salt`s are drawn apart."""
+    named = f"n, j, '{salt}'" if salt else "n, j"
+    return f"arrayMap(j -> toBFloat16(randNormal(0, 1, ({named}))), range({EMBED_DIM}))"
+
+
+RANDOM_VECTOR = random_vector()
 # Rows per block of the vectors' insert: each block's vectors are drawn whole in memory.
 # With 8,192 rows, the insert of a 20,000-key batch with two random vectors a key (the
 # default of `search_speed.py load`) peaks under 1 GiB.
@@ -238,7 +244,7 @@ def _insert_keys(
     views `memory_versions_mv` and `memory_code_link_queue_mv` copy (the table's own part
     keeps each key's head alone), and, with `vectors`, the head's vectors into
     `loom.memory_embeddings`: a random content vector and `key_vector`, the SQL of the key
-    vector, an expression other than `RANDOM_VECTOR` (see there)."""
+    vector, such as `random_vector` of a salt (see there)."""
     ch.command(
         f"""
         INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,
