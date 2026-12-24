@@ -149,18 +149,21 @@ async def test_the_rows_follow_a_file_through_an_edit_and_a_delete(ch_client: An
     assert await _facts(repo, org, ns, OTHER) == other, "another file's rows stay"
 
 
-async def _created(org: str, ns: str, path: str, *, tombstones: bool) -> dict[Any, int]:
-    """The `created_at` of every version of `path`'s rows without a tombstone, or of its
-    tombstones, in epoch seconds, by fact."""
+async def _created(
+    org: str, ns: str, path: str, *, tombstones: bool
+) -> list[tuple[tuple[Any, ...], int]]:
+    """Each version of `path`'s rows without a tombstone, or of its tombstones, as its fact
+    and its `created_at` in epoch seconds, sorted: a second version of a fact is a second
+    entry."""
     rows = await get_client().query_all(
         "SELECT role, key, line, ordinal, toUnixTimestamp(created_at) AS created "
         "FROM loom.code_registrations WHERE org = {org:String} AND namespace = {ns:String} "
         "AND path = {path:String} AND (tombstoned_at IS NOT NULL) = {tombstones:Bool}",
         {"org": org, "ns": ns, "path": path, "tombstones": tombstones},
     )
-    return {
-        (r["role"], r["key"], int(r["line"]), int(r["ordinal"])): int(r["created"]) for r in rows
-    }
+    return sorted(
+        ((r["role"], r["key"], int(r["line"]), int(r["ordinal"])), int(r["created"])) for r in rows
+    )
 
 
 async def test_a_row_carries_the_time_it_was_written_and_its_tombstone_keeps_it(
@@ -178,7 +181,7 @@ async def test_a_row_carries_the_time_it_was_written_and_its_tombstone_keeps_it(
         await _ingest(repo, org, ns, CMD, SOURCE, FIRST)
     stamp = int(written_at.replace(tzinfo=UTC).timestamp())
     facts = [*_expected(SOURCE, FIRST, call_line=7), _second(FIRST)]
-    expected = {f[:4]: stamp for f in facts}
+    expected = sorted((f[:4], stamp) for f in facts)
     assert await _created(org, ns, CMD, tombstones=False) == expected
 
     await tombstone_file(repo, org, ns, path=CMD, embedding_model="m")
