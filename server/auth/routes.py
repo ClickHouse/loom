@@ -157,10 +157,10 @@ async def whoami(request: Request, ceiling_access: bool = False) -> dict[str, ob
     admit the caller to read is left out, and one it does is never `open`. One grant read
     on each such call, and a read that fails answers 503. It describes the bearer's own
     ceiling, never the subject it acts for.
-    `private_notes`: whether the caller can keep a note private (`memory.set` with
-    `private: true`): `available`, and when it is false `why` (`no_person`, `no_reach`,
-    `no_sign_in` or `rollout`) and in `fix` what is missing and the step; null when a read
-    it needs fails.
+    `private_notes`: whether the caller can keep a note private (`memory.set` or
+    `memory.pin` with `private: true`): `available`, and when it is false `why`
+    (`no_person`, `no_reach`, `no_sign_in` or `rollout`) and in `fix` what is missing and
+    the step; null when a read it needs fails.
     When no token is present (auth_required=False dev mode), returns
     {"authenticated": false}.
 

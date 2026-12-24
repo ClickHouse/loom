@@ -7,6 +7,7 @@ import asyncio
 from typing import Any
 
 import pytest
+from loom import Agent
 from loom._not_applied import check_applied
 from loom.errors import NotAppliedError, PrivateNotKept
 
@@ -239,6 +240,28 @@ def test_the_sdk_tells_where_a_note_that_was_not_kept_private_is(op: str) -> Non
     with pytest.raises(NotAppliedError) as unknown:
         check_applied(op, tried, {"dry_run": True, "ignored_args": ["private"]})
     assert not isinstance(unknown.value, PrivateNotKept)
+
+
+@pytest.mark.parametrize("method", ["set", "pin"])
+def test_the_sdks_typed_saves_send_private_when_asked(
+    monkeypatch: pytest.MonkeyPatch, method: str
+) -> None:
+    sent: list[tuple[str, Any]] = []
+
+    async def post(path: str, payload: dict[str, Any], **_: Any) -> dict[str, Any]:
+        sent.append((path, payload.get("private")))
+        return {"namespace": HOME, "private": True}
+
+    agent = Agent(org=ORG, namespace=TEAM, agent="a", api_key="x")
+    monkeypatch.setattr(agent.transport, "post", post)
+    save = getattr(agent.memory, method)
+
+    async def saves() -> None:
+        await save("k", "v", private=True)
+        await save("k", "v")
+
+    asyncio.run(saves())
+    assert sent == [(f"/v1/memory.{method}", True), (f"/v1/memory.{method}", None)]
 
 
 def test_a_listing_without_the_field_leaves_the_served_one_whole() -> None:

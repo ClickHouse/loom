@@ -1,6 +1,6 @@
 -- No statement: this file raises the build's schema version past the first build that keeps
 -- a private note private from the save to the end of the session
--- (`PRIVATE_NOTES_MIGRATION` in server/memory/app/private_notes.py). memory.set takes
--- `private: true`, and tools/list shows it, only once every live process runs this version
--- (`machines.fleet_at`): an older build saves the note in the team's namespace, or files
--- what the session says of it there.
+-- (`PRIVATE_NOTES_MIGRATION` in server/memory/app/private_notes.py). memory.set and
+-- memory.pin take `private: true`, and tools/list shows it on memory.set, only once every
+-- live process runs this version (`machines.fleet_at`): an older build saves the note in the
+-- team's namespace, or files there what the session says of it.

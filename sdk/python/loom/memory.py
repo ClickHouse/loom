@@ -1404,6 +1404,7 @@ class MemoryClient:
         dry_run: bool = False,
         proposed: bool = False,
         citations: list[Citation] | None = None,
+        private: bool = False,
     ) -> MemorySetOutput:
         """Reinforce: `set` with `pinned=True`, taking the same arguments. A
         later write close to a pinned row is refused (409 PINNED_CONFLICT)
@@ -1437,6 +1438,7 @@ class MemoryClient:
             dry_run=dry_run,
             proposed=proposed,
             citations=citations,
+            private=private,
         )
         return cast("MemorySetOutput", await self._agent.transport.post("/v1/memory.pin", payload))
 

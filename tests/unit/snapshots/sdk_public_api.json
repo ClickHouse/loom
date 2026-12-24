@@ -4480,7 +4480,8 @@
           "relations",
           "dry_run",
           "proposed",
-          "citations"
+          "citations",
+          "private"
         ],
         "promote": [
           "memory_key",
