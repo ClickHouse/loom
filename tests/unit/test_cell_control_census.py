@@ -392,6 +392,15 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/knowledge/store/document_removals.py": {
         ("delete_finished", "DELETE FROM", "{TABLE}"): 1
     },
+    # A retired extractor version's or a removed source's audit samples and labels
+    # (`AUDIT_TABLE`, loom.link_audit_labels), each live row written again as removed.
+    "server/knowledge/store/link_audits.py": {("_retire", "INSERT INTO", "{AUDIT_TABLE}"): 1},
+    # The link target checks whose link an erasure removed while their page was written
+    # (`TABLE`, loom.link_target_checks), by key.
+    "server/knowledge/store/link_checks.py": {("", "DELETE FROM", "{TABLE}"): 1},
+    # A namespace's or an org's erasure of the link target check worker's cursor and fence
+    # rows (`_CURSORS`, loom.code_index_state).
+    "server/erasure/store/steps_item_links.py": {("", "DELETE FROM", "{_CURSORS}"): 1},
     # A source removal's retraction: its derivation records marked `pending`, then
     # `retracted` (`DERIVATION_TABLE`, loom.item_derivations), and the tombstones of its
     # items' links under its asserter prefixes, of the aliases they own and of the facets
