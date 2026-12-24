@@ -17798,7 +17798,7 @@ in ClickHouse as before.
      `tests/unit/test_record_constraints.py` and `tests/unit/test_profile_schema.py`
      check N's side; the mixed-version gate does not check this rule.
 
-757. **A proved alias leaves no hash of its address in its audit row or its ledger row** (no
+758. **A proved alias leaves no hash of its address in its audit row or its ledger row** (no
      migration, no statement; the stored forms are the `subject` of an
      `auth.alias_verified` row of `loom.audit_log` and the `args` map of a
      `person.alias_confirm` row of `loom.agent_events`, its `_sha256`): N's
