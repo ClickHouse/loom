@@ -2850,7 +2850,10 @@ async def test_the_clickhouse_reconcile_publishes_no_head_of_a_document_whose_re
     assert await _head_and_count(org, ns, uri) == before
 
 
-@pytest.mark.parametrize("written_again", ["after the purge", "before the purge"])
+_NOT_TAKEN = "after the purge, its delivery ClickHouse has not taken"
+
+
+@pytest.mark.parametrize("written_again", ["after the purge", "before the purge", _NOT_TAKEN])
 async def test_the_reconciles_keep_the_head_of_a_document_written_again_after_its_purge(
     control_plane_url: str, mint_test_token: Any, stores: Any, ch_client: Any, written_again: str
 ) -> None:
@@ -2862,9 +2865,17 @@ async def test_the_reconciles_keep_the_head_of_a_document_written_again_after_it
     restore, with `--apply`, leaves its head, its content key and the org's document
     count, the hold of a ClickHouse restore does not leave it out, and it reads with its
     text. Fails when the record is matched by its address alone, or by its address and
-    the time it entered `purged`."""
+    the time it entered `purged`.
+
+    In the third arm the document written after the purge has a delivery ClickHouse has
+    not taken: its head is owed and held, and ClickHouse holds no row of the address. The
+    commit time of the head, after the record entered `purged`, is all that tells it from
+    the head of the purged document, and the reconcile leaves its head, its delivery, its
+    content key and the count. Fails when a head at the address of a `purged` record is
+    matched whatever its commit time."""
     from server.knowledge.app import restore_reconcile
-    from tests.integration.test_erasure_legal_holds import _admin
+    from server.knowledge.store import pg_documents
+    from tests.integration.test_erasure_legal_holds import _admin, _rows
 
     org, tag = unique_org("restorepgagain"), uuid.uuid4().hex[:6]
     ns, uri = f"rr-{tag}", f"doc://again-{tag}.md"
@@ -2881,14 +2892,28 @@ async def test_the_reconciles_keep_the_head_of_a_document_written_again_after_it
         api.add(uri)
     written = api.ok("knowledge.get", source_uri=uri)
     assert written["found"] and written["doc_id"] != first
+    not_taken = written_again == _NOT_TAKEN
+    if not_taken:
+        # The delivery of the second document as ClickHouse has not taken it: owed and
+        # held, and no row of the address in ClickHouse.
+        assert await pg_documents.hold_heads([(org, ns, uri)]) == 1
+        ch_client.command(
+            "DELETE FROM loom.documents WHERE org = {o:String} AND namespace = {n:String} "
+            "AND source_uri = {u:String}",
+            parameters={"o": org, "n": ns, "u": uri},
+        )
+        assert _rows(ch_client, "loom.documents", org, ns, uri) == 0
     before = await _head_and_count(org, ns, uri)
     held = await _source_rows(org, ns, uri)
     assert before[0] is not None and before[1] == 1 and held["content_keys"] == 1
+    assert held["knowledge_deliveries"] >= 1 or not not_taken
 
     assert await reconciled_live("postgres", point, apply=True, ch=stores) == 0
     assert await _head_and_count(org, ns, uri) == before
     assert await _source_rows(org, ns, uri) == held
     assert await restore_reconcile.purged_heads(stores, [(org, ns, uri)]) == set()
+    if not_taken:
+        return  # ClickHouse holds no row of the address to read
     got = api.ok("knowledge.get", source_uri=uri)
     assert got["found"] and got["content"] == written["content"]
 

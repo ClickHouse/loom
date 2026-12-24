@@ -957,7 +957,8 @@ says; then:
    After a ClickHouse restore, until the reconcile ended, a document whose head owes
    ClickHouse nothing at a version ClickHouse lacks reads as missing, or at the older
    version ClickHouse holds, and refuses a write or a delete of its source (409, or
-   `conflict` for a write with `expected_revision`); the reconcile publishes it again.
+   `conflict` for a write or a delete with `expected_revision`); the reconcile publishes it
+   again.
    After a Postgres restore, the reconcile deletes the head of each document whose privacy
    removal record reads `purged`, with the deliveries of its address and its source's
    content key, and takes a live one from the org's document count; the dry run counts them
