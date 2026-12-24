@@ -1,0 +1,15 @@
+{
+  "name": "fetch-page",
+  "arguments": {
+    "id": "doc-0004"
+  },
+  "result": {
+    "content": [
+      {
+        "type": "text",
+        "text": "<page id=\"doc-0004\">\n<title>Release checklist</title>\n<content>\n# Release checklist\n\nTag the release once every check of the branch passes.\n</content>\n</page>"
+      }
+    ],
+    "isError": false
+  }
+}

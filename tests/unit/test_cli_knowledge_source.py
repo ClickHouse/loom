@@ -3377,7 +3377,36 @@ def test_a_preview_prints_each_items_keys_and_counts_the_rest(
     assert capsys.readouterr().out.splitlines()[2:] == [
         "    key error_code:62 12-20",
         "    2 more keys",
-        "  more items, links or keys than listed",
+        "  more items, links, facets or keys than listed",
+    ]
+
+
+def test_a_preview_prints_each_items_facets_and_their_drops(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a facet line loses its sign or rule, when a facet drop is folded into the
+    plain dropped line, or when a value breaks its line."""
+    facet = {"field": "component", "type": "enum", "rule_id": "component"}
+    item = {
+        "source_uri": "linear://acme/ENG-1",
+        "unchanged": 0,
+        "facets": [
+            {**facet, "value": "A", "change": "added"},
+            {**facet, "value": "B", "change": "removed"},
+            {**facet, "field": "owner", "value": "x\ny", "rule_id": "owner", "change": "unchanged"},
+        ],
+        "dropped": {"cap": 1, "facet:component:enum_unknown": 2, "facet:due:empty": 1},
+    }
+    preview = {"sampled": 1, "items": [item], "totals": {}, "rules": {}, "truncated": False}
+    _answers(monkeypatch, 200, {"name": "handbook", "preview": preview})
+    assert _run([*UPDATE, "--profile-file", _profile_file(tmp_path)]) == 0
+    assert capsys.readouterr().out.splitlines()[2:] == [
+        "    + facet component=A  (component)",
+        "    - facet component=B  (component)",
+        "      facet owner=x y  (owner)",
+        "    dropped: cap 1",
+        "    dropped component: enum_unknown 2",
+        "    dropped due: empty 1",
     ]
 
 

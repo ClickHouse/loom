@@ -607,6 +607,7 @@ class KnowledgeClient:
         fields: list[str] | None = None,
         fresh: bool = False,
         links: Mapping[str, Any] | None = None,
+        explain: Literal["facets"] | None = None,
     ) -> dict[str, Any] | None:
         """Fetch a single document by source_uri. Returns None when missing, unless a
         live document replaces the address (a rename) or you hold an open draft there (a
@@ -695,7 +696,13 @@ class KnowledgeClient:
         `hub: True` and a `cut.next` that walks on from it; a graph cut at the node cap
         or the reply budget names the `next` that serves the rest. A read with
         `known_as_of` or `revision`, a catalogue card's, or a server that does not know
-        `links` raises `NotAppliedError`."""
+        `links` raises `NotAppliedError`.
+
+        `facets` holds the typed values the document's source profile reads, by field.
+        `explain="facets"` also answers where each value came from, in `facet_explain`:
+        its rule, input, and, for a value read from the revision served, its span and an
+        excerpt of the text there. A read with `known_as_of` or `revision`, or a server
+        that does not know `explain`, raises `NotAppliedError`."""
         payload = self._scope()
         payload["source_uri"] = source_uri
         payload["include_superseded"] = include_superseded
@@ -706,6 +713,8 @@ class KnowledgeClient:
             payload["fresh"] = True
         if links is not None:
             payload["links"] = dict(links)
+        if explain is not None:
+            payload["explain"] = explain
         if known_as_of is not None:
             payload["known_as_of"] = (
                 known_as_of.isoformat() if isinstance(known_as_of, datetime) else known_as_of

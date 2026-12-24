@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import inspect
 import math
 from collections.abc import Awaitable, Callable, Coroutine, Iterable, Iterator
 from typing import Any, Literal, overload
@@ -96,6 +97,11 @@ async def gather_or_cancel[T](*aws: Awaitable[T]) -> list[T]:
         await asyncio.gather(*tasks, return_exceptions=True)
 
 
+class _NotStarted(Exception):
+    """An awaitable `bounded_gather` did not start, since another of its awaitables had
+    failed."""
+
+
 @overload
 async def bounded_gather[T](
     limit: int, aws: Iterable[Awaitable[T]], *, return_exceptions: Literal[False] = False
@@ -109,17 +115,41 @@ async def bounded_gather[T](
 ) -> list[T] | list[T | BaseException]:
     """The results of `aws` in order, with at most `limit` of them awaited at once. With
     `return_exceptions`, each failure is its awaitable's result; without, the first
-    failure cancels the others and escapes once they have stopped (`gather_or_cancel`)."""
+    failure, a BaseException such as a stopped pass's included, cancels the others and
+    escapes once they have stopped (`gather_or_cancel`), and an awaitable whose slot
+    that failure freed is not started. Every coroutine of `aws` that never started (that
+    one, one cancelled while it waits for a slot, or one whose task was cancelled before
+    its first step) is closed once the gather ends, so it does not warn that it was
+    never awaited."""
     gate = asyncio.Semaphore(limit)
+    failed = False
 
     async def one(aw: Awaitable[T]) -> T:
+        nonlocal failed
         async with gate:
-            return await aw
+            if failed:
+                raise _NotStarted
+            try:
+                return await aw
+            except BaseException:
+                # Set before the slot is released, so the waiter it wakes sees it; that
+                # waiter's error comes after the failure's, which is the one raised.
+                if not return_exceptions:
+                    failed = True
+                raise
 
-    runs = [one(aw) for aw in aws]
-    if return_exceptions:
-        return await asyncio.gather(*runs, return_exceptions=True)
-    return await gather_or_cancel(*runs)
+    pending = list(aws)
+    try:
+        runs = [one(aw) for aw in pending]
+        if return_exceptions:
+            return await asyncio.gather(*runs, return_exceptions=True)
+        return await gather_or_cancel(*runs)
+    finally:
+        # Never-started ones only: one a task still runs, after a repeated cancel cut the
+        # join short, would be closed under that task.
+        for aw in pending:
+            if inspect.iscoroutine(aw) and inspect.getcoroutinestate(aw) == inspect.CORO_CREATED:
+                aw.close()
 
 
 def retrieve_task(task: asyncio.Task[Any]) -> None:

@@ -146,20 +146,26 @@ def test_paged_bodies_of_long_names_fit():
 
 
 async def test_record_ids(monkeypatch, outbox):
-    """A record with no id of its own gets a fresh one, of either effect: the request id,
-    which a caller may send unchanged on every call, names the change but never makes its
-    id, so two changes of one body under one request id keep a record each. A change that
-    names its id keeps it."""
+    """A change takes its record id when it is built, of either effect, and never from the
+    request id, which a caller may send unchanged on every call: two changes of one body
+    under one request id keep a record each, and a change recorded again keeps its id, so
+    the journal keeps one record of it. A removal that may be recorded again keeps the id
+    it names (`stable_record_id`)."""
     _stores(monkeypatch, objects="s3", authority="clickhouse")
     token = request_id_var.set("req-1")
     try:
         widening = [_change(effect="widening"), _change(effect="widening")]
         first = await governance_journal.record(widening)
-        again = await governance_journal.record(widening)
+        assert await governance_journal.record(widening) == first
         fresh = await governance_journal.record([_change(), _change()])
-        assert len({*first, *again, *fresh}) == 6
-        named = _change(effect="widening", record_id="r-1")
-        assert await governance_journal.record([named, named]) == ["r-1", "r-1"]
+        assert len({*first, *fresh}) == 4
+        for record_id in (*first, *fresh):
+            assert uuid.UUID(record_id).version == 4
+        stable = governance_journal.stable_record_id("memory.delete", "m1")
+        named = governance_journal.removal_change(
+            "memory.delete", org="acme", namespace="ns", body={"ids": ["m1"]}, record_id=stable
+        )
+        assert await governance_journal.record([named, named]) == [stable, stable]
     finally:
         request_id_var.reset(token)
     row = outbox.rows()[-1]

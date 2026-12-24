@@ -628,7 +628,7 @@ def keeper_runs(monkeypatch):
     ch = _KeeperRunsCH()
     final: dict[str, dict[str, Any]] = {}
 
-    async def fetch_run(ch, org, ns, run_id):
+    async def fetch_run(ch, org, ns, run_id, *, version=None, versioned=False):
         row = final.get(run_id)
         await asyncio.sleep(0)
         return row
@@ -1337,7 +1337,7 @@ def test_a_re_sent_begin_without_a_keeper_lands_on_the_same_run(monkeypatch) -> 
 
     final: dict[str, dict[str, Any]] = {}
 
-    async def fetch_run(ch, org, ns, run_id):
+    async def fetch_run(ch, org, ns, run_id, *, version=None, versioned=False):
         return final.get(run_id)
 
     async def insert_runs(ch, rows):
@@ -1374,7 +1374,7 @@ def test_a_begin_re_sent_after_the_keeper_returns_re_opens_its_own_run(monkeypat
         ]
     )
 
-    async def fetch_run(ch, org, ns, run_id):
+    async def fetch_run(ch, org, ns, run_id, *, version=None, versioned=False):
         return final.get(run_id)
 
     async def insert_runs(ch, rows):

@@ -31,7 +31,7 @@ from .enrollment import (
     EnrollmentBinding,
     verify_authorization_grant,
 )
-from .mcp_client import _endpoint_url
+from .mcp_client import endpoint_url
 from .protocol import MAX_GRANT_SECONDS, ConnectionBinding, ReadGrantRefused
 from .read_service import FailureCode, ReadFailure
 from .watch import WatchRegistry
@@ -475,7 +475,7 @@ class AuthorizationService:
             pair = f"{quote_plus(block.client_id)}:{quote_plus(secret)}".encode("ascii")
             headers["Authorization"] = "Basic " + base64.b64encode(pair).decode("ascii")
         body = urlencode(form).encode()
-        url = _endpoint_url(block.token_endpoint)
+        url = endpoint_url(block.token_endpoint)
         name = url.raw_host.decode("ascii")
         try:
             address = await self._resolve(name)
