@@ -737,7 +737,15 @@ def test_a_merge_made_by_an_import_reinforces_its_row_once(
         return {(str(mid), str(agent)): int(n) for mid, agent, n in rows}
 
     imp = ["import", bundle, "--org", DST_ORG, "--namespace", ns, "--agent", "okf-sync"]
-    said = {"namespace": ns, "agent": "local", "memory_key": "notes/said-again", "value": exact}
+    # A key that names the row's subject: a memory is embedded as its text with its key, and
+    # the conflict check finds the row to merge into by that vector. Under an unrelated key
+    # the test embedder's vector is too far from the row's, and the write is stored.
+    said = {
+        "namespace": ns,
+        "agent": "local",
+        "memory_key": "reviews/billing-export",
+        "value": exact,
+    }
     for run in (1, 2, 3):
         ran = _loom(url, writer, *imp)
         assert "0 written, 0 unchanged, 0 failed, 2 merged into another key" in ran
