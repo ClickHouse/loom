@@ -254,7 +254,7 @@ def _run(args: argparse.Namespace, form: str, export: _Export | None, doc: dict[
             return run.pick_up()
         return run.import_archive(export)
     except KeyboardInterrupt:  # the upload and a wait print their own line
-        print(f"\n{run.stopped()}", file=sys.stderr)
+        print(f"\n{run.interrupted()}", file=sys.stderr)
         return 130
     finally:
         if not args.json:
@@ -421,7 +421,7 @@ class _Run:
         for line in _count_lines(job):
             self.say(line)
 
-    def stopped(self) -> str:
+    def interrupted(self) -> str:
         """What a Ctrl-C between two requests leaves: the job named so far goes on in the
         server as the last request left it, and `--job` shows where it stands. A dry run
         sent and not yet answered may have recorded a job, which a run again names before

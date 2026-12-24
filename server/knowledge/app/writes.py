@@ -1558,6 +1558,21 @@ async def _replaced_now(org: str, ns: str, moved_from: DocumentRow | None) -> Do
     return now if now is not None and now.actor == moved_from.actor else None
 
 
+async def _past_unserved(org: str, ns: str, uri: str, head: DocumentRow) -> DocumentRow | None:
+    """What the address `uri` holds once `head`, another label's live document under the
+    name a decided write lands in, is removed under the claim, unannounced
+    (`_remove_unserved`), read again as an own write: its tombstone, or the document as it
+    stays when the store refuses the removal. Its effects and chunks go with that delete,
+    so none of it carries into the write's row, which lands above what this returns."""
+    # not served: the row a write's version and revision go above; the write serves no text
+    with own_write_reads():
+        try:
+            await _remove_unserved(org, [head])
+        except STORE_REFUSALS as e:  # it stays, and the row lands above it
+            log.info("knowledge: another label's document was left: %s", error_summary(e))
+        return await documents_repo.get_one(org, ns, uri, include_superseded=True)
+
+
 def _rules_changed(namespace: str) -> OverloadedError:
     """503 `rules_changed`: a write judged a draft before it embedded and publish under
     its claim has no embedding to store; a retry embeds."""
@@ -1644,14 +1659,7 @@ async def commit_text(
     if not _keyed_alike(p.plan, plan):
         raise HeadMoved(uri)
     if seen is None and head is not None and _live_id(head):
-        # Another label's document under the name the write lands in: its effects and
-        # chunks go with a delete of it, so none of it carries into the new row.
-        with own_write_reads():
-            try:
-                await _remove_unserved(org, [head])
-            except STORE_REFUSALS as e:  # it stays, and the row lands above it
-                log.info("knowledge: another label's document was left: %s", error_summary(e))
-            head = await documents_repo.get_one(org, ns, uri, include_superseded=True)
+        head = await _past_unserved(org, ns, uri, head)
         over = documents_repo.version_of(head)
         plan = replace(plan, revision=next_revision(head))
     replaced = None if _live_id(seen) else await _replaced_now(org, ns, moved_from)

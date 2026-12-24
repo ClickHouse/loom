@@ -46,6 +46,7 @@ import {
   MAX_BACKFILL_DAYS,
   MAX_GDRIVE_ITEMS,
   MAX_RECORDING_PEOPLE,
+  mediaKindsNotice,
   MINE_DECISIONS_HELP,
   MINE_DECISIONS_LABEL,
   NO_FILE_TYPE,
@@ -63,6 +64,8 @@ import {
   slackChannelCap,
   STORE_WORDS,
   SUMMARIES_LABEL,
+  TRANSCRIBE_LABEL,
+  TRANSCRIBE_NOTICE,
   TRANSCRIPT_OPTIONS,
   toggleLinearInclude,
   WAITING_HEADING,
@@ -100,6 +103,7 @@ function SourceFileTypes({ form, set }: { form: SourceForm; set: SetField }) {
   const field = useRef<HTMLInputElement>(null);
   const problem = fileTypesProblem(form.fileTypes);
   const named = parseFileTypes(form.fileTypes).include;
+  const media = mediaKindsNotice(named);
   return (
     <div>
       <TextField
@@ -113,7 +117,7 @@ function SourceFileTypes({ form, set }: { form: SourceForm; set: SetField }) {
         value={form.fileTypes}
         onChange={(v) => set("fileTypes", v)}
         {...described(
-          "ksrc-file-types-help",
+          media ? "ksrc-file-types-help ksrc-file-types-media" : "ksrc-file-types-help",
           fieldError(
             "ksrc-file-types-error",
             problem && problem !== NO_FILE_TYPE ? `${problem} ${FILE_TYPES_SUPPORTED}` : problem,
@@ -123,6 +127,11 @@ function SourceFileTypes({ form, set }: { form: SourceForm; set: SetField }) {
       <p id="ksrc-file-types-help" className="mt-1 text-xs text-text-muted">
         {FILE_TYPES_HELP}
       </p>
+      {media && (
+        <p id="ksrc-file-types-media" className="mt-1 text-xs text-text-muted">
+          {media}
+        </p>
+      )}
       {/* A type the field names already is off: adding it again would change nothing. A chip
           pressed turns off with its pattern added, so the focus goes to the field it added to. */}
       <fieldset className="mt-1.5">
@@ -541,6 +550,19 @@ export function RecordingFields({ form, set, edit = false }: { form: SourceForm;
         checked={form.recordingSummaries}
         onCheckedChange={(on) => set("recordingSummaries", on === true)}
       />
+      <div>
+        <Switch
+          label={TRANSCRIBE_LABEL}
+          checked={form.recordingTranscribe}
+          onCheckedChange={(on) => set("recordingTranscribe", on === true)}
+          aria-describedby={form.recordingTranscribe ? "ksrc-transcribe-notice" : undefined}
+        />
+        {form.recordingTranscribe && (
+          <p id="ksrc-transcribe-notice" className="mt-1 text-xs text-text-muted">
+            {TRANSCRIBE_NOTICE}
+          </p>
+        )}
+      </div>
       {edit ? (
         <div className="text-sm">
           <p>Who reads the copies: {AUDIENCE_OPTIONS.find((o) => o.value === form.audience)?.label}</p>
