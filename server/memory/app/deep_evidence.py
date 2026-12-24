@@ -14,7 +14,8 @@ Shape:
    candidate list returns the indices worth opening (at most
    `max_memories`). An empty or unparseable reply falls back to the top
    ranked candidates, so the pass always has something to open.
-2. `fetch_raw_evidence` — the evidence rows linked to those memory keys,
+2. `fetch_raw_evidence` — the evidence rows linked to those memory rows, never to
+   another user's row of the same key,
    scoped rows first (`extracted_from`, `lexical_support`),
    window rows only if nothing scoped exists, bounded per memory and in
    total by characters so a whole-window memory cannot expand into
@@ -33,6 +34,7 @@ import asyncio
 import json
 import logging
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -40,6 +42,10 @@ from server.core import label_scope
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import scope_and
 from server.knowledge.app.source_corpus import LostCorpus
+from server.memory.api.models_search import MemorySearchInput
+from server.memory.app.search.sql import _read_scope_where
+from server.memory.domain.search_sql import agent_filter, agent_or_shared_predicate
+from server.memory.domain.search_types import RowKey, hit_row_key, names_row
 from server.memory.domain.sensitivity import without_high
 from server.observability import degradations
 from server.settings.budgets import llm_max_tokens
@@ -78,12 +84,17 @@ class EvidenceTurn:
 class DeepEvidence:
     """What the pass produced, for the synthesizer and the wire."""
 
-    selected_keys: list[str] = field(default_factory=list)
+    selected_rows: list[RowKey] = field(default_factory=list)
     turns: list[EvidenceTurn] = field(default_factory=list)
     block: str = ""
     reason: str = ""  # why the pass ran: verifier token or "requested"
     selector_fallback: bool = False  # the LLM picked nothing usable
     chars: int = 0
+
+    @property
+    def selected_keys(self) -> list[str]:
+        """The keys of the selected rows, once each."""
+        return list(dict.fromkeys(row.memory_key for row in self.selected_rows))
 
 
 def candidate_lines(memories: list[Any], *, excerpt_chars: int = 200) -> str:
@@ -167,34 +178,55 @@ async def select_candidates(
     return [memories[i] for i in picks], False
 
 
-# The link rows behind a set of memory keys. `memory_belief_sources` is a
+def _rows_sql(hits: Sequence[Any], search_input: MemorySearchInput, params: dict[str, Any]) -> str:
+    """The rows of loom.memory that `hits` are. A hit names its row by identity and key. One
+    whose leg read no identity (a typed record) stands for the rows of its key that the
+    search's own agent, user and session filters admit."""
+    named = sorted({hit_row_key(h)[1:] for h in hits if names_row(h)})
+    unnamed = sorted({str(h.memory_key) for h in hits if not names_row(h)})
+    terms: list[str] = []
+    if named:
+        params["rows"] = named
+        terms.append(
+            "(agent, user_id, session_id, memory_key)"
+            " IN {rows:Array(Tuple(String, String, String, String))}"
+        )
+    if unnamed:
+        params["unnamed"] = unnamed
+        where = ["memory_key IN {unnamed:Array(String)}"]
+        where += _read_scope_where(search_input, params, alias="")
+        if agent := agent_filter(search_input.agent):
+            params["agent"] = agent
+            where.append(agent_or_shared_predicate(""))
+        terms.append(" AND ".join(where))
+    return " OR ".join(f"({t})" for t in terms)
+
+
+# The link rows behind a set of memory rows. `memory_belief_sources` is a
 # ReplacingMergeTree(created_at) keyed (org, namespace, memory_key,
 # evidence_id); a link is written once and re-inserted only as a tombstone, so
 # `LIMIT 1 BY` over the key after `ORDER BY created_at DESC` is the merge, on
 # the granules the primary key already selected. The tombstone filter sits
 # outside so a tombstoned latest version cannot let an older live one through.
-# Keys repeat across users, so a narrowed read (`in_scope` holds its
-# predicates) keeps only the links of the memory rows its scope reaches, any version of
-# them, under `key`, the namespace names of the request's label condition.
-def _links_sql(in_scope: str, key: str) -> str:
-    own_rows = (
-        f"""
-              AND memory_id IN (
-                  SELECT memory_id FROM loom.memory
-                  WHERE org = {{org:String}} AND {key}
-                    AND memory_key IN {{keys:Array(String)}}{in_scope}
-              )"""
-        if in_scope
-        else ""
-    )
+# A key repeats across users, agents and sessions and the link table has no identity
+# columns, so the read keeps the links of the memory rows `rows` selects (`_rows_sql`), any
+# version of them, under `key`, the namespace names of the request's label condition, and
+# inside a narrowed read's predicates (`in_scope`).
+def _links_sql(rows: str, in_scope: str, key: str) -> str:
     return f"""
-        SELECT memory_key, support_type, char_start, char_end, toString(evidence_id) AS evidence_id
+        SELECT memory_key, toString(memory_id) AS memory_id, support_type, char_start, char_end,
+               toString(evidence_id) AS evidence_id
         FROM (
-            SELECT memory_key, support_type, char_start, char_end, evidence_id, tombstoned_at
+            SELECT memory_key, memory_id, support_type, char_start, char_end, evidence_id,
+                   tombstoned_at
             FROM loom.memory_belief_sources
             WHERE org = {{org:String}}
               AND namespace = {{ns:String}}
-              AND memory_key IN {{keys:Array(String)}}{own_rows}
+              AND memory_key IN {{keys:Array(String)}}
+              AND memory_id IN (
+                  SELECT memory_id FROM loom.memory
+                  WHERE org = {{org:String}} AND {key} AND ({rows}){in_scope}
+              )
             ORDER BY memory_key, evidence_id, created_at DESC
             LIMIT 1 BY memory_key, evidence_id
         )
@@ -232,8 +264,8 @@ def join_links_to_evidence(
 ) -> list[dict[str, Any]]:
     """The rows a one-statement FINAL JOIN FINAL would return, built from the two
     keyed reads: one row per live link whose evidence row is live and
-    non-empty, ordered by memory key, scoped support types first, a real span
-    before a (0,0) one, then oldest first, capped at `cap` rows."""
+    non-empty, ordered by memory row (its key, then its id), scoped support types first, a
+    real span before a (0,0) one, then oldest first, capped at `cap` rows."""
 
     by_id = {str(e.get("evidence_id") or ""): e for e in evidence}
     out: list[dict[str, Any]] = []
@@ -246,6 +278,7 @@ def join_links_to_evidence(
         out.append(
             {
                 "memory_key": str(link.get("memory_key") or ""),
+                "memory_id": str(link.get("memory_id") or ""),
                 "support_type": str(link.get("support_type") or ""),
                 "scoped_span": char_end > char_start + 1,
                 "role": str(ev.get("role") or ""),
@@ -256,6 +289,7 @@ def join_links_to_evidence(
     out.sort(
         key=lambda r: (
             r["memory_key"],
+            r["memory_id"],
             r["support_type"] not in _SCOPED_SUPPORT,
             not r["scoped_span"],
             r["observed_at"],
@@ -266,16 +300,17 @@ def join_links_to_evidence(
 
 async def fetch_raw_evidence(
     *,
-    org: str,
-    namespace: str,
-    memory_keys: list[str],
+    search_input: MemorySearchInput,
+    hits: Sequence[Any],
     max_chars_per_memory: int,
     max_chars_total: int,
     ch: Any | None = None,
 ) -> list[EvidenceTurn]:
-    """The source turns linked to `memory_keys`, scoped rows first, bounded.
+    """The source turns of the memory rows that `hits` name, scoped rows first, bounded.
+    `search_input` is the search that served them. A hit of another namespace opens none:
+    both reads are of the request's namespace.
 
-    Two keyed reads, no FINAL: the link rows for the keys (a key-prefix read on
+    Two keyed reads, no FINAL: the links of those rows (a key-prefix read on
     `memory_belief_sources`, latest version per `(memory_key, evidence_id)` by `LIMIT 1 BY`,
     the tombstone filter outside), then the evidence rows for those ids (a read of
     `memory_evidence` by `evidence_id`, latest version per id, tombstone outside; the
@@ -286,19 +321,20 @@ async def fetch_raw_evidence(
     applied in Python so the statements stay simple and the caps are exact.
     """
 
-    if not memory_keys:
+    org, namespace = search_input.org, search_input.namespace
+    hits = [h for h in hits if (getattr(h, "namespace", "") or namespace) == namespace]
+    if not hits:
         return []
     from server.core.ch import get_client
 
     client = ch or get_client()
     base: dict[str, Any] = {"org": org, "ns": namespace}
     in_scope = scope_and(request_scope(), base)
-    # Only a narrowed read names the memory rows, by the namespace's names alone.
-    key = label_scope.key_sql(await label_scope.scope(org, [namespace]), base) if in_scope else ""
+    linked = {**base, "keys": sorted({str(h.memory_key) for h in hits})}
+    rows_sql = _rows_sql(hits, search_input, linked)
     try:
-        links = await client.query_all(
-            _links_sql(in_scope, key), params={**base, "keys": list(memory_keys)}
-        )
+        key = label_scope.key_sql(await label_scope.scope(org, [namespace]), linked)
+        links = await client.query_all(_links_sql(rows_sql, in_scope, key), params=linked)
         ids = sorted({str(r.get("evidence_id") or "") for r in links} - {""})
         evidence = (
             await client.query_all(_evidence_sql(in_scope), params={**base, "ids": ids})
@@ -312,14 +348,15 @@ async def fetch_raw_evidence(
     rows = join_links_to_evidence(links, evidence)
 
     out: list[EvidenceTurn] = []
-    used_per_key: dict[str, int] = {}
+    # By row, not by key: two of the rows can share one.
+    used_per_row: dict[str, int] = {}
     seen: set[tuple[str, str]] = set()
     total = 0
     # A memory that has any scoped row never opens its window rows: the
     # window is the fallback and only worth reading when it is all
     # there is.
     has_scoped = {
-        str(r.get("memory_key") or "")
+        r["memory_id"]
         for r in rows
         if str(r.get("support_type") or "") in _SCOPED_SUPPORT and bool(r.get("scoped_span"))
     }
@@ -329,29 +366,29 @@ async def fetch_raw_evidence(
         without_high, rows, lambda r: str(r.get("content") or "").strip()
     )
     for r in rows:
-        key = str(r.get("memory_key") or "")
+        row = r["memory_id"]
         support = str(r.get("support_type") or "")
         scoped = support in _SCOPED_SUPPORT and bool(r.get("scoped_span"))
-        if key in has_scoped and not scoped:
+        if row in has_scoped and not scoped:
             continue
         content = str(r.get("content") or "").strip()
         if not content:
             continue
-        sig = (key, content[:120])
+        sig = (row, content[:120])
         if sig in seen:
             continue
-        budget_left = max_chars_per_memory - used_per_key.get(key, 0)
+        budget_left = max_chars_per_memory - used_per_row.get(row, 0)
         if budget_left <= 0:
             continue
         if total >= max_chars_total:
             break
         piece = content[: min(budget_left, max_chars_total - total)]
-        used_per_key[key] = used_per_key.get(key, 0) + len(piece)
+        used_per_row[row] = used_per_row.get(row, 0) + len(piece)
         total += len(piece)
         seen.add(sig)
         out.append(
             EvidenceTurn(
-                memory_key=key,
+                memory_key=r["memory_key"],
                 role=str(r.get("role") or ""),
                 observed_at=str(r.get("observed_at") or "")[:19],
                 content=piece,
@@ -384,8 +421,7 @@ async def deep_evidence_pass(
     llm: Any,
     question: str,
     candidates: list[Any],
-    org: str,
-    namespace: str,
+    search_input: MemorySearchInput,
     reason: str,
     max_memories: int,
     max_chars_per_memory: int,
@@ -395,24 +431,18 @@ async def deep_evidence_pass(
     """Select, fetch, render; ordinary failures remain best effort, access loss propagates."""
 
     picked, fallback = await select_candidates(llm, question, candidates, max_memories=max_memories)
-    keys: list[str] = []
-    for m in picked:
-        k = str(getattr(m, "memory_key", "") or "")
-        if k and k not in keys:
-            keys.append(k)
-    fact_keys = [k for k in keys if not k.startswith(SUMMARY_KEY_PREFIX)]
+    picked = [m for m in picked if m.memory_key]
     turns = await fetch_raw_evidence(
-        org=org,
-        namespace=namespace,
-        memory_keys=fact_keys,
+        search_input=search_input,
+        # A digest proves its source facts, not every raw turn from their session.
+        hits=[m for m in picked if not m.memory_key.startswith(SUMMARY_KEY_PREFIX)],
         max_chars_per_memory=max_chars_per_memory,
         max_chars_total=max_chars_total,
         ch=ch,
     )
-    # A digest proves its source facts, not every raw turn from their session.
     block = render_raw_evidence(turns)
     return DeepEvidence(
-        selected_keys=keys,
+        selected_rows=list(dict.fromkeys(hit_row_key(m, search_input.namespace) for m in picked)),
         turns=turns,
         block=block,
         reason=reason,

@@ -742,6 +742,7 @@ async def test_deep_pass_answers_the_scaffolded_question_not_the_stem(ask_env, m
         return SimpleNamespace(
             block="RAW: [user @ 2024-10-01 08:00] my number is 65001367881",
             selected_keys=["maya_phone"],
+            selected_rows=[],
             chars=60,
         )
 

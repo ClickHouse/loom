@@ -14,7 +14,11 @@ from typing import Any
 import pytest
 
 from server.memory.api.models_ask import MemoryAskInput
-from server.memory.api.models_search import MemorySearchOutput, _MemorySearchHit
+from server.memory.api.models_search import (
+    MemorySearchInput,
+    MemorySearchOutput,
+    _MemorySearchHit,
+)
 from server.memory.app import deep_evidence as deep
 from server.memory.app.deep_evidence import (
     EvidenceTurn,
@@ -57,6 +61,17 @@ def _hit(key: str, excerpt: str, sim: float = 0.8) -> _MemorySearchHit:
         similarity=sim,
         rank_score=sim,
     )
+
+
+def _search(**asked: Any) -> MemorySearchInput:
+    return MemorySearchInput(org="o", namespace="ns", query="q", **asked)
+
+
+def _row_hit(key: str, user: str, excerpt: str = "x", sim: float = 0.8) -> _MemorySearchHit:
+    """A hit whose leg read the row's identity, as every leg over memories does."""
+    hit = _hit(key, excerpt, sim)
+    hit._row_identity = ("a", user, "-")
+    return hit
 
 
 def _output(hits: list[_MemorySearchHit]) -> MemorySearchOutput:
@@ -164,7 +179,7 @@ async def test_depth_raw_forces_the_pass(env) -> None:
     assert "[m1] (user) my favourite colour is cobalt blue" in user
     assert "PREFER THE TURN'S EXACT WORDING" in system
     # The evidence read was scoped to the picked key with the configured caps.
-    assert env.fetch_calls[0]["memory_keys"] == ["m1"]
+    assert [h.memory_key for h in env.fetch_calls[0]["hits"]] == ["m1"]
     assert env.fetch_calls[0]["max_chars_total"] == env.settings.memory_ask_deep_evidence_max_chars
 
 
@@ -214,7 +229,7 @@ async def test_selector_garbage_falls_back_to_top_ranked(env) -> None:
     env.set_llm(_ScriptedLLM(["Blue [m1].", "Blue [m1]."], picks="not json at all"))
     out = await _run(depth="raw")
     # Top ranked = m1 first; the fallback still opens something.
-    assert env.fetch_calls[0]["memory_keys"][0] == "m1"
+    assert env.fetch_calls[0]["hits"][0].memory_key == "m1"
     assert out.deep_fired is True
 
 
@@ -264,6 +279,7 @@ class _FakeCH:
             return [
                 {
                     "memory_key": r["memory_key"],
+                    "memory_id": r["memory_id"],
                     "support_type": r["support_type"],
                     "char_start": 0,
                     "char_end": 10 if r["scoped_span"] else 0,
@@ -282,9 +298,17 @@ class _FakeCH:
         ]
 
 
-def _row(key: str, support: str, scoped: bool, content: str, ts: str = "2026-01-01 00:00:00"):
+def _row(
+    key: str,
+    support: str,
+    scoped: bool,
+    content: str,
+    ts: str = "2026-01-01 00:00:00",
+    memory_id: str = "",
+):
     return {
         "memory_key": key,
+        "memory_id": memory_id or f"id-{key}",
         "support_type": support,
         "scoped_span": scoped,
         "role": "user",
@@ -302,15 +326,20 @@ async def test_fetch_prefers_scoped_rows_and_skips_the_window_when_scoped_exist(
         ]
     )
     turns = await fetch_raw_evidence(
-        org="o",
-        namespace="ns",
-        memory_keys=["m1"],
+        search_input=_search(),
+        hits=[_hit("m1", "x")],
         max_chars_per_memory=1000,
         max_chars_total=5000,
         ch=ch,
     )
     assert [t.content for t in turns] == ["the scoped turn"]
-    assert ch.params == {"org": "o", "ns": "ns", "keys": ["m1"]}
+    assert ch.params == {
+        "org": "o",
+        "ns": "ns",
+        "keys": ["m1"],
+        "unnamed": ["m1"],
+        "lk_n": ["ns"],
+    }
     # Two keyed reads, neither FINAL: links by key, then evidence by id.
     assert len(ch.calls) == 2
     assert "FINAL" not in ch.calls[0][0] and "FINAL" not in ch.calls[1][0]
@@ -328,9 +357,8 @@ async def test_fetch_skips_the_evidence_read_when_no_link_is_live() -> None:
     ch = _NoLinks([])
     assert (
         await fetch_raw_evidence(
-            org="o",
-            namespace="ns",
-            memory_keys=["m1"],
+            search_input=_search(),
+            hits=[_hit("m1", "x")],
             max_chars_per_memory=10,
             max_chars_total=10,
             ch=ch,
@@ -422,9 +450,8 @@ async def test_fetch_opens_the_window_only_when_nothing_is_scoped_and_caps_it() 
         ]
     )
     turns = await fetch_raw_evidence(
-        org="o",
-        namespace="ns",
-        memory_keys=["m1", "m2"],
+        search_input=_search(),
+        hits=[_hit("m1", "x"), _hit("m2", "x")],
         max_chars_per_memory=500,
         max_chars_total=560,
         ch=ch,
@@ -438,6 +465,69 @@ async def test_fetch_opens_the_window_only_when_nothing_is_scoped_and_caps_it() 
     assert [t.observed_at for t in turns] == sorted(t.observed_at for t in turns)
 
 
+async def _fetch(ch: _FakeCH, search: MemorySearchInput, *hits: _MemorySearchHit) -> list[str]:
+    turns = await fetch_raw_evidence(
+        search_input=search, hits=hits, max_chars_per_memory=60, max_chars_total=5000, ch=ch
+    )
+    return [t.content for t in turns]
+
+
+async def test_fetch_reads_the_links_of_the_hits_rows_not_of_every_row_of_their_key() -> None:
+    """The token reads the whole namespace, so only the rows the search served keep
+    another user's row of the same key out."""
+    ch = _FakeCH([])
+    await _fetch(ch, _search(user_id="alice"), _row_hit("home", "alice"))
+    sql, params = ch.calls[0]
+    assert "AND memory_id IN (" in sql
+    assert "(agent, user_id, session_id, memory_key) IN {rows:" in sql
+    assert params["rows"] == [("a", "alice", "-", "home")]
+    assert "unnamed" not in params
+
+
+async def test_a_hit_with_no_identity_opens_the_rows_the_search_could_serve() -> None:
+    ch = _FakeCH([])
+    asked = _search(user_id="alice", session_id="s1", agent="a")
+    await _fetch(ch, asked, _hit("record-key", "x"), _row_hit("home", "alice"))
+    sql, params = ch.calls[0]
+    assert (
+        "(memory_key IN {unnamed:Array(String)} AND user_id = {rs_user_id:String}"
+        " AND session_id = {rs_session_id:String}"
+        " AND (agent = {agent:String} OR scope = 'shared'))"
+    ) in sql
+    assert params["unnamed"] == ["record-key"] and params["rows"] == [("a", "alice", "-", "home")]
+    assert (params["rs_user_id"], params["rs_session_id"], params["agent"]) == ("alice", "s1", "a")
+
+
+async def test_a_hit_of_another_namespace_opens_no_row_of_this_one() -> None:
+    ch = _FakeCH([_row("home", "window", False, "a turn")])
+    elsewhere = _row_hit("home", "alice").model_copy(update={"namespace": "other"})
+    assert await _fetch(ch, _search(), elsewhere) == [] and ch.calls == []
+
+
+async def test_two_rows_of_one_key_keep_their_turns_and_their_caps_apart() -> None:
+    ch = _FakeCH(
+        [
+            _row("home", "extracted_from", True, "b" * 60, memory_id="id-bob"),
+            _row("home", "window", False, "a" * 60, memory_id="id-alice"),
+        ]
+    )
+    hits = _row_hit("home", "alice"), _row_hit("home", "bob")
+    assert sorted(await _fetch(ch, _search(), *hits)) == ["a" * 60, "b" * 60]
+
+
+async def test_an_opened_row_is_shown_beside_another_row_of_its_key(env, monkeypatch) -> None:
+    """The window holds one user's row and the pass opens the other's, ranked past it."""
+    monkeypatch.setattr(env.settings, "memory_ask_context_memories", 1)
+    env.search_output = _output(
+        [_row_hit("m1", "alice", "Blue is on the wall.", 0.9), _row_hit("m1", "bob", "Teal it is.")]
+    )
+    env.set_llm(_ScriptedLLM(["Blue [m1]."], picks='{"picks": [1]}'))
+    out = await _run(depth="raw", top_k=1)
+    assert out.deep_keys == ["m1"]
+    first, deep_call = (user for _system, user in env.llm.synth_calls)
+    assert "Teal it is." not in first and "Teal it is." in deep_call
+
+
 async def test_fetch_is_fail_open() -> None:
     class _Boom:
         async def query_all(self, *a: Any, **k: Any) -> list[dict[str, Any]]:
@@ -445,9 +535,8 @@ async def test_fetch_is_fail_open() -> None:
 
     assert (
         await fetch_raw_evidence(
-            org="o",
-            namespace="ns",
-            memory_keys=["m1"],
+            search_input=_search(),
+            hits=[_hit("m1", "x")],
             max_chars_per_memory=10,
             max_chars_total=10,
             ch=_Boom(),
@@ -460,9 +549,8 @@ async def test_fetch_with_no_keys_does_not_query() -> None:
     ch = _FakeCH([_row("m1", "extracted_from", True, "x")])
     assert (
         await fetch_raw_evidence(
-            org="o",
-            namespace="ns",
-            memory_keys=[],
+            search_input=_search(),
+            hits=[],
             max_chars_per_memory=10,
             max_chars_total=10,
             ch=ch,
@@ -477,7 +565,7 @@ async def test_a_summary_hit_does_not_open_unproven_session_text(env) -> None:
     env.set_llm(_ScriptedLLM(["A fact [summary:s9]."], picks='{"picks": [0]}'))
     env.turns = []
     await _run(query="what happened", depth="raw")
-    assert env.fetch_calls[0]["memory_keys"] == []
+    assert env.fetch_calls[0]["hits"] == []
     assert len(env.llm.synth_calls) == 1
 
 

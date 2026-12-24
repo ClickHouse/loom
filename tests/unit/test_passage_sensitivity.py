@@ -807,9 +807,8 @@ async def test_the_deep_evidence_pass_opens_no_turn_that_reads_as_a_credential()
     from server.memory.app.deep_evidence import fetch_raw_evidence
 
     turns = await fetch_raw_evidence(
-        org="o",
-        namespace="n",
-        memory_keys=["m1"],
+        search_input=SimpleNamespace(org="o", namespace="n", agent="*"),
+        hits=[SimpleNamespace(memory_key="m1")],
         max_chars_per_memory=1000,
         max_chars_total=5000,
         ch=_LinkedTurnsCH([f"deploy key {OPENAI_KEY}", _PLAIN]),

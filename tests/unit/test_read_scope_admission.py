@@ -781,14 +781,14 @@ async def test_the_literal_completion_reads_only_the_scopes_turns() -> None:
 
 
 async def test_deep_evidence_opens_only_the_scopes_links_turns_and_sessions() -> None:
+    from server.memory.api.models_search import MemorySearchInput
     from server.memory.app import deep_evidence
 
     _bind(PINNED, U1)
     ch = _CH([{"memory_key": "k", "evidence_id": "00000000-0000-0000-0000-000000000001"}])
     await deep_evidence.fetch_raw_evidence(
-        org="o",
-        namespace="n",
-        memory_keys=["k"],
+        search_input=MemorySearchInput(org="o", namespace="n", query="q"),
+        hits=[SimpleNamespace(memory_key="k")],
         max_chars_per_memory=99,
         max_chars_total=99,
         ch=ch,

@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from server.memory.api.models_search import MemorySearchInput
 from server.memory.app import deep_evidence as de
 
 
@@ -49,8 +50,7 @@ def test_pass_with_no_llm_is_deterministic_and_fail_open():
             llm=None,
             question="q",
             candidates=mems,
-            org="o",
-            namespace="n",
+            search_input=MemorySearchInput(org="o", namespace="n", query="q"),
             reason="requested",
             max_memories=2,
             max_chars_per_memory=500,

@@ -1093,12 +1093,16 @@ async def _entity_write(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _deep_evidence(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The two reads behind hits that name their row, that name none, and both."""
+    from server.memory.api.models_search import MemorySearchInput
     from server.memory.app.deep_evidence import fetch_raw_evidence
 
+    named = SimpleNamespace(memory_key="k1", _row_identity=("a", "u", "-"))
+    unnamed = SimpleNamespace(memory_key="k2")
+    asked = {"agent": "a", "user_id": "u", "session_id": "s"} if c["asked"] else {}
     await fetch_raw_evidence(
-        org=ORG,
-        namespace=NS,
-        memory_keys=["k1", "k2"],
+        search_input=MemorySearchInput(org=ORG, namespace=NS, query="q", **asked),
+        hits={"named": [named], "unnamed": [unnamed], "both": [named, unnamed]}[c["hits"]],
         max_chars_per_memory=800,
         max_chars_total=4000,
         ch=ch,
@@ -1556,7 +1560,12 @@ def cases() -> list[Case]:
             rows=_CITED_ROWS,
         ),
         Case("memory_repo.proposal_decision_reads", MR, _proposal_decision_reads, {}),
-        Case("deep_evidence", DE, _deep_evidence, {}),
+        Case(
+            "deep_evidence",
+            DE,
+            _deep_evidence,
+            {"hits": ("named", "unnamed", "both"), "asked": (False, True)},
+        ),
         Case(
             "summary_sources.stored_session_digest",
             "server.memory.store.summary_sources",
