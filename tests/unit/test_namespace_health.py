@@ -464,8 +464,10 @@ async def test_a_pack_is_answered_without_the_audit_it_starts_and_the_next_one_i
     _other_sections_off(monkeypatch)
     release = asyncio.Event()
     compute = nh._compute
+    audits: list[tuple[Any, ...]] = []
 
     async def held(*args: Any) -> Any:
+        audits.append(args)
         await release.wait()
         return await compute(*args)
 
@@ -478,11 +480,11 @@ async def test_a_pack_is_answered_without_the_audit_it_starts_and_the_next_one_i
     assert (first.partial, first.partial_reason) == (False, "")
 
     release.set()
-    await nh.namespace_health("o", "ns")  # joins the audit the first pack started
-    second = await context_pack.handle_context_pack(inp)
+    await asyncio.wait_for(nh.namespace_health("o", "ns"), 10)  # joins the pack's audit
+    second = await asyncio.wait_for(context_pack.handle_context_pack(inp), 10)
     assert second.sections["namespace_health"].startswith("Namespace ns: 2 critical")
     assert _legs(second)["namespace_health"] == ("searched", None)
-    assert len(ch.sqls) == 6  # one audit: the first pack's went on
+    assert len(audits) == 1 and len(ch.sqls) == 6  # the test's call joined the pack's audit
 
 
 async def test_a_pack_serves_the_audit_that_finishes_while_its_other_sections_run(
