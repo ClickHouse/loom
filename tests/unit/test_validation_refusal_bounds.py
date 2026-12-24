@@ -180,14 +180,23 @@ _NOT_A_STRING = "Input should be a valid string"
 
 
 @pytest.mark.parametrize(
-    "key", ["", "k" * 2045, "k" * 100_000], ids=["empty", "past-the-bound", "far-past-the-bound"]
+    "key",
+    ["", "k" * 2045, "k" * 100_000, "\ud800", "k\ufffdk"],
+    ids=[
+        "empty",
+        "past-the-bound",
+        "far-past-the-bound",
+        "lone-surrogate",
+        "replacement-character",
+    ],
 )
 def test_a_key_no_answer_can_repeat_ends_an_errors_path_at_its_parent(
     env: dict[str, Any], key: str
 ) -> None:
     """Fails when `loc` holds a key the caller chose that no answer can repeat
-    (`shown_name`), cut or whole, or when the message does not say the path stops at such
-    a key."""
+    (`shown_loc`), cut or whole, or when the message does not say the path stops at such
+    a key. The validation writes a lone surrogate as replacement characters, a key the
+    caller never sent, so a key that holds U+FFFD is not named either."""
     op = env["ops"]["memory.aggregate"]
     over_http, over_mcp = _refused(env["wired"], op, {**IDENT, "filter": {key: 1}})
     told = _NOT_A_STRING + KEY_NOT_SHOWN

@@ -318,7 +318,7 @@ class _World:
     async def controls_of(self, src: KnowledgeSource) -> Any:
         if isinstance(self.links_on, Exception):
             raise self.links_on
-        return SimpleNamespace(recording_links=self.links_on)
+        return SimpleNamespace(recording_links=self.links_on, follow_store=False)
 
 
 @pytest.fixture

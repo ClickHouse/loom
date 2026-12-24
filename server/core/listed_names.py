@@ -83,6 +83,9 @@ NAME_NOT_SHOWN_AT = " (at a name that is not shown)"
 # An index never ends the place (`shown_loc`), so the indexes after the last name can take
 # it past this bound.
 LINE_PLACE_CHARS = 100  # not a setting: half the line, so the message follows the place
+# What the validation writes in an error's place for each byte of a key that is not valid
+# UTF-8, such as a lone surrogate.
+_REPLACEMENT_CHAR = "\ufffd"
 
 
 def shown_loc[Segment](
@@ -90,16 +93,20 @@ def shown_loc[Segment](
 ) -> tuple[list[Segment], bool]:
     """`loc`, an error's place in a call's arguments, up to the first key an answer cannot
     repeat (`shown_name`), and whether it stopped there: such an error is placed at the
-    key's parent, and its message ends with `KEY_NOT_SHOWN`. Each key is judged alone, so
-    the error of a sibling key that can be listed still names it. A field name and a
-    validator's label always pass `shown_name`, so only a key the caller chose stops the
-    place there. A line that holds the place within a bound passes `fits`
-    (`line_place`): any string segment also stops the place when `fits` refuses the place
-    through it. An index never stops it."""
+    key's parent, and its message ends with `KEY_NOT_SHOWN`. A key that holds U+FFFD stops
+    the place too: the validation writes a key that is not valid UTF-8 with that
+    character, so the place would name a key the caller never sent, and one the caller
+    sent with it is not told apart. Each key is judged alone, so the error of a sibling key
+    that can be listed still names it. A field name and a validator's label always pass
+    both, so only a key the caller chose stops the place there. A line that holds the place
+    within a bound passes `fits` (`line_place`): any string segment also stops the place
+    when `fits` refuses the place through it. An index never stops it."""
     shown: list[Segment] = []
     for segment in loc:
         if isinstance(segment, str) and (
-            shown_name(segment) is None or (fits is not None and not fits([*shown, segment]))
+            shown_name(segment) is None
+            or _REPLACEMENT_CHAR in segment
+            or (fits is not None and not fits([*shown, segment]))
         ):
             return shown, True
         shown.append(segment)

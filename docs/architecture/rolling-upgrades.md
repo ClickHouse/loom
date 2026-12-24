@@ -18424,12 +18424,13 @@ in ClickHouse as before.
      form): N lists each key of an error's `loc` whole, in the `detail.errors` of a 422
      `VALIDATION_FAILED`, the `structuredContent.errors` of the MCP tool error of the
      same call and the `detail` of a route's own 422. A key that cannot be listed (an
-     empty key, or one past 2,046 bytes as an answer lists it) ends `loc` at its parent,
-     and `msg` then ends with ` (at a key whose name is not shown)`. N-1 cuts a key past
-     64 characters to its first 63 and `…`, and lists an empty key as `""`. N lists the
-     errors after the first only while the `loc`s listed take at most 16,384 bytes
-     together as JSON with ASCII escapes, so it can list fewer than 20 errors and count
-     the rest in `errors_more`; N-1 lists the first 20. A client reads `loc` as a list
+     empty key, one past 2,046 bytes as an answer lists it, or one that holds U+FFFD,
+     which the validation writes for a key that is not valid UTF-8) ends `loc` at its
+     parent, and `msg` then ends with ` (at a key whose name is not shown)`. N-1 cuts a
+     key past 64 characters to its first 63 and `…`, and lists an empty key as `""`. N
+     lists the errors after the first only while the `loc`s listed take at most 16,384
+     bytes together as JSON with ASCII escapes, so it can list fewer than 20 errors and
+     count the rest in `errors_more`; N-1 lists the first 20. A client reads `loc` as a list
      of segments and `errors_more` as the count left out on both builds, and a client
      that compares a `loc` with the keys it sent finds a long key whole on N and cut on
      N-1. N's rows write `<field>: <message>`: a key or name segment that would take the
@@ -18574,31 +18575,39 @@ in ClickHouse as before.
      does not check this rule.
 
 781. **A personal agent token reads its creator's connected accounts live** (no
-     migration; a token claim and a mint field). N's `POST /v1/me/personal_tokens.create`
-     signs the optional Boolean `live_accounts` claim into a personal agent token unless
-     the body sends `live_accounts: false`. N runs `connected` and `obo` legs, fresh reads
-     and permission rechecks of the creator's connected sources for a token that carries
-     the claim beside `reads_as_creator`. N-1 does not read the claim, so it runs none of
-     them for that token and answers it as before (`owner` or `identity` skips,
-     `not_permitted`, and a live search whose live section fails as unavailable, where N
-     searches it): a mixed fleet fails closed. N answers a live search from a token that
-     names no person (a Standard token, or a personal token without the claim)
-     `not_served`, which unified search skips as `not_permitted` while it keeps its
-     service legs; N-1 fails that live section as unavailable. A token N-1 mints carries
-     no claim, and N reads a missing claim as false, so it keeps what it had until the
-     person mints another. N-1 ignores the body's `live_accounts` as an unknown key and answers none:
-     when it was on, the SDKs raise `NotAppliedError` with the minted token, the CLI
-     prints the token and says so, and the dashboard notes that such a token does not
-     search connected accounts live. N also counts a delegated token's flat `admin` in
-     the closed rows of `namespace.browse` and `code.repos` only where its creator holds
-     an admin grant in the org, and caps a delegated token's memory search `top_k` at its
-     creator's grant, where N-1 goes by the token's own role: each replica answers by its
-     own rule, and neither stores anything. The principal digest
-     (`context.principal_of`) counts the claim on N alone, so a page parked for such a
-     token on one build is not served to it by the other, which answers the page as
-     expired. Nothing is stored, so a rollback needs no step: a token keeps the claim and
-     N-1 ignores it. The mixed-version gate does not check it;
-     `tests/unit/test_live_leg_identity.py`,
+     migration; a token claim and a mint field). N's
+     `POST /v1/me/personal_tokens.create` signs the optional Boolean `live_accounts`
+     claim into a personal agent token unless the body sends `live_accounts: false`. N
+     runs `connected` and `obo` legs, fresh reads and permission rechecks of the
+     creator's connected sources for a token that carries the claim beside
+     `reads_as_creator`. N-1 does not read the claim, so it runs none of them for that
+     token and answers it as before (`owner` or `identity` skips, `not_permitted`, and a
+     live search answered as for a token that names no person, below, where N searches
+     it): a mixed fleet fails closed. N answers a live search from a token that names no
+     person (a Standard token, or a personal token without the claim) `not_served`:
+     unified search leaves the connected sources out (the section reads `not_permitted`
+     when no service leg runs), and `knowledge.search` with `live_sources` answers
+     `not_served`. N-1 fails that live section as unavailable only for an unfiltered
+     search from a client that declared session protection. To a source-filtered search
+     from such a client, N-1 answers each named source `unavailable` with reason `""`,
+     so unified search reads the section `searched` with no hits and a
+     `knowledge: live_results_dropped` note, where N leaves the connected sources out.
+     From a client that declared no session protection, N-1 answers `not_declared` where
+     N answers `not_served`, and unified search leaves the connected sources out on
+     both. A token N-1 mints carries no claim, and N reads a missing claim as false, so
+     it keeps what it had until the person mints another. N-1 ignores the body's
+     `live_accounts` as an unknown key and answers none: when it was on, the SDKs raise
+     `NotAppliedError` with the minted token, the CLI prints the token and says so, and
+     the dashboard notes that such a token does not search connected accounts live. N
+     also counts a delegated token's flat `admin` in the closed rows of
+     `namespace.browse` and `code.repos` only where its creator holds an admin grant in
+     the org, and caps a delegated token's memory search `top_k` at its creator's grant,
+     where N-1 goes by the token's own role: each replica answers by its own rule, and
+     neither stores anything. The principal digest (`context.principal_of`) counts the
+     claim on N alone, so a page parked for such a token on one build is not served to
+     it by the other, which answers the page as expired. Nothing is stored, so a
+     rollback needs no step: a token keeps the claim and N-1 ignores it. The
+     mixed-version gate does not check it; `tests/unit/test_live_leg_identity.py`,
      `tests/unit/test_mirror_reader_identity.py` and `tests/unit/test_token_mint.py`
      check N's side.
 782. **A recording source's meeting transcripts and summaries**
@@ -18637,7 +18646,67 @@ in ClickHouse as before.
      and `tests/unit/test_recording_summaries.py` check N's side; the mixed-version gate
      does not check this rule.
 
-783. **`memory.changes` is a content read** (no migration; `audience` on the op and its
+783. **A recording source that reads people's meetings follows the store** (no
+     migration, no statement). N-1 here is a build with rules 620 and 782. N takes
+     `follow_store: true` and `start_store_check` on a recording source whose config
+     reads people's meetings, and an update of such a config on a source that follows
+     the store; N-1 refuses each with `BAD_CONFIG` (`store_check_scope`,
+     `follow_store_on`), and the caller sends it again. Both builds take
+     `follow_store: false`. While both builds serve:
+     - An N-1 store check slice of such a source lists the meeting ids its config names,
+       finds none, and fails the check ("Zoom no longer shows this source's meetings to
+       its credential.") or makes the follow sweep wait an hour; it records nothing. N's
+       slice judges each transcript by the person it was listed for.
+     - N's check and follow sweeps ask about a copy read from a meeting transcript
+       through that meeting transcript, and find it missing when the store answers it
+       deleted or trashed; N-1's ask about cloud transcripts alone and never find such a
+       copy missing.
+     - N's full listing of a source that follows the store reads each person's trash
+       and records the stored copies of the trashed meetings as follow candidates, and
+       N's turn records those of a meeting whose meeting transcript the store answers
+       deleted; N-1 records neither. An N-1 governance pass removes follow candidates
+       with no share guard, so a batch N holds can be removed by an N-1 pass; each is
+       still the store's own word.
+     - N's full listing that reads the trash cancels, at the turn's end, the follow
+       candidates of each meeting it lists live with a transcript file; N-1's reads no
+       trash and cancels none, so a candidate of a meeting restored meanwhile waits for
+       an N listing and may be removed by a pass before it, as without this rule.
+     - An N-1 governance pass writes the governance row's counts whole and drops
+       `store_deleted_held` until an N pass writes it again. N-1's list and inspect
+       answer neither `sync.store_deleted` nor `sync.store_deleted_held`.
+
+     Rolled back to N-1, a source that reads people's meetings keeps following: N-1's
+     check worker fails its checks and makes its sweeps wait, recording nothing, and
+     N-1's governance removes the follow candidates N recorded, held ones included.
+     Before rolling back, turn follow-the-store off on each source whose
+     `sync.store_deleted_held` is above 0 (`knowledge.source.set_retention`), or accept
+     their removal. `tests/unit/test_store_check.py`,
+     `tests/unit/test_source_governance.py`, `tests/unit/test_source_set_retention.py`
+     and `tests/unit/test_recording_store_deleted.py` check N's side; the mixed-version
+     gate does not check this rule.
+
+784. **The approvals list keeps only the requests the token can decide** (no migration):
+     N keeps each request `grants.pending_for_me` reads only where the gate admits the
+     token as the namespace's admin, the check `grants.approve` makes there, the
+     requests in the namespaces the token's subject administers included, and for a token
+     with a role map it reads only the namespaces the map names at admin. So N lists no
+     request on a restricted namespace to a token whose own role is below admin, such as
+     the `writer` sign-in of a person who is no org admin, and none on a namespace whose
+     settings carry a default label, which the gate refuses to everyone. N-1 lists every
+     request in the subject's own namespaces: to a delegated token, those where its
+     creator holds no admin grant; to a token with a role map that acts for no one,
+     those the map does not name; on a restricted namespace, to a token whose own role is
+     below admin; and those on a namespace with a default label. While both builds serve,
+     a poll that lands on N-1 lists those requests to the token and a poll on N leaves
+     them out, so the dashboard's bell can count them on one poll and not the next;
+     `grants.approve` refuses them on both builds, which check the same gate. They stay
+     off every list once every replica runs N. Nothing is stored, so a rollback needs no
+     step. The mixed-version gate does not check this rule;
+     `tests/unit/test_grants_pending_for_me.py`,
+     `tests/unit/test_platform_admin_registry_reads.py` and
+     `tests/unit/test_delegation_routes.py` check N's side.
+
+785. **`memory.changes` is a content read** (no migration; `audience` on the op and its
      echo in the answer). N classes each entry's `source_trace`, the free text the after
      version's writer sent, as content, as `memory.get` and `memory.history` class
      theirs. So on N the op reads for the audience its field, the `X-Loom-Audience`
