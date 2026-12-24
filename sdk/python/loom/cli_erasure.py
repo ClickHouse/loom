@@ -1101,7 +1101,7 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
     try:
         answer, server, org = asyncio.run(_call(args, base_url, body))
     except NotAppliedError as e:
-        cli_output.report("erasure", e)
+        cli_output.report("erasure", e, args)
         return 1
     except LoomError as e:
         message = str(e.detail.get("message") or e)

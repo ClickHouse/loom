@@ -80,6 +80,7 @@ class _Release:
         monkeypatch.setattr(speaker_added, "_erase", erase)
         monkeypatch.setattr(docs, "version_heads", version_heads)
         monkeypatch.setattr(docs, "purge_older_versions", purge_older)
+
         async def drop_answer_caches(org: str, namespaces: Any) -> None:
             self.caches_dropped += sorted(namespaces)
 
