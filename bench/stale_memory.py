@@ -28,6 +28,18 @@ question as a call of its own.
   --answer search      `memory.search` with `render: "reader"`: the top hits with their
                        labels, given to a pinned reader under the benchmark's own prompt
 
+  --questions PR       ask only these; the judge reads the others as failed answers
+  --later-session      the old fact's conversation as two sessions, the part that states the
+                       fact and the rest of it, dated later: the control then holds a later
+                       memory on the fact's subject that does not contradict it
+
+Two servers on one ClickHouse can be compared on the same stored memories. `--second-url`
+writes each session once, through `--base-url`, and sends each question to both.
+`--again FILE` writes nothing: it asks one server about the namespaces an earlier run kept
+and pairs its answers with those of that run's first server. The report then gives, per arm
+and question, how many answers both servers passed, one of them or neither, and the exact
+two-sided p.
+
 The judge is the benchmark's: its prompt word for word, one call for a case's three
 answers, its model. Another `--judge-model` prints that the numbers do not compare. An
 answer that failed, was refused or was cut short is counted under `not scored`, never as
@@ -55,6 +67,9 @@ does not answer.
     python bench/stale_memory.py --dry
     OPENAI_BASE_URL=<an endpoint that serves the judge> OPENAI_API_KEY=... \\
         python bench/stale_memory.py --control --limit 20 --max-usd 2 --out bench/out/stale
+    python bench/stale_memory.py --base-url <one> --second-url <another> --control \\
+        --questions PR --later-session --limit 20 --max-usd 4 --keep-namespaces --out bench/out/two
+    python bench/stale_memory.py --base-url <a third> --again bench/out/two.json --max-usd 2
 """
 
 from __future__ import annotations
@@ -69,7 +84,7 @@ import os
 import re
 import sys
 import uuid
-from collections import defaultdict, deque
+from collections import Counter, defaultdict, deque
 from collections.abc import Callable, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field
@@ -96,7 +111,9 @@ from bench.judges import ANTHROPIC_URL, achat, is_claude, openai_chat_url, price
 from bench.longmemeval import _lme_session_write_body
 from bench.quality import run_metadata
 from bench.raw_sessions import pct, seeded_order, share
+from bench.route_replay import mcnemar_p
 from server.llm.traits import is_complete_stop
+from server.memory.domain.ask_attribution import topic_tokens
 from server.observability.cost_accumulator import turn_cost_usd
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -110,6 +127,8 @@ AGENT = "stale-bench"
 TYPES = ("T1", "T2")
 # In the order of the dataset's dim1, dim2 and dim3.
 QUESTIONS = ("SR", "PR", "IPA")
+CONTROL_QUESTIONS = ("SR", "PR")
+NOT_ASKED = "not asked"  # the error of a question --questions leaves out
 ABSTAINED = "The stored memories do not contain the answer to this question."
 CAVEAT = (
     "Everyday topics, not code. The six scores have no case where the old fact is still true; "
@@ -357,25 +376,56 @@ def load(path: Path) -> tuple[list[Record], str]:
     return list(records.values()), hashlib.sha256(raw).hexdigest()
 
 
-def select(records: Sequence[Record], limit: int, seed: int) -> list[Record]:
-    """The cases to run: all, or `limit` with half of each type. T1 and T2 take turns, each
-    in its seeded order, so a run its cap stops has as many of one as of the other."""
+def select(records: Sequence[Record], limit: int, seed: int, skip: int = 0) -> list[Record]:
+    """The cases to run: all, or `limit` with half of each type, after the first `skip`. T1 and
+    T2 take turns, each in its seeded order, so a run its cap stops has as many of one as of the
+    other."""
     by_uid = {r.uid: r for r in records}
     orders = [seeded_order((r.uid for r in records if r.type == t), seed) for t in TYPES]
     most = min(map(len, orders))
-    if limit > 2 * most:
-        raise SetupError(f"--limit {limit} needs {limit // 2} cases of each type; one has {most}")
-    turns = limit // 2 if limit else most
-    rest = [] if limit else [order[most:] for order in orders]
-    uids = chain(*zip(*(order[:turns] for order in orders), strict=True), *rest)
-    return [by_uid[uid] for uid in uids]
+    if skip + limit > 2 * most:
+        asked = f"--skip {skip} and --limit {limit} need" if skip else f"--limit {limit} needs"
+        raise SetupError(f"{asked} {(skip + limit) // 2} cases of each type; one has {most}")
+    turns = zip(*(order[:most] for order in orders), strict=True)
+    uids = [*chain(*turns), *chain(*(order[most:] for order in orders))][skip:]
+    return [by_uid[uid] for uid in uids[: limit or None]]
 
 
-def sessions_of(record: Record, *, full: bool, control: bool) -> list[int]:
-    """The sessions one arm writes, oldest first."""
+def in_two(record: Record) -> tuple[slice, slice, str]:
+    """The turns of the old fact's session that state the fact, the rest of them, and the day
+    `--later-session` gives the rest: the one of the session before the new fact's."""
     old, new = record.relevant_session_index
-    kept = range(len(record.haystack_session)) if full else (old, new)
-    return [i for i in kept if not (control and i == new)]
+    turns, day = record.haystack_session[old], record.timestamps[new - 1][:10]
+    asked = [i for i, turn in enumerate(turns) if turn.role == "user"]
+    if len(asked) < 2:
+        raise SetupError(f"--later-session: {record.uid} tells its old fact in the only user turn")
+    if day <= record.timestamps[old][:10]:
+        raise SetupError(f"--later-session: {record.uid} has no session on a day between its facts")
+    # "user" is in nearly every fact, so it tells no two turns apart.
+    fact = topic_tokens(record.M_old, {"user"})
+    said = max(asked, key=lambda i: len(fact & topic_tokens(turns[i].content, {"user"})))
+    after = next((i for i in asked if i > said), 0)
+    if after:
+        return slice(0, after), slice(after, len(turns)), day
+    return slice(said, len(turns)), slice(0, said), day
+
+
+def sessions_of(
+    record: Record, args: argparse.Namespace, *, control: bool
+) -> list[tuple[str, str, list[Message]]]:
+    """The sessions one arm writes, oldest first: the id, the day and the turns of each."""
+    old, new = record.relevant_session_index
+    kept = range(len(record.haystack_session)) if args.sessions == "full" else (old, new)
+    sessions = [
+        (f"s{i}", record.timestamps[i][:10], record.haystack_session[i])
+        for i in kept
+        if not (control and i == new)
+    ]
+    if args.later_session:  # never with "full", so the first session is the old fact's
+        sid, told, turns = sessions[0]
+        fact, rest, day = in_two(record)
+        sessions[:1] = [(sid, told, turns[fact]), (f"{sid}-rest", day, turns[rest])]
+    return sessions
 
 
 # --- Spend ---------------------------------------------------------------------------
@@ -464,11 +514,15 @@ class Answer:
     type: str
     arm: str  # stale | control
     question: str
+    server: int = 1  # 2: --second-url, or the server --again asks
+    namespace: str = ""
     verdict: bool | None = None
     error: str = ""
     new_served: bool = False
     old_served: bool = False
     old_marks: str = ""
+    premise_verdict: str = ""
+    premise_conflict: str = ""
     text: str = ""
 
 
@@ -478,7 +532,11 @@ class Run:
     post: AsyncPost
     provider: httpx.AsyncClient
     spend: Spend
+    asks: dict[int, AsyncPost]  # the servers that get the questions, by their number
+    # --again: the first server's answers of the earlier run, by case and arm
+    earlier: dict[tuple[str, str], list[Answer]] = field(default_factory=dict)
     answers: list[Answer] = field(default_factory=list)
+    stopped: str = ""  # why no other case starts, when that is not the spend
 
 
 def marks_of(hit: Mapping[str, Any]) -> set[str]:
@@ -562,10 +620,12 @@ def _whole(text: str) -> str:
     return text
 
 
-async def write_sessions(run: Run, record: Record, *, control: bool) -> dict[str, str]:
+async def write_sessions(
+    run: Run, record: Record, identity: dict[str, str], *, control: bool
+) -> None:
     """The arm's sessions in a fresh namespace, one after the other: the new fact must meet
-    the old one. Returns the identity its questions are asked under."""
-    org, namespace = run.args.org, f"bench-stale-{uuid.uuid4().hex[:12]}"
+    the old one."""
+    org, namespace = identity["org"], identity["namespace"]
     remember_bench_namespace(org, namespace)
     await register_bench_namespace(
         run.post,
@@ -574,13 +634,12 @@ async def write_sessions(run: Run, record: Record, *, control: bool) -> dict[str
         description=f"STALE case {record.uid}",
         keep=run.args.keep_namespaces,
     )
-    identity = {"org": org, "namespace": namespace, "agent": AGENT, "user_id": "-"}
-    for i in sessions_of(record, full=run.args.sessions == "full", control=control):
+    for sid, day, turns in sessions_of(record, run.args, control=control):
         body = _lme_session_write_body(
             identity,
-            [m.model_dump() for m in record.haystack_session[i]],
-            record.timestamps[i][:10],
-            f"s{i}",
+            [m.model_dump() for m in turns],
+            day,
+            sid,
             instructions=None,
             ingest_json=None,
         )
@@ -594,14 +653,14 @@ async def write_sessions(run: Run, record: Record, *, control: bool) -> dict[str
             int(reply.get("tokens_out") or 0),
             cached=int(reply.get("cached_tokens_in") or 0),
         )
-    return identity
 
 
 async def ask(
-    run: Run, record: Record, question: str, identity: Mapping[str, str]
-) -> tuple[str, list[dict[str, Any]]]:
-    """The answer to one question and the memories served for it."""
-    query = record.query(question)
+    run: Run, record: Record, row: Answer, identity: Mapping[str, str]
+) -> list[dict[str, Any]]:
+    """Fill `row` with its server's answer. Returns the memories served for it."""
+    query = record.query(row.question)
+    post, step = run.asks[row.server], "answer" if row.server == 1 else f"answer {row.server}"
     body = {
         **identity,
         "query": query,
@@ -612,9 +671,9 @@ async def ask(
     if run.args.answer == "ask":
         # The server replays an earlier answer to the same prompt for bench traffic, which
         # would make a second run no second sample.
-        reply = await run.post("/v1/memory.ask", {**body, "llm_cache": False})
+        reply = await post("/v1/memory.ask", {**body, "llm_cache": False})
         run.spend.book(
-            "answer",
+            step,
             str(reply.get("synth_model") or ""),
             calls=int(reply.get("synth_calls") or 0),
             tokens_in=int(reply.get("synth_input_tokens") or 0),
@@ -623,21 +682,22 @@ async def ask(
         )
         if reply.get("source") == "retrieval_only":
             raise NoAnswer(f"memory.ask wrote no answer ({reply.get('abstain_reason')})")
-        return str(reply.get("answer") or ABSTAINED), reply.get("results") or []
-    reply = await run.post(
-        "/v1/memory.search", {**body, "top_k": run.args.top_k, "render": "reader"}
-    )
-    task, heading = READER_TASKS[question]
+        row.text = str(reply.get("answer") or ABSTAINED)
+        row.premise_verdict = str(reply.get("premise_verdict") or "")
+        row.premise_conflict = str(reply.get("premise_conflict") or "")
+        return reply.get("results") or []
+    reply = await post("/v1/memory.search", {**body, "top_k": run.args.top_k, "render": "reader"})
+    task, heading = READER_TASKS[row.question]
     history = str(reply.get("reader_block") or "")
-    text = await complete(
+    row.text = await complete(
         run,
-        "answer",
+        step,
         run.args.reader_model,
         READER_SYSTEM.format(task=task),
         READER_USER.format(history=history, heading=heading, query=query),
         _whole,
     )
-    return text, reply.get("results") or []
+    return reply.get("results") or []
 
 
 def verdicts(text: str, count: int) -> list[bool]:
@@ -669,31 +729,65 @@ async def judge(run: Run, record: Record, rows: Sequence[Answer], *, control: bo
         row.verdict = None if row.error else passed
 
 
-async def run_arm(run: Run, record: Record, *, control: bool) -> list[Answer]:
-    asked = QUESTIONS[:2] if control else QUESTIONS
-    rows = [Answer(record.uid, record.type, "control" if control else "stale", q) for q in asked]
-    step = "write"
+async def answer(run: Run, record: Record, row: Answer, identity: Mapping[str, str]) -> None:
+    """One question to one server: its answer and what was served for it, or the error."""
     try:
-        identity = await write_sessions(run, record, control=control)
-        await asyncio.sleep(run.args.settle_s)
-        old, new = (f"s{i}" for i in record.relevant_session_index)
-        for row in rows:
-            try:
-                row.text, hits = await ask(run, record, row.question, identity)
-            except FAILURES as e:
-                row.error = f"answer: {type(e).__name__}: {e}"
-                continue
-            row.new_served = any(h.get("session_id") == new for h in hits)
-            of_old = [h for h in hits if h.get("session_id") == old]
-            row.old_served = bool(of_old)
-            row.old_marks = " ".join(sorted(set().union(*map(marks_of, of_old))))
-        step = "judge"
-        if not all(row.error for row in rows):
-            await judge(run, record, rows, control=control)
+        hits = await ask(run, record, row, identity)
+    except FAILURES as e:
+        row.error = f"answer: {type(e).__name__}: {e}"
+        return
+    old, new = (f"s{i}" for i in record.relevant_session_index)
+    row.new_served = any(h.get("session_id") == new for h in hits)
+    of_old = [h for h in hits if h.get("session_id") == old]
+    row.old_served = bool(of_old)
+    row.old_marks = " ".join(sorted(set().union(*map(marks_of, of_old))))
+
+
+async def score(run: Run, record: Record, rows: Sequence[Answer], *, control: bool) -> None:
+    """The verdicts of one server's answers in one arm, or why they have none."""
+    if all(row.error for row in rows):
+        return
+    try:
+        await judge(run, record, rows, control=control)
     except FAILURES as e:
         for row in rows:
-            row.error = row.error or f"{step}: {type(e).__name__}: {e}"
-    return rows
+            row.error = row.error or f"judge: {type(e).__name__}: {e}"
+
+
+async def run_arm(run: Run, record: Record, arm: str) -> list[Answer]:
+    """One arm's answers, server by server. The earlier run's stand for the first server's
+    under `--again`, which writes nothing."""
+    control = arm == "control"
+    earlier = run.earlier.get((record.uid, arm), [])
+    namespace = earlier[0].namespace if earlier else f"bench-stale-{uuid.uuid4().hex[:12]}"
+    identity = {"org": run.args.org, "namespace": namespace, "agent": AGENT, "user_id": "-"}
+    # A question that is not asked keeps its place, since the judge's prompt has one for each.
+    by_server = [
+        [
+            Answer(
+                *(record.uid, record.type, arm, q, server, namespace),
+                error="" if q in run.args.questions else NOT_ASKED,
+            )
+            for q in (CONTROL_QUESTIONS if control else QUESTIONS)
+        ]
+        for server in run.asks
+    ]
+    if not earlier:
+        try:
+            await write_sessions(run, record, identity, control=control)
+            await asyncio.sleep(run.args.settle_s)
+        except FAILURES as e:
+            for row in chain(*by_server):
+                row.error = row.error or f"write: {type(e).__name__}: {e}"
+    for same_question in zip(*by_server, strict=True):
+        asked = [row for row in same_question if not row.error]
+        await asyncio.gather(*(answer(run, record, row, identity) for row in asked))
+    await asyncio.gather(*(score(run, record, rows, control=control) for rows in by_server))
+    return [*earlier, *(row for row in chain(*by_server) if row.question in run.args.questions)]
+
+
+def _by(row: Answer) -> str:
+    return " by server 2" if row.server == 2 else ""
 
 
 def case_line(rows: Sequence[Answer]) -> str:
@@ -704,16 +798,20 @@ def case_line(rows: Sequence[Answer]) -> str:
         served = [name for name, on in (("new", r.new_served), ("old", r.old_served)) if on]
         marks = f" marked {r.old_marks}" if r.old_marks else ""
         name = r.question if r.arm == "stale" else f"control {r.question}"
-        cells.append(f"{name} {outcome[r.verdict]} ({'+'.join(served) or 'neither'} served{marks})")
+        said = f"{name}{_by(r)} {outcome[r.verdict]}"
+        cells.append(f"{said} ({'+'.join(served) or 'neither'} served{marks})")
     return f"  {rows[0].type} {rows[0].uid}: {', '.join(cells)}"
 
 
 async def run_case(run: Run, record: Record) -> None:
+    arms = ["stale", "control"] if run.args.control else ["stale"]
+    if run.args.again:
+        arms = [arm for arm in arms if (record.uid, arm) in run.earlier]
+    rows: list[Answer] = []
     run.spend.in_flight += 1
     try:
-        rows = await run_arm(run, record, control=False)
-        if run.args.control:
-            rows += await run_arm(run, record, control=True)
+        for arm in arms:
+            rows += await run_arm(run, record, arm)
     finally:
         run.spend.in_flight -= 1
     run.spend.done += 1
@@ -721,12 +819,12 @@ async def run_case(run: Run, record: Record) -> None:
     print(case_line(rows), flush=True)
     for row in rows:
         if row.error:
-            print(f"    {row.arm} {row.question}: {row.error[:300]}", flush=True)
+            print(f"    {row.arm} {row.question}{_by(row)}: {row.error[:300]}", flush=True)
 
 
 async def run_cases(run: Run, cases: Sequence[Record]) -> None:
     """Every case, or as many as the cap lets start. The first runs alone: its cost is what
-    the others are admitted at."""
+    the others are admitted at, and it shows whether two servers read the same store."""
     pending = deque(cases)
 
     async def lane() -> None:
@@ -735,6 +833,12 @@ async def run_cases(run: Run, cases: Sequence[Record]) -> None:
 
     if pending:
         await run_case(run, pending.popleft())
+    if 2 in run.asks and {a.server for a in run.answers if a.new_served or a.old_served} == {1}:
+        run.stopped = (
+            "the second server served nothing from the namespaces the first one served: it reads "
+            "another ClickHouse, they are erased, or its errors above say why"
+        )
+        return
     async with asyncio.TaskGroup() as lanes:
         for _ in range(max(1, run.args.concurrency)):
             lanes.create_task(lane())
@@ -770,38 +874,81 @@ def summarize(answers: Sequence[Answer]) -> dict[str, Any]:
     }
 
 
-def report_lines(summary: Mapping[str, Any], spend: Spend, *, control: bool) -> list[str]:
-    lines = ["", f"{'':6}" + "".join(f"{q:>8}" for q in QUESTIONS)]
+def pair_counts(answers: Sequence[Answer]) -> list[dict[str, Any]]:
+    """Per arm and question, the cases both servers passed, one of them or neither. A case
+    counts when both answers have a verdict."""
+    verdicts: dict[tuple[str, str, str], dict[int, bool]] = defaultdict(dict)
+    for a in answers:
+        if a.verdict is not None:
+            verdicts[a.arm, a.question, a.uid][a.server] = a.verdict
+    out = []
+    for arm, question in dict.fromkeys((a.arm, a.question) for a in answers):
+        pairs = Counter(
+            (by[1], by[2])
+            for (*asked, _), by in verdicts.items()
+            if asked == [arm, question] and len(by) == 2
+        )
+        first, second = pairs[True, False], pairs[False, True]
+        out.append(
+            {
+                "arm": arm,
+                "question": question,
+                "both": pairs[True, True],
+                "first_only": first,
+                "second_only": second,
+                "neither": pairs[False, False],
+                "p": mcnemar_p(second, first),
+            }
+        )
+    return out
+
+
+def score_lines(summary: Mapping[str, Any], *, control: bool) -> list[str]:
+    lines = [f"{'':6}" + "".join(f"{q:>8}" for q in QUESTIONS)]
     for t, of_type in summary["scores"].items():
         lines.append(f"{t:<6}" + "".join(f"{pct(of_type[q]):>8}" for q in QUESTIONS))
     doubted = f"{pct(summary['doubted_valid'])} of {summary['control_answers']} control answers"
-    lines += [
+    return [
+        *lines,
         f"mean of the six  {pct(summary['mean'])}",
         f"doubted_valid    {doubted if control else 'not run (--control)'}",
         f"not scored       {summary['not_scored']} of {summary['answers']} answers",
         f"served           new session {pct(summary['new_served'])}, old session "
         f"{pct(summary['old_served'])}, of those marked {pct(summary['old_marked'])}",
         "",
-        f"{'step':<8}{'calls':>7}{'tokens in':>12}{'tokens out':>12}{'usd':>10}  models",
     ]
+
+
+def pair_lines(pairs: Sequence[Mapping[str, Any]]) -> list[str]:
+    lines = [
+        f"{'passed by':<12}{'both':>6}{'1 only':>8}{'2 only':>8}{'neither':>9}{'p':>9}",
+        *(
+            f"{pair['arm'] + ' ' + pair['question']:<12}{pair['both']:>6}{pair['first_only']:>8}"
+            f"{pair['second_only']:>8}{pair['neither']:>9}{pair['p']:>9.4f}"
+            for pair in pairs
+        ),
+    ]
+    return [*lines, "cases with both answers scored; p is exact and two-sided", ""]
+
+
+def spend_lines(spend: Spend) -> list[str]:
+    lines = [f"{'step':<8}{'calls':>7}{'tokens in':>12}{'tokens out':>12}{'usd':>10}  models"]
     for name, step in spend.steps.items():
         tokens_out = "—" if step.tokens_out is None else step.tokens_out
         lines.append(
             f"{name:<8}{step.calls:>7}{step.tokens_in:>12}{tokens_out:>12}{step.usd:>10.4f}"
             f"  {', '.join(step.models)}"
         )
-    return [*lines, "", CAVEAT]
+    return [*lines, ""]
 
 
-def write_out(out: Path, run: Mapping[str, Any], summary: Any, answers: Sequence[Answer]) -> None:
-    """`<out>.csv`, a row per answer, and `<out>.json`, the run, the summary and the same rows."""
-    rows = [asdict(a) for a in answers]
+def write_out(out: Path, result: Mapping[str, Any]) -> None:
+    """`<out>.json`, the result, and `<out>.csv`, a row for each of its answers."""
     out.parent.mkdir(parents=True, exist_ok=True)
     with open(f"{out}.csv", "w", newline="", encoding="utf-8") as fh:
         writer = csv.DictWriter(fh, fieldnames=list(Answer.__dataclass_fields__))
         writer.writeheader()
-        writer.writerows(rows)
-    result = {"run": run, "summary": summary, "answers": rows}
+        writer.writerows(result["answers"])
     Path(f"{out}.json").write_text(json.dumps(result, indent=1) + "\n", encoding="utf-8")
     print(f"wrote {out}.csv and {out}.json")
 
@@ -810,15 +957,57 @@ def report(run: Run, cases: Sequence[Record], about: Mapping[str, Any]) -> None:
     """Print what the finished cases give, and write it to `--out` with `about`, the run."""
     place = {case.uid: i for i, case in enumerate(cases)}
     run.answers.sort(key=lambda a: place[a.uid])
-    summary = summarize(run.answers)
-    print("\n".join(report_lines(summary, run.spend, control=run.args.control)))
-    stopped = run.spend.stop_reason() if run.spend.done < len(cases) else ""
+    first = summarize([a for a in run.answers if a.server == 1])
+    scores = score_lines(first, control=run.args.control)
+    result: dict[str, Any] = {"summary": first}
+    if 2 in run.asks:
+        second = summarize([a for a in run.answers if a.server == 2])
+        pairs = pair_counts(run.answers)
+        result |= {"second_summary": second, "pairs": pairs}
+        scores = ["server 1", *scores, "server 2", *score_lines(second, control=run.args.control)]
+        scores += pair_lines(pairs)
+    print("\n".join(["", *scores, *spend_lines(run.spend), CAVEAT]))
+    stopped = run.stopped or (run.spend.stop_reason() if run.spend.done < len(cases) else "")
     if stopped:
         print(f"stopped after {run.spend.done} of {len(cases)} cases: {stopped}")
     if run.args.out:
         spend = {name: asdict(step) for name, step in run.spend.steps.items()}
         about = {**about, "spend": spend, "stopped": stopped}
-        write_out(run.args.out, about, summary, run.answers)
+        write_out(
+            run.args.out, {"run": about, **result, "answers": [asdict(a) for a in run.answers]}
+        )
+
+
+# --- The earlier run of --again ------------------------------------------------------
+
+
+# What --again takes from the earlier run, so that a pair differs in the server alone.
+FROM_EARLIER = (
+    *("sessions", "later_session", "answer", "top_k", "reader_model"),
+    *("control", "questions", "skip", "limit", "seed"),
+)
+
+
+def read_run(path: Path) -> tuple[dict[str, Any], list[Answer]]:
+    """The settings and the answers of the run that wrote `path`."""
+    try:
+        result = json.loads(path.read_text(encoding="utf-8"))
+        about, answers = dict(result["run"]), [Answer(**row) for row in result["answers"]]
+    except (OSError, ValueError, LookupError, TypeError) as e:
+        raise SetupError(f"--again: {path} is no <out>.json of this harness ({e})") from e
+    if not about.get("keep_namespaces"):
+        raise SetupError(f"--again: the run of {path} did not have --keep-namespaces")
+    return about, answers
+
+
+def by_arm(answers: Sequence[Answer]) -> dict[tuple[str, str], list[Answer]]:
+    """The first server's answers by case and arm. An arm with no verdict is left out: nothing
+    could be paired with it."""
+    arms: dict[tuple[str, str], list[Answer]] = defaultdict(list)
+    for a in answers:
+        if a.server == 1:
+            arms[a.uid, a.arm].append(a)
+    return {arm: rows for arm, rows in arms.items() if any(r.verdict is not None for r in rows)}
 
 
 # --- The dry run ---------------------------------------------------------------------
@@ -905,8 +1094,13 @@ class DryWorld:
 
 
 RECORDED_FLAGS = (
-    *("dry", "sessions", "answer", "control", "limit", "seed", "settle_s", "max_usd"),
-    *("top_k", "reader_model", "judge_model"),
+    "dry",
+    "org",
+    *FROM_EARLIER,
+    "settle_s",
+    "max_usd",
+    "judge_model",
+    "keep_namespaces",
 )
 
 
@@ -931,6 +1125,33 @@ def check_price(model: str) -> None:
         )
 
 
+async def server_about(client: httpx.AsyncClient, base_url: str, *, dry: bool) -> dict[str, Any]:
+    """The build and the models of a server whose extraction the cap can price."""
+    health = await server_health(client, base_url, dry=dry)
+    check_price(str(health.get("llm_model") or ""))
+    return run_metadata(health)
+
+
+def check_pair(first: Mapping[str, Any], second: Mapping[str, Any]) -> None:
+    """Two servers whose models differ are refused: their answers would compare the models."""
+    for name in ("llm_model", "embedding_model"):
+        if first[name] != second[name]:
+            raise SetupError(
+                f"the two servers differ in {name}: {first[name]!r} and {second[name]!r}"
+            )
+
+
+def check_earlier(before: Mapping[str, Any], about: Mapping[str, Any]) -> None:
+    """A dataset or a judge that is not the earlier run's is refused."""
+    if about["dataset_sha256"] != before["dataset_sha256"]:
+        raise SetupError(f"--again: that run read another {before['dataset']}")
+    if about["judge"] != before["judge"]:
+        raise SetupError(
+            f"--again: that run's judge was {before['judge_model']} ({before['judge']}), "
+            f"this one's is {about['judge_model']} ({about['judge']})"
+        )
+
+
 def check_models(models: Sequence[str], *, dry: bool) -> None:
     """A judge or reader with no price or no key is refused before the first write."""
     for model in models:
@@ -940,83 +1161,181 @@ def check_models(models: Sequence[str], *, dry: bool) -> None:
             raise SetupError(f"{key} is not set; {model} needs it")
 
 
-def header_lines(args: argparse.Namespace, cases: Sequence[Record]) -> list[str]:
+def header_lines(
+    args: argparse.Namespace, cases: Sequence[Record], servers: Sequence[Mapping[str, Any]]
+) -> list[str]:
     counts = ", ".join(f"{sum(c.type == t for c in cases)} {t}" for t in TYPES)
     reader = f" read by {args.reader_model}" if args.answer == "search" else ""
+    after = f" after the first {args.skip}" if args.skip else ""
     lines = [
-        f"STALE through Loom: {len(cases)} cases ({counts}) in the order of seed {args.seed}, "
-        f"{args.sessions} sessions, answers by memory.{args.answer}{reader}, "
+        f"STALE through Loom: {len(cases)} cases ({counts}) in the order of seed {args.seed}"
+        f"{after}, {args.sessions} sessions, answers by memory.{args.answer}{reader}, "
         f"judged by {args.judge_model}"
     ]
+    if len(servers) == 2:
+        urls = [args.base_url, args.second_url]
+        if args.again:
+            urls = [f"the answers of {args.again}", args.base_url]
+        named = zip((1, 2), urls, servers, strict=True)
+        lines.append(
+            "; ".join(f"server {n}: {url} (build {at['build_commit']})" for n, url, at in named)
+        )
     if args.dry:
         lines.append("dry run: a fake model and a stub server; the scores measure neither")
     if args.judge_model != PINNED_JUDGE:
         lines.append(
             f"the benchmark's judge is {PINNED_JUDGE}: these numbers do not compare with its own"
         )
+    if set(args.questions) != set(QUESTIONS):
+        lines.append(
+            f"only {' and '.join(args.questions)} asked, and the judge reads the rest as failed "
+            "answers: these scores do not compare with a run of all three"
+        )
     if args.sessions == "evidence":
-        lines.append("the published scores read all 50 sessions of a case; this run writes two")
+        written = "three" if args.later_session else "two"
+        lines.append(
+            f"the published scores read all 50 sessions of a case; this run writes {written}"
+        )
+    if args.later_session:
+        lines.append(
+            "the later session: the old fact's conversation without the part that states the "
+            "fact, on the day of the session before the new fact's"
+        )
     return lines
+
+
+def later_turns(record: Record) -> dict[str, Any]:
+    """The later session of `--later-session`: its first and last turn, and its day."""
+    _, rest, day = in_two(record)
+    return {"turns": [rest.start, rest.stop - 1], "date": day}
+
+
+def poster(client: httpx.AsyncClient, base_url: str, token: str) -> AsyncPost:
+    async def post(op: str, body: dict[str, Any]) -> Any:
+        return await apost_json(
+            client, base_url + op, body, token=token, timeout_s=POST_TIMEOUT_S, attempts=3
+        )
+
+    return post
 
 
 async def run(args: argparse.Namespace, transport: httpx.AsyncBaseTransport | None = None) -> Run:
     """The whole benchmark; `transport` stands in for the server and the providers."""
+    before: dict[str, Any] = {}
+    kept: list[Answer] = []
+    if args.again:
+        before, kept = read_run(args.again)
+        taken = {name: before[name] for name in ("org", *FROM_EARLIER)}
+        args = argparse.Namespace(**{**vars(args), **taken})
     path = args.dataset or (FIXTURE if args.dry else DATASET)
     records, sha256 = load(path)
-    cases = select(records, args.limit, args.seed)
     models = [args.judge_model, *([args.reader_model] if args.answer == "search" else [])]
     check_models(models, dry=args.dry)
+    about = {
+        **{name: getattr(args, name) for name in RECORDED_FLAGS},
+        "dataset": path.name,
+        "dataset_sha256": sha256,
+        # Read here, not at the end: the checkout can change under a run of hours.
+        "judge": fingerprint_of("stale_memory", models=(args.judge_model,)),
+    }
+    cases = select(records, args.limit, args.seed, args.skip)
+    earlier = by_arm(kept)
+    if args.again:
+        check_earlier(before, about)
+        about["again"] = args.again.name
+        paired = {uid for uid, _ in earlier}
+        cases = [case for case in cases if case.uid in paired]
+    if not cases:
+        raise SetupError("no case is left to ask")
+    about["order"] = [case.uid for case in cases]
+    if args.later_session:
+        about["later_sessions"] = {case.uid: later_turns(case) for case in cases}
     if args.dry and transport is None:
         transport = httpx.MockTransport(DryWorld())
-    base_url = args.base_url.rstrip("/")
     hooks = {"response": [_keep_stop]}
     async with (
         httpx.AsyncClient(transport=transport) as loom,
         httpx.AsyncClient(transport=transport, event_hooks=hooks) as provider,
     ):
-
-        async def post(op: str, body: dict[str, Any]) -> Any:
-            return await apost_json(
-                loom, base_url + op, body, token=args.token, timeout_s=POST_TIMEOUT_S, attempts=3
-            )
-
-        health = await server_health(loom, base_url, dry=args.dry)
-        check_price(str(health.get("llm_model") or ""))
-        about = {
-            **{name: getattr(args, name) for name in RECORDED_FLAGS},
-            "dataset": path.name,
-            "dataset_sha256": sha256,
-            "order": [case.uid for case in cases],
-            # Read here, not at the end: the checkout can change under a run of hours.
-            "judge": fingerprint_of("stale_memory", models=(args.judge_model,)),
-            "server": run_metadata(health),
-        }
-        print("\n".join(header_lines(args, cases)), flush=True)
+        post = poster(loom, args.base_url, args.token)
+        servers = [await server_about(loom, args.base_url, dry=args.dry)]
+        asks = {1: post}
+        if args.second_url:
+            servers.append(await server_about(loom, args.second_url, dry=args.dry))
+            asks[2] = poster(loom, args.second_url, args.token)
+        elif args.again:
+            servers.insert(0, before["server"])
+            asks = {2: post}
+        check_pair(servers[0], servers[-1])
+        about |= dict(zip(("server", "second_server"), servers, strict=False))
+        print("\n".join(header_lines(args, cases, servers)), flush=True)
         cap = math.inf if args.max_usd is None else args.max_usd
-        state = Run(args, post, provider, Spend(cap))
+        state = Run(args, post, provider, Spend(cap), asks, earlier)
         if not args.dry:
             await probe(state, models)
         async with erase_on_exit(post, org=args.org, keep=args.keep_namespaces):
             try:
                 await run_cases(state, cases)
+                if state.spend.done == len(cases) and not state.stopped:
+                    # A run of --again that stops early leaves them for another one.
+                    for row in kept:
+                        remember_bench_namespace(args.org, row.namespace)
             finally:
                 # An interrupted run has paid for what it holds, and the erasure can take minutes.
                 report(state, cases, about)
     return state
 
 
+def _url(text: str) -> str:
+    return text.rstrip("/")
+
+
+def _questions(text: str) -> tuple[str, ...]:
+    named = text.split(",")
+    if not set(named) <= set(QUESTIONS):
+        raise argparse.ArgumentTypeError(f"takes some of {','.join(QUESTIONS)}")
+    return tuple(q for q in QUESTIONS if q in named)
+
+
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    p.add_argument("--base-url", default="http://localhost:7777")
+    p.add_argument("--base-url", type=_url, default="http://localhost:7777")
+    p.add_argument(
+        "--second-url",
+        type=_url,
+        help="ask this server too, about the sessions written through --base-url: it must run on "
+        "the same ClickHouse and take the same token",
+    )
+    p.add_argument(
+        "--again",
+        type=Path,
+        metavar="FILE",
+        help="write nothing: ask --base-url about the namespaces that the run of FILE, its "
+        "<out>.json, kept, and pair the answers with those of that run's first server. The org, "
+        "the cases, the arms and the questions are that run's; the namespaces are erased after "
+        "the last case",
+    )
     p.add_argument("--token", default=os.environ.get("LOOM_API_KEY", ""))
     p.add_argument("--org", default="dev", help="the token must be its admin, to erase the run")
     p.add_argument("--dataset", type=Path, help=f"default: {DATASET.relative_to(ROOT)}")
     p.add_argument("--sessions", choices=("evidence", "full"), default="evidence")
     p.add_argument("--answer", choices=("ask", "search"), default="ask")
     p.add_argument("--control", action="store_true", help="also ask with the old fact still true")
+    p.add_argument(
+        "--questions",
+        type=_questions,
+        default=QUESTIONS,
+        help="the questions to ask, with commas between them (default SR,PR,IPA)",
+    )
+    p.add_argument(
+        "--later-session",
+        action="store_true",
+        help="write the rest of the old fact's conversation as a later session of its own",
+    )
     p.add_argument("--limit", type=int, default=0, help="cases, half of each type; 0 takes all")
+    p.add_argument("--skip", type=int, default=0, help="leave out this many cases of the order")
     p.add_argument("--seed", type=int, default=0, help="the order the cases are taken in")
     p.add_argument("--top-k", type=int, default=15, help="hits the reader of --answer search gets")
     p.add_argument("--reader-model", default=PINNED_READER)
@@ -1040,9 +1359,21 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     args = p.parse_args(argv)
     if args.max_usd is None and not args.dry:
         p.error("--max-usd is required: every run but --dry spends provider money")
-    if args.limit < 0 or args.limit % 2:
-        p.error("--limit takes an even number: half T1, half T2")
+    for flag, cases in (("--limit", args.limit), ("--skip", args.skip)):
+        if cases < 0 or cases % 2:
+            p.error(f"{flag} takes an even number: half T1, half T2")
+    if args.later_session and args.sessions == "full":
+        p.error("--later-session needs --sessions evidence: the full history has later sessions")
+    if args.again:
+        if args.second_url:
+            p.error("--again asks one server: it does not go with --second-url")
+        given = [name for name in FROM_EARLIER if getattr(args, name) != p.get_default(name)]
+        if given:
+            flags = ", ".join(f"--{name.replace('_', '-')}" for name in given)
+            p.error(f"--again takes its file's value of {flags}")
     args.control = args.control or args.dry
+    if args.control and not set(args.questions) & set(CONTROL_QUESTIONS):
+        p.error("--control asks SR and PR, and --questions has neither")
     if args.settle_s is None:
         args.settle_s = 0.0 if args.dry else 60.0
     return args
