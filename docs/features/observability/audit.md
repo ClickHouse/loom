@@ -109,23 +109,26 @@ keeps, with its reason. An op whose input carries a credential (a tracker source
 password, a repository's access token) declares an `audit_subject` that leaves it out.
 Grant `loom.audit_log` like the data it describes.
 
-The ops that change how an org's people and services sign in, its org admins and its
-default retention, and a live source's removal, declare an `audit_subject` that names the
-configuration the call changed in clear and the call's outcome. The outcome is a field of
-the op's answer under its name there, except `created` and `secret_changed`, which the row
-derives as the table says. The rows of `org.issuers.set` and `org.sso.set` hold the issuer
-or the connection as the call's own statement wrote it, not as the answer lists it: the
-answer is read after the commit, so a change or a delete that lands before that read is in
-its own row alone. `org.sso.set` is refused where the org's connection would not serve, so
-the `serving` of its row is the connection's switch and its `not_serving_reason` is empty.
-The rows of `org.domain.verify` and `org.scim.issue` record no outcome. An alias's person
-and its address are kept as keyed hashes (below). The rows of `org.admin.add`
-and `org.admin.remove` name the account as the call sent it, a principal like the row's
-actor: an add is refused for a subject with no account in the org, and a removal for one
-that never was an org admin, and a refused call writes no row. An add also writes an
-`org_admin.granted` row and a removal an `org_admin.revoked` row, each with the account
-and `changed`; a platform admin's `org.update` with `add_org_admin` or `remove_org_admin`
-writes that row too, and its outcome is read there.
+The ops that change how an org's people and services sign in, its org admins, its identity
+source and its default retention, and a live source's removal, declare an `audit_subject`
+that names the configuration the call changed in clear and the call's outcome. The outcome
+is a field of the op's answer under its name there, except `created` and `secret_changed`,
+and the `changed` of `org.set_identity_source`, which the row derives as the table says.
+The rows of `org.issuers.set` and `org.sso.set` hold the issuer or the connection as the
+call's own statement wrote it, not as the answer lists it: the answer is read after the
+commit, so a change or a delete that lands before that read is in its own row alone. The
+row of `org.set_identity_source` likewise names the sources the call itself designated and
+took the designation from, not the designation its answer reads afterwards. `org.sso.set`
+is refused where the org's connection would not serve, so the `serving` of its row is the
+connection's switch and its `not_serving_reason` is empty. The rows of `org.domain.verify`
+and `org.scim.issue` record no outcome. An alias's person and its address are kept as
+keyed hashes (below). The rows of `org.admin.add` and `org.admin.remove` name the account
+as the call sent it, a principal like the row's actor: an add is refused for a subject
+with no account in the org, and a removal for one that never was an org admin, and a
+refused call writes no row.
+An add also writes an `org_admin.granted` row and a removal an `org_admin.revoked` row,
+each with the account and `changed`; a platform admin's `org.update` with `add_org_admin`
+or `remove_org_admin` writes that row too, and its outcome is read there.
 A name that matched nothing is stored as `null`, with no hash and no length
 (`audit.named_if`): the issuer, connection id or domain of a call that deleted or removed
 nothing, a token id the org holds no token under, and the person and the address of an
@@ -141,39 +144,41 @@ sent, matched or not, as the trail of what an admin asked about, keyed by the ro
 and bound to the row's namespace. What a reader of the row can still tell from it is
 below.
 
-| Op                    | Its row names                                                                                                                                                                                                                                                                                                                                                                    |
-| --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `org.issuers.set`     | the issuer, its key URL, audiences, switch and `version` as the call wrote them, the names of the required claims the call sent (never their values) and `created`, true when that version is 1                                                                                                                                                                                  |
-| `org.issuers.delete`  | `deleted`, false when the org had no such issuer, and the issuer the call named: in clear when the call deleted it, else `null`                                                                                                                                                                                                                                                  |
-| `org.sso.set`         | the connection as the call wrote it, in the shape the answer lists one (its id, issuer, client id, email domains, role, admin group, switch, version, `serving` and `not_serving_reason`), `secret_changed`, true when the call sent a client secret, and `created`, true when the call named no connection id; never the secret                                                 |
-| `org.sso.delete`      | `deleted`, false when the org had no such connection, and the connection id the call named: when the call deleted the connection, the id as the set's row holds it, whatever spelling the call typed, with the issuer and the client id of the connection removed, else `null`                                                                                                   |
-| `org.admin.add`       | the org, the account and `changed`, false when the account already was an org admin of the org                                                                                                                                                                                                                                                                                   |
-| `org.admin.remove`    | the org, the account and `changed`, false when an earlier call had removed the account as org admin                                                                                                                                                                                                                                                                              |
-| `org.set_retention`   | the org, the days the call sent and `changed`, false when they are the days the org already stored                                                                                                                                                                                                                                                                               |
-| `org.domain.verify`   | the domain as stored and `verified_at`, the time of the org's claim, which a repeat by the org moves: the row does not tell a first claim from a repeat                                                                                                                                                                                                                          |
-| `org.domain.remove`   | `removed`, false when the org did not hold the domain, and the domain the call named: as stored when the call removed it, else `null`                                                                                                                                                                                                                                            |
-| `org.scim.issue`      | the token's id, never the token                                                                                                                                                                                                                                                                                                                                                  |
-| `org.scim.revoke`     | `revoked`, how many live tokens the call revoked, and the token id the call named: in clear when the org holds a token under it, live or revoked, empty for every token of the org, else `null`                                                                                                                                                                                  |
-| `person.alias_add`    | the person, by the login handle the call answered, and the address, each as `{"hmac"}`, a hash keyed by the root secret (below), and `changed`, false when the person already held the alias                                                                                                                                                                                     |
-| `person.alias_remove` | `removed`, false when the person held no such alias, and the person, by the login handle that held the alias, and the address: in that shape when the call removed the alias, else `null`                                                                                                                                                                                        |
-| `live.source.remove`  | the source, `removed`, whether it was there, `dry_run`, true for a call that only said what it would remove, `operations`, how many approved operations it held, and `cards_retired` and `cards_kept`, how many schema cards under its name the call retired from search and kept, or a dry run says it would; an applied remove of a name no source holds retires its cards too |
+| Op                        | Its row names                                                                                                                                                                                                                                                                                                                                                                    |
+| ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `org.issuers.set`         | the issuer, its key URL, audiences, switch and `version` as the call wrote them, the names of the required claims the call sent (never their values) and `created`, true when that version is 1                                                                                                                                                                                  |
+| `org.issuers.delete`      | `deleted`, false when the org had no such issuer, and the issuer the call named: in clear when the call deleted it, else `null`                                                                                                                                                                                                                                                  |
+| `org.sso.set`             | the connection as the call wrote it, in the shape the answer lists one (its id, issuer, client id, email domains, role, admin group, switch, version, `serving` and `not_serving_reason`), `secret_changed`, true when the call sent a client secret, and `created`, true when the call named no connection id; never the secret                                                 |
+| `org.sso.delete`          | `deleted`, false when the org had no such connection, and the connection id the call named: when the call deleted the connection, the id as the set's row holds it, whatever spelling the call typed, with the issuer and the client id of the connection removed, else `null`                                                                                                   |
+| `org.admin.add`           | the org, the account and `changed`, false when the account already was an org admin of the org                                                                                                                                                                                                                                                                                   |
+| `org.admin.remove`        | the org, the account and `changed`, false when an earlier call had removed the account as org admin                                                                                                                                                                                                                                                                              |
+| `org.set_retention`       | the org, the days the call sent and `changed`, false when they are the days the org already stored                                                                                                                                                                                                                                                                               |
+| `org.set_identity_source` | `clear`, the source the call designated (`designated`, `null` for a clear) and each source whose designation it ended (`ended`: the one a replace or a clear took it from), each by its namespace and name as stored, and `changed`, false when the call designated the source already designated or cleared where none was                                                      |
+| `org.domain.verify`       | the domain as stored and `verified_at`, the time of the org's claim, which a repeat by the org moves: the row does not tell a first claim from a repeat                                                                                                                                                                                                                          |
+| `org.domain.remove`       | `removed`, false when the org did not hold the domain, and the domain the call named: as stored when the call removed it, else `null`                                                                                                                                                                                                                                            |
+| `org.scim.issue`          | the token's id, never the token                                                                                                                                                                                                                                                                                                                                                  |
+| `org.scim.revoke`         | `revoked`, how many live tokens the call revoked, and the token id the call named: in clear when the org holds a token under it, live or revoked, empty for every token of the org, else `null`                                                                                                                                                                                  |
+| `person.alias_add`        | the person, by the login handle the call answered, and the address, each as `{"hmac"}`, a hash keyed by the root secret (below), and `changed`, false when the person already held the alias                                                                                                                                                                                     |
+| `person.alias_remove`     | `removed`, false when the person held no such alias, and the person, by the login handle that held the alias, and the address: in that shape when the call removed the alias, else `null`                                                                                                                                                                                        |
+| `live.source.remove`      | the source, `removed`, whether it was there, `dry_run`, true for a call that only said what it would remove, `operations`, how many approved operations it held, and `cards_retired` and `cards_kept`, how many schema cards under its name the call retired from search and kept, or a dry run says it would; an applied remove of a name no source holds retires its cards too |
 
-A value named in clear is bounded. An issuer, an audience, a client id and a domain are
-kept whole up to 256 characters; a longer one is `{"text", "sha256", "chars"}`, its first
-255 characters ending in `…` with the SHA-256 and length of the whole, so two values with
-one beginning read apart (`audit.named`). A key URL and a connection's issuer are kept the
-same way when they hold no userinfo, query or fragment. Those parts can carry a
-credential, which the row leaves out and does not hash: a URL with one is stored in that
-three-key shape, its `text` the scheme, host, port and path, cut at the same bound, and
-its SHA-256 and length those of the scheme, host, port and path alone, so two URLs that
-differ only in the parts left out read alike (`audit.named_url`). Stored text that is no
-URL with a scheme and a host is `null` in the row, with no hash and no length: any part of
-it can be the credential. An entry of a connection's email domains that is a domain name
-is named as stored, the text a first sign-in's address is matched against: a stored
-`acme.example.`, which admits no address at `acme.example`, reads with its dot. Any other
-entry, such as an address typed there or text past 256 characters, is `{"hmac"}`, a hash
-keyed by the root secret. A list holds what the op's input admits: at most 20 audiences
-and 100 email domains. `org.domain.add` stores nothing and writes no row.
+A value named in clear is bounded. An issuer, an audience, a client id, a domain and a
+source's namespace and name are kept whole up to 256 characters; a longer one is
+`{"text", "sha256", "chars"}`, its first 255 characters ending in `…` with the SHA-256 and
+length of the whole, so two values with one beginning read apart (`audit.named`). A key
+URL and a connection's issuer are kept the same way when they hold no userinfo, query or
+fragment. Those parts can carry a credential, which the row leaves out and does not hash:
+a URL with one is stored in that three-key shape, its `text` the scheme, host, port and
+path, cut at the same bound, and its SHA-256 and length those of the scheme, host, port
+and path alone, so two URLs that differ only in the parts left out read alike
+(`audit.named_url`). Stored text that is no URL with a scheme and a host is `null` in the
+row, with no hash and no length: any part of it can be the credential. An entry of a
+connection's email domains that is a domain name is named as stored, the text a first
+sign-in's address is matched against: a stored `acme.example.`, which admits no address at
+`acme.example`, reads with its dot. Any other entry, such as an address typed there or
+text past 256 characters, is `{"hmac"}`, a hash keyed by the root secret. A list holds
+what the op's input admits: at most 20 audiences and 100 email domains. `org.domain.add`
+stores nothing and writes no row.
 
 An alias's person and address and an email-domain entry that is no domain are each held
 as `{"hmac"}`: the hex HMAC-SHA-256 of
