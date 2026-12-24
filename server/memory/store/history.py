@@ -15,6 +15,7 @@ from server.core.hashing import hash_text
 from server.core.naming import named
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, scope_and
+from server.memory.domain.protection import protected_sql
 from server.memory.store import pg_memory
 from server.memory.store.past_time import fenced_and
 from server.memory.store.rows import (
@@ -496,6 +497,7 @@ async def rollback_change_rows(
     limit: int = 5000,
     retention_days: int | None = None,
     now_s: int = 0,
+    keep_protected: bool = False,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """Keys whose head now differs from their head as of `version_at`.
@@ -510,7 +512,11 @@ async def rollback_change_rows(
     removed its row. A head first written longer ago than the window is
     excluded when the history holds no version of its key at or before
     `version_at`, or when the head's own version is at or before it: the
-    window removed the versions that would say whether the head changed."""
+    window removed the versions that would say whether the head changed.
+    With `keep_protected`, a head only a person may change is marked
+    (`protected_now`), comes after every other key, so that no page is full of
+    keys the caller leaves, and is counted on each row over all of them
+    (`protected`)."""
     ch = ch or _default_client()
     key_filter = " AND memory_key IN {keys:Array(String)}" if memory_keys else ""
     params: dict[str, Any] = {"org": org, "ns": namespace, "v": version_at, "lim": limit + 1}
@@ -524,14 +530,19 @@ async def rollback_change_rows(
               AND (version_at = 0 OR version_now BETWEEN 1 AND {{v:UInt64}}))"""
         retained = RETAINED_SQL
         params |= {"days": int(retention_days), "now_s": int(now_s)}
+    protected_now, protected = "0", "0"
+    if keep_protected:
+        protected_now, protected = protected_sql(), "sum(protected_now) OVER ()"
     return await ch.query_all(
         f"""
         SELECT agent, user_id, session_id, memory_key,
-               version_now, tombstoned_now, version_at
+               version_now, tombstoned_now, version_at,
+               protected_now, {protected} AS protected
         FROM (
             SELECT agent, user_id, session_id, memory_key,
                    version AS version_now,
                    toUInt8(tombstoned_at IS NOT NULL) AS tombstoned_now,
+                   toUInt8({protected_now}) AS protected_now,
                    created_at
             FROM loom.memory FINAL
             WHERE org = {{org:String}} AND namespace = {{ns:String}}{key_filter}
@@ -545,7 +556,7 @@ async def rollback_change_rows(
             GROUP BY agent, user_id, session_id, memory_key
         ) AS at USING (agent, user_id, session_id, memory_key)
         WHERE version_now != version_at{kept}
-        ORDER BY memory_key, agent, user_id, session_id
+        ORDER BY protected_now, memory_key, agent, user_id, session_id
         LIMIT {{lim:UInt32}}
         SETTINGS join_use_nulls = 0
         """,
@@ -697,18 +708,18 @@ async def earliest_version_in_namespace(
     so the answer is the same before and after a merge removes the row. A read of the
     past reports the stamp as the start of retained history, and leaves out what the
     fence of `fenced_users` drops (`fenced_and`): the users an erasure's fence holds,
-    lowercased."""
+    lowercased. A fact of the namespace's whole history, which a rollback acts on: it is
+    read by the namespace's names alone, whatever version a reader may see."""
     ch = ch or _default_client()
-    params: dict[str, Any] = {"org": org, "ns": namespace}
+    params: dict[str, Any] = {"org": org}
     where = scope_and(scope, params) + fenced_and(fenced_users, params)
     if retention_days:
         where += RETAINED_SQL
         params |= {"days": int(retention_days), "now_s": int(now_s)}
-    row = await ch.query_one(
-        f"""
+    sql = f"""
         SELECT min(version) AS v FROM loom.memory_versions
-        WHERE org = {{org:String}} AND namespace = {{ns:String}}{where}
-        """,
-        params=params,
-    )
+        WHERE org = {{org:String}} AND /*key*/{where}
+        """
+    sql = await label_scope.filled(sql, params, org=org, targets=[namespace])
+    row = await ch.query_one(sql, params=params)
     return int((row or {}).get("v") or 0)

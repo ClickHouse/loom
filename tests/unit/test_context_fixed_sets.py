@@ -24,10 +24,10 @@ from server.settings import settings
 from server.transport import arg_check
 from server.transport import mcp_tools as mt
 from server.transport.mcp_context import (
+    CONTEXT_BARE_OBJECTS,
     CONTEXT_FIXED_SETS,
     CONTEXT_HIDDEN,
     CONTEXT_HIDDEN_ITEM_FIELDS,
-    CONTEXT_RESERVED,
 )
 from server.transport.mcp_descriptions import CONTEXT_FIELD_DESCRIPTIONS
 from tests.unit._docs_tables import table
@@ -68,11 +68,11 @@ def test_every_option_is_listed_or_hidden(tool: str) -> None:
 
 
 @pytest.mark.parametrize("tool", sorted(MODELS))
-def test_only_reserved_options_are_missing(tool: str) -> None:
-    """A listed name the op does not take yet is a reserved one, and a hidden name is
-    always one of the op's fields: the page never tables an option the op would ignore."""
+def test_every_listed_or_hidden_option_is_a_field(tool: str) -> None:
+    """A listed or hidden name is always one of the op's fields: the page never tables an
+    option the op would ignore."""
     fields = set(MODELS[tool].model_fields)
-    assert set(CONTEXT_FIXED_SETS[tool]) - fields <= CONTEXT_RESERVED, tool
+    assert set(CONTEXT_FIXED_SETS[tool]) <= fields, sorted(set(CONTEXT_FIXED_SETS[tool]) - fields)
     assert CONTEXT_HIDDEN[tool] <= fields, sorted(CONTEXT_HIDDEN[tool] - fields)
     assert len(set(CONTEXT_FIXED_SETS[tool])) == len(CONTEXT_FIXED_SETS[tool]), tool
 
@@ -84,8 +84,7 @@ def test_each_option_is_tabled_in_the_reference(tool: str) -> None:
     rows = table(REFERENCE, f"#### `{tool}` on `context`", ["Option", "Listed", "Does"])
     option = re.compile(r"`(\w+(?:\[\]\.\w+)?)`")
     tabled = {option.fullmatch(row["Option"]).group(1): row["Listed"] for row in rows}
-    fields = set(MODELS[tool].model_fields)
-    expected = {name: "yes" for name in CONTEXT_FIXED_SETS[tool] if name in fields}
+    expected = dict.fromkeys(CONTEXT_FIXED_SETS[tool], "yes")
     expected |= {name: "hidden" for name in CONTEXT_HIDDEN[tool] | _hidden_item_fields(tool)}
     assert tabled == expected
 
@@ -93,12 +92,7 @@ def test_each_option_is_tabled_in_the_reference(tool: str) -> None:
 def test_each_listed_option_has_one_short_sentence() -> None:
     """One sentence each, whole in the compact profile's 120 characters, for every option
     a context listing shows, and for no other."""
-    listed = {
-        (tool, name)
-        for tool, names in CONTEXT_FIXED_SETS.items()
-        for name in names
-        if name in MODELS[tool].model_fields
-    }
+    listed = {(tool, name) for tool, names in CONTEXT_FIXED_SETS.items() for name in names}
     assert set(CONTEXT_FIELD_DESCRIPTIONS) == listed
     for key, text in CONTEXT_FIELD_DESCRIPTIONS.items():
         assert len(text) <= 120 and text.endswith(".") and "\n" not in text, key
@@ -111,13 +105,13 @@ def _context_listing(monkeypatch: pytest.MonkeyPatch) -> dict[str, dict[str, Any
 
 
 def test_the_listing_shows_the_fixed_sets_in_order(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Each typed tool's schema holds the options of its fixed set its op takes, in that
-    order, with their context sentence, `revision` included although other listings hide
-    it, and the model's bounds (`top_k`'s maximum)."""
+    """Each typed tool's schema holds the options of its fixed set, in that order, with
+    their context sentence, `revision` included although other listings hide it, and the
+    model's bounds (`top_k`'s maximum)."""
     tools = _context_listing(monkeypatch)
     for tool, names in CONTEXT_FIXED_SETS.items():
         props = tools[tool]["inputSchema"]["properties"]
-        assert list(props) == [n for n in names if n in MODELS[tool].model_fields], tool
+        assert list(props) == list(names), tool
         for name, prop in props.items():
             assert prop["description"] == CONTEXT_FIELD_DESCRIPTIONS[(tool, name)]
             assert "x-mcp-hidden" not in prop, (tool, name)
@@ -189,3 +183,38 @@ def test_no_description_names_a_hidden_option(monkeypatch: pytest.MonkeyPatch) -
         hidden = CONTEXT_HIDDEN[tool].union(*by_option.values())
         named = sorted(name for name in hidden if f"`{name}`" in tools[tool]["description"])
         assert not named, f"{tool}: {named}"
+
+
+def test_links_is_listed_as_an_object_whose_sentence_names_its_options(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`loom_fetch` lists `links` as an object alone, its sentence naming the options an
+    agent picks; every nested option is read when sent, `authority` among them."""
+    assert ("loom_fetch", "links") in CONTEXT_BARE_OBJECTS
+    tools = _context_listing(monkeypatch)
+    schema = tools["loom_fetch"]["inputSchema"]
+    links = schema["properties"]["links"]
+    assert links == {
+        "type": "object",
+        "description": CONTEXT_FIELD_DESCRIPTIONS[("loom_fetch", "links")],
+    }
+    assert "LinksRequest" not in schema.get("$defs", {})
+    for name in ("depth", "relations", "direction", "limit"):
+        assert name in links["description"]
+    sent = {
+        "source_uri": "doc.md",
+        "links": {
+            "relations": ["fixes"],
+            "direction": "out",
+            "depth": 2,
+            "limit": 5,
+            "cursor": "c" * 40,
+            "authority": "all",
+            "as_of": "2026-01-01T00:00Z",
+        },
+    }
+    op = OPERATIONS_BY_NAME["knowledge.get"]
+    assert arg_check.ignored_block(op, {"org": "o", "namespace": "n", **sent}) == {}
+    read = op.input_model.model_validate({"org": "o", "namespace": "n", **sent})
+    assert read.links is not None and read.links.authority == "all" and read.links.as_of
+    assert (read.links.depth, read.links.limit, read.links.cursor) == (2, 5, "c" * 40)

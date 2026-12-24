@@ -1,6 +1,7 @@
 """`build_plan` settles what a `search.query` request reads before any section starts:
 the fan-out with its fallback, the tracker preparation and which sections run, capture
-consent over every namespace read, and the knowledge scope.
+consent over every namespace read, and the knowledge scope, whose failure is kept for
+its section while a refused link filter or facet answers the call.
 
 The plan's reads are stood in; each test records what they were asked.
 """
@@ -16,6 +17,8 @@ from typing import Any
 
 import pytest
 
+from server.core.errors import BackendUnavailableError, ValidationError
+from server.knowledge.app import repo_docs
 from server.memory.api.models_loom_search import SearchInput
 from server.memory.app.loom_search import plan as loom_plan
 from server.memory.app.loom_search.tracker_leg import TrackerSearchPlan
@@ -402,3 +405,135 @@ def test_the_memory_search_is_addressed_inside_what_its_leg_reads() -> None:
     assert memory_home(plan) == "kb"
     plan.named, plan.namespaces = ("kb", "ops"), ("kb", "ops")
     assert memory_home(plan) == "kb"
+
+
+async def test_a_link_filter_is_compiled_before_the_scope_and_skips_other_sections(
+    asked: _Asked, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a link filter is compiled after the knowledge scope is prepared, or a
+    section that cannot apply it serves hits instead of naming it `filtered_out`."""
+    from server.knowledge.app import knowledge_search
+
+    compiled: list[tuple[Any, int]] = []
+
+    async def compile_links(input: Any, **_k: Any) -> None:
+        compiled.append((input.linked_to, len(asked.knowledge)))
+
+    monkeypatch.setattr(knowledge_search, "compile_links", compile_links)
+    asked.tracker = _TRACKER
+    plan = await loom_plan.build_plan(_input(linked_to={"address": "issues/1.md"}))
+    assert [(sent.address, prepared) for sent, prepared in compiled] == [("issues/1.md", 0)]
+    assert len(asked.knowledge) == 1 and plan.filters == {"linked_to"}
+    skips = _skips(dataclasses.replace(plan, sections=frozenset({"live", *plan.sections})))
+    assert skips["knowledge"] is None
+    for name in ("memory", "profile", "conversations", "tracker", "catalog", "live"):
+        assert skips[name] == "filtered_out", name
+
+
+async def test_a_refused_link_filter_refuses_the_request(
+    asked: _Asked, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a link filter the compile refuses is left to the knowledge section,
+    so the request answers the other sections unfiltered."""
+    from server.core.errors import ValidationError
+    from server.knowledge.app import knowledge_search
+
+    async def compile_links(input: Any, **_k: Any) -> None:
+        raise ValidationError("not_linked: too many", reason="limit_exceeded")
+
+    monkeypatch.setattr(knowledge_search, "compile_links", compile_links)
+    with pytest.raises(ValidationError, match="too many"):
+        await loom_plan.build_plan(_input(not_linked={"relations": ["fixes"], "direction": "in"}))
+    assert asked.knowledge == []
+    # A request that does not run the knowledge section compiles nothing.
+    plan = await loom_plan.build_plan(
+        _input(sections=["memory"], not_linked={"relations": ["fixes"], "direction": "in"})
+    )
+    assert plan.filters == {"not_linked"}
+
+
+@pytest.mark.parametrize(
+    "sent",
+    [
+        {"linked_to": {"address": "issues/1.md"}},
+        {"not_linked": {"relations": ["fixes"], "direction": "in"}},
+    ],
+)
+async def test_a_link_filter_is_refused_beside_a_time_field(
+    asked: _Asked, sent: dict[str, Any]
+) -> None:
+    """Fails when a search at a record time reads today's links."""
+    from server.core.errors import PastTimeUnsupportedError
+
+    with pytest.raises(PastTimeUnsupportedError, match=next(iter(sent))):
+        await loom_plan.build_plan(_input(known_as_of=T, **sent))
+
+
+async def test_facets_are_compiled_before_the_scope_and_skip_other_sections(
+    asked: _Asked, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `facets` or `facet_counts` are resolved after the knowledge scope is
+    prepared, or a section that cannot apply a facet filter serves hits instead of naming
+    it `filtered_out`."""
+    from server.knowledge.app import knowledge_search
+
+    compiled: list[tuple[Any, Any, int]] = []
+
+    async def compile_facets(input: Any, **_k: Any) -> None:
+        compiled.append((input.facets, input.facet_counts, len(asked.knowledge)))
+
+    monkeypatch.setattr(knowledge_search, "compile_facets", compile_facets)
+    asked.tracker = _TRACKER
+    plan = await loom_plan.build_plan(_input(facets={"component": "A"}))
+    counted = await loom_plan.build_plan(_input(facet_counts=["component"]))
+    assert compiled == [({"component": "A"}, None, 0), (None, ["component"], 1)]
+    assert len(asked.knowledge) == 2
+    assert plan.filters == {"facets"} and counted.filters == frozenset()
+    skips = _skips(dataclasses.replace(plan, sections=frozenset({"live", *plan.sections})))
+    assert skips["knowledge"] is None
+    for name in ("memory", "profile", "conversations", "tracker", "catalog", "live"):
+        assert skips[name] == "filtered_out", name
+
+
+async def test_a_refused_facet_refuses_the_request(
+    asked: _Asked, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a facet the resolution refuses is left to the knowledge section, which
+    serves it as an unavailable leg in an answer that drops its reason."""
+    from server.knowledge.app import knowledge_search
+
+    refusal = ValidationError("unknown facet 'nope'", reason="unknown_facet", field="nope")
+
+    async def compile_facets(input: Any, **_k: Any) -> None:
+        raise refusal
+
+    monkeypatch.setattr(knowledge_search, "compile_facets", compile_facets)
+    with pytest.raises(ValidationError) as got:
+        await loom_plan.build_plan(_input(facets={"nope": "x"}))
+    assert got.value is refusal and asked.knowledge == []
+    # A request that does not run the knowledge section resolves nothing.
+    plan = await loom_plan.build_plan(_input(sections=["memory"], facets={"nope": "x"}))
+    assert plan.filters == {"facets"}
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        BackendUnavailableError("down"),
+        ValidationError("the cursor was not issued for this search", reason="cursor_invalid"),
+    ],
+    ids=["unread", "refused"],
+)
+async def test_a_failed_knowledge_scope_is_kept_for_its_section(
+    monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    """Fails when a knowledge scope whose read failed, or that its own checks refused,
+    fails the call instead of leaving the other sections available."""
+
+    async def failed(*_args: Any, **_kwargs: Any) -> Any:
+        raise error
+
+    monkeypatch.setattr(repo_docs, "resolve_repo_search", failed)
+    asked = loom_plan.knowledge_input(_input(), "this", order="relevance")
+    prepared, read = await loom_plan._prepare_knowledge(asked, "", None)
+    assert prepared is error and not read.marked

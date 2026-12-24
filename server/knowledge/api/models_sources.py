@@ -10,6 +10,7 @@ from uuid import UUID
 from pydantic import (
     AwareDatetime,
     BaseModel,
+    ConfigDict,
     Field,
     SerializerFunctionWrapHandler,
     field_validator,
@@ -41,6 +42,7 @@ from server.knowledge.api.models_contract import (
     ModesField,
     TermsField,
 )
+from server.knowledge.api.models_facets import FacetFieldDeclared
 from server.knowledge.api.models_inspect import CascadeCounts
 from server.knowledge.api.models_knowledge import DocumentChecksHeld
 from server.knowledge.api.models_legal_holds import HOLD_FIELDS, omit_none
@@ -60,6 +62,7 @@ from server.knowledge.domain.source_controls import MAX_RETENTION_DAYS
 from server.knowledge.domain.source_crawl import MAX_PEOPLE
 from server.knowledge.domain.source_exclusions import MAX_ADDRESSES
 from server.knowledge.domain.source_probe_state import ProbeStatus
+from server.knowledge.domain.source_profile import RuleChanges, SourceProfile
 from server.knowledge.domain.source_rules import MAX_RULE_CHANGES, NOTE_CHARS
 from server.knowledge.domain.sources import (
     LINEAR_DATA_SETS,
@@ -72,6 +75,7 @@ from server.knowledge.domain.sources import (
     MAX_IGNORE_CHARS,
     MAX_IGNORE_ENTRIES,
     MAX_ITEMS,
+    MAX_NOTION_EXCLUSIONS,
     MAX_PAGE_STORE_IDS,
     MAX_PROJECTS,
     MAX_SLACK_CHANNELS,
@@ -80,7 +84,7 @@ from server.knowledge.domain.sources import (
     READS_AS_MAX_PRINCIPALS,
 )
 from server.operations.arguments import PerItemInput
-from server.operations.base import CREDENTIAL
+from server.operations.base import CREDENTIAL, LEDGER_HIDDEN
 from server.operations.reply_shape import ReplyResume
 
 # A pasted link is short; anything longer is no link to a folder or a page.
@@ -237,9 +241,8 @@ class SourceRetentionInput(BaseModel):
     )
     retention_scope: Literal["discussions", "all"] | None = Field(
         None,
-        description="discussions (meeting transcripts and Slack items) or all documents; "
-        "unset: the kind's default (discussions on gdrive, all elsewhere; notion and linear "
-        "need all).",
+        description="discussions (transcripts and Slack items) or all documents; unset: the "
+        "kind's default (discussions on gdrive, else all; notion, linear and github need all).",
     )
     follow_store: bool | None = Field(
         None,
@@ -387,6 +390,201 @@ class KnowledgeSourceSetRetentionOutput(BaseModel):
         description="The source's Zoom check, answered to a call that starts one or turns "
         "follow_store on; null otherwise.",
     )
+
+
+# ---------------------------------------------------------------------------------------
+# Link profiles (`profile` on `knowledge.source.add` and `update`; docs/guides/source-profiles.md)
+# ---------------------------------------------------------------------------------------
+
+_PROFILE_IN = (
+    "Changes to the source's link profile: metadata fields that declare links, URL links "
+    "from text, person edges (off by default), reference extractors and the container "
+    "rule bare references resolve in, trusted origins, and facet rules that read typed "
+    "field values of each item. Each key sent replaces that part, a key left out keeps "
+    "it, [] clears a list and container null clears the container rule. Changing it "
+    "needs a namespace admin."
+)
+
+
+class ProfileAnswer(BaseModel):
+    """The stored link profile after a change."""
+
+    # The stored profile's version; 0 while none is stored.
+    profile_version: int
+    # The SHA-256 of the stored profile's canonical JSON.
+    digest: str
+    # False when the profile sent equals the stored one: nothing was written.
+    changed: bool
+
+
+class PreviewLink(BaseModel):
+    """One link a profile change would add, rewrite or remove."""
+
+    model_config = ConfigDict(populate_by_name=True, serialize_by_alias=True)
+
+    # The registered relation.
+    relation: str
+    # The address the link is from.
+    from_: str = Field(alias="from")
+    # The address the link is to.
+    to: str
+    # declared (a metadata field) or stated (a URL in the text).
+    basis: str
+    # strong, or lead (a link worth following that no trust entry or strong relation stated).
+    authority: Literal["strong", "lead"]
+    # The trust entry id, or relation:<name>, that made the link strong; '' for a lead.
+    authority_rule: str = ""
+    # Who asserts it: field:<name>, stated:text or extractor:<source>/<id>@<version>.
+    asserter: str
+
+
+class PreviewMatch(BaseModel):
+    """One match a reference extractor makes in a previewed item."""
+
+    # The extractor: <origin>/<id>@<version>, origin default or deployment.
+    extractor: str
+    # The text the match is in.
+    field: Literal["title", "body"]
+    # Its characters in the field: start, end.
+    span: tuple[int, int]
+    # The matched text, at most 200 characters.
+    text: Annotated[str, CONTENT] = ""
+    # Up to 60 characters of the field before the match, and after it.
+    before: Annotated[str, CONTENT] = ""
+    after: Annotated[str, CONTENT] = ""
+    # The first end the match asserted: the address it names, or the entity a mention
+    # names; '' when it asserted none.
+    address: str = ""
+    # accepted, or why nothing was asserted: a validator's, an exclusion's or the cap's
+    # reason, contact_dropped or address_invalid.
+    outcome: str
+
+
+class PreviewKey(BaseModel):
+    """One exact key `<kind>:<value>` a profile change would give an item's chunks."""
+
+    # The key kind an extractor's key output declares.
+    kind: str
+    # The key's value, case-folded as the extractor's match stores it.
+    value: Annotated[str, CONTENT]
+    # The match's characters in the item's stored text: start, end.
+    span: tuple[int, int]
+
+
+class PreviewFacet(BaseModel):
+    """One facet value a profile change would give, take from or keep on an item."""
+
+    # The facet field and its value in canonical text.
+    field: str
+    value: Annotated[str, CONTENT]
+    # The value type: keyword, enum, number, version, datetime, duration, boolean, person
+    # or address.
+    type: str
+    # The facet rule that gives the value (or gave it, for a removed one).
+    rule_id: str
+    change: Literal["added", "removed", "unchanged"]
+
+
+class PreviewItem(BaseModel):
+    """One stored item a profile change would change."""
+
+    # The item's address; a mirrored copy's without its source suffix.
+    source_uri: str
+    title: Annotated[str, CONTENT] = ""
+    # The links it would gain, at most 20.
+    added: list[PreviewLink] = Field(default_factory=list)
+    # The links it keeps with a new authority, trust entry or attributes, as they would
+    # be stored, at most 20.
+    changed: list[PreviewLink] = Field(default_factory=list)
+    # The links it would lose, at most 20.
+    removed: list[PreviewLink] = Field(default_factory=list)
+    # The links it keeps as stored.
+    unchanged: int = 0
+    # Links the relation registry refuses, by reason.
+    refused: dict[str, int] = Field(default_factory=dict)
+    # Links that name no valid address, attribute or validity, by reason.
+    invalid: dict[str, int] = Field(default_factory=dict)
+    # Values no link was written for (a contact, an empty value, the cap), by reason; and
+    # facet values a facet rule dropped, as facet:<rule id>:<reason> (template_unmatched
+    # for a template no generation of which the item matched).
+    dropped: dict[str, int] = Field(default_factory=dict)
+    # The extractors' matches, at most 10, in profile order: each extractor's in the
+    # title, then in the body, in text order; null when the profile runs no extractor.
+    matches: list[PreviewMatch] | None = None
+    # Every candidate the extractors found, accepted or not; null when the profile runs
+    # none.
+    matches_total: int | None = None
+    # The exact keys a write under the change would give the item's chunks, one for each
+    # key output of a match, in text order, at most 20; null when no extractor has a key
+    # output.
+    keys: list[PreviewKey] | None = None
+    # The item's key matches that give a key, listed or not; null when no extractor has a
+    # key output.
+    keys_total: int | None = None
+    # The item's facet values under the change, added and removed ones first, at most
+    # 50; null when neither the stored profile nor the change has a facet rule.
+    facets: list[PreviewFacet] | None = None
+
+
+class PreviewBackfill(BaseModel):
+    """What an apply of the change would re-derive."""
+
+    # The source's stored items the backfill after an apply re-derives; 0 when no rule
+    # class it applies changes, and where the source's other sync counts are not shown,
+    # as for a mirrored source.
+    items: int = 0
+    # The profile classes whose rules the change alters, sorted: links, extractors, keys,
+    # facets.
+    classes: list[str] = Field(default_factory=list)
+
+
+class ProfilePreview(BaseModel):
+    """What a profile change would do to the source's stored items: a stable sample of
+    them, read as the caller may read them, and nothing written."""
+
+    # The readable items previewed, at most 200; an item the caller cannot read is
+    # neither listed nor counted.
+    sampled: int
+    # The items with a change, a match, a drop or a refusal, at most 50.
+    items: list[PreviewItem] = Field(default_factory=list)
+    # The sums over every sampled item: items_changed, added, changed, removed,
+    # unchanged, refused, invalid, dropped; with extractors, matched, read_in_part (the
+    # items an extractor read in part) and match_<reason> for each reason a match or its
+    # output was not asserted; with a key output, keys for the key matches that give a
+    # key, key_too_long and key_capped for those that give none (a value past 128
+    # characters, past the item's match limit), key_hidden for the candidates in a
+    # hidden passage, counted before the exclusions, validators and repeats are checked,
+    # and key_read_in_part for the extractors whose scan stopped short; with a facet rule,
+    # facets_added, facets_removed, facets_unchanged and facets_dropped.
+    totals: dict[str, int] = Field(default_factory=dict)
+    # The rule ids an apply would add, remove and change, by profile key; `settings`
+    # names the changed switches.
+    rules: dict[str, RuleChanges] = Field(default_factory=dict)
+    # True when an item, a link list, an item's keys or its facet values were cut at
+    # their bound.
+    truncated: bool = False
+    # The items an apply would re-derive and the classes that change; null when the source
+    # holds no copy.
+    backfill: PreviewBackfill | None = None
+
+
+class KnowledgeSourceDerivation(BaseModel):
+    """The source's re-derivation of its stored items: current, a backfill after a
+    profile apply, a catch-up after a build applies a new rule class, or cancelled. The
+    counts are the running lap's, or the last one's; `unprocessed` also counts the items
+    the hourly repair gave up on since that lap ended."""
+
+    # The profile version the lap targets.
+    profile_version: int = 0
+    state: Literal["current", "backfill", "catch_up", "cancelled"] = "current"
+    # Items the lap examined, and the live items it started with.
+    done: int = 0
+    total: int = 0
+    # Items the lap gave up on, and the repair since it ended, by reason.
+    unprocessed: dict[str, int] = Field(default_factory=dict)
+    # When the lap started and, once it ended, when it ended, ISO UTC; '' for none.
+    started_at: str = ""
+    finished_at: str = ""
 
 
 # ---------------------------------------------------------------------------------------
@@ -782,17 +980,27 @@ class KnowledgeSourceTeam(BaseModel):
 class KnowledgeSourceRepositoryState(BaseModel):
     """One repository of a github source as its sync passes left it: ids, times and counts.
 
-    The repository may be one the source no longer names: its copies stay under it."""
+    The repository may be one the source no longer names: its copies are retired, and it is
+    listed until none is left."""
 
     # owner/name, lower-cased.
     repository: str
     # ok: the last turn that reached it read it (an issue of it may still wait);
     # no_access: it could not be read (`reason`); rate_limited: GitHub limited the
-    # requests until `reset_at`; '' before a pass read it.
-    status: Literal["ok", "no_access", "rate_limited", ""] = ""
+    # requests until `reset_at`; withdrawn_pending: the installation no longer lists it,
+    # or GitHub no longer answers for it, and its issues are retired once a second
+    # complete list of the installation lacks it; '' before a pass read it.
+    status: Literal["ok", "no_access", "rate_limited", "withdrawn_pending", ""] = ""
     # Why it is `no_access`: http_<status> for GitHub's answer, unreachable, too_large,
-    # bad_answer (an answer that could not be read) or private_unattested; '' for `ok`.
+    # bad_answer (an answer that could not be read), private_unattested, or
+    # `renamed: <owner/name>` (the item names its old name); `withdrawn` with
+    # `withdrawn_pending`; '' for `ok`.
     reason: str = ""
+    # With `no_access`: since when the next page of its listing has kept failing, asked
+    # again at smaller sizes on every turn, ISO UTC; '' while it is not stuck.
+    stuck_since: str = ""
+    # With `stuck_since`: the size that page failed at last; 0 otherwise.
+    stuck_size: int = 0
     # With `rate_limited`: when the budget lets its next request out, ISO UTC; else ''.
     reset_at: str = ""
     # When its last listing that reached its end started, ISO UTC: every change made
@@ -802,6 +1010,61 @@ class KnowledgeSourceRepositoryState(BaseModel):
     stamp: str = ""
     # Its issues the source stores.
     documents: int = 0
+
+
+class KnowledgeSourceTraversal(BaseModel):
+    """A notion source's reading of its workspace, as its sync passes left it: ids-free
+    counts and times. A generation reads every shared page and data-source row over as
+    many passes as it takes, then retires the stored pages it did not find and whose own
+    lookup says they are gone or kept out."""
+
+    # The current or last generation, from 1.
+    generation: int = 0
+    # listing: the generation reads the workspace; retiring: it looks up the stored pages
+    # it did not find; done: it ended, and the next starts when a full sync is due or asked.
+    phase: Literal["listing", "retiring", "done"] = "done"
+    # When the generation started and when it ended, ISO UTC; '' before.
+    started_at: str = ""
+    done_at: str = ""
+    # The entries left in the queue: databases, data sources, windows of rows, and pages;
+    # at most 5,000 of them pages, and pages found past them wait outside it, uncounted.
+    queue: int = 0
+    # When the last pass that left work in the queue ended, ISO UTC; '' before one.
+    checkpoint_at: str = ""
+    # A query stayed incomplete at its narrowest window, a window's query failed its every
+    # try, or a map passed LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS ids: the generation retires
+    # nothing and records no full reading.
+    incomplete: bool = False
+    # Search pages the store answered incomplete, in the generation's listing and in each
+    # pass's read of the edits since its stamp; the traversal and the queries read the rest.
+    search_incomplete: int = 0
+    # Data-source queries split by creation time because the store answered them incomplete.
+    partitioned_queries: int = 0
+    # Pages an exclusion item kept out in the generation, each counted once as it is kept
+    # out. A row the search lists in an excluded data source is never read and counts each
+    # time it is listed, so again when an expired search cursor restarts the listing.
+    excluded: int = 0
+    # Pages found where they sit could not be told, kept unwritten until a later read of
+    # their parent tells.
+    ancestry_unknown: int = 0
+
+
+# The longest detail of one checklist line, and the most lines a check answers.
+CHECK_DETAIL_MAX = 300  # not a setting: wire contract
+CHECKS_MAX = 20  # not a setting: wire contract
+
+
+class KnowledgeSourceCheck(BaseModel):
+    """One line of a check's checklist, in the order the check ran its steps."""
+
+    # The step: credential, permissions, repositories, private_repositories, issues or
+    # mode (github).
+    name: str = Field(max_length=40)
+    # passed; refused, which refuses the call; attention: a person has something to do
+    # before the source is saved.
+    outcome: Literal["passed", "refused", "attention"]
+    # What the step found, in plain text: never a key, a token or an issue's text.
+    detail: str = Field("", max_length=CHECK_DETAIL_MAX)
 
 
 class KnowledgeSourceProbe(BaseModel):
@@ -844,6 +1107,9 @@ class KnowledgeSourceProbe(BaseModel):
     # whether it is the installation's (named by the pages of the installation's list
     # the probe read, or private); [] for other kinds.
     repositories: list[KnowledgeSourceRepository] = Field(default_factory=list)
+    # The check's lines, in order; [] for a kind that states none (every kind but github).
+    # A refused call carries the lines it reached in its error's `detail.checks`.
+    checks: list[KnowledgeSourceCheck] = Field(default_factory=list, max_length=CHECKS_MAX)
 
 
 class KnowledgeSourceFollow(BaseModel):
@@ -1339,6 +1605,13 @@ class KnowledgeSourceSync(BaseModel):
         "sync pass wrote without their comments, because the store refused or failed to "
         "list them; each gets them at its next change. 0 otherwise.",
     )
+    skipped_blocks: dict[str, int] = Field(
+        default_factory=dict,
+        description="notion only: the blocks the pages the last sync pass wrote left out, "
+        "summed by block type (child_database, file, pdf, audio, ...); a page's own count is "
+        "its copy's `skipped_blocks` metadata. Empty for other kinds and when no page the "
+        "pass wrote left one out.",
+    )
     secrets_masked: int = Field(
         default=0,
         description="The credential-shaped values the last sync pass masked in the "
@@ -1383,6 +1656,23 @@ class KnowledgeSourceSync(BaseModel):
         "relation registry refused them, by reason: relation_unknown, relation_retired, "
         "endpoint_type or self_link. Empty when none was.",
     )
+    facets_written: int = Field(
+        default=0,
+        description="The facet rows the last sync pass's writes stored: new values and "
+        "values whose type, rule or source span changed.",
+    )
+    facets_dropped: int = Field(
+        default=0,
+        description="The facet values the last sync pass's facet rules dropped: a value "
+        "that did not parse to its type, one past a rule that keeps one value, and one past "
+        "LOOM_KNOWLEDGE_FACETS_PER_ITEM_MAX.",
+    )
+    facet_rules: dict[str, dict[str, int]] = Field(
+        default_factory=dict,
+        description="Each facet rule's counts over the last sync pass, by rule id: "
+        "`written` (the values it produced), `dropped`, and `unmatched` (the items no "
+        "generation of a template rule matched). Empty when no rule ran.",
+    )
     # Files not written because a live document at their address is another writer's
     # or another source's.
     skipped: int = 0
@@ -1413,6 +1703,12 @@ class KnowledgeSourceSync(BaseModel):
         description="github only: each repository the source has read, as the sync passes "
         "left it, by name, those removed from its items included, whose copies stay. Empty "
         "for other kinds and before the first pass.",
+    )
+    traversal: KnowledgeSourceTraversal | None = Field(
+        default=None,
+        description="notion with a workspace item only: where its reading of the workspace "
+        "stands, the generation, its phase and counters. Null for other sources and before "
+        "the first pass.",
     )
     held_now: int | None = Field(
         default=None,
@@ -1766,6 +2062,40 @@ _AUTHOR_TAG_TYPES = (
 )
 
 
+class SourceExtractor(BaseModel):
+    """One reference extractor a source's profile runs."""
+
+    id: str
+    version: int
+    # default: a rule Loom ships; deployment: one the profile holds inline.
+    origin: Literal["default", "deployment"]
+    # The matches it accepted since this version first ran.
+    matched: int = 0
+    # The link and mention outputs it asserted since then.
+    linked: int = 0
+    # What it did not assert since then, by reason, exclusions included.
+    dropped: dict[str, int] = Field(default_factory=dict)
+    # The items its scan stopped short in since then, at the item's scan budget or reads,
+    # so the rest of each went unread.
+    read_in_part: int = 0
+
+
+class ExtractorDefault(BaseModel):
+    """A reference extractor Loom ships, which a profile names as {default: id}."""
+
+    id: str
+    version: int
+
+
+_DERIVATION = (
+    "The re-derivation of the source's stored items after a profile change: its state "
+    "and profile version, and where the source's other sync counts are shown its done, "
+    "total and unprocessed counts; null for a worker source, before every live replica "
+    "runs the link writers, for a mirrored source whose namespace has no live mirror, and "
+    "when it could not be read."
+)
+
+
 class KnowledgeSourceEntry(BaseModel):
     # The source's name, unique in the namespace.
     name: str
@@ -1958,6 +2288,13 @@ class KnowledgeSourceEntry(BaseModel):
     access_missing: int | None = Field(default=None, description=_ACCESS_MISSING)
     access_stale: int | None = Field(default=None, description=_ACCESS_STALE)
     withheld_n1: int | None = Field(default=None, description=_WITHHELD_N1)
+    extractors: list[SourceExtractor] = Field(
+        default_factory=list,
+        description="Every reference extractor the source's profile runs, with its origin, "
+        "version and counters since that version first ran; the counters read zero where "
+        "the source's other sync counts are not shown, as for a mirrored source.",
+    )
+    derivation: KnowledgeSourceDerivation | None = Field(default=None, description=_DERIVATION)
 
     @model_serializer(mode="wrap")
     def _omit_admin_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
@@ -2020,12 +2357,26 @@ class KnowledgeSourceListOutput(AudienceEcho):
         "the namespace, any other's to a namespace admin. A purge that finished leaves "
         "the list; its receipt is in the namespace's audit log.",
     )
+    extractor_defaults: list[ExtractorDefault] | None = Field(
+        None,
+        description="The reference extractors Loom ships, by id and version, sorted by id: "
+        "a profile names one as {default: id}.",
+    )
+    # The facets the namespace's active sources declare, by field, each with the value
+    # types they declare it as; empty when none does, null when they could not be read.
+    facet_fields: list[FacetFieldDeclared] | None = Field(default_factory=list)
+    facet_count_fields_max: int | None = Field(
+        None,
+        description="The most fields one facet_counts request may count: the setting "
+        "knowledge_facet_count_max_fields.",
+    )
 
 
 _ITEMS_DESCRIPTION = (
     f"The things the source reads, each an object with a `type`: "
     f"1-{MAX_ITEMS} for gdrive and github, for linear 1-{MAX_PROJECTS} projects, "
-    f"1-{MAX_TEAMS} teams or one workspace, 1-{MAX_PAGE_STORE_IDS} for notion and "
+    f"1-{MAX_TEAMS} teams or one workspace, for notion 1-{MAX_PAGE_STORE_IDS} pages and "
+    f"databases or one workspace with up to {MAX_NOTION_EXCLUSIONS} exclusions, and "
     f"1-{MAX_SLACK_CHANNELS} for slack; gdrive: "
     f"{{type: folder, id, recursive (default false; subfolders to a depth of "
     f"{MAX_DEPTH}, at most {MAX_WALK_FOLDERS} subfolders per source)}}, "
@@ -2038,7 +2389,12 @@ _ITEMS_DESCRIPTION = (
     f"{MAX_IGNORE_ENTRIES} labels or logins of 1 to {MAX_IGNORE_CHARS} characters, compared "
     f"without case}}: an issue with an ignored label or author is not written, and an "
     f"ignored commenter's comments are left out; "
-    f"notion: {{type: page | database, id}}; "
+    f"notion: {{type: page | database, id}}, or one {{type: workspace}} (every page and "
+    f"data-source row shared with the integration, on a shared source and never beside "
+    f"pages or databases) with {{type: exclude_data_source, id (a data source's id or a "
+    f"link to it, answered as its dashed id)}} and {{type: exclude_creator, id (a person's "
+    f"or an integration's id)}}, which keep out a data source's rows, the pages a creator "
+    f"made and every page under either; "
     f"linear: {{type: project, id (a UUID) or slug_id (the 12 hex characters a project "
     f"link ends with)}}, or {{type: team, id (a UUID) or key (ENG in ENG-12), include}} "
     f"or one {{type: workspace, include}} (every team the credential sees, never beside "
@@ -2175,7 +2531,10 @@ class KnowledgeSourceAddInput(PerItemInput, AudienceInput):
             "Use shared credentials, your connected account, or approved Workspace delegation."
         ),
     )
-    crawl_options: KnowledgeSourceCrawlOptions | None = Field(
+    # The crawl proof and the audit row keep its people only as keyed hashes, and the
+    # ledger row nothing of it: a namespace admin reads that row through erasure.export
+    # but not the selectors.
+    crawl_options: Annotated[KnowledgeSourceCrawlOptions | None, LEDGER_HIDDEN] = Field(
         None,
         description="Crawl only: delegation identity and explicit people or groups; default none.",
     )
@@ -2265,6 +2624,11 @@ class KnowledgeSourceAddInput(PerItemInput, AudienceInput):
     discover_org_wide: bool | None = Field(
         None, description=_DISCOVER_ORG_WIDE + "; default false."
     )
+    profile: SourceProfile | None = Field(
+        None,
+        description=_PROFILE_IN + " Checked before the source is stored: a refused profile "
+        "stores no source. With dry_run it is checked and nothing is stored.",
+    )
     dry_run: bool = Field(False, description="Probe and write nothing.")
 
 
@@ -2310,6 +2674,13 @@ class KnowledgeSourceAddOutput(AudienceEcho):
     )
     recording_links: bool = Field(default=False, description=_RECORDING_LINKS)
     card: SourceCardSummary | None = Field(default=None, description=_CARD_ADDED)
+    profile: ProfileAnswer | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description="The link profile stored with the source; left out when none was sent, "
+        "when the call only probed, and when the source was stored but its profile could "
+        "not be (`degraded` names profile_not_stored; knowledge.source.update applies it).",
+    )
 
 
 class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
@@ -2410,7 +2781,10 @@ class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
             "the same id the source holds."
         ),
     )
-    crawl_options: KnowledgeSourceCrawlOptions | None = Field(
+    # The crawl proof and the audit row keep its people only as keyed hashes, and the
+    # ledger row nothing of it: a namespace admin reads that row through erasure.export
+    # but not the selectors.
+    crawl_options: Annotated[KnowledgeSourceCrawlOptions | None, LEDGER_HIDDEN] = Field(
         None,
         description="Crawl only: replace the explicit delegation selectors; default unchanged.",
     )
@@ -2562,6 +2936,9 @@ class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
     discover_org_wide: bool | None = Field(
         None, description=_DISCOVER_ORG_WIDE + "; null leaves it as stored."
     )
+    profile: SourceProfile | None = Field(
+        None, description=_PROFILE_IN + " Sent with no other change."
+    )
     reads_as: dict[str, Annotated[list[str], Field(max_length=READS_AS_MAX_PRINCIPALS)]] | None = (
         Field(
             None,
@@ -2574,7 +2951,8 @@ class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
     dry_run: bool = Field(
         False,
         description="With reads_as: answer reads_as_preview and the preview_sha256 that "
-        "confirms the mapping, and write nothing.",
+        "confirms the mapping; with profile: preview the change over up to 200 stored "
+        "items. Either writes nothing.",
     )
     preview_sha256: str = Field(
         "",
@@ -2591,6 +2969,12 @@ class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
         "list was read past which it is rechecked live before it is served, and withheld "
         "when the source gives no answer; at most LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS. "
         "0 turns it off; null leaves it as stored.",
+    )
+    derivation: Literal["cancel", "resume"] | None = Field(
+        None,
+        description="Cancel the re-derivation of the source's stored items that a profile "
+        "apply started, or resume a cancelled one; a namespace admin's, sent with no other "
+        "change.",
     )
 
 
@@ -2732,6 +3116,23 @@ class KnowledgeSourceUpdateOutput(AudienceEcho):
         description="A reads_as dry run: send it with the same mapping to confirm it; '' "
         "otherwise. It covers the source and the mapping, never the counts.",
     )
+    profile: ProfileAnswer | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description="The link profile after an applied profile change; left out otherwise.",
+    )
+    preview: ProfilePreview | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description="With profile and dry_run: what the change would do to the source's "
+        "stored items; left out otherwise.",
+    )
+    derivation: KnowledgeSourceDerivation | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description="The re-derivation after a call that sent derivation, or after an "
+        "applied profile change that started one; left out otherwise.",
+    )
 
 
 class KnowledgeSourceParseLinksInput(ReplyResume):
@@ -2796,9 +3197,9 @@ class KnowledgeSourceDocument(BaseModel):
     )
     time_precision: str = Field(
         default="",
-        description="Its turn map's precision: turn, marker or section; '' with no map (as "
-        "for a document that is no meeting or chat) or for a caller not shown the source's "
-        "details.",
+        description="Its turn map's precision: turn, marker or section (a page store's page, "
+        "whose map holds its blocks' authors, is section); '' with no map (as for a document "
+        "that is no meeting, chat or page) or for a caller not shown the source's details.",
     )
 
     @model_serializer(mode="wrap")
@@ -3098,6 +3499,21 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
     access_missing: int | None = Field(default=None, description=_ACCESS_MISSING)
     access_stale: int | None = Field(default=None, description=_ACCESS_STALE)
     withheld_n1: int | None = Field(default=None, description=_WITHHELD_N1)
+    profile: SourceProfile | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description="The source's stored link profile, every key of this server's profile "
+        "with its defaults, in the form `profile` on knowledge.source.update takes; absent "
+        "for a worker source, and when a stored profile could not be read (`degraded` names "
+        "profile_unread).",
+    )
+    profile_version: int | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description="The stored link profile's version, 0 while none is stored; absent "
+        "with `profile`.",
+    )
+    derivation: KnowledgeSourceDerivation | None = Field(default=None, description=_DERIVATION)
 
     @model_serializer(mode="wrap")
     def _omit_admin_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
@@ -3165,6 +3581,9 @@ class KnowledgeSourceCheckOutput(AudienceEcho):
     # the installation's (named by the pages of the installation's list the probe read,
     # or private); [] for other kinds.
     repositories: list[KnowledgeSourceRepository] = Field(default_factory=list)
+    # The check's lines, in order, those it reached when it failed included; [] for a kind
+    # that states none (every kind but github).
+    checks: list[KnowledgeSourceCheck] = Field(default_factory=list, max_length=CHECKS_MAX)
 
 
 class KnowledgeSourceRotateInput(PerItemInput, AudienceInput):

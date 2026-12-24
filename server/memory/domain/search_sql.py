@@ -12,6 +12,8 @@ from server.core import label_scope
 from server.core.label_scope import LabelScope
 from server.core.listed_names import quoted_name
 from server.core.tag_sql import TagFilter, exact_tag_filter, tag_where
+from server.memory.domain.fact_scope import same_repository_sql
+from server.memory.domain.record_kinds import private_where
 from server.memory.domain.search_types import SearchQuery
 from server.memory.domain.temporal_sql import served_status_sql
 
@@ -43,12 +45,19 @@ def hard_tag_filter(q: Any) -> TagFilter | None:
 
 
 def hard_tag_where(q: Any, params: dict[str, Any], alias: str = "e") -> list[str]:
-    """The predicate of `q`'s hard tag filter over a leg's rows, [] with none; `params`
-    gains the tags it binds. `alias=""` renders the bare column."""
-    tag_filter = hard_tag_filter(q)
-    if tag_filter is None:
-        return []
-    return [tag_where(tag_filter, params, f"{alias}.tags" if alias else "tags")]
+    """The predicates on the tags of a leg's rows, [] with none: `q`'s hard tag filter, the
+    repositories an automatic surface serves (`repo_tags` of a SearchQuery, `_repo_tags`
+    of a search request), and the private notes it reads (`private_tag`, `_private_tag`).
+    `params` gains the tags they bind. `alias=""` renders the bare column."""
+    dot = f"{alias}." if alias else ""
+    where = []
+    if (tag_filter := hard_tag_filter(q)) is not None:
+        where.append(tag_where(tag_filter, params, f"{dot}tags"))
+    if repo_tags := getattr(q, "repo_tags", ()) or getattr(q, "_repo_tags", ()):
+        where.append(same_repository_sql(dot))
+        params["repo_tags"] = list(repo_tags)
+    private_tag = getattr(q, "private_tag", getattr(q, "_private_tag", None))
+    return where + private_where(private_tag, params, f"{dot}tags")
 
 
 def agent_filter(agent: Any) -> str:
@@ -107,7 +116,7 @@ def label_of(q: SearchQuery) -> LabelScope:
         return q.label
     if label_scope.installed():
         raise RuntimeError("a memory search leg read a query whose label scope was not loaded")
-    return LabelScope(targets=(q.namespace,))
+    return label_scope.every_row(q.namespace)
 
 
 def names_sql(q: SearchQuery, params: dict[str, Any], alias: str = "e") -> str:

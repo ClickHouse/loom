@@ -63,6 +63,7 @@ _DATA_TABLES = frozenset(
         "loom.code_pr_decision_reads",
         "loom.code_pr_history",
         "loom.code_pr_reviews",
+        "loom.code_registrations",
         "loom.code_repair_done",
         "loom.code_repo_audience",
         "loom.code_repo_groups",
@@ -120,6 +121,7 @@ _DATA_TABLES = frozenset(
         "loom.entity_communities",
         "loom.entity_decisions",
         "loom.entity_name_keys",
+        "loom.entity_pairs",
         "loom.entity_records",
         "loom.entity_degree",
         "loom.entity_edge_memories",
@@ -174,6 +176,7 @@ _DATA_TABLES = frozenset(
         "loom.memory_ask_precedents",
         "loom.memory_belief_sources",
         "loom.memory_categories",
+        "loom.memory_change_requests",
         "loom.memory_chunk_sources",
         "loom.memory_chunks",
         "loom.memory_code_link_queue",
@@ -280,6 +283,7 @@ _DATA_TABLES = frozenset(
         "loom.tasks",
         "loom.upstream_budgets_km",
         "loom.user_state",
+        "loom.vector_centroids",
         "loom.working_memory",
     }
 )

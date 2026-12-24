@@ -1,8 +1,27 @@
-import { forwardRef, useImperativeHandle, useState } from "react";
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState, type ReactNode } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { NumberField } from "@clickhouse/click-ui/NumberField";
 import { Select } from "@clickhouse/click-ui/Select";
-import type { NamespaceInfo, NamespaceRegisterFields, ProposalPolicy } from "../api";
+import {
+  type CleanUpAuto,
+  getNamespace,
+  type MemoryProtection,
+  type NamespaceInfo,
+  type NamespaceRegisterFields,
+  type ProposalPolicy,
+  type ProtectedCounts,
+} from "../api";
+import { readCleanUp } from "../api/cleanUp";
+import { useAbortableEffect } from "../lib/hooks";
+import {
+  COUNTING,
+  PROTECTION_COVERS,
+  protectionEffect,
+  protectionReason,
+  TURNING_ON,
+  useTurningOn,
+  watchTurnOn,
+} from "../lib/memoryProtection";
 import { NAMESPACE_FIELD_LABELS } from "../lib/namespaceFields";
 import { oneOf } from "../lib/oneOf";
 import { notAPerson } from "../lib/reviewPolicy";
@@ -13,7 +32,12 @@ import { fieldServed } from "./namespaceSettings/tabs";
 /** The review rules `namespace.register` takes. */
 export type ReviewPolicy = NonNullable<NamespaceRegisterFields["review_policy"]>;
 
+/** Shows `stored`, the fields a save is known to have stored, on the row the dialog has, then
+ *  reads the namespace again and shows that. A read that fails leaves the first. */
+export type RereadOr = (stored: Partial<NamespaceInfo>) => Promise<void>;
+
 interface Props {
+  org: string;
   namespace: NamespaceInfo;
   locked: boolean;
   /** Why the dialog is locked for the caller; null for a caller who may change it. */
@@ -22,6 +46,9 @@ interface Props {
   save: (patch: Partial<NamespaceRegisterFields>) => Promise<string[]>;
   /** Saves the review rule and reads the row again: the refusal's words, or null once saved. */
   saveReviewPolicy: (value: ReviewPolicy) => Promise<string | null>;
+  /** The same for the protection rule; null also for a turn-on that waits. */
+  saveMemoryProtection: (value: MemoryProtection) => Promise<string | null>;
+  rereadOr: RereadOr;
 }
 
 export interface PolicyControlsHandle {
@@ -50,11 +77,12 @@ const USER_CORRECTIONS = [
   ["off", "Off", false],
 ] as const;
 
-// The rules this dashboard sets, with the words the control shows for each.
-const REVIEW_POLICIES = [
-  ["off", "Off"],
-  ["independent", "On"],
-] as const;
+// A Select's value is never empty, and Off is stored as "".
+const CLEAN_UP_AUTO: ReadonlyArray<readonly [value: string, label: string, stored: CleanUpAuto]> = [
+  ["off", "Off", ""],
+  ["misleading", "Misleading only", "misleading"],
+  ["misleading_and_unused", "Misleading and no use reported", "misleading_and_unused"],
+];
 
 // Which writers the rule covers, as `loom proposals review-policy` says it.
 const REVIEW_COVERS =
@@ -62,32 +90,57 @@ const REVIEW_COVERS =
 const SIGN_IN_OFF = "Sign-in is off on this server, so independent review cannot be turned on.";
 const NOT_A_PERSON = "A service account cannot change this. Sign in as a person.";
 
-/** A memory namespace's review rule. The server takes a change of it only from a signed-in
- *  person who administers the namespace: any other caller sees the stored rule, read-only,
- *  with the reason. A pick of On first says what the rule changes and saves from there; a
- *  pick of Off saves at once. */
-function ReviewPolicyControl({
-  stored,
-  locked,
-  lockedReason,
-  save,
-}: {
+interface PersonRuleProps<On extends string> {
+  /** Begins the id of each line under the Select. */
+  id: string;
+  label: string;
+  /** Who and what the rule covers. */
+  hint: string;
+  /** The word the rule is stored under while it is on, and how the Select shows it. */
+  on: { value: On; label: string };
   stored: string;
   locked: boolean;
+  /** Why this caller cannot change it whatever their role, said under the control. */
+  ownReason: string | null;
+  /** The dialog's reason, in view once at its top: here it is the Select's description. */
   lockedReason: string | null;
-  save: (value: ReviewPolicy) => Promise<string | null>;
-}) {
-  const whoami = useStore((s) => s.whoami);
-  // The control's own reason is said under it. The dialog's is in view once, at its top:
-  // here it is the Select's description.
-  const own = whoami?.authenticated === false ? SIGN_IN_OFF : notAPerson(whoami) ? NOT_A_PERSON : null;
-  const reason = own ?? lockedReason;
+  /** The words of the last refused save, until the next pick. */
+  refused: string | null;
+  setRefused: (said: string | null) => void;
+  save: (value: On | "off") => Promise<string | null>;
+  /** What is said while a saved On waits to be stored, "" while none waits. A rule that never
+   *  waits leaves it out. */
+  waiting?: string;
+  /** Save is available: what the pick changes is in view. */
+  ready?: boolean;
+  /** What a pick of On changes, shown before it is saved. */
+  children: ReactNode;
+}
+
+/** A rule of a memory namespace that only a signed-in person who administers it changes: any
+ *  other caller sees the stored rule, read-only, with the reason. A pick of On first says what
+ *  the rule changes and saves from there; a pick of Off saves at once. */
+function PersonRuleControl<On extends string>({
+  id,
+  label,
+  hint,
+  on,
+  stored,
+  locked,
+  ownReason,
+  lockedReason,
+  refused,
+  setRefused,
+  save,
+  waiting,
+  ready = true,
+  children,
+}: PersonRuleProps<On>) {
+  const reason = ownReason ?? lockedReason;
   // On was picked and is not saved yet.
   const [picking, setPicking] = useState(false);
-  const pending = picking && stored !== "independent";
-  // The words of the last refused save, until the next pick.
-  const [refused, setRefused] = useState<string | null>(null);
-  const send = async (value: ReviewPolicy) => {
+  const pending = picking && stored !== on.value;
+  const send = async (value: On | "off") => {
     const said = await save(value);
     setPicking(false);
     setRefused(said);
@@ -95,36 +148,41 @@ function ReviewPolicyControl({
   // A stored rule this dashboard does not set is listed by its name, so the control shows
   // what is stored; it reads as on, and a pick of On or Off replaces it.
   const options = [
-    ...REVIEW_POLICIES.map(([value, label]) => ({ value: value as string, label: label as string })),
-    ...(REVIEW_POLICIES.some(([value]) => value === stored) ? [] : [{ value: stored, label: stored }]),
+    { value: "off", label: "Off" },
+    waiting ? { ...on, label: "Turning on" } : on,
+    ...(stored === "off" || stored === on.value ? [] : [{ value: stored, label: stored }]),
   ];
 
   return (
     <div>
       <Select
-        label="Independent review"
-        value={pending ? "independent" : stored}
+        label={label}
+        value={pending || waiting ? on.value : stored}
         disabled={locked || reason !== null}
         triggerProps={{
-          "aria-describedby": reason ? "ns-review-policy-hint ns-review-policy-reason" : "ns-review-policy-hint",
+          "aria-describedby": [`${id}-hint`, reason && `${id}-reason`, waiting && `${id}-waiting`]
+            .filter(Boolean)
+            .join(" "),
         }}
         onSelect={(v) => {
-          const next = oneOf(
-            REVIEW_POLICIES.map(([value]) => value),
-            v,
-          );
           setRefused(null);
-          setPicking(next === "independent");
-          if (next === "off" && stored !== "off") void send("off");
+          setPicking(v === on.value && !waiting);
+          if (v === "off" && (waiting || stored !== "off")) void send("off");
         }}
         options={options}
       />
-      <p id="ns-review-policy-hint" className="mt-1.5 text-xs leading-relaxed text-text-muted">
-        {REVIEW_COVERS}
+      <p id={`${id}-hint`} className="mt-1.5 text-xs leading-relaxed text-text-muted">
+        {hint}
       </p>
       {reason && (
-        <p id="ns-review-policy-reason" className={own ? "mt-1 text-xs text-text-muted" : "sr-only"}>
+        <p id={`${id}-reason`} className={ownReason ? "mt-1 text-xs text-text-muted" : "sr-only"}>
           {reason}
+        </p>
+      )}
+      {/* Mounted before it says anything, so that a screen reader hears it. */}
+      {waiting !== undefined && (
+        <p id={`${id}-waiting`} role="status" className="mt-1 text-xs text-text empty:m-0">
+          {waiting}
         </p>
       )}
       {refused && (
@@ -133,18 +191,10 @@ function ReviewPolicyControl({
         </p>
       )}
       {pending && (
-        <div className="mt-2 space-y-2 rounded-md border border-border p-3 text-sm" data-testid="review-policy-on">
-          <p className="m-0">With independent review on:</p>
-          <ul className="m-0 list-disc space-y-0.5 pl-5">
-            <li>New shared facts from service accounts and pipelines become proposals.</li>
-            <li>
-              They cannot revise a shared fact, settle a conflict between shared rows or save the namespace guide.
-            </li>
-            <li>A fact is changed through a correction that a person accepts, or by a person.</li>
-            <li>A proposal or a skill draft is accepted or published by an admin other than its author.</li>
-          </ul>
+        <div className="mt-2 space-y-2 rounded-md border border-border p-3 text-sm" data-testid={`${id}-on`}>
+          {children}
           <div className="flex gap-2">
-            <Button type="primary" htmlType="button" onClick={() => void send("independent")} disabled={locked}>
+            <Button type="primary" htmlType="button" onClick={() => void send(on.value)} disabled={locked || !ready}>
               Save
             </Button>
             <Button type="secondary" htmlType="button" onClick={() => setPicking(false)} disabled={locked}>
@@ -157,10 +207,165 @@ function ReviewPolicyControl({
   );
 }
 
-/** A memory namespace's proposal policy, its review rule and its coverage sweep, in the
- *  settings dialog. */
+type RuleControlProps<On extends string> = Pick<PersonRuleProps<On>, "stored" | "locked" | "lockedReason" | "save">;
+
+/** Whether new shared memory from a writer who is not a person waits for one. */
+function ReviewPolicyControl(props: RuleControlProps<"independent">) {
+  const whoami = useStore((s) => s.whoami);
+  const [refused, setRefused] = useState<string | null>(null);
+  return (
+    <PersonRuleControl
+      {...props}
+      id="ns-review-policy"
+      label="Independent review"
+      hint={REVIEW_COVERS}
+      on={{ value: "independent", label: "On" }}
+      ownReason={whoami?.authenticated === false ? SIGN_IN_OFF : notAPerson(whoami) ? NOT_A_PERSON : null}
+      refused={refused}
+      setRefused={setRefused}
+    >
+      <p className="m-0">With independent review on:</p>
+      <ul className="m-0 list-disc space-y-0.5 pl-5">
+        <li>New shared facts from service accounts and pipelines become proposals.</li>
+        <li>They cannot revise a shared fact, settle a conflict between shared rows or save the namespace guide.</li>
+        <li>A fact is changed through a correction that a person accepts, or by a person.</li>
+        <li>A proposal or a skill draft is accepted or published by an admin other than its author.</li>
+      </ul>
+    </PersonRuleControl>
+  );
+}
+
+/** Whether only a person changes a memory that a person pinned or verified. A turn-on that
+ *  waits for every server to run the release outlives the dialog (`lib/memoryProtection.ts`). */
+function MemoryProtectionControl({
+  org,
+  info,
+  locked,
+  rereadOr,
+  ...props
+}: Omit<RuleControlProps<MemoryProtection>, "stored"> & { org: string; info: NamespaceInfo; rereadOr: RereadOr }) {
+  const namespace = info.namespace;
+  const stored = info.memory_protection || "off";
+  const whoami = useStore((s) => s.whoami);
+  const [refused, setRefused] = useState<string | null>(null);
+  // Undefined until the count is read, null when it could not be.
+  const [counts, setCounts] = useState<ProtectedCounts | null>();
+  const turningOn = useTurningOn({ org, namespace });
+  // Read through a ref: the watch outlives the render whose row `rereadOr` closes over.
+  const ended = useRef<(said: string | null) => void>();
+  ended.current = (said) => {
+    setRefused(said);
+    void rereadOr(said === null ? { memory_protection: "people" } : {});
+  };
+  useEffect(() => watchTurnOn({ org, namespace }, (said) => ended.current?.(said)), [org, namespace]);
+  // While a turn-on waits, the server a release behind it waits for may answer the read
+  // without the field: Off still ends the wait.
+  const served = turningOn || fieldServed(info, "memory_protection");
+  return (
+    <div>
+      <PersonRuleControl
+        {...props}
+        id="ns-memory-protection"
+        label={NAMESPACE_FIELD_LABELS.memory_protection}
+        hint={PROTECTION_COVERS}
+        on={{ value: "people", label: "People only" }}
+        stored={stored}
+        locked={locked || !served}
+        ownReason={protectionReason(whoami, stored)}
+        refused={refused}
+        setRefused={setRefused}
+        waiting={turningOn ? TURNING_ON : ""}
+        ready={counts !== undefined}
+      >
+        <ProtectionEffect org={org} namespace={namespace} counts={counts} setCounts={setCounts} />
+      </PersonRuleControl>
+      {!served && <NotServed info={info} field="memory_protection" />}
+    </div>
+  );
+}
+
+/** What People only changes here, counted each time it is picked. */
+function ProtectionEffect({
+  org,
+  namespace,
+  counts,
+  setCounts,
+}: {
+  org: string;
+  namespace: string;
+  counts: ProtectedCounts | null | undefined;
+  setCounts: (counts: ProtectedCounts | null | undefined) => void;
+}) {
+  useAbortableEffect(
+    async (signal, live) => {
+      setCounts(undefined);
+      const row = await getNamespace({ org, namespace }, { signal, protectedCounts: true }).catch(() => null);
+      if (live()) setCounts(row?.protected_counts ?? null);
+    },
+    [org, namespace],
+  );
+  return (
+    <p role="status" className="m-0">
+      {counts === undefined ? COUNTING : protectionEffect(counts)}
+    </p>
+  );
+}
+
+/** What the daily clean-up expires here. It leaves alone a namespace that removes memories
+ *  by age, and the server refuses to turn it on there: Off is then read-only, with the
+ *  reason, while a choice stored before that can still be turned off. */
+function CleanUpAutoControl({
+  org,
+  info,
+  locked,
+  lockedReason,
+  save,
+}: Pick<Props, "org" | "locked" | "lockedReason" | "save"> & { info: NamespaceInfo }) {
+  const namespace = info.namespace;
+  const served = fieldServed(info, "clean_up_auto");
+  const current = CLEAN_UP_AUTO.find(([, , stored]) => stored === info.clean_up_auto) ?? CLEAN_UP_AUTO[0];
+  const [whyNot, setWhyNot] = useState("");
+  const changeable = served && lockedReason === null;
+  useAbortableEffect(
+    async (signal, live) => {
+      if (!changeable) return;
+      // Unread, the choice stays open: the server says the same when it refuses the save.
+      const report = await readCleanUp({ org, namespace }, "misleading", { limit: 1, signal }).catch(() => null);
+      if (live() && report) setWhyNot(report.whyNot);
+    },
+    [org, namespace, changeable],
+  );
+  return (
+    <div>
+      <Select
+        label={NAMESPACE_FIELD_LABELS.clean_up_auto}
+        value={current[0]}
+        disabled={locked || !served || (whyNot !== "" && !info.clean_up_auto)}
+        triggerProps={{ "aria-describedby": `ns-clean-up-auto-hint${whyNot && " ns-clean-up-auto-reason"}` }}
+        onSelect={(v) => {
+          const next = CLEAN_UP_AUTO.find(([value]) => value === v);
+          if (next && next !== current) void save({ clean_up_auto: next[2] });
+        }}
+        options={CLEAN_UP_AUTO.map(([value, label]) => ({ value, label }))}
+      />
+      <p id="ns-clean-up-auto-hint" className="mt-1.5 text-xs leading-relaxed text-text-muted">
+        Once a day Loom expires at most 50 memories that it captured itself, never one a person wrote. You can undo each
+        for 14 days in Review queue &gt; Auto-resolved.
+      </p>
+      {whyNot && (
+        <p id="ns-clean-up-auto-reason" className="mt-1 text-xs text-text-muted">
+          {whyNot}
+        </p>
+      )}
+      <NotServed info={info} field="clean_up_auto" />
+    </div>
+  );
+}
+
+/** A memory namespace's proposal policy, its review and protection rules, its coverage
+ *  sweep, its user corrections and its daily clean-up, in the settings dialog. */
 export const NamespacePolicyControls = forwardRef<PolicyControlsHandle, Props>(function NamespacePolicyControls(
-  { namespace, locked, lockedReason, save, saveReviewPolicy },
+  { org, namespace, locked, lockedReason, save, saveReviewPolicy, saveMemoryProtection, rereadOr },
   ref,
 ) {
   const policy = namespace.proposal_policy ?? DEFAULT_POLICY;
@@ -277,6 +482,15 @@ export const NamespacePolicyControls = forwardRef<PolicyControlsHandle, Props>(f
         </div>
       </fieldset>
 
+      <MemoryProtectionControl
+        org={org}
+        info={namespace}
+        locked={locked}
+        lockedReason={lockedReason}
+        save={saveMemoryProtection}
+        rereadOr={rereadOr}
+      />
+
       <div>
         <Select
           label={NAMESPACE_FIELD_LABELS.coverage_sweep}
@@ -314,6 +528,8 @@ export const NamespacePolicyControls = forwardRef<PolicyControlsHandle, Props>(f
         </p>
         <NotServed info={namespace} field="user_corrections" />
       </div>
+
+      <CleanUpAutoControl org={org} info={namespace} locked={locked} lockedReason={lockedReason} save={save} />
     </>
   );
 });

@@ -22,6 +22,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceSync,
     KnowledgeSourceWorker,
 )
+from server.knowledge.domain.source_profile import SourceProfile
 from server.knowledge.store.sources import DOCUMENTS_LIMIT
 from tests.unit.test_cli_knowledge_source import RECORD_RESULTS, _answers, _run
 
@@ -243,6 +244,39 @@ def test_an_admin_s_retirements_print_as_their_block(
     quiet = _shown(monkeypatch, capsys, _plain(retirements={"days": 30}))
     assert quiet[-2:] == ["retirements (30 days):", "  none"]
     assert not any("retirements" in line for line in _shown(monkeypatch, capsys, _plain()))
+
+
+def test_an_admin_s_profile_prints_its_counts_and_never_its_text(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a rule's field, template or relation reaches the text output, when the
+    edge switches are not named, or when an answer without a profile prints a block."""
+    profile = SourceProfile(
+        person_edges=True,
+        links=[
+            {"id": "fixed_by", "field": "fixed_by", "relation": "fixed_by"},
+            {"id": "parent", "field": "parent_secret", "relation": "child_of"},
+        ],
+        trust=[{"id": "own", "field": "fixed_by"}],
+        extractors=[{"default": "url_references"}],
+        container={"pattern": "(?P<team_secret>[a-z]+)/", "prefix": "kb://{team_secret}/"},
+    )
+    lines = _shown(monkeypatch, capsys, _plain(profile=profile, profile_version=3))
+    assert lines[-8:] == [
+        "profile: version 3",
+        "  links: 2 rules",
+        "  trust: 1 rule",
+        "  extractors: 1 rule",
+        "  container: set",
+        "  link_edges: on",
+        "  person_edges: on",
+        "  full profile: --json",
+    ]
+    assert not any("team_secret" in line for line in lines)
+    assert not any("parent_secret" in line for line in lines)
+    assert not any("profile" in line for line in _shown(monkeypatch, capsys, _plain()))
+    bare = _shown(monkeypatch, capsys, _plain(profile=SourceProfile(), profile_version=1))
+    assert "  container: none" in bare and "  extractors: 0 rules" not in bare
 
 
 def test_a_list_prints_its_first_50_rows_and_counts_the_rest(
@@ -1013,3 +1047,59 @@ def test_a_slack_source_prints_its_opt_out_reaction(
     assert "optout_reaction: no_entry_sign" in shown
     unset = _shown(monkeypatch, capsys, _plain(kind="slack"))
     assert not any(line.startswith("optout_reaction") for line in unset)
+
+
+def test_a_repository_stuck_at_a_page_prints_stuck_since_when_and_the_command_to_sync(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from server.cli.knowledge_source_inspect import STUCK_STEP
+    from server.knowledge.api.models_sources import KnowledgeSourceRepositoryState
+
+    since = "2026-12-14T09:00:00+00:00"
+    stuck = KnowledgeSourceRepositoryState(
+        repository="acme/api",
+        status="no_access",
+        reason="http_502",
+        stuck_since=since,
+        stuck_size=1,
+        stamp="2026-12-14T08:00:00.000Z",
+        documents=694,
+    )
+    refused = KnowledgeSourceRepositoryState(
+        repository="acme/web", status="no_access", reason="http_403", documents=3
+    )
+    sync = KnowledgeSourceSync(status="failed", repositories=[stuck, refused])
+    entry = _plain(kind="github", name="issues", sync=sync)
+    argv = ["inspect", "--namespace", "team-a", "--org", "acme", "--name", "issues"]
+    _answers(monkeypatch, 200, entry)
+    assert _run(argv) == 0
+    out, err = capsys.readouterr()
+    lines = out.split("\n")
+    at = lines.index("repositories: 2")
+    # The wire's no_access is worded `stuck` for the stuck one alone.
+    assert lines[at + 1 : at + 3] == [
+        "  acme/api\tstuck\thttp_502\t\t\t2026-12-14T08:00:00.000Z\t694",
+        "  acme/web\tno_access\thttp_403\t\t\t\t3",
+    ]
+    # The run's own server and org, then the namespace and the source.
+    command = (
+        "loom knowledge source sync-now --server-url http://x --org acme "
+        "--namespace team-a --name issues"
+    )
+    assert err.strip().split("\n") == [
+        f"acme/api stuck since {since}: its next page fails at size 1",
+        STUCK_STEP.format(command=command),
+    ]
+    # The JSON form names it on standard error too.
+    _answers(monkeypatch, 200, entry)
+    assert _run([*argv, "--json"]) == 0
+    assert command in capsys.readouterr().err
+    # A repository that is not stuck prints neither line.
+    _answers(
+        monkeypatch,
+        200,
+        _plain(kind="github", name="issues", sync={"repositories": [refused.model_dump()]}),
+    )
+    assert _run(argv) == 0
+    out, err = capsys.readouterr()
+    assert "stuck" not in out and "stuck" not in err

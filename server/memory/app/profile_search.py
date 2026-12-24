@@ -23,10 +23,10 @@ right hit, so the leg finds it by meaning as well as by words:
 
 memory.set gives a profile row no inline embedding. The embedding worker's
 reconcile embeds a section once, from its FIRST value. A section's vector
-embeds ``profile_embed_text`` (label + current value); a vector whose excerpt
-is anything else is stale: it scores nothing, and a re-embed stub is queued off
-the read path (the worker's drain fills it). Every profile write queues the same stub
-(``schedule_reembed_after_write``).
+embeds ``profile_embed_text`` (label + current value, its non-ASCII characters as
+themselves); a vector whose excerpt is anything else is stale: it scores nothing, and a
+re-embed stub is queued off the read path (the worker's drain fills it). Every profile
+write queues the same stub (``schedule_reembed_after_write``).
 """
 
 from __future__ import annotations
@@ -38,9 +38,11 @@ from typing import Any
 
 from server.core import label_scope
 from server.core.label_scope import LabelScope
+from server.embedding.bound import fit_search_query
 from server.embedding.documents import fit_inputs
 from server.identity.domain.read_scope import ReadFilters, scope_and
 from server.llm import endpoint_posture
+from server.memory.domain.excerpt import readable_json
 from server.memory.domain.temporal_sql import served_status_sql
 from server.observability import degradations
 from server.settings import settings
@@ -71,7 +73,6 @@ def profile_fetch_sql(where: str = "") -> str:
     of a section just written, `reembed_after_write`)."""
     return f"""
 SELECT namespace, agent, user_id, session_id, memory_key, value, created_at,
-       cityHash64(concat(memory_key, '\\n', value)) AS text_hash,
        -- the row's label set and removals, which a re-embed stub carries
        label_set_id, reach_removed
 FROM loom.memory FINAL
@@ -90,11 +91,10 @@ WHERE memory_type = 'profile' AND tombstoned_at IS NULL
 
 def profile_vectors_sql(names: str) -> str:
     """Step 4: similarity against the stored vectors of the rows under `names` (the
-    request's namespace condition, after the merge), and the hash of the text each vector
-    embeds (the staleness check)."""
+    request's namespace condition, after the merge), and the text each vector embeds
+    (the staleness check)."""
     return f"""
-SELECT namespace, agent, user_id, session_id, memory_key, scope,
-       cityHash64(content_excerpt) AS excerpt_hash,
+SELECT namespace, agent, user_id, session_id, memory_key, scope, content_excerpt,
        embedding_dim,
        if(embedding_dim = {{dim:UInt32}},
           1 - cosineDistance(embedding, {{qv:Array(Float32)}}), 0) AS similarity
@@ -118,7 +118,9 @@ def _ident(row: dict[str, Any]) -> Ident:
 
 
 def _clean(value: Any) -> str:
-    return str(value or "").strip('"')  # values are JSON-canonicalized
+    """A stored value as a hit shows it: its non-ASCII characters as themselves, without
+    the quotes of a JSON string."""
+    return readable_json(str(value or "")).strip('"')
 
 
 _SELF = re.compile(r"\b(i|i'm|i've|my|me|mine|myself)\b", re.IGNORECASE)
@@ -126,10 +128,11 @@ _SELF = re.compile(r"\b(i|i'm|i've|my|me|mine|myself)\b", re.IGNORECASE)
 
 def profile_embed_text(label: str, value_json: str) -> str:
     """What a profile section's vector embeds: its label, then its stored
-    (canonical JSON) value. The label names the topic ("drinks", "schedule")
+    (canonical JSON) value with its non-ASCII characters as themselves
+    (`readable_json`). The label names the topic ("drinks", "schedule")
     the value's prose often never says; with it, recall on the calibration
     set rose from 0.52 to 0.70 at the same floor."""
-    return f"{label}\n{value_json}"
+    return f"{label}\n{readable_json(value_json)}"
 
 
 def semantic_pass(
@@ -256,7 +259,7 @@ async def _similarities(
 
         embedder = get_embedder()
     try:
-        qv = await embedder.embed(query)
+        qv = await embedder.embed(await fit_search_query(embedder, query))
     except Exception as e:  # noqa: BLE001 — the leg degrades to lexical, never fails the search
         degradations.partial("embedder", "profile_vector_dropped", e)
         log.debug("profile leg: query embed failed: %s", e)
@@ -281,7 +284,9 @@ async def _similarities(
         if row is None:
             continue
         scope[ident] = str(v.get("scope") or "private")
-        current = int(v.get("excerpt_hash") or 0) == int(row.get("text_hash") or -1)
+        current = v.get("content_excerpt") == profile_embed_text(
+            str(row.get("memory_key") or ""), str(row.get("value") or "")
+        )
         dim = int(v.get("embedding_dim") or 0)
         if current and dim == 0:
             settled.add(ident)  # the stub for this value waits on the worker
@@ -413,7 +418,7 @@ LIMIT 1
 
 async def reembed_after_write(org: str, ident: Ident, *, ch: Any = None) -> int:
     """Queue the re-embed stub of one just-written section from what is
-    STORED (the canonical value the staleness check hashes), read with
+    STORED (the canonical value the staleness check reads), read with
     sequential consistency so the write is visible on any replica."""
     try:
         from server.core.ch import sequential_reads

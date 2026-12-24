@@ -21,6 +21,7 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Final
+from urllib.parse import unquote
 
 from server.core.keyed_hash import contains_contact
 from server.knowledge.domain.document_access import source_id
@@ -33,10 +34,9 @@ KIND_RE: Final = re.compile(r"[a-z][a-z0-9_]{0,63}")
 ENTITY_SCHEME: Final = "entity:"
 PERSON_KIND: Final = "person"
 # A mirrored item's stored address ends with `#<its source's id>` (`sources.mirror_uri`),
-# the id in its canonical lower-case form.
-_MIRROR_SUFFIX: Final = re.compile(
-    r"#[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z"
-)
+# the id in its canonical lower-case form: a pattern Python's `re` and RE2 read alike.
+MIRROR_SUFFIX: Final = "#[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+_MIRROR_SUFFIX: Final = re.compile(MIRROR_SUFFIX + r"\Z")
 _CONTROL: Final = re.compile(r"[\x00-\x1f\x7f]")
 _WEB_SCHEMES: Final = frozenset({"http", "https"})
 _HOST_END: Final = re.compile(r"[/?]")
@@ -124,11 +124,32 @@ def parse_entity(address: str) -> EntityRef | None:
     return EntityRef(kind, k) if sep and KIND_RE.fullmatch(kind) else None
 
 
+def end_kind(address: str) -> str:
+    """A link end's endpoint type, as the relation registry checks it: `entity:<kind>`
+    for an entity address, else `item`."""
+    ref = parse_entity(address)
+    return f"entity:{ref.kind}" if ref is not None else "item"
+
+
 def person_address(principal: str) -> str:
     """The person entity address of a principal under any spelling (case-folded).
     ValueError("contact_in_clear") for a contact-shaped principal: it has no plain person
     address."""
     return entity_address(PERSON_KIND, principal)
+
+
+def holds_contact(text: str) -> bool:
+    """Whether `text` holds a contact as it stands or percent-decoded once: an address
+    keeps its query byte for byte, and an email in a query value is most often encoded
+    (`?attendee=ada%40example.com`)."""
+    return contains_contact(text) or ("%" in text and contains_contact(unquote(text)))
+
+
+def is_person_address(address: str) -> bool:
+    """Whether `address` names a person under any spelling of its scheme and kind, as its
+    canonical form would."""
+    ref = parse_entity(address.strip())
+    return ref is not None and ref.kind == PERSON_KIND
 
 
 def strip_mirror(source_uri: str, tags: Sequence[str]) -> str:

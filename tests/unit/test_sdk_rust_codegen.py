@@ -321,6 +321,16 @@ def test_an_open_enum_reads_a_value_it_does_not_know_as_unknown(
     assert em.declarations["Status"].endswith("Failed,\n#[serde(other)]\nUnknown,\n}")
 
 
+@pytest.mark.parametrize("name", ["DryRunWarningCode", "ScopeWarningCode"])
+def test_a_vector_search_warning_code_a_later_server_adds_reads_as_unknown(name: str) -> None:
+    """A newer server adds vector search warning codes (`WarningCode`): the Rust SDK reads
+    one it does not know as `Unknown` instead of failing the status or set answer, as
+    `sdk/rust/tests/compatibility.rs` reads one. Fails when the enum leaves `OPEN_ENUMS`."""
+    assert name in gen.OPEN_ENUMS
+    declared = re.search(rf"pub enum {name} \{{\n(.*?)\n\}}", gen.TARGET.read_text(), re.S)
+    assert declared and declared.group(1).endswith("#[serde(other)]\n    Unknown,")
+
+
 def test_a_string_enum_value_of_symbols_is_named_by_its_characters() -> None:
     em = gen.Emitter()
     em.wire_type({"anyOf": [{"const": "/", "type": "string"}, {"type": "null"}]}, "Delimiter")
@@ -538,8 +548,13 @@ def test_registered_factory_defaults_match_server_values() -> None:
                         value = value.model_dump(mode="json")
                     assert prop["default"] == value
                     checked.add((model.__name__, field))
+    # A nested model's field, which no op's own fields reach: checked here.
+    from server.knowledge.domain.reference_rules import AppliesTo
+
+    assert gen.factory_defaults()["AppliesTo", "fields"] == AppliesTo().fields
     assert set(gen.factory_defaults()) <= checked | {
-        ("InspectSettings", "extraction_instructions_refs")
+        ("InspectSettings", "extraction_instructions_refs"),
+        ("AppliesTo", "fields"),
     }
 
 
@@ -660,3 +675,19 @@ def test_one_inserted_field_changes_only_its_own_lines_in_each_model_sdk(monkeyp
     assert helpers(after["rust"]) - helpers(before["rust"]) == {
         "default_knowledge_add_output_probe_stable"
     }
+
+
+def test_a_union_of_models_keeps_each_model_as_a_variant() -> None:
+    em = gen.Emitter()
+    em.defs = {
+        "Named": {
+            "type": "object",
+            "properties": {"name": {"type": "string"}},
+            "required": ["name"],
+        },
+        "Counted": {"type": "object", "properties": {"n": {"type": "integer"}}, "required": ["n"]},
+    }
+    union = {"oneOf": [{"$ref": "#/$defs/Named"}, {"$ref": "#/$defs/Counted"}]}
+    assert em.wire_type(union, "Either") == "Either"
+    assert "Variant0(Named)" in em.declarations["Either"]
+    assert "Variant1(Counted)" in em.declarations["Either"]

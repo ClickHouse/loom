@@ -51,7 +51,7 @@ deployment and overridden per request, so a change can be A/B-tested on one call
 | Candidate pool                     | `LOOM_MEMORY_SEARCH_POOL_MULTIPLIER_STANDARD`, `_RERANK`, `_DEEP`, capped by `LOOM_MEMORY_SEARCH_MAX_POOL_TOP_K`                                                        | A wider pool raises recall and the rerank's input; it costs vector rows read and rerank tokens.            |
 | Rerank skip                        | `LOOM_LLM_RERANK_SKIP_ABOVE` (fallback when the adaptive gate has no probe)                                                                                             | Skips the rerank call when the top vector hit is already strong.                                           |
 | Fallback cascade                   | `LOOM_MEMORY_SEARCH_FALLBACK_MAX_ROUNDS`, `_MAX_WALL_MS`, `_MAX_LLM_CALLS`, `_MAX_VECTOR_QUERIES`                                                                       | Bounds the retries a weak first pass may spend (query rewrite, HyDE).                                      |
-| Reinforcement                      | `LOOM_MEMORY_SEARCH_REINFORCEMENT_WEIGHT` (`reinforcement_weight`), `_HALF_LIFE_DAYS`                                                                                   | How much recall and positive outcomes lift a row; 0 disables. Capped below relevance.                      |
+| Reinforcement                      | `LOOM_MEMORY_SEARCH_REINFORCEMENT_WEIGHT` (`reinforcement_weight`), `_HALF_LIFE_DAYS`                                                                                   | How much reported use lifts a row in every mode but `semantic`; 0 disables. Capped below relevance.        |
 | Provenance                         | `LOOM_MEMORY_SEARCH_TRUST_WEIGHT` (default 0)                                                                                                                           | A bounded term favouring attested sources.                                                                 |
 | Recency                            | `LOOM_MEMORY_SEARCH_RECENCY_POOL_WEIGHT` (`recency_pool_weight`)                                                                                                        | Re-ranks the pool toward recent rows on a recency-intent query; 0 = off.                                   |
 | Lexical leg on code-shaped queries | `rrf_adaptive_lexical` (request), `LOOM_MEMORY_RRF_CODE_SHAPE_LO` / `_HI`                                                                                               | Down-weights the lexical leg for path- or code-shaped queries under RRF.                                   |
@@ -155,12 +155,13 @@ holds the bound back from its `lead` budget (1 s, scaled by the multiplier and o
 
 ### Embedder choice
 
-| Embedder (`LOOM_EMBEDDING_MODEL`)                            | Trade                                                                                           |
-| ------------------------------------------------------------ | ----------------------------------------------------------------------------------------------- |
-| `text-embedding-3-large`, `gemini-embedding-001`             | Loom's 3072-wide default; quality and cost must still be measured on your data.                 |
-| `text-embedding-3-small`                                     | Narrower 1536-vector option; changing width requires re-embedding.                              |
-| `local`, `local:bge-small`, `local:bge-base`, `local:minilm` | CPU embedding in-process, no provider call or key; trades quality for latency and cost.         |
-| `fake-ngram-3072`                                            | Character n-grams at the standard width for tests and wiring only; recall numbers mean nothing. |
+| Embedder (`LOOM_EMBEDDING_MODEL`)                            | Trade                                                                                                                                                         |
+| ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `text-embedding-3-large`, `gemini-embedding-001`             | Loom's 3072-wide default; quality and cost must still be measured on your data.                                                                               |
+| `text-embedding-3-small`                                     | Narrower 1536-vector option; changing width requires re-embedding.                                                                                            |
+| `local`, `local:bge-small`, `local:bge-base`, `local:minilm` | CPU embedding in-process, no provider call or key; trades quality for latency and cost.                                                                       |
+| `local:arctic-m-v2`, `local:qwen3-0.6b`                      | Multilingual CPU embedding; 4 to 4.5 GiB of memory per server process and slower on long texts ([sizes](../operations/deployment.md#local-embedding-models)). |
+| `fake-ngram-3072`                                            | Character n-grams at the standard width for tests and wiring only; recall numbers mean nothing.                                                               |
 
 Changing the embedder changes the vector space: set `LOOM_EMBEDDING_DIM` to match, run
 `loom reembed`, and with adaptive thresholds on let the boot probe recalibrate. Run

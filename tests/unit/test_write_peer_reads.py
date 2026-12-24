@@ -565,10 +565,20 @@ async def test_a_set_fact_with_an_end_and_no_start_is_dated_by_its_end(
             retyped_from=None,
             memory_id="m",
             new_sha="s",
-            serialized_value="Checkout uses Adyen until March",
+            serialized_value="Checkout uses the legacy payment flow until the cutover",
             embedding=[0.1, 0.2],
             peer_rows=None,
         )
+        # The row the write built from `inp` before its verdict, as far as it reads it.
+        w.memory_row = {
+            "memory_type": inp.memory_type,
+            "tags": inp.tags,
+            "pinned": 0,
+            "content_sha256": w.new_sha,
+            "verified_by": "",
+            "verified_sha256": "",
+            "source_trace": "",
+        }
         with pytest.raises(_Stop):
             await set_commit._set_conflict_verdict(w, cfg())
     assert seen == [datetime(2026, 2, 28, 23, 59, 59), datetime(2099, 2, 28, 23, 59, 59)]
@@ -608,7 +618,7 @@ async def test_a_bulk_fact_with_an_end_and_no_start_is_dated_by_its_end(
         await bulk_set._bulk_conflict_verdicts(
             put,
             [{}],
-            [(entry, "Checkout uses Adyen until March", [], None, None)],
+            [(entry, "Checkout uses the legacy payment flow until the cutover", [], None, None)],
             [(0, None, None, None)],
             [[0.1, 0.2]],
             floors={},

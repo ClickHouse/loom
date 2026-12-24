@@ -57,7 +57,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "code.ask": ("sdk_method",),
     "code.backport_gap": ("sdk_method",),
     "code.backport_gaps": ("sdk_method",),
-    "code.bisect_candidates": ("sdk_method",),
+    "code.bisect_candidates": (
+        "sdk_method",
+        "plugin_hook",
+    ),
     "code.blame_range": ("sdk_method",),
     "code.branch.diff": ("sdk_method",),
     "code.calibrate": (
@@ -66,6 +69,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "code.callees": (
         "sdk_method",
+        "plugin_hook",
         "dashboard",
     ),
     "code.callers": (
@@ -118,6 +122,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "code.examples": ("sdk_method",),
     "code.files": (
         "sdk_method",
+        "plugin_hook",
         "dashboard",
     ),
     "code.first_build": ("sdk_method",),
@@ -125,7 +130,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "plugin_hook",
     ),
-    "code.history": ("sdk_method",),
+    "code.history": (
+        "sdk_method",
+        "plugin_hook",
+    ),
     "code.hook_events": (
         "sdk_method",
         "plugin_hook",
@@ -178,7 +186,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
-    "code.rename_plan": ("sdk_method",),
+    "code.rename_plan": (
+        "sdk_method",
+        "plugin_hook",
+    ),
     "code.repo.add": (
         "sdk_method",
         "sdk_example",
@@ -269,11 +280,17 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "plugin_hook",
     ),
-    "code.test_home": ("sdk_method",),
+    "code.test_home": (
+        "sdk_method",
+        "plugin_hook",
+    ),
     "code.tests_for": ("sdk_method",),
     "code.trace": ("sdk_method",),
     "code.verify": ("sdk_method",),
-    "code.verify_citations": ("sdk_method",),
+    "code.verify_citations": (
+        "sdk_method",
+        "plugin_hook",
+    ),
     "code.why": (
         "sdk_method",
         "dashboard",
@@ -1158,9 +1175,21 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_example",
         "dashboard",
     ),
+    "memory.change_request_decide": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "memory.change_requests": (
+        "sdk_method",
+        "dashboard",
+    ),
     "memory.changes": (
         "sdk_method",
         "sdk_example",
+        "dashboard",
+    ),
+    "memory.clean_up": (
+        "sdk_method",
         "dashboard",
     ),
     "memory.clear": (
@@ -1222,7 +1251,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "plugin_hook",
         "dashboard",
     ),
-    "memory.delete_version": ("sdk_method",),
+    "memory.delete_version": (
+        "sdk_method",
+        "sdk_example",
+    ),
     "memory.demonstrate": ("sdk_method",),
     "memory.demote": (
         "sdk_method",
@@ -1311,6 +1343,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "dashboard",
     ),
     "memory.move": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "memory.move_to_team": (
         "sdk_method",
         "dashboard",
     ),
@@ -1416,6 +1452,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "memory.suggest_change": ("sdk_method",),
     "memory.suggestion_decide": (
         "sdk_method",
         "plugin_hook",
@@ -1431,7 +1468,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "dashboard",
     ),
     "memory.timeline": ("sdk_method",),
-    "memory.touch": ("sdk_method",),
+    "memory.touch": (
+        "sdk_method",
+        "dashboard",
+    ),
     "memory.unlock": (
         "sdk_method",
         "dashboard",
@@ -1852,6 +1892,11 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "sdk_example",
         "plugin_hook",
+    ),
+    "session.list": ("sdk_method",),
+    "session.receipt": (
+        "sdk_method",
+        "dashboard",
     ),
     "skill.check": (
         "sdk_method",

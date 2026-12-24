@@ -43,7 +43,7 @@ from typing import Any
 from fastapi import APIRouter, FastAPI, Request, Response
 
 from server.auth import bot_flags
-from server.auth.context import caller_org
+from server.auth.context import caller_org, set_current_auth
 from server.core import admission, per_item_scope, ratelimit, request_tail, request_work
 from server.core.admission import ServerBusyError
 from server.core.errors import (
@@ -54,11 +54,13 @@ from server.core.errors import (
 )
 from server.core.listed_names import quoted_name, shown_name
 from server.core.ttl_cache import TtlCache
+from server.memory.app import private_notes
 from server.observability import invocation, otel
 from server.observability.assistant_call import set_answer_run
 from server.observability.consumer import (
     ASSISTANT_CONSUMER,
     STARTUP_RECALL_CONSUMER,
+    bind_current_consumer,
     mark_startup_recall,
 )
 from server.observability.run_context import clean_run_id, set_claimed_run
@@ -66,6 +68,7 @@ from server.operations.base import Operation
 from server.operations.toolsets import resolve_toolset, toolset_parts
 from server.transport import gates, mcp_skills
 from server.transport import mcp_runs as _mcp_runs
+from server.transport._common import begin_call
 from server.transport.arg_check import unservable_name
 from server.transport.mcp_auth import (
     _audience_header_refused,
@@ -124,6 +127,7 @@ from server.transport.mcp_op import (
 )
 from server.transport.mcp_op import route as route_loom_op
 from server.transport.mcp_primer import (
+    _code_connection,
     _emit_initialize_event,
     _fenced,
     _get_prompt,
@@ -133,6 +137,7 @@ from server.transport.mcp_primer import (
     _resources_descriptor,
     audience_bound,
     audience_refusal,
+    count_code_connection,
     inlines_profile,
     must_name_audience,
     profile_withheld,
@@ -152,6 +157,7 @@ from server.transport.mcp_tools import (
     lists_follow_code_scope,
     plugin_listing,
     tools_follow_loading_header,
+    without_private,
 )
 from server.transport.reply_budget import (
     CONNECTION_REFUSAL,
@@ -264,7 +270,8 @@ async def _gate_and_observe(
     """A message with no `id` runs nothing; then refuse an id no answer can return, then
     an unsupported protocol version, then dispatch; a `tools/call` runs in its own call
     span. ``toolset`` is the connection's listing, which every ledger row the message
-    files names, an `initialize`'s and a primer read's as well as a call's."""
+    files names, an `initialize`'s and a primer read's as well as a call's. The client
+    ``headers`` declare is bound for each too: an `initialize` is counted by it."""
     if not isinstance(payload, dict):
         return await dispatch(payload)
     # A message with no `id` is a notification whatever its method: it gets no answer,
@@ -276,7 +283,8 @@ async def _gate_and_observe(
         return _err(_TRANSPORT_ERROR_ID, INVALID_REQUEST, REQUEST_ID_ERROR)
     refusal = _version_refusal(payload)
     if payload.get("method") != "tools/call":
-        with invocation.bind({"toolset": toolset}):
+        client = invocation.from_headers(headers).get("client", "")
+        with invocation.bind({"toolset": toolset, "client": client}):
             return refusal if refusal is not None else await dispatch(payload)
     params = payload.get("params")
     params = params if isinstance(params, dict) else {}
@@ -341,6 +349,13 @@ async def _dispatch_request(
             f"{shown_name(method) or 'The request'} 'params' must be an object",
         )
 
+    # A batch runs its entries in one task: each starts with none of an earlier entry's
+    # call state, and runs as the token the POST verified, whose quota its reads draw and
+    # whose consumer its rows name until a call binds its own.
+    begin_call()
+    set_current_auth(auth)
+    bind_current_consumer(None, auth)
+
     if method == "server/discover":
         return _ok(
             req_id,
@@ -371,9 +386,14 @@ async def _dispatch_request(
                 }
             },
         }
+        binding, code_line = await _code_connection(auth, toolset, schema_profile)
         try:
             instructions = await _initialize_instructions(
-                auth, toolset, schema_profile=schema_profile, client_name=client_name
+                auth,
+                toolset,
+                schema_profile=schema_profile,
+                client_name=client_name,
+                code_line=code_line,
             )
         except Exception as e:  # noqa: BLE001 — the handshake must not fail on a primer render
             # Enhancement only — the handshake must not fail on a render hiccup.
@@ -394,6 +414,7 @@ async def _dispatch_request(
                 and inlines_profile(toolset, schema_profile)
             ):
                 await _emit_initialize_event(auth, client_name)
+        count_code_connection(binding, client_name)
         return _ok(req_id, result)
 
     # These two methods get no answer with or without an `id`; a message with no `id`
@@ -478,13 +499,16 @@ async def _list_result(
     tools that listing leaves out. So does a plugin connection in code mode, whose
     prompts and resources follow its URL alone. A plugin connection lists no resource
     in any mode (`_capabilities`). Its `tools/list` follows its `X-Loom-Tool-Loading`
-    header, so only the client keeps that list."""
+    header, so only the client keeps that list. While a server that keeps no private note
+    private may still answer, the list leaves `private` out, so no agent asks for it."""
     private = lists_follow_code_scope(toolset, schema_profile) or (
         method == "tools/list" and tools_follow_loading_header(schema_profile)
     )
     scope = "private" if private else "public"
     if method == "tools/list":
         tools = await _tools_descriptor(schema_profile=schema_profile, toolset=toolset)
+        if not await private_notes.ready():
+            tools = [without_private(t) for t in tools]
         _record_listing_size(tools, toolset, schema_profile)
         listed: dict[str, Any] = {"tools": tools}
     elif code_only_listing(toolset, schema_profile) or (
@@ -540,9 +564,14 @@ async def _discover_result(
         # The instructions are the caller's (profile, namespaces): private.
         **cache_hints(LIST_TTL_MS, "private"),
     }
+    _, code_line = await _code_connection(auth, toolset, schema_profile)
     try:
         instructions = await _initialize_instructions(
-            auth, toolset, schema_profile=schema_profile, client_name=client_name
+            auth,
+            toolset,
+            schema_profile=schema_profile,
+            client_name=client_name,
+            code_line=code_line,
         )
     except Exception as e:  # noqa: BLE001 — discover must not fail on a primer render
         log.warning("discover instructions render failed (non-fatal): %s", e)
@@ -595,8 +624,11 @@ async def _dispatch_batch(
                 req_id = _TRANSPORT_ERROR_ID if invalid_request_id(req) else req["id"]
                 responses.append(_err(req_id, INVALID_REQUEST, _SEND_ALONE))
                 continue
-            request_work.begin()
-            # A prompt or resource read after a tool call reads under no per-item scope.
+            # The entry's steps before its dispatch (the screen, the rate charge, routing)
+            # run under none of the previous entry's tag, request id, read scope or
+            # consumer, and a prompt or resource read after a tool call under no per-item
+            # scope.
+            begin_call()
             per_item_scope.clear()
             method = (shown_name(req.get("method")) or "") if isinstance(req, dict) else ""
             with request_tail.publication_group() as publication:

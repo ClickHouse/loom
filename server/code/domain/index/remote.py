@@ -13,6 +13,7 @@ from urllib.parse import unquote, urlsplit, urlunsplit
 from pydantic import AfterValidator
 
 from server.core.invisible_chars import strip_invisible
+from server.core.ttl_cache import memo
 
 _REPO_ID = re.compile(r"[0-9a-f]{10}")
 _SLUG_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
@@ -694,6 +695,8 @@ def entry_host_owner_name(git_remote: str, repo: str) -> str:
     return host_owner_name(_entry_remote(git_remote, repo))
 
 
+# A read asks each entry for its tag once per memory of a page.
+@memo(maxsize=4096)
 def entry_tag(git_remote: str, repo: str) -> str:
     """The `repo:<id>` tag of the registry entry `repo` fetched from `git_remote`: 10 hex
     of sha256 over its `entry_host_owner_name`, '' when it has none. It is the one

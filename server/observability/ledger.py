@@ -60,7 +60,10 @@ def run_id_of(raw_args: dict[str, Any] | None, declared: Container[str]) -> str:
 
     `declared` is the fields of the op's input. A `run_id` the input has no
     field for names no run: the request's receipts read the input
-    (`ledger_run_for`), and the row names the run they name.
+    (`ledger_run_for`), and the row names the run they name. An op whose
+    `run_id` names the run it reads (`RUN_ID_NAMES_RUN_READ`) is the
+    exception: the row names the run read, and its receipts the run bound to
+    the request.
 
     A request that names no run of its own takes the transport-bound ledger
     run (the MCP session's implicit run, or the SDK's ambient
@@ -298,17 +301,17 @@ def _error_args(error: BaseException | str, *, keep_error_message: bool) -> dict
 def _judged_call_read(op_name: str, raw_args: dict[str, Any]) -> dict[str, Any]:
     """`raw_args` as the row of a call of `op_name` reads them. A `policy.check` call
     holds under `args` the arguments of the call it judges: they are read as the row of
-    that call reads them, so without its credential, and without the keys the server
-    reads only of the call it serves (`event_args.held_args`). They are left out when
-    `operation` names no op, an op whose row keeps no argument (`retains_no_payload`) or
-    `policy.check` itself, whose `args` hold a call in turn that no model reads and no
-    rule judges, and when they are no object or cannot be read. Of the arguments
-    `policy.check` does not declare, only a key the server reads of any op stays
-    (`event_args.declared_args`), whatever its value: the projection of the row keeps it
-    only with a value the server reads there (`event_args.read_args`). An `operation`
-    that names no op is left out too. A judged call sent under another name than `args`,
-    beside `operation` or as its value lands there, and what stays of `operation` is the
-    name of an op."""
+    that call reads them, so without its credential and its `LEDGER_HIDDEN` fields, and
+    without the keys the server reads only of the call it serves (`event_args.held_args`).
+    They are left out when `operation` names no op, an op whose row keeps no argument
+    (`retains_no_payload`) or `policy.check` itself, whose `args` hold a call in turn
+    that no model reads and no rule judges, and when they are no object or cannot be
+    read. Of the arguments `policy.check` does not declare, only a key the server reads
+    of any op stays (`event_args.declared_args`), whatever its value: the projection of
+    the row keeps it only with a value the server reads there (`event_args.read_args`).
+    An `operation` that names no op is left out too. A judged call sent under another
+    name than `args`, beside `operation` or as its value lands there, and what stays of
+    `operation` is the name of an op."""
     if op_name != "policy.check":
         return raw_args
     from server.observability.event_args import declared_args, held_args
@@ -325,6 +328,39 @@ def _judged_call_read(op_name: str, raw_args: dict[str, Any]) -> dict[str, Any]:
         return {**rest, "args": held_args(judged, op.input_model)}
     except Exception:  # noqa: BLE001 — the row is written, without what could not be read
         return rest
+
+
+# The field of an answer that hashes the text of the call: a capture's
+# `extract_prompt_keys`, each the SHA-256 of a rendered prompt that holds the transcript.
+# An answer's `content_sha256` is kept for `skill.get` alone (`event_args.project_result`).
+_TEXT_HASH_RESULT: Final = "extract_prompt_keys"
+
+
+def _request_args(
+    op_name: str, identity: dict[str, Any], raw_args: dict[str, Any] | None
+) -> tuple[dict[str, str], bool]:
+    """The `args` map of the row of a call of `op_name` from the call's arguments, and
+    whether the row keeps no hash of the call's text from the answer
+    (`_TEXT_HASH_RESULT`): when it withholds a text by its mark (`event_args.WITHHELD_KEY`),
+    or when a restricted namespace's redaction left out a text such a mark withholds."""
+    from server.observability.event_args import WITHHELD_KEY, project_args, withholds_text
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    if not raw_args:
+        return {}, False
+    op = OPERATIONS_BY_NAME.get(op_name)
+    model = op.input_model if op is not None else None
+    judged = _judged_call_read(op_name, raw_args)
+    # A request addressed at a restricted namespace
+    # leaves no text in the ledger — identifiers and the digest stay.
+    redacted = redact_args(
+        judged, str(identity.get("org") or ""), str(identity.get("namespace") or "")
+    )
+    args = project_args(redacted or {}, model)
+    if WITHHELD_KEY in args:
+        return args, True
+    # `redact_args` answers a call it redacts with a copy, without the texts it removed.
+    return args, redacted is not judged and model is not None and withholds_text(judged, model)
 
 
 def emit_agent_event(
@@ -386,7 +422,9 @@ def emit_agent_event(
     Absent accumulator → zero cost/token attribution. `raw_args` is the
     request's argument object; only its allow-listed projection reaches the
     row (event_args.project_args). Never the text, and nothing of a field the
-    op marks as carrying a credential (`event_args.read_args`).
+    op marks as carrying a credential or `LEDGER_HIDDEN` (`event_args.read_args`),
+    nor more than the length of one its `LedgerWithheld` mark withholds, nor then a
+    hash of the call's text the answer holds (`_TEXT_HASH_RESULT`).
     """
     from server.observability.consumer import startup_recall
 
@@ -396,7 +434,7 @@ def emit_agent_event(
     if startup_recall():
         return
     from server.observability import cost_accumulator, sli
-    from server.observability.event_args import project_args, project_result
+    from server.observability.event_args import RESULT_PREFIX, project_result
     from server.observability.token_estimate import estimate_value
     from server.operations.registry import OPERATIONS_BY_NAME, retains_no_payload
 
@@ -415,28 +453,24 @@ def emit_agent_event(
     # A name no op has declares no `run_id`: its row takes the run bound to the request.
     op = OPERATIONS_BY_NAME.get(op_name)
     run_id = run_id_of(raw_args, op.input_model.model_fields if op is not None else ())
-    # A request addressed at a restricted namespace
-    # leaves no text in the ledger — identifiers and the digest stay.
-    args = (
-        project_args(
-            redact_args(
-                _judged_call_read(op_name, raw_args),
-                str(identity.get("org") or ""),
-                str(identity.get("namespace") or ""),
-            )
-            or {},
-            op.input_model if op is not None else None,
-        )
-        if raw_args
-        else {}
-    )
+    args, unhashed = _request_args(op_name, identity, raw_args)
     if acc is not None and acc.cost_estimated:
         args.update(out_cost_estimated="true", out_model_usage_status="unknown")
     # A row with no request arguments of its own still names what it
     # returned: the deferred consistency verdict is such a
     # row, and its `out_consistency` is the label every analysis groups by.
     if result is not None:
-        projected_result = project_result(result, op_name=op_name, names=keep_result_names)
+        from server.core import request_work
+
+        # The items of the answer the reply carried (`request_work.reply_carried`): a cut
+        # reply's, a continued page's, the places an MCP `code.search` reply lists, or the
+        # rows an assistant connection's `namespace.worklist` reply keeps.
+        carried = request_work.reply_carried(op_name)
+        projected_result = project_result(
+            result, op_name=op_name, names=keep_result_names, carried=carried
+        )
+        if unhashed:
+            projected_result.pop(RESULT_PREFIX + _TEXT_HASH_RESULT, None)
         args.update(projected_result)
         if success and op_name.startswith("code."):
             from server.observability.code_response import record_response_counts

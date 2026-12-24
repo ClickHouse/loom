@@ -19,7 +19,7 @@ from pydantic import BaseModel
 from server.code.api import models_repos as code
 from server.core.errors import ValidationError
 from server.identity.api import models_grants
-from server.insights.api import models_audit
+from server.insights.api import models_audit, models_session
 from server.knowledge.api import models_conversations as conversations
 from server.knowledge.api import models_knowledge as knowledge
 from server.knowledge.api import models_query_history as query_history
@@ -130,10 +130,10 @@ UNPROJECTED: dict[str, str] = {
     ),
     "SkillListInput": "four short fields per skill; a page is read whole",
     "TaskHistoryInput": (
-        "at most the oldest 1000 events of one task in seq order, with no cursor, each note"
-        " of at most 8000 characters and a reason of about 2000; an accepted event's patch"
-        " carries its constraints, and an edit or finish the keys of its brief or outcome,"
-        " never their values; neither has a cap"
+        "at most 1000 events of one task a page in seq order, read on by `since_seq`, each"
+        " note of at most 8000 characters and a reason of about 2000; an accepted event's"
+        " patch carries its constraints, which `task.accept` takes up to 8000 characters,"
+        " and an edit or finish the keys of its brief or outcome, never their values"
     ),
     "UserCorrectionsListInput": (
         "at most 200 events of short fields, the longest an excerpt of at most 400 characters"
@@ -155,6 +155,7 @@ PROJECTED: dict[str, type[BaseModel]] = {
     "LiveSourceListInput": live_sources.LiveSourceRow,
     "MemoryListInput": crud._MemoryListEntry,
     "QueryHistoryListInput": query_history.QueryHistorySource,
+    "SessionListInput": models_session.SessionListRow,
     "StewardshipListInput": stewardship.StewardshipItem,
 }
 

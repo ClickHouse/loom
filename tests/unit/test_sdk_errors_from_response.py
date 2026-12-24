@@ -118,6 +118,23 @@ def test_a_locked_refusal_names_what_holds_it() -> None:
     assert type(bare) is Locked and bare.code == "LOCKED" and bare.reason == ""
 
 
+@pytest.mark.parametrize(
+    ("status", "code", "cls"),
+    [(409, "PINNED_CONFLICT", PreconditionFailed), (423, "LOCKED", Locked)],
+)
+def test_a_refused_memory_change_names_the_request_to_send(
+    status: int, code: str, cls: type[PreconditionFailed] | type[Locked]
+) -> None:
+    """Fails when the call that asks a person for the change, or the day they rejected it,
+    is an attribute of one refusal and not of the other."""
+    call = {"op": "memory.suggest_change", "arguments": {"memory_id": "m1"}}
+    offered = from_response({"detail": {"code": code, "next": call}}, status)
+    assert isinstance(offered, cls) and (offered.next, offered.rejected_on) == (call, "")
+    rejected = from_response({"detail": {"code": code, "rejected_on": "2026-12-03"}}, status)
+    assert isinstance(rejected, cls)
+    assert (rejected.next, rejected.rejected_on) == (None, "2026-12-03")
+
+
 def test_detail_carries_what_the_server_said() -> None:
     pending = {"code": "SCHEMA_PENDING", "message": "m", "table": "loom.x", "migration": "0999"}
     e = from_response({"detail": pending}, 503)
@@ -148,6 +165,7 @@ _SERVER_CODE_CLASSES: dict[str, type[LoomError]] = {
     "VALIDATION_FAILED": ValidationError,
     "VECTOR_INPUT_TOO_LARGE": ValidationError,
     "SCOPE_TOO_LARGE": ValidationError,  # a 422 a whole-namespace search is refused with
+    "SCOPE_UNKNOWN": ValidationError,  # a 422 a save kept to a session or branch it does not name
     "BAD_CONFIG": ValidationError,  # a 422 a document source's config or item is refused with
     "RULE_UNCHECKABLE": ValidationError,
     "SELF_LINK": ValidationError,  # a 422 memory.link answers for an edge from a key to itself
@@ -155,6 +173,8 @@ _SERVER_CODE_CLASSES: dict[str, type[LoomError]] = {
     "AS_OF_AMBIGUOUS": ValidationError,  # a 422 a read of the past is refused with
     "DATE_RANGE_EMPTY": ValidationError,  # a 422 a range with `until` before `since` gets
     "PAST_TIME_UNSUPPORTED": ValidationError,  # a 422: the op has no such time field
+    # a 422 namespace.register answers for clean_up_auto beside a retention
+    "RETENTION_APPLIES": ValidationError,
     # the 422 a search with no word to order by is refused with
     "ORDER_RECENT_NEEDS_A_WORD": ValidationError,
     "GLOSSARY_NEEDS_LEXICAL": ValidationError,
@@ -179,6 +199,14 @@ _SERVER_CODE_CLASSES: dict[str, type[LoomError]] = {
     # Document drafts: two 409s the SDK maps by code, told apart by `.code`.
     "DRAFT_LIMIT": PreconditionFailed,
     "DRAFT_OUTDATED": PreconditionFailed,
+    # A private note that was not saved or not moved: the SDK maps each by code.
+    "PRIVATE_UNAVAILABLE": AuthInsufficient,
+    "KEY_IN_USE": PreconditionFailed,
+    "KEY_TAKEN": PreconditionFailed,
+    # A change an agent asks a person for: mapped by code.
+    "NOT_PROTECTED": PreconditionFailed,
+    "CHANGE_REQUEST_LIMIT": RateLimited,
+    "MEMORY_MOVED": PreconditionFailed,
     "LEGAL_HOLD": Locked,  # a 423 with no SDK class: mapped by status
     "HOLDS_UNREADABLE": BackendUnavailable,  # a 503 with no SDK class: mapped by status
     "GRANT_WOULD_DOWNGRADE": PreconditionFailed,

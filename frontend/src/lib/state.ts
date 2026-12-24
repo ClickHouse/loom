@@ -28,6 +28,7 @@ import {
 
 export type View =
   | "memories"
+  | "clean-up"
   | "recall"
   | "copy-rules"
   | "profile"
@@ -58,6 +59,7 @@ export type View =
 
 export const ALL_VIEWS: View[] = [
   "memories",
+  "clean-up",
   "recall",
   "copy-rules",
   "profile",
@@ -133,9 +135,9 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   graph: ["seed", "mode", "component", "severity", "issue", "path", "panel"],
   // Repositories carries the open repository and its tab (`?tab=`), the Catch up tab's area
   // and starting point (`?scope=`, `?since=`), the PR whose review brief is open (`?pr=`),
-  // and a session's timeline (`?session=`, the session it is compared with and the hours it
-  // reads).
-  code: ["repo", "tab", "scope", "since", "pr", "session", "compare", "hours"],
+  // and a session's timeline (`?session=`, the session it is compared with, the hours it reads
+  // and the kind of step it shows).
+  code: ["repo", "tab", "scope", "since", "pr", "session", "compare", "hours", "show"],
   // The Tasks view links an inbox with `?inbox=` and an open task with `?task=` (the bell
   // deep-links a triage queue).
   tasks: ["inbox", "task"],
@@ -180,6 +182,10 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   // their replays. Memories also carries the Status a link sets (`stage=proposed` is
   // Undecided) and its tag filter (`tag`).
   memories: ["memory", "stage", "tag"],
+  // The memory a worklist link opens Clean up at, by its key and its id, which the page
+  // drops once it has found the row or read the whole list. Not `key`: the Review queue owns
+  // that one, and a navigation keeps the keys its destination owns.
+  "clean-up": ["clean_up_key", "clean_up_id"],
   // The Library also carries the marked section a link opens the document at (`?mark=`,
   // which the page reads once as the document opens and drops), the draft reviewed over
   // the open document (`draft`), the Has draft filter a link sets (`has_draft`), the place
@@ -187,8 +193,8 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   // (`?sources=open`) and the panel's tab (`?sources_tab=catalogue|live`; none is Sources),
   // whether its document check is open (`?checks=1`), how a connection
   // of the person's own worker account ended (`?worker_account=`, which the section says
-  // once and drops), the list's date range (`from`, `to`) and the filter row of its
-  // passage search (the `passage_` keys).
+  // once and drops), the list's date range (`from`, `to`) and the filter row and facet
+  // filters of its passage search (the `passage_` keys).
   knowledge: [
     "doc",
     "mark",
@@ -213,6 +219,7 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
     "passage_folder",
     "passage_source",
     "passage_date",
+    "passage_facets",
   ],
   // Conversations also carries the search hit whose turns are open (`?ref=`).
   sessions: ["thread", "ref", ...HANDOFF_QUERY_KEYS],
@@ -374,7 +381,13 @@ function pushView(v: View, opts: NavOptions = {}, remember = true): void {
   const replace = sheetEntry();
   if (!replace)
     rememberPlace(
-      { key: s.inspectedMemoryKey, agent: s.inspectedAgent, owner: s.inspectedOwner, scope: s.inspectedScope },
+      {
+        key: s.inspectedMemoryKey,
+        agent: s.inspectedAgent,
+        owner: s.inspectedOwner,
+        scope: s.inspectedScope,
+        from: s.inspectedFrom,
+      },
       opts.focusKey,
     );
   // A navigation's entry is made in the namespace it opens: the current one unless it names
@@ -430,6 +443,8 @@ export const SWITCH_CLEARS = [
   "draft",
   "task",
   "key",
+  "clean_up_key",
+  "clean_up_id",
   "report",
   "correction",
   // The report a list of corrections is filtered to.
@@ -601,6 +616,16 @@ export interface SpeakerErasureStart {
   reportId: string;
 }
 
+/** A turn-on of a namespace's Protected memories that waits until every server runs the
+ *  release (`lib/memoryProtection.ts`). */
+export interface ProtectionTurnOn {
+  /** Ends the wait for the next try. */
+  stop: AbortController;
+  /** Settles once it ended, after the answer of a try already sent: whether a try stored the
+   *  rule, or may have, its answer lost. */
+  done: Promise<boolean>;
+}
+
 export interface AppState {
   authed: boolean;
   whoami: WhoAmI | null;
@@ -676,6 +701,9 @@ export interface AppState {
    *  clears it. Optional, with no initial value and no line in `inspect`: the hand-off adds
    *  nothing to the index chunk. */
   inspectedSection?: "served" | { editFrom: string };
+  /** The page whose steps the inspected memory was opened from: a mark made in the drawer says
+   *  what it does not change there. */
+  inspectedFrom?: "session";
   // Tag-chip navigation target; Recent.tsx filters by it.
   memoryTagFilter: string | null;
   /** A search Memories is opened with (`openMemoriesSearching`), until Recent.tsx takes it.
@@ -698,6 +726,9 @@ export interface AppState {
    *  address, which would carry the person's email. */
   speakerErasureStart: SpeakerErasureStart | null;
   setSpeakerErasureStart: (start: SpeakerErasureStart | null) => void;
+  /** The turn-ons under way, by organization and namespace: closing the settings keeps one,
+   *  a reload drops it. Optional, with no initial value: it adds nothing to the index chunk. */
+  protectionTurnOns?: Record<string, ProtectionTurnOn>;
 
   // actions
   setAuthed: (v: boolean) => void;
@@ -751,6 +782,7 @@ export interface AppState {
       namespace?: string;
       exact?: boolean;
       versions?: [string, string];
+      from?: "session";
     },
   ) => void;
   toggleSidebar: () => void;
@@ -915,8 +947,12 @@ export const useStore = create<AppState>((set, get) => ({
       sessionHandoff: linkedSessionHandoff(view),
       navNote: opts.note ?? null,
       arriveFocus: opts.arriveFocus ?? null,
-      // A Library address that names a document opens it, as a link to one does.
+      // A Library address that names a document, or a Conversations one that names a thread,
+      // opens it, as a link to one does.
       ...(view === "knowledge" && opts.query?.doc ? { pendingDocSourceUri: opts.query.doc } : {}),
+      ...(view === "sessions" && opts.query?.thread
+        ? { pendingConversationThread: { threadId: opts.query.thread } }
+        : {}),
     }));
   },
   bootView: (view) => {
@@ -954,6 +990,7 @@ export const useStore = create<AppState>((set, get) => ({
       inspectedAgent: inspected ? (place?.inspectedAgent ?? "") : (opened.inspectedAgent ?? ""),
       inspectedOwner: inspected ? (place?.inspectedOwner ?? null) : (opened.inspectedOwner ?? null),
       inspectedScope: inspected ? (place?.inspectedScope ?? null) : (opened.inspectedScope ?? null),
+      inspectedFrom: inspected ? place?.inspectedFrom : undefined,
     });
     addressPageNamespace();
   },
@@ -980,6 +1017,7 @@ export const useStore = create<AppState>((set, get) => ({
       inspectedScope: scope,
       inspectedCompare:
         inspectedMemoryKey && opts?.versions ? { key: inspectedMemoryKey, versions: opts.versions } : null,
+      inspectedFrom: opts?.from,
     });
     // On Memories the open memory is the page's URL (`?memory=`), with the agent, user and
     // session it was read as and its namespace in the entry's state for a reload.

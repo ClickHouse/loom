@@ -110,7 +110,7 @@ def _no_text(subject: Any, *texts: str) -> None:
 
 
 @pytest.mark.asyncio
-async def test_cross_promote_audits_the_rationale_as_a_hash(
+async def test_cross_promote_audits_the_rationale_as_its_length(
     emitted: list[dict[str, Any]],
 ) -> None:
     await copy_ops.handle_memory_cross_promote(
@@ -118,7 +118,7 @@ async def test_cross_promote_audits_the_rationale_as_a_hash(
     )
     (row,) = [r for r in emitted if r["event_type"] == "memory.cross_promote"]
     _no_text(row["subject"], _RATIONALE, "4417")
-    assert row["subject"]["rationale"] == _hashed(_RATIONALE)
+    assert row["subject"]["rationale"] == {"chars": len(_RATIONALE)}
 
 
 @pytest.mark.asyncio
@@ -129,12 +129,12 @@ async def test_an_empty_rationale_is_audited_as_empty(emitted: list[dict[str, An
 
 
 @pytest.mark.asyncio
-async def test_copy_to_audits_the_rationale_as_a_hash(emitted: list[dict[str, Any]]) -> None:
+async def test_copy_to_audits_the_rationale_as_its_length(emitted: list[dict[str, Any]]) -> None:
     body = {"from_org": "o", "from_namespace": "A", "memory_key": "k", "to_namespace": "b"}
     await copy_ops.handle_memory_copy_to(MemoryCopyToInput(**body, rationale=_RATIONALE))
     (row,) = [r for r in emitted if r["event_type"] == "memory.copy_to"]
     _no_text(row["subject"], _RATIONALE, "4417")
-    assert row["subject"]["rationale"] == _hashed(_RATIONALE)
+    assert row["subject"]["rationale"] == {"chars": len(_RATIONALE)}
 
 
 @pytest.mark.asyncio
@@ -203,7 +203,7 @@ async def test_a_cross_promote_over_the_transport_holds_the_rationale_in_neither
     assert kinds == ["memory.cross_promote", "transport"]
     for row in emitted:
         _no_text(row["subject"], _RATIONALE, "4417")
-        assert row["subject"]["rationale"] == _hashed(_RATIONALE)
+        assert row["subject"]["rationale"] == {"chars": len(_RATIONALE)}
 
 
 class _Input:

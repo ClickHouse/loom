@@ -598,7 +598,7 @@ class _World:
                 raise world.run_links_error
             return world.run_links
 
-        mp.setattr(records, "decision_record_history", record_history)
+        mp.setattr(records, "held_decision_record_history", record_history)
         mp.setattr(records, "decision_keys_for_runs", keys_for_runs)
         mp.setattr(run_links, "for_prs", for_prs)
 
@@ -2833,14 +2833,16 @@ async def test_a_row_deleted_before_its_delete_is_a_race(monkeypatch) -> None:
 def _lost_race(monkeypatch: pytest.MonkeyPatch, since: str, newest: str) -> tuple[_World, _Row]:
     """A run whose delete of its row `decision:gone` did not land: the row was
     `deleted_before` or `moved_on` since the read, and the key's newest version is
-    `newest`: a person's delete, another run's retire (`memory.delete_version`), the
-    cascade's tombstone, the rewritten row standing, or none (erased)."""
+    `newest`: a person's delete, a person's withdrawal, another run's retire
+    (`memory.delete_version`), the cascade's tombstone, the rewritten row standing, or
+    none (erased)."""
     world = _World(monkeypatch, [])
     world.record("decision:gone", {"reasoning": "gone"})
     (row,) = world.rows
     getattr(world, since).add(row.memory_key)
     newest_of = {
         "person": _gone(row.memory_id),
+        "withdrawal": _gone(row.memory_id, delete_version_trace(row.version, withdrawn=True)),
         "run": _gone(row.memory_id, delete_version_trace(row.version)),
         "cascade": _gone(row.memory_id, cascade_trace("deleted")),
         "standing": decision_sources.LastVersion(row.memory_id, False, ""),
@@ -2854,6 +2856,8 @@ def _lost_race(monkeypatch: pytest.MonkeyPatch, since: str, newest: str) -> tupl
     ("since", "newest", "put"),
     [
         ("deleted_before", "person", True),
+        # A run never withdraws, so a withdrawal's tombstone is no run's retire.
+        ("deleted_before", "withdrawal", True),
         ("deleted_before", "erased", False),
         ("deleted_before", "run", False),
         ("deleted_before", "cascade", False),

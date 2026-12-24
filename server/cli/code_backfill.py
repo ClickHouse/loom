@@ -337,11 +337,12 @@ async def worker_run(args: argparse.Namespace, head: str, started: int) -> _Run:
 
 def _share_cpus(embedder: Any, processes: int) -> None:
     """A local model embeds on this process's share of the CPUs when `processes` embed
-    side by side, as one-thread streams (`LocalEmbedder.one_thread_streams`); a hosted
-    model's calls are left as they are."""
-    streams = getattr(embedder, "one_thread_streams", None)
-    if streams is not None:
-        streams(processes)
+    side by side (`LocalEmbedder.share_cpus`): one with no token budget as one-thread
+    streams, one per CPU of the share, and one with a budget (qwen3-0.6b) on one session
+    with the share as its threads. A hosted model's calls are left as they are."""
+    share = getattr(embedder, "share_cpus", None)
+    if share is not None:
+        share(processes)
 
 
 def _workers_for(
@@ -363,15 +364,28 @@ def _worker_count(
     (`code_backfill_workers.sized`). A run that embeds few of its chunks (`reused`:
     the entry copies their vectors from another namespace, or the namespace is
     already indexed under the run's label) is not counted as one its local model
-    embeds.
+    embeds; the model's token budget and the memory a copy of it holds bound the
+    count either way (its pin).
 
     A run that names no count starts workers only when it runs the edge pass anyway
     (`edge_pass`): batches written side by side owe that pass, and a run that declined
-    it, a `--paths-file` repair and a resumed run with none recorded would gain it."""
+    it, a `--paths-file` repair and a resumed run with none recorded would gain it.
+
+    Under chDB the run stays in this process, which holds the data directory from its
+    connect: the engine would refuse it to a worker process."""
+    from server.embedding import local
     from server.embedding.embedder import provider_for
     from server.settings import settings
 
     asked = args.workers or settings.code_backfill_workers
+    if settings.storage == "chdb":
+        if int(asked or 1) > 1:
+            print(
+                f"workers: 1, not {asked}: LOOM_STORAGE=chdb runs in one process, which "
+                "alone opens its directory",
+                file=sys.stderr,
+            )
+        return 1
     if asked:
         return int(asked)
     if not edge_pass:
@@ -380,7 +394,8 @@ def _worker_count(
     n = code_backfill_workers.sized(
         files,
         hosted=provider not in ("", "local", "fake"),
-        local=provider == "local" and not reused,
+        model=local.pinned(embedder.model_name) if provider == "local" else None,
+        reused=reused,
     )
     if n > 1:
         print(f"workers: {n}, sized from this host (--workers N sets the count)")
@@ -457,6 +472,7 @@ async def _backfill(args: argparse.Namespace) -> int:
 async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitStack) -> int:
     from server.code.store.index import CodeRepo
     from server.core.ch import get_client, set_query_tag
+    from server.embedding.embedder import get_embedder, served_model_label
 
     if refused := _repair_refusal(args):
         print(refused, file=sys.stderr)
@@ -467,7 +483,13 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
         if (args.workers or 1) > 1:
             print("--workers applies to --phase index", file=sys.stderr)
             return 2
-        return await _backfill_embed(CodeRepo(), *_identity(args), args)
+        org, ns = _identity(args)
+        # Before the phase reads its first page of stubs: a run refused for its embedder
+        # records no pass.
+        if refused := _fake_embedder_refusal(args, get_embedder(), fills_stubs=True):
+            print(refused, file=sys.stderr)
+            return 2
+        return await _backfill_embed(CodeRepo(), org, ns, args)
     if (worker := getattr(args, "backfill_worker", None)) is not None:
         run = await worker_run(args, worker.head, worker.started)
         return await code_backfill_workers.serve(run, worker)
@@ -482,20 +504,13 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
         print(f"git dir {git_dir} missing — {init_hint(args)}", file=sys.stderr)
         return 2
 
-    from server.embedding.embedder import get_embedder, served_model_label
     from server.settings import settings
 
     # Before the lease: a run refused for its embedder does not wait for a refresh first.
     embedder = get_embedder() if args.embed else None
     if embedder is not None:
-        if "fake" in embedder.model_name and not getattr(args, "allow_fake_embedder", False):
-            print(
-                f"refusing to backfill with the fake embedder {embedder.model_name!r}: "
-                "the vectors would be unusable. Set LOOM_EMBEDDING_MODEL to a real "
-                "embedder (local, or a hosted model with its key) "
-                "or pass --allow-fake-embedder for a dev run.",
-                file=sys.stderr,
-            )
+        if refused := _fake_embedder_refusal(args, embedder):
+            print(refused, file=sys.stderr)
             return 2
         if refused := await _refused_credential(embedder, org, ns):
             print(
@@ -801,6 +816,31 @@ def _repair_refusal(args: argparse.Namespace) -> str:
             "drop --paths-file and --limit"
         )
     return ""
+
+
+def _fake_embedder_refusal(
+    args: argparse.Namespace, embedder: Any, *, fills_stubs: bool = False
+) -> str:
+    """Why the run does not embed with `embedder`, or "": the fake embedder's vectors
+    rank by character overlap, so a run stores them only under `--allow-fake-embedder`.
+    `--embed` and `--phase embed` both ask here, so the two refuse alike. `fills_stubs`:
+    the run is the embed phase, which reads the stubs stored under the label of the
+    embedder that is set, so its remedy says that an index built under the fake one is
+    indexed again."""
+    if "fake" not in embedder.model_name or getattr(args, "allow_fake_embedder", False):
+        return ""
+    refused = (
+        f"refusing to backfill with the fake embedder {embedder.model_name!r}: "
+        "the vectors would be unusable. Set LOOM_EMBEDDING_MODEL to a real "
+        "embedder (local, or a hosted model with its key)"
+    )
+    if fills_stubs:
+        return refused + (
+            "; the embed phase fills only the stubs indexed under the embedder that is "
+            "set, so index again with --embed if the index was built under the fake one. "
+            "Or pass --allow-fake-embedder for a dev run."
+        )
+    return refused + " or pass --allow-fake-embedder for a dev run."
 
 
 def _is_repair(args: argparse.Namespace) -> bool:

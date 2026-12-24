@@ -17,7 +17,7 @@ from server.insights.domain.compliance import SCOPE, Section
 PACK_PATH = "/v1/compliance/pack"
 
 
-class ComplianceExportInput(ClosedModel):
+class ComplianceExportInput(BaseModel):
     """Plans one org's evidence pack and writes no file; POST /v1/compliance/pack streams it.
 
     The plan holds the window as covered, each file's size estimate, the role's fixed
@@ -46,6 +46,11 @@ class ComplianceExportInput(ClosedModel):
         return list(dict.fromkeys(value))
 
 
+class CompliancePackBody(ComplianceExportInput, ClosedModel):
+    """The body of POST /v1/compliance/pack: the fields of a plan's `stream.body`. The
+    route is no op and answers no `ignored_args`, so it takes no unknown key."""
+
+
 class SectionEstimate(BaseModel):
     # One of the pack's files: a section, or `reads` with read_rows.
     section: str
@@ -56,7 +61,7 @@ class SectionEstimate(BaseModel):
 class StreamPlan(BaseModel):
     # The route that streams the pack: /v1/compliance/pack.
     path: str = PACK_PATH
-    # The body to POST to it: the fields the caller sent, `until` clamped to the plan's.
+    # The body to POST to it: the op's fields the request sent, `until` clamped to the plan's.
     body: dict[str, Any]
 
 

@@ -322,7 +322,9 @@ class AuthSettings(BaseModel):
     # (`server.auth.single_user`); under another, it names its org. Under
     # either, a code call that names no org takes code_org, or over MCP, when
     # it names no namespace either, its connection's code scope
-    # (X-Loom-Code-Scope); never the install's org.
+    # (X-Loom-Code-Scope); never the install's org. With neither, a read of
+    # one repository over MCP on a single-user server takes the org that
+    # holds every configured repository.
     # identity_provider=single-user forces auth off regardless.
     auth_required: bool = True
     # Where a call without a token that names no namespace lands on a single-user
@@ -1057,6 +1059,14 @@ class AuthSettings(BaseModel):
     # Removal entries of one org a read loads to decide which labelled rows to hide. Past
     # it every row that carries a removal is hidden from every reader (fails closed).
     label_removals_max: Annotated[int, LIVE] = Field(default=10_000, ge=100, le=1_000_000)
+    # Days a run's record of the namespaces it read is kept: a run begun within it may be
+    # continued (`run.begin` `parent_run`), and an older one reads as unknown. Rows carry
+    # their expiry from the write, so a change applies to rows written after it.
+    run_reads_retention_days: Annotated[int, LIVE] = Field(default=30, ge=1, le=365)
+    # Namespaces one write's label may name after its removals (the target, its default
+    # label, what the public or everyone in the org reaches). A wider label is refused
+    # (label_too_wide) rather than stored for almost nobody.
+    write_label_max_namespaces: Annotated[int, LIVE] = Field(default=16, ge=1, le=64)
 
     # ---- timeouts, budgets and caches ----
     # Seconds a machine issuer's discovery document (its JWKS URL) is cached.
@@ -1202,7 +1212,8 @@ class ClickHouseSettings(BaseModel):
     ch_batched_insert_wait_max_ms: Annotated[int, LIVE] = Field(default=50, gt=0, le=1000)
     # Longest wait, ms, of the usage-event flusher's ticks and shutdown drain, the
     # write-mark timer's flush and the read-receipt sender's inserts, which no request
-    # waits on, except run.retract_credit while a tick is already sending.
+    # waits on, except run.retract_credit, and a run.complete that waits for its labels,
+    # while a tick is already sending.
     ch_batched_insert_background_wait_max_ms: Annotated[int, LIVE] = Field(
         default=200, gt=0, le=5000
     )
@@ -1333,6 +1344,14 @@ class ClickHouseSettings(BaseModel):
     # Fewest rows a codes-first read rescores when LIMIT × multiplier is fewer; 0 = no
     # floor. At most 1000, ClickHouse's largest multiplier, which a LIMIT 1 read needs.
     vector_search_quantized_min_shortlist: Annotated[int, LIVE] = Field(default=90, ge=0, le=1000)
+    # Rows below which ClickHouse reads a range on one thread, sent on every vector-ranked
+    # read; 0 sends nothing, so the engine's default (163,840) applies.
+    vector_scan_concurrent_read_min_rows: Annotated[int, LIVE] = Field(
+        default=1024, ge=0, le=10_000_000
+    )
+    # Milliseconds of server time at which one statement of a document search's vector leg
+    # names the leg's read cold (`tier: cold` in coverage).
+    vector_cold_read_ms: Annotated[int, LIVE] = Field(default=150, ge=1, le=60_000)
     # Seconds between re-reads of which vector columns are coded and which
     # coded tables carry patch parts. A write that embeds reads again on its own
     # when the reading is older than a few seconds (codes_state.FRESH_READING_S).
@@ -1443,7 +1462,8 @@ class CodeSettings(BaseModel):
     # and no-op on a namespace without a git_head watermark or pending work.
     # --- repositories ---
     # The scalar repository entry's loom org; empty is never a default for a code.*
-    # request, which then must name its own.
+    # request, which then must name its own, but for a read of one repository over MCP
+    # with no token on a single-user server (`auth_required`).
     code_org: str = ""
     # The scalar entry's code namespace, used by a code.* request or `loom code` command
     # that names none; empty = the request must name one.
@@ -1665,6 +1685,8 @@ class CodeSettings(BaseModel):
     # derived from code_repo: `var/code_repos/<name>.git`.
     code_git_dir: str = ""
     # The scalar entry's fetch remote; empty = `https://github.com/<owner>/<name>.git`.
+    # A URL with a user name under `https://`, or a password under `https://` or
+    # `ssh://`, is refused: a token goes in `code_github_token`.
     code_git_remote: str = ""
     # The scalar entry's branch: the one the ingest worker fetches and indexes.
     code_git_branch: str = "main"
@@ -1862,6 +1884,7 @@ class CodeSettings(BaseModel):
     code_ingest_lanes: int = Field(default=1, ge=1, le=8)
     # Worker processes of a `loom code backfill` index phase that passes no
     # `--workers`. 0 = sized from the host's CPUs and free memory and the run's files.
+    # A LOOM_STORAGE=chdb run always uses one process.
     code_backfill_workers: int = Field(default=0, ge=0)
     # --- vector table compaction ---
     # A bulk `loom code` pass that wrote at least this many chunk rows ends by
@@ -2256,6 +2279,10 @@ class CodeSettings(BaseModel):
     # interpreter, so raising this barely shortens a heal (32 at once healed at
     # about the rate 4 does) and adds that much concurrent load on the cluster.
     code_extractor_rechunk_concurrency: int = 4
+    # Store where the code puts functions in tables, event emitters and lists, and the calls
+    # through them: at ingest, and for files indexed before, 2,000 a pass. Off writes, reads
+    # and retires no `loom.code_registrations` row.
+    code_registration_facts: bool = True
     # --- document anchors (the code_doc_anchors worker) -----------------------
     # Follow the code that documents' anchors name and mark the sections it changed. Off
     # stops both anchor passes; document writes still close and open the marks they cause.
@@ -2332,7 +2359,8 @@ class CodeSettings(BaseModel):
     code_graph_stats_unit_risk_budget_s: int = 2400
     # Fan-in at or above which the `uses` block says `skipped: hub` instead of
     # listing sites, and a review brief marks a touched function `hub` and reads its
-    # history after the others'. 0 = never.
+    # history after the others'. A changed function or constant that this many definitions
+    # outside tests use is not named on the memories linked to its callers. 0 = never.
     code_symbol_uses_hub_fan_in: int = 200
     # --- summary cards --------------------------------------------------------
     # Weekly LLM file/module summary cards (inputs_hash-gated).
@@ -3208,7 +3236,7 @@ REPLACES_CEILING: Final = 100
 # The most relations a namespace may ever register: knowledge_relations_max's ceiling.
 RELATIONS_CEILING: Final = 4_096
 # The most documents one `knowledge.get` may ever name in `items`: the wire bound of the
-# field and knowledge_fetch_max_items's ceiling.
+# field and the ceiling of knowledge_fetch_max_items and knowledge_links_traverse_max_seeds.
 FETCH_ITEMS_CEILING: Final = 200
 # The most top hits a search may ever ask to recheck live: the wire bound of
 # `recheck_permissions` and knowledge_search_recheck_max_items's ceiling.
@@ -3219,6 +3247,12 @@ RELATION_ATTRIBUTES_CEILING: Final = 64
 # The most linked items one search hit may ever carry: the wire bound of
 # `expand.links.limit` and knowledge_links_expand_max's ceiling.
 LINKS_EXPAND_CEILING: Final = 100
+# The most facet rules one source profile may ever declare: the wire bound of
+# `profile.facets` and knowledge_facet_rules_per_source_max's ceiling.
+FACET_RULES_CEILING: Final = 2_048
+# The most facet fields one search may ever count: the wire bound of `facet_counts` and
+# knowledge_facet_count_max_fields's ceiling.
+FACET_COUNT_FIELDS_CEILING: Final = 32
 
 
 class KnowledgeSettings(BaseModel):
@@ -3297,8 +3331,10 @@ class KnowledgeSettings(BaseModel):
     # How many passage authors, 1 to 200, a search hit's `locator.authors` lists;
     # `locator.authors_total` counts them all.
     knowledge_hit_authors_max: Annotated[int, LIVE] = Field(default=20, ge=1, le=200)
-    # The most documents, 1 to 200, one knowledge.get names in `items`; a call naming more
-    # is refused with 422 `limit_exceeded`, which names this setting.
+    # The most documents, 1 to 200, one knowledge.get reads of those it names in `items`.
+    # Without `links` a call naming more is refused with 422 `limit_exceeded`, which names
+    # this setting; with `links` a call may name up to knowledge_links_traverse_max_seeds,
+    # and those past this many are deferred under a `cap` cut whose `next` reads them.
     knowledge_fetch_max_items: Annotated[int, LIVE] = Field(
         default=20, ge=1, le=FETCH_ITEMS_CEILING
     )
@@ -3333,6 +3369,7 @@ class KnowledgeSettings(BaseModel):
     # Builds of a vector index that has never been ready running at once in the
     # deployment, 1 to 32, as each index's pass counts them when it begins; the others
     # wait as `queued`, oldest first. A rebuild that drops copies of rows takes no slot.
+    # Each namespace's copy back-fill into the coded copy takes one until it is ready.
     vector_index_builds_in_flight: Annotated[int, LIVE] = Field(default=2, ge=1, le=32)
     # Of those, builds of one org at once, 1 to 32.
     vector_index_builds_in_flight_per_org: Annotated[int, LIVE] = Field(default=1, ge=1, le=32)
@@ -3340,8 +3377,8 @@ class KnowledgeSettings(BaseModel):
     # managed service, whose part limit counts every table, the service's active parts
     # within 4 times this. A clustered copy gets partitions of its own only within it.
     vector_index_part_budget: Annotated[int, LIVE] = Field(default=2_500, ge=10, le=10_000)
-    # Live chunks a namespace must hold before knowledge.vector_search_set accepts
-    # `hnsw`: below it brute force is as fast.
+    # Live chunks from which a graph of a namespace's documents pays off: below it a scan
+    # is as fast, and a dry run of `hnsw` warns `below_min_size`.
     knowledge_vector_index_min_chunks: Annotated[int, LIVE] = Field(default=200_000, ge=0)
     # The default vector search method of documents: `exact`, `codes_first`, `hnsw` or
     # `ivf` (`ivf` once every live process serves it). Reported only: a search reads the
@@ -3382,7 +3419,9 @@ class KnowledgeSettings(BaseModel):
     # build's recall check raises it for the namespace.
     vector_ivf_codes_multiplier: Annotated[int, LIVE] = Field(default=50, ge=1, le=100)
     # The scan threshold of documents, 10,000 to 50,000,000: rows of one namespace past
-    # which its `ivf` coded copy is clustered and an `ivf` read's probes are cut to it.
+    # which its `ivf` coded copy is clustered and an `ivf` read's probes are cut to it,
+    # and the copy back-fill of an `hnsw` namespace trains its centroids first; also the
+    # most rows of the coded copies one search reads whole.
     vector_method_threshold_documents: Annotated[int, LIVE] = Field(
         default=2_200_000, ge=10_000, le=50_000_000
     )
@@ -3871,6 +3910,12 @@ class KnowledgeSettings(BaseModel):
     # at three quarters of it. At least 180: 90 for the sync, then 60 of read time for
     # one document's extraction and 30 for its writes before the deadline.
     knowledge_source_sync_max_pass_seconds: int = Field(default=600, ge=180)
+    # The smallest page a source's listing asks for after a page failed with a server error
+    # or no answer; at this size a failing page is asked again at the same size.
+    knowledge_page_size_floor: Annotated[int, LIVE] = Field(default=1, ge=1, le=100)
+    # Times one failing listing page is asked again, each at half the size before and never
+    # below knowledge_page_size_floor, before the listing is stuck there; 0: stuck at once.
+    knowledge_page_retries: Annotated[int, LIVE] = Field(default=6, ge=0, le=10)
     # Seconds the source governance worker waits after a pass that left work it could do
     # at once (what a released legal hold let go beyond one pass's share); a pass with
     # nothing left waits the worker's 900 s interval.
@@ -4009,10 +4054,11 @@ class KnowledgeSettings(BaseModel):
     # write keeps its strong links first; the rest are counted in the source's
     # `links_capped`, not stored.
     knowledge_links_per_item_max: Annotated[int, LIVE] = Field(default=2_000, ge=100, le=20_000)
-    # The links one read page takes per address key of an item, past the links a read
-    # wants, 10 to 100,000: a larger page reads a busy item in fewer statements.
+    # The visible links past which a node a links read reaches is a hub, listed and not
+    # walked through (an item read is always walked), and the links one read page takes per
+    # address key past the links a read wants, 10 to 100,000.
     knowledge_links_hub_degree: Annotated[int, LIVE] = Field(default=200, ge=10, le=100_000)
-    # The most nodes one links read answers, the item read included, 100 to 20,000; past
+    # The most nodes one links read answers, the items read included, 100 to 20,000; past
     # it the graph is cut with reason `nodes` and a `next` that reads on.
     knowledge_links_traverse_max_nodes: Annotated[int, LIVE] = Field(
         default=2_500, ge=100, le=20_000
@@ -4026,6 +4072,61 @@ class KnowledgeSettings(BaseModel):
     # Days a retired entity record still resolves its address, 1 to 3,650; a record
     # retired longer ago reads as absent.
     knowledge_entity_catalog_history_days: Annotated[int, LIVE] = Field(default=180, ge=1, le=3650)
+    # Open entity suggestions kept per namespace, 100 to 1,000,000; past it the oldest
+    # open suggestion is dropped and counted.
+    knowledge_entity_suggestions_max: Annotated[int, LIVE] = Field(
+        default=10_000, ge=100, le=1_000_000
+    )
+    # Suggestions a name-only entity mention gets at most, 1 to 10, best name score first.
+    knowledge_entity_name_candidates_max: Annotated[int, LIVE] = Field(default=4, ge=1, le=10)
+    # Seconds between entity suggestion passes, 60 to 86,400.
+    knowledge_entity_resolution_interval_seconds: int = Field(default=300, ge=60, le=86_400)
+    # Seconds the entity suggestion pass waits, instead of its interval, after a pass that
+    # left a namespace a full window or stopped at its deadline (1 to 300).
+    knowledge_entity_resolution_behind_interval_seconds: int = Field(default=15, ge=1, le=300)
+    # The most hops one links read walks, 1 to 4; a deeper `depth` is read at this one
+    # and named in `applied`.
+    knowledge_links_traverse_max_hops: Annotated[int, LIVE] = Field(default=3, ge=1, le=4)
+    # The most items one links read starts from, 1 to 200 (the wire bound of `items`); a
+    # `knowledge.get` with `links` and more `items` is refused with 422 `limit_exceeded`
+    # naming this setting.
+    knowledge_links_traverse_max_seeds: Annotated[int, LIVE] = Field(
+        default=50, ge=1, le=FETCH_ITEMS_CEILING
+    )
+    # The reference extractors one source profile runs, Loom's defaults it names included,
+    # 1 to 512; a profile past it is refused with 422 `extractors_max`.
+    knowledge_extractors_per_source_max: Annotated[int, LIVE] = Field(default=64, ge=1, le=512)
+    # The distinct extractor matches one item keeps, 10 to 10,000, in profile order: its
+    # extractors with a link or mention output share one allowance, the rest counted per
+    # item and extractor (`capped`), and those with a key output share another, the rest
+    # giving no key and counted in a dry run's totals (`key_capped`).
+    knowledge_extractor_matches_per_item_max: Annotated[int, LIVE] = Field(
+        default=500, ge=10, le=10_000
+    )
+    # The facet values one item holds over all its profile's facet rules, 8 to 1,024; the
+    # rest are dropped and counted under their rule (`cap`).
+    knowledge_facets_per_item_max: Annotated[int, LIVE] = Field(default=64, ge=8, le=1_024)
+    # The facet rules one source profile declares, 1 to 2,048; a profile past it is
+    # refused with 422 `facet_rules_max`.
+    knowledge_facet_rules_per_source_max: Annotated[int, LIVE] = Field(
+        default=256, ge=1, le=FACET_RULES_CEILING
+    )
+    # The frontmatter properties a document's `properties` hold, 1 to 256; the rest are
+    # listed in its skipped properties.
+    knowledge_frontmatter_properties_max: Annotated[int, LIVE] = Field(default=32, ge=1, le=256)
+    # The facet fields one search's `facet_counts` may name, 1 to 32; more is refused with
+    # 422 `limit_exceeded` naming this setting.
+    knowledge_facet_count_max_fields: Annotated[int, LIVE] = Field(
+        default=8, ge=1, le=FACET_COUNT_FIELDS_CEILING
+    )
+    # The values a search's facet counts list per field, most frequent first, 1 to 1,000;
+    # the rest sum in `other_count`. A larger `facet_values` is served at this value.
+    knowledge_facet_count_max_values: Annotated[int, LIVE] = Field(default=50, ge=1, le=1_000)
+    # The distinct access lists of mirrored items one facet count checks, 64 to 20,000; the
+    # items of the rest are left out, and coverage names leg `facet_counts` partial.
+    knowledge_facet_count_access_lists_max: Annotated[int, LIVE] = Field(
+        default=1_000, ge=64, le=20_000
+    )
 
     def document_extractor_routes(self) -> dict[str, str]:
         """The operator's per-format extractor URLs, format or media type → URL;
@@ -4426,18 +4527,18 @@ class MemorySettings(BaseModel):
     # (status 'rejected', excluded from search). 0 = off: negatives stay
     # audit-only.
     memory_negative_demote_threshold: int = 0
-    # Recall-equivalents one `used` event (run.complete memories_used,
-    # memory.outcome "used") adds to search-side reinforcement; the boost
-    # follows use, not exposure. 0 = recorded, not reinforcing.
+    # What one `used` event (run.complete memories_used, memory.outcome "used")
+    # adds to a memory's reinforcement count, where a positive memory.outcome
+    # adds 1 and being returned adds nothing. 0 = recorded, not reinforcing.
     memory_used_reinforcement_weight: int = 2
-    # Recall-equivalents one `harm` event (a relied-on row in a run that ended
-    # badly) subtracts. Floored at the write-time base: harm cancels earned
+    # What one `harm` event (a relied-on row in a run that ended badly)
+    # subtracts. Floored at the write-time base: harm cancels earned
     # reinforcement, never ranks below cosine and never deletes. None = the
     # `used` weight; 0 = counted in memory.health, not charged.
     memory_harm_reinforcement_weight: int | None = None
-    # Recall-equivalents one `used_cited` event (memory.ask crediting the keys
-    # its answer cited) adds; `used` stays for labels an agent wrote. None =
-    # the `used` weight; 0 = recorded, not ranking.
+    # What one `used_cited` event (memory.ask crediting the keys its answer
+    # cited) adds; `used` stays for labels an agent wrote. None = the `used`
+    # weight; 0 = recorded, not ranking.
     memory_used_cited_reinforcement_weight: int | None = None
     # Days a consumer's closer keeps its run-less reads credited.
     memory_reinforcement_closer_window_days: int = 14
@@ -4801,6 +4902,13 @@ class MemorySettings(BaseModel):
     memory_expiry_sweep_interval_seconds: int = 300
     # Expired rows one sweep pass applies.
     memory_expiry_sweep_batch_size: int = 500
+    # Seconds between passes of the automatic clean-up, which expires at most 50 memories a
+    # UTC day in each namespace that turned it on (`clean_up_auto`).
+    memory_clean_up_interval_s: int = Field(default=86400, ge=3600)
+    # Seconds the automatic clean-up waits, instead of `memory_clean_up_interval_s`, after a
+    # pass that left namespaces for the next one: 500 done, or the pass's time over (1 to
+    # 3600).
+    memory_clean_up_behind_interval_s: int = Field(default=300, ge=1, le=3600)
     # `demote` multiplies confidence by this factor, never below
     # `memory_expiry_demote_floor`.
     memory_expiry_demote_factor: float = 0.5
@@ -5650,9 +5758,10 @@ class MemorySearchSettings(BaseModel):
         CaseFolded,
         LIVE,
     ] = "semantic"
-    # Weight of the decayed-reinforcement rank term (recalls and positive
-    # memory.outcome signals, fading with time since last reinforcement).
-    # 0 disables; the term is capped below relevance.
+    # Weight of the decayed-reinforcement rank term (reported use, citations and
+    # positive memory.outcome signals, fading with time since the last one), in
+    # every search mode but semantic. 0 disables; the term is capped below
+    # relevance.
     memory_search_reinforcement_weight: Annotated[float, LIVE] = 0.15
     # Additive penalty on rows tagged `sensitivity:medium|high` unless the
     # query has contact intent. 0.0 disables.
@@ -5702,11 +5811,13 @@ class MemorySearchSettings(BaseModel):
     memory_search_floor_mode: Annotated[
         Literal["readmit", "ids_only", "drop"], CaseFolded, LIVE
     ] = "readmit"
-    # Per-attempt bound (seconds) on every embed a memory search makes and on a knowledge
-    # search's query embed. After the retries a query embed answers 503 EMBED_TIMEOUT
+    # Per-attempt bound (seconds) on every embed a memory search makes, on a knowledge
+    # search's query and rewrite embeds and on the query embed of `loom_search`'s catalogue
+    # section. After the retries a query embed answers 503 EMBED_TIMEOUT
     # (memory.ask drops its knowledge read), a side leg's embed (sub-query, set-expansion
     # phrase, date-difference operand) drops its leg, and an entity's embed drops that
-    # entity's boost. 0 = unbounded.
+    # entity's boost. `local:qwen3-0.6b`'s query lane keeps a cancelled try's inference,
+    # and its vector, for the retry for one bound. 0 = unbounded.
     memory_search_embed_bound_s: Annotated[float, LIVE] = 2.5
     # Retries of a search's embed after a timed-out first attempt, each bounded by
     # `memory_search_embed_bound_s`.
@@ -5984,12 +6095,15 @@ class MemoryWebhookSettings(BaseModel):
 
 # ===== Model ==================================================================
 
-# `local:<alias>` embedding models: alias -> (Hugging Face id, the width it emits).
-# `local` alone is DEFAULT_LOCAL_EMBEDDING_MODEL.
+# `local:<alias>` embedding models: alias -> (fastembed's name for the model, the width it
+# emits). The name is the one fastembed lists or registers it under, not always a Hugging
+# Face repository id. `local` alone is DEFAULT_LOCAL_EMBEDDING_MODEL.
 LOCAL_EMBEDDING_MODELS: dict[str, tuple[str, int]] = {
     "bge-small": ("BAAI/bge-small-en-v1.5", 384),
     "bge-base": ("BAAI/bge-base-en-v1.5", 768),
     "minilm": ("sentence-transformers/all-MiniLM-L6-v2", 384),
+    "qwen3-0.6b": ("Qwen/Qwen3-Embedding-0.6B-Q", 1024),
+    "arctic-m-v2": ("loom/arctic-m-v2", 768),
 }
 DEFAULT_LOCAL_EMBEDDING_MODEL = "bge-small"
 
@@ -6057,7 +6171,9 @@ class ModelSettings(BaseModel):
     local_rerankers: str = DEFAULT_LOCAL_RERANK_MODEL
     # Texts per local ONNX inference batch; smaller values reduce peak memory.
     # Every input is still embedded, in order; this does not limit input count or length.
-    # `loom code backfill --embed` embeds one text per inference whatever this says.
+    # A model with a pinned token budget (`local:qwen3-0.6b`) splits a batch to fit it.
+    # `loom code backfill --embed` embeds one text per inference whatever this says, except
+    # with such a model.
     local_embedding_batch_size: int = Field(default=16, ge=1)
 
     @field_validator("local_rerankers")
@@ -6485,10 +6601,12 @@ class ObservabilitySettings(BaseModel):
     # Scales every op's p99 budget (OP_BUDGETS_P99_MS in server/settings/catalog.py,
     # tuned for local CH) at the comparison site, and sets the entity identity read's
     # timeout (50 ms times this; past it a read matches names as written and lists
-    # identity_unavailable) and the upstream notes read's (50 ms times this; past it a
-    # read lists no upstream change and names upstream_unavailable). Set e.g. 20.0 on
-    # Cloud so SLO alerts don't fire on baseline RTT, name-matching reads keep their
-    # clusters and reads name changed upstreams.
+    # identity_unavailable), the upstream notes read's (50 ms times this; past it a
+    # read lists no upstream change and names upstream_unavailable) and the one that
+    # confirms names_replaced (100 ms times this; past it a read leaves the field out and
+    # names names_replaced_unread). Set e.g. 20.0 on Cloud so SLO alerts don't fire on
+    # baseline RTT, name-matching reads keep their clusters and reads name changed
+    # upstreams.
     latency_budget_multiplier: float = 1.0
     # JSON map {op: ms | "<n>x"} over the op budgets table (OP_BUDGETS_P99_MS in
     # server/settings/catalog.py): an integer replaces that op's budget, "3x"
@@ -7744,10 +7862,15 @@ class ProviderSettings(ModelSettings):
         return "" if host in self.gateway_hosts() else host or "(none)"
 
     def gateway_refusal(
-        self, changes: Mapping[str, Any] | None = None, *, local_llm_root: str = ""
+        self,
+        changes: Mapping[str, Any] | None = None,
+        *,
+        local_llm_root: str = "",
+        hosts: bool = True,
     ) -> str:
         """Why these settings, with `changes` (a dashboard configuration) over
-        them, would send a model call off the gateway; "" when none would."""
+        them, would send a model call off the gateway; "" when none would.
+        Without `hosts`, a refusal names the setting and not the host it found."""
         why = self.gateway_required_by()
         if not why:
             return ""
@@ -7773,11 +7896,13 @@ class ProviderSettings(ModelSettings):
                         if field == "local_llm_base_url"
                         else "the saved embedding base URL"
                     )
-                return f"{why} needs {what} at a host in LOOM_INFERENCE_GATEWAY_HOSTS, not {host}"
+                found = f", not {host}" if hosts else ""
+                return f"{why} needs {what} at a host in LOOM_INFERENCE_GATEWAY_HOSTS{found}"
         host = self.off_gateway(v["inference_token_url"]) if v["inference_token_url"] else ""
         if host:
+            found = f"{host}, " if hosts else ""
             return (
-                f"LOOM_INFERENCE_GATEWAY_HOSTS does not list {host}, the host of "
+                f"LOOM_INFERENCE_GATEWAY_HOSTS does not list {found}the host of "
                 "LOOM_INFERENCE_TOKEN_URL: the token exchange goes to the gateway too"
             )
         for name, url in rerank_endpoint_map(self.rerank_endpoints_json).items():
@@ -8295,6 +8420,11 @@ class StorageSettings(BaseModel):
     # the longest backup retention. Read at startup.
     governance_journal_object_lock_days: int = Field(default=400, ge=1, le=36_500)
 
+    # ---- native backups ----
+    # Where `loom backup run` writes: `s3:<named collection>` (the deployment's own bucket)
+    # or `disk:<backup disk>`. Empty: `loom backup run` refuses. Read at startup.
+    backup_destination: str = ""
+
     # Opt-in retention, applied as idempotent ALTER TABLE MODIFY TTL by
     # server/storage/retention_overrides.py: a retention_*_days setting deletes a table's
     # rows older than that many days, at the first TTL merge of their partition after
@@ -8369,9 +8499,6 @@ class StorageSettings(BaseModel):
     # Lengthened namespaces of one org a table's hold list carries at once; a
     # lengthening past it answers 503 with a Retry-After until the next hold restamp.
     retention_hold_pairs_per_org: Annotated[int, LIVE] = Field(default=500, ge=1, le=2_000)
-    # Seconds a lightweight update's patch part may stay unfolded before the restamp
-    # worker recalculates its partition, which folds it into the parts.
-    retention_patch_fold_age_s: Annotated[int, LIVE] = Field(default=604_800, ge=86_400)
 
     # Opt-in tiering, applied as idempotent ALTER TABLE MODIFY TTL by
     # server/storage/retention_overrides.py: a tiering_*_warm_days setting moves a table's
@@ -8467,7 +8594,8 @@ class StorageSettings(BaseModel):
     # head once it settles (a write whose commit answer was lost, a sensitivity relabel's
     # close of its owed facts, by the sweep or the projection repair) waits on each head's
     # lock, and how long a read that drops a knowledge head ClickHouse no longer backs waits
-    # for its namespace's lock before it leaves the head to a later read.
+    # for each lock it takes (its namespace's, its org's rows) before it leaves the head to
+    # a later read.
     pg_commit_lock_timeout_ms: int = Field(default=2000, ge=1)
     # Milliseconds a memory.set or memory.bulk_set keeps re-reaching its verdict while
     # writes commit in its namespace (each round adds only those writes) before answering
@@ -8597,6 +8725,20 @@ class StorageSettings(BaseModel):
     # Document ids an erasure reads from ClickHouse per statement, and keeps as deletion
     # evidence per insert: what one page of a large scope holds in memory.
     pg_erasure_evidence_page_rows: int = Field(default=10_000, ge=1)
+    # Seconds after an org's content key retirement was claimed before its next one is, so
+    # the key deletes of an interval share one re-wrap of the org's keys; an org's first
+    # deletes after a quiet interval are claimed at once.
+    pg_content_key_retire_interval_s: Annotated[int, LIVE] = Field(default=86_400, ge=60)
+    # Bytes of WAL a second a content key retirement's statements write at most, measured
+    # from their own plans (the standbys absorb it under synchronous replication).
+    pg_content_key_rewrap_wal_bytes_per_second: Annotated[int, LIVE] = Field(
+        default=8_388_608, ge=65_536
+    )
+    # Bytes a second a content key retirement's statements read from outside shared buffers
+    # at most, measured from their own plans.
+    pg_content_key_rewrap_read_bytes_per_second: Annotated[int, LIVE] = Field(
+        default=33_554_432, ge=65_536
+    )
     # Heads and revisions one transaction of an erasure's Postgres step removes. Each page
     # holds the scope's refusal locks, and a user page those of the namespaces it removes
     # rows from, so a page should end well inside pg_commit_lock_timeout_ms, which a
@@ -8633,6 +8775,17 @@ class StorageSettings(BaseModel):
                 "LOOM_DOCUMENT_S3_PREFIX must be non-empty, with no leading or trailing '/'"
             )
         return self
+
+    @field_validator("backup_destination")
+    @classmethod
+    def _check_backup_destination(cls, v: str) -> str:
+        from server.core.backup_groups import DESTINATION_RE
+
+        if v and not DESTINATION_RE.fullmatch(v):
+            raise ValueError(
+                "LOOM_BACKUP_DESTINATION must be s3:<named collection> or disk:<backup disk>"
+            )
+        return v
 
     @model_validator(mode="after")
     def _check_governance_journal_store(self) -> StorageSettings:
@@ -9982,6 +10135,10 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # set-aside requirement, 16 statements) measured p50 250-275 ms and p99 279-412 ms
     # over 200 calls.
     "memory.chain": 500,
+    # Three grouped reads side by side (a namespace's heads against its usage events, 90
+    # days of its read receipts and its served days), each kept 10 minutes; a page of a
+    # kept group is one keyed read of its heads.
+    "memory.clean_up": 2000,
     # 6 ALTER UPDATEs against bounded scopes.
     "memory.clear": 600,
     "memory.consolidate": 15000,
@@ -10038,6 +10195,15 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # One FINAL scan filtered by array predicates;
     # it sits on the PreToolUse path, so the hook bounds it at 3 s anyway.
     "memory.for_file": 150,
+    # The head by id (two statements), the memory's open changes and their heads (three),
+    # the accepted text, then the revision as memory.update_by_id prices it, the decision
+    # row with its fence and policy reads (six) and two audit rows: fourteen statements
+    # beside the revision, at a 40 ms statement p99.
+    "memory.change_request_decide": 800,
+    # One grouped FINAL read of the open changes (at most 200 wait), their memories' heads
+    # (two statements), the versions three kinds of change are compared with, and the texts
+    # of one page.
+    "memory.change_requests": 300,
     # One aggregation over the versions of a page's keys, and one over the whole window
     # on the first page of a read (measured by tests/integration/test_memory_changes.py).
     "memory.changes": 1500,
@@ -10050,11 +10216,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "memory.import": 30000,
     # ~50 sections × per-section memory.set; embed-on-write dominates.
     "memory.import_curated": 30000,
-    # One embed_many over at most 256 chunks and two synchronous inserts, after the reads
-    # that leave out what a previous deletion refuses, one for the chunks and one for the
-    # digests: a probe for each `(org, namespace, user_id)` group of the items when nothing
-    # is refused, about 2 * log2(n) more for each refused item of n, so a call with many
-    # refused items exceeds this budget.
+    # Before embedding up to 256 chunks and writing two batches, check chunks and digests
+    # per user. A group with several items and a match needs one more batched check.
     "memory.import_evidence": 30000,
     # Eight reads per view (two of them the citation read, by sort key), the ledger and
     # the namespace's retention, plus the guide, the categories, the access check and,
@@ -10079,6 +10242,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # One memory.set (its budget is 200) plus the redirect version, its mirror
     # restamp and the chunk tombstones.
     "memory.move": 400,
+    # One memory.set with its conflict check, the note's retirement in the same insert and
+    # its vectors' and chunks' tombstones; not measured.
+    "memory.move_to_team": 500,
     "memory.outcome": 200,
     "memory.outcome_run": 500,
     "memory.outline": 250,
@@ -10132,6 +10298,11 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # each identity-scoped point-lookups.
     "memory.stack": 200,
     "memory.statuses": 80,
+    # The memory by id or by key (three statements), the version the agent read, the
+    # memory's own requests, the count of the open ones when it is over 10 s old (a grouped
+    # read and two for the heads), one insert with its fence and policy reads (six) and the
+    # audit row: fifteen statements at a 40 ms statement p99.
+    "memory.suggest_change": 600,
     # One FINAL read of at most 500 pending suggestions, their count beside the two reads
     # of their ends by id, then the kind suggestions an evidence link needs.
     "memory.suggestions": 300,
@@ -10406,6 +10577,12 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # (15 ms) and the clock read (4 ms). Under the Postgres authority the claim is a row
     # lease, and the save's measured p50 rose by about 25 ms.
     "session.brief_save": 800,
+    # Priced, not measured: about ten reads of one session's rows through the session and run
+    # indexes, its cost and its memories side by side.
+    "session.receipt": 800,
+    # Priced, not measured: the caller's rows of the 30-day run state table and one count of
+    # the page's receipts.
+    "session.list": 300,
     # No statement: the content rules read at most 400,000 bytes of text (a package over a
     # size limit is refused without them), off the event loop.
     "skill.check": 150,
@@ -10546,7 +10723,11 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # 86 ms for code.impact, the leg's own p99 51 and 75 ms, and each leg statement's p99
     # at most 15 ms. The fixture's statements read at most 52 rows, so each shape is the
     # op's own budget plus 500 ms for the leg over a larger group.
-    "code.callers": {"group": 900},
+    # "working_tree": a call that sends the edited files of a checkout (`working_files`),
+    # with or without a group: up to `pr_overlay.WORKING_PARSE_WINDOW_S` of parsing, then
+    # the reads of the changed files' index rows, before the op's own walk. Not measured.
+    "code.callees": {"working_tree": 2000},
+    "code.callers": {"group": 900, "working_tree": 2000},
     # "lead": the answer with its `lead` block (docs/features/code-index/operations.md).
     # Not measured; a leg past it reads `unread: deadline`. Raise it with a multiplier in
     # `latency_budget_overrides` (`{"code.symbol": "2x"}`), which scales every shape.
@@ -10559,8 +10740,11 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
         "lead": 1000,
         "message": 2000,
     },
-    # "group": as code.callers' above.
-    "code.impact": {"group": 2000},
+    # "group" and "working_tree": as code.callers' above.
+    "code.impact": {"group": 2000, "working_tree": 2500},
+    # "working_tree": as code.callers' above; no walk, one read of the file's index rows.
+    # Not measured.
+    "code.outline": {"working_tree": 1200},
     # "prefix_bundle": a scope bundle the request built on a miss in the per-commit cache:
     # the files, their outlines (one read per 200 files), up to ten caller counts four at a
     # time and one `git cat-file` of up to 8 MB. A 2,000-file directory of a 25,000-file
@@ -10577,7 +10761,10 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # fixture, a stored brief read in call order measured p99 103 ms (94 ms in the trivial
     # tier, which has no rationale read of its own) against 100 ms (20 ms) in the stored
     # order; the fixture's conventions call had no mirror to read. A miss was not measured.
-    "code.review_brief": {"reading": 9500},
+    # "working_tree": the brief of a checkout's edits, in either order, which is always
+    # built: the reading shape, then the parse window of its one overlay read and that
+    # read's index rows. Not measured.
+    "code.review_brief": {"reading": 9500, "working_tree": 12000},
     "code.search": {
         "group": 3500,
         "hybrid": 1500,
@@ -10586,13 +10773,18 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # A lookup ranked by the change at hand (near_paths / pr_number) reads the
     # PR's files and the candidates' neighbourhoods; the compact uses block adds a
     # mention leg. Each is priced from its served p99; `lead` and `group` are described
-    # above.
+    # above. "working_tree": the parse of the edited files, then the lookup and its `lead`
+    # block in what is left. Not measured.
     "code.symbol": {
         "group": 3500,
         "lead": 600,
         "ranked": 3000,
         "uses_brief": 1500,
+        "working_tree": 1200,
     },
+    # "working_tree": as code.callers' above; the citations are judged twice, on the index
+    # and on the text sent. Not measured.
+    "code.verify_citations": {"working_tree": 2500},
     # "document_rules": a child of a collection holding document rules, which copies them
     # under the rules lease with one waited insert. Not measured.
     "collection.create": {"document_rules": 150},
@@ -10663,13 +10855,25 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # document it served from its source: the reads, then one upstream read of each
     # document served, side by side, each stopped at the default
     # `knowledge_live_search_timeout_s` (5 s). Not measured.
-    # "links": a read with `links`, of any document: the reader's scope (its fan-out, its
-    # mirror plan and its label scope), the relation index and the item's own aliases,
-    # then for each page of its links one end read per 128 address keys, one alias read,
-    # the head reads of their ends and asserters and the access checks of mirrored
-    # copies, and one read of the served nodes' source kinds. Priced at the bound the
-    # slow-tier test holds a 120-link read to at p95; not measured at p99.
-    "knowledge.get": {"discussion": 50, "turns": 60, "items": 1600, "fresh": 5100, "links": 300},
+    # "links": a read of one document with `links` at depth 1: the reader's scope (its
+    # fan-out, its mirror plan and its label scope), the relation index and the item's own
+    # aliases, then for each page of its links one end read per 128 address keys, one
+    # alias read, the head reads of their ends and asserters and the access checks of
+    # mirrored copies, and one read of the served nodes' source kinds. Priced at the bound
+    # the slow-tier test holds a 120-link read to at p95; not measured at p99.
+    # "links_walk": the same read walked over two hops or more: each hop reads the links
+    # of the nodes the hop before reached, which decide its hubs, as a depth-1 read reads
+    # the item's, up to `knowledge_links_traverse_max_nodes` nodes. Priced at the bound
+    # bench/link_reads.py holds a 3-hop walk to at p95; not measured at p99. A read of
+    # several documents with `links` is priced as "items".
+    "knowledge.get": {
+        "discussion": 50,
+        "turns": 60,
+        "items": 1600,
+        "fresh": 5100,
+        "links": 300,
+        "links_walk": 1000,
+    },
     # "directory": a folder (`delimiter`): one aggregation over the keys under the prefix,
     # then up to 500 keyed rows and their chunk counts. Not measured.
     # "deleted": a page of deleted documents (`deleted_only`): the page, its removal
@@ -10707,7 +10911,11 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # "rewrite": a curator draft's rewrite, which holds one `memory.set` of the reviewer's
     # text: that op's 250 ms on the review's 150 ms. Not measured.
     "learnings.review": {"rewrite": 400},
-    "memory.bulk_get": {"audited": 130},
+    # "code_links": a served row names an indexed repository, so the code links of the rows
+    # were read last, within 250 ms (`code_state.WITHIN_S`). Priced as that wait on top of
+    # the op's largest shape it can follow: "audited" here, the base budget for memory.list,
+    # "audited_decision" for memory.get_by_id, rounded up. Not measured.
+    "memory.bulk_get": {"audited": 130, "code_links": 380},
     # "own_namespaces": the caller's other namespaces were read too, beside the base scan
     # and within their own 500 ms bound (a deployment whose default scope is all_mine).
     # "documents": the covering sections were read beside the memory reads, within their
@@ -10787,32 +10995,40 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # guidance's measured increase on the "decision" shape, 15 ms on memory.get_by_id
     # (86 ms) and 30 ms on memory.get, inside 150 ms; it is not measured with the
     # guidance on.
+    # "private": a miss in the namespace of a person whose own private notes were asked for
+    # the key, whether they hold one or not: that read is cut at 300 ms
+    # (`private_notes.READ_S`), on top of the base budget. Not measured.
     "memory.get": {
         "audited": 75,
         "decision": 90,
         "audited_decision": 140,
         "decision_reviews": 150,
+        "private": 325,
     },
     "memory.get_by_id": {
         "audited": 100,
         "decision": 105,
         "audited_decision": 155,
         "decision_reviews": 150,
+        "code_links": 410,
     },
     "memory.history": {"audited": 130},
     # "past_time": a page at another time, read from the version history (measured by
-    # tests/integration/test_past_time_list_scale.py).
-    "memory.list": {"past_time": 1500},
+    # tests/integration/test_past_time_list_scale.py). "code_links": as memory.bulk_get's;
+    # a page at another time reads no link. "private": the caller's own private notes were
+    # listed beside the page, cut at 300 ms (`private_notes.READ_S`). Not measured.
+    "memory.list": {"past_time": 1500, "code_links": 400, "private": 400},
     # "definition": the namespace's claim around the name check and the writes.
     "memory.promote": {"definition": 150},
     # "citations": a page whose proposals cite documents, which adds one quote check of at
     # most 50 stored tokens under the caller's token: the listing's 400 ms and the
     # check's 300 ms.
     "memory.proposals": {"citations": 700},
-    # "kinds" of these five: as memory.bulk_set's. memory.move's "webhook_kinds": its
+    # "kinds" of these six: as memory.bulk_set's. memory.move's "webhook_kinds": its
     # source's tombstone announced to a webhook after the hook, as memory.delete's.
     "memory.restore": {"undo": 130, "webhook": 130, "kinds": 2800},
     "memory.move": {"kinds": 3100, "webhook_kinds": 3150},
+    "memory.move_to_team": {"webhook": 550, "kinds": 3200, "webhook_kinds": 3250},
     "memory.set": {"kinds": 2950},
     "memory.clear": {"kinds": 3300},
     "namespace.rollback": {"kinds": 12700},
@@ -10842,8 +11058,10 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # check, its review records, the record insert and the attestation write. 200 repeats
     # by one person against a local server, after 20 warm-up calls, measured p99 309 ms,
     # where 100 verifies of a semantic row on the same server measured p99 231 ms: the
-    # decision's share is about a third over the base budget's work.
-    "memory.verify": {"decision": 180},
+    # decision's share is about a third over the base budget's work. "code_links": the
+    # memory names an indexed repository, so its code links were read before the write, for
+    # `marks_cleared`: memory.bulk_get's wait on top of "decision". Not measured.
+    "memory.verify": {"decision": 180, "code_links": 430},
     # "period": the two blocks and the counts pass of memory.changes over the whole
     # window, held to that op's budget.
     "namespace.history_coverage": {"period": 1500},
@@ -10882,6 +11100,16 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # to 18 million when the oldest began 20 or 25 days ago; it takes 820 to 900 ms at
     # p50 and 1,020 ms at most with 5,000 active runs, 380 to 470 ms at p50 with 1,000.
     "run.active": {"presence": 800, "intents": 1500},
+    # "recorded": a begin whose run's reads are recorded (docs/features/runs.md) writes the
+    # run's begin row before its run row, one insert a majority of the replicas hold
+    # before it returns, then reads it back with sequential consistency; a supplied id
+    # first reads whether another run family began it, and its own id's too when one did.
+    # "parent": a recorded begin with `parent_run` also reads the parent's begin row (and
+    # the bot row of a parent another family's bot began), then the parent rows of the
+    # run's chain one level a read, one level for each run it continues (16 at most), and
+    # writes the parent row, a second such insert, once the begin row reads back as its
+    # family's. Priced from their statements over the base begin; not measured.
+    "run.begin": {"recorded": 500, "parent": 1000},
     "session.brief_save": {
         "model": 90000,
     },

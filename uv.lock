@@ -928,6 +928,7 @@ lemma = [
 ]
 local-embedder = [
     { name = "fastembed" },
+    { name = "onnxruntime" },
     { name = "pillow" },
     { name = "tokenizers" },
 ]
@@ -953,7 +954,7 @@ requires-dist = [
     { name = "boto3", marker = "extra == 'aws'", specifier = ">=1.36" },
     { name = "boto3", marker = "extra == 'ingest'", specifier = ">=1.36" },
     { name = "build", marker = "extra == 'dev'", specifier = ">=1.0" },
-    { name = "clickhouse-connect", specifier = ">=1.7" },
+    { name = "clickhouse-connect", specifier = ">=1.14.0" },
     { name = "clickhouse-loom-server", extras = ["aws"], marker = "extra == 'dev'" },
     { name = "clickhouse-loom-server", extras = ["extractor"], marker = "extra == 'dev'" },
     { name = "clickhouse-loom-server", extras = ["transcriber"], marker = "extra == 'dev'" },
@@ -978,6 +979,7 @@ requires-dist = [
     { name = "numpy", specifier = ">=1.26" },
     { name = "numpy", marker = "extra == 'transcriber'", specifier = ">=2.5,<3" },
     { name = "onnx-asr", marker = "extra == 'transcriber'", specifier = ">=0.13,<0.14" },
+    { name = "onnxruntime", marker = "extra == 'local-embedder'", specifier = ">=1.23" },
     { name = "onnxruntime", marker = "extra == 'transcriber'", specifier = "==1.32.0" },
     { name = "opentelemetry-api", specifier = ">=1.46.1" },
     { name = "opentelemetry-exporter-otlp-proto-http", specifier = ">=1.27" },
@@ -1011,7 +1013,7 @@ requires-dist = [
     { name = "sqlglot", marker = "extra == 'extractor'", specifier = ">=30.27,<31" },
     { name = "tenacity", specifier = ">=9.0" },
     { name = "tokenizers", marker = "extra == 'local-embedder'", specifier = ">=0.23.2" },
-    { name = "tree-sitter", marker = "extra == 'code'", specifier = ">=0.23" },
+    { name = "tree-sitter", marker = "extra == 'code'", specifier = ">=0.25" },
     { name = "tree-sitter-bash", marker = "extra == 'code'", specifier = ">=0.23" },
     { name = "tree-sitter-c-sharp", marker = "extra == 'code'", specifier = ">=0.24" },
     { name = "tree-sitter-cpp", marker = "extra == 'code'", specifier = ">=0.23" },

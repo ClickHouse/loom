@@ -39,7 +39,7 @@ from server.core.errors import (
 )
 from server.core.naming import named
 from server.identity.app.request_scope import request_scope
-from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
+from server.identity.domain.read_scope import ReadFilters
 from server.llm import customer
 from server.memory.api.models_session_brief import (
     SessionBriefCloseInput,
@@ -55,6 +55,7 @@ from server.memory.api.models_session_brief import (
     SessionBriefStats,
     SessionBriefSummary,
 )
+from server.memory.app import private_echo
 from server.memory.domain import session_brief as sb
 from server.memory.domain import session_brief_render as sb_render
 from server.memory.domain.extraction_policy import with_policy
@@ -400,6 +401,35 @@ def _already_saved(inp: SessionBriefSaveInput, live: dict[str, Any]) -> bool:
     )
 
 
+async def _without_private_echoes(
+    inp: SessionBriefSaveInput, prev: sb.BriefSections | None
+) -> tuple[SessionBriefSaveInput, sb.BriefSections | None]:
+    """`inp` and the stored sections `prev` without what they repeat of the caller's private
+    notes: a brief is the team's to read, and its stored text may be older than the note."""
+    texts = (inp.events, inp.sections)
+    cut = await private_echo.unechoed(inp.org, inp.namespace, texts)
+    if cut is texts:
+        return inp, prev
+    events, sections = cut
+    events = [e for e in events if e.text or e.path]
+    sent = inp.model_copy(update={"events": events, "sections": sections})
+    return sent, await _unechoed_sections(inp, prev) if prev else None
+
+
+async def _unechoed_sections(
+    inp: SessionBriefSaveInput, sections: sb.BriefSections
+) -> sb.BriefSections:
+    """`sections` without what they repeat of the caller's private notes. Sections are
+    compared with others once both are cut, or a text the cut alone changed would read as
+    this save's change."""
+    cut = await private_echo.unechoed(inp.org, inp.namespace, sections)
+    if cut is sections:
+        return sections
+    kept = sb.overlay_sections(None, cut)  # which leaves out an item with no text
+    summary = {f: getattr(cut, f) for f in ("client_summary", "client_summary_at")}
+    return kept.model_copy(update=summary)
+
+
 def _unchanged(key: str, live: dict[str, Any] | None, reason: str) -> SessionBriefSaveOutput:
     return SessionBriefSaveOutput(
         brief_key=key,
@@ -410,17 +440,19 @@ def _unchanged(key: str, live: dict[str, Any] | None, reason: str) -> SessionBri
     )
 
 
-def _next_row(
+async def _next_row(
     inp: SessionBriefSaveInput,
     key: str,
     stored_key: str,
     *,
     base: dict[str, Any] | None,
+    prev: sb.BriefSections | None,
     head: dict[str, Any] | None,
     rev: _Revision,
 ) -> tuple[SessionBriefSaveOutput, dict[str, Any] | None]:
     """The answer and the row to insert (None: nothing to write) for `rev`, built on
-    the `base` row read before the model calls, against the `head` read under the claim.
+    the `base` row read before the model calls, whose sections `prev` holds as `rev` was
+    built on them (`_unechoed_sections`), against the `head` read under the claim.
     A head that moved since is rebased onto. A live base whose brief the head read shows
     deleted, or deleted and created again, refuses, so its content is not revived."""
     from server.memory.app.provenance import writer_actor
@@ -439,8 +471,8 @@ def _next_row(
         if _already_saved(inp, live):
             return _unchanged(key, live, "already-saved"), None
         sections = sb.rebase_sections(
-            sb_render.sections_from_json(live["sections"]),
-            sb_render.sections_from_json(live_base["sections"]) if live_base else None,
+            await _unechoed_sections(inp, sb_render.sections_from_json(live["sections"])),
+            prev,
             rev.sections,
             files_written=bool(inp.sections and inp.sections.files),
         )
@@ -540,7 +572,7 @@ async def handle_session_brief_save(inp: SessionBriefSaveInput) -> SessionBriefS
             detail={"code": "BAD_BRIEF_KEY", "message": "user_id or session_id is too long"},
         )
     # The stored key names its owner, so the row under it is the caller's own.
-    base = await repo.current(ch, inp.org, inp.namespace, stored_key, scope=WHOLE_NAMESPACE)
+    base = await repo.held_current(ch, inp.org, inp.namespace, stored_key)
     live = base if base and base.get("tombstoned_at") is None else None
     stored_rev = int(live.get("revision") or 0) if live else 0
     # Checked again under the claim; this one spares the model calls of a stale save.
@@ -548,6 +580,7 @@ async def handle_session_brief_save(inp: SessionBriefSaveInput) -> SessionBriefS
         raise _conflict(stored_rev, inp.if_revision)
     prev = sb_render.sections_from_json(live["sections"]) if live else None
 
+    inp, prev = await _without_private_echoes(inp, prev)
     if not inp.events and inp.sections is None:
         return _unchanged(key, live, "nothing-to-save")
     if await _recording_off(inp):
@@ -580,7 +613,10 @@ async def handle_session_brief_save(inp: SessionBriefSaveInput) -> SessionBriefS
     # A client's compaction summary is raw text: under a policy none is taken from
     # this save's events, and the brief keeps the one it held.
     summaries = [] if policy else inp.events
-    rev.sections = sb_render.keep_client_summary(prev, rev.sections, summaries)
+    # Cut again: a model writes in its own words.
+    rev.sections = await _unechoed_sections(
+        inp, sb_render.keep_client_summary(prev, rev.sections, summaries)
+    )
 
     insert_sent = False
     try:
@@ -589,8 +625,10 @@ async def handle_session_brief_save(inp: SessionBriefSaveInput) -> SessionBriefS
                 raise OverloadedError(
                     "another save of this brief holds its claim; send it again", retry_after_s=2
                 )
-            head = await repo.current(ch, inp.org, inp.namespace, stored_key, scope=WHOLE_NAMESPACE)
-            out, new_row = _next_row(inp, key, stored_key, base=base, head=head, rev=rev)
+            head = await repo.held_current(ch, inp.org, inp.namespace, stored_key)
+            out, new_row = await _next_row(
+                inp, key, stored_key, base=base, prev=prev, head=head, rev=rev
+            )
             if new_row is not None:
                 # Before the await: a timeout can cut the send after it left.
                 insert_sent = True

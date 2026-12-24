@@ -23,6 +23,7 @@ from server.identity.api.models_namespace_catalog import (
 from server.identity.app import namespace_ontology as onto
 from server.memory.domain.entity_kinds import ENTITY_RECORDS_MIGRATION, EntitySpec
 from tests.unit.ch_fake import RecordingCH
+from tests.unit.claims_fake import memory_claims
 from tests.unit.test_namespace_ontology import T0, Ontology, RefRows
 
 SPEC: dict[str, Any] = {
@@ -42,6 +43,7 @@ class EntityOntology(Ontology):
         self.ch = RecordingCH()
         self.ch.on("AND entity_spec != ''", self._kind_namespaces)
         self.ch.on("AND name = {name:String}", self._entry)
+        self.ch.on("IN {keys:Array(Tuple(String, String))}", self._layers)
         self.ch.on("leftUTF8(description", self._snapshot)
         self.ch.on("FROM loom.namespace_ontology FINAL", self._entries)
         self.ch.install(monkeypatch, "server.identity.app.namespace_ontology")
@@ -61,6 +63,7 @@ class EntityOntology(Ontology):
 def table(monkeypatch: pytest.MonkeyPatch) -> EntityOntology:
     onto._ontology_cache.clear()
     onto._kind_namespaces.clear()
+    memory_claims(monkeypatch)
     return EntityOntology(monkeypatch)
 
 

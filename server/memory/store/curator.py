@@ -23,7 +23,7 @@ from collections.abc import Collection, Mapping, Sequence
 from datetime import date, timedelta
 from typing import Any
 
-from server.core import org_registry, pg, pg_registry
+from server.core import label_scope, org_registry, pg, pg_registry
 from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now
 from server.core.hashing import hash_text
@@ -40,17 +40,18 @@ _PENDING_SQL = """
     SELECT count() AS pending,
            if(count() = 0, 0, age('day', min(created_at), now())) AS oldest_days
     FROM loom.memory FINAL
-    WHERE org = {org:String} AND namespace = {ns:String}
+    WHERE org = {org:String} AND /*label*/
       AND tombstoned_at IS NULL AND status = 'proposed'
 """
 
 # A fact keeps its `created_at` through every version, so a version written as a proposal
 # with a `created_at` inside the window is a proposal filed inside it, whatever its row
-# says now. The history holds every version; the distinct count folds them.
+# says now. The history holds every version, each read under the request's label
+# condition; the distinct count folds them.
 _FILED_SQL = """
     SELECT uniqExact(memory_id) AS filed
     FROM loom.memory_versions
-    WHERE org = {org:String} AND namespace = {ns:String}
+    WHERE org = {org:String} AND /*label*/
       AND status = 'proposed'
       AND created_at >= now() - INTERVAL 7 DAY
 """
@@ -130,9 +131,12 @@ _FAILED_KEYS_SQL = """
 
 # `AS id`, not `AS memory_id`: a same-name alias shadows the column in every clause.
 _ROW = "toString(memory_id) AS id, memory_key"
+# The live rows the request's label scope admits, after FINAL (`label_scope.fill`). A
+# read by exact (memory_id, version) without FINAL names the namespace alone (`/*key*/`):
+# the versions passed the whole condition when a read of `_LIVE` listed them.
 _LIVE = (
     "FROM loom.memory FINAL "
-    "WHERE org = {org:String} AND namespace = {ns:String} "
+    "WHERE org = {org:String} AND /*label*/ "
     "AND tombstoned_at IS NULL AND status IN {statuses:Array(String)}"
 )
 
@@ -146,7 +150,7 @@ _SHOWN_CHARS_SQL = """
     SELECT toString(memory_id) AS id,
            lengthUTF8(if(JSONType(value) = 'String', JSONExtractString(value), value)) AS chars
     FROM loom.memory
-    WHERE org = {org:String} AND namespace = {ns:String}
+    WHERE org = {org:String} AND /*key*/
       AND (memory_id, version) IN {pairs:Array(Tuple(UUID, UInt64))}
     LIMIT 1 BY memory_id, version
     LIMIT {lim:UInt32}
@@ -164,9 +168,9 @@ _CITING_ROWS_SQL = (
     f"{_LIVE} AND user_id = '-' AND session_id = '-' "
     "AND (grounding = 'cited' OR (memory_type = 'definition' AND source_resource_id != '' "
     "AND source_resource_id IN (SELECT source_uri FROM loom.documents "
-    "WHERE org = {org:String} AND namespace = {ns:String} "
+    "WHERE org = {org:String} AND /*key*/ "
     "AND source_uri IN (SELECT source_resource_id FROM loom.memory "
-    "WHERE org = {org:String} AND namespace = {ns:String} "
+    "WHERE org = {org:String} AND /*key*/ "
     "AND memory_type = 'definition' AND source_resource_id != '')))) "
     "ORDER BY version DESC, memory_id LIMIT {lim:UInt32}"
 )
@@ -192,7 +196,7 @@ _CITED_EVIDENCE_SQL = """
            arrayMap(r -> r.key, judged) AS keys,
            arrayMap(r -> r.doc_sha256, judged) AS hashes
     FROM loom.memory
-    WHERE org = {org:String} AND namespace = {ns:String}
+    WHERE org = {org:String} AND /*key*/
       AND (memory_id, version) IN {pairs:Array(Tuple(UUID, UInt64))}
     LIMIT 1 BY memory_id, version
     LIMIT {lim:UInt32}
@@ -255,17 +259,17 @@ async def proposal_queue(
 ) -> dict[str, int]:
     """The namespace's pending proposals: how many (`pending`) and the whole days the
     oldest has waited (`oldest_days`, 0 when none)."""
-    row = await (ch or _default_client()).query_one(
-        _PENDING_SQL, params={"org": org, "ns": namespace}
-    )
+    params: dict[str, Any] = {"org": org}
+    sql = await label_scope.filled(_PENDING_SQL, params, org=org, targets=[namespace])
+    row = await (ch or _default_client()).query_one(sql, params=params)
     return {k: int((row or {}).get(k) or 0) for k in ("pending", "oldest_days")}
 
 
 async def proposals_filed(org: str, namespace: str, *, ch: _CHClient | None = None) -> int:
     """Facts first written as a proposal in the last 7 days, decided since or not."""
-    row = await (ch or _default_client()).query_one(
-        _FILED_SQL, params={"org": org, "ns": namespace}
-    )
+    params: dict[str, Any] = {"org": org}
+    sql = await label_scope.filled(_FILED_SQL, params, org=org, targets=[namespace])
+    row = await (ch or _default_client()).query_one(sql, params=params)
     return int((row or {}).get("filed") or 0)
 
 
@@ -362,18 +366,19 @@ async def rows_by_key(
     slice of `keys` it sends."""
     if not keys:
         return []
-    return await query_all_sliced(
-        ch or _default_client(),
+    params: dict[str, Any] = {
+        "org": org,
+        "statuses": list(statuses),
+        "keys": sorted(set(keys)),
+        "lim": int(limit),
+    }
+    sql = await label_scope.filled(
         f"SELECT {_ROW} {_LIVE} AND memory_key IN {{keys:Array(String)}} LIMIT {{lim:UInt32}}",
-        {
-            "org": org,
-            "ns": namespace,
-            "statuses": list(statuses),
-            "keys": sorted(set(keys)),
-            "lim": int(limit),
-        },
-        "keys",
+        params,
+        org=org,
+        targets=[namespace],
     )
+    return await query_all_sliced(ch or _default_client(), sql, params, "keys")
 
 
 async def rows_by_identity(
@@ -391,20 +396,21 @@ async def rows_by_identity(
     named = sorted(set(identities))
     if not named:
         return []
-    return await query_all_sliced(
-        ch or _default_client(),
+    params: dict[str, Any] = {
+        "org": org,
+        "statuses": list(statuses),
+        "identities": named,
+        "lim": len(named),
+    }
+    sql = await label_scope.filled(
         f"SELECT {_ROW}, agent, user_id, session_id {_LIVE} "
         "AND (agent, user_id, session_id, memory_key) "
         "IN {identities:Array(Tuple(String, String, String, String))} LIMIT {lim:UInt32}",
-        {
-            "org": org,
-            "ns": namespace,
-            "statuses": list(statuses),
-            "identities": named,
-            "lim": len(named),
-        },
-        "identities",
+        params,
+        org=org,
+        targets=[namespace],
     )
+    return await query_all_sliced(ch or _default_client(), sql, params, "identities")
 
 
 async def rows_tagged(
@@ -418,17 +424,15 @@ async def rows_tagged(
 ) -> list[dict[str, Any]]:
     """Up to `limit` of the namespace's live rows carrying `tag` whose status is one of
     `statuses`, the last written first: each with its `id` and `memory_key`."""
-    return await (ch or _default_client()).query_all(
+    params: dict[str, Any] = {"org": org, "statuses": list(statuses), "tag": tag, "lim": int(limit)}
+    sql = await label_scope.filled(
         f"SELECT {_ROW} {_LIVE} AND has(tags, {{tag:String}}) "
         "ORDER BY version DESC, memory_key LIMIT {lim:UInt32}",
-        params={
-            "org": org,
-            "ns": namespace,
-            "statuses": list(statuses),
-            "tag": tag,
-            "lim": int(limit),
-        },
+        params,
+        org=org,
+        targets=[namespace],
     )
+    return await (ch or _default_client()).query_all(sql, params=params)
 
 
 async def pinned_rows(
@@ -441,11 +445,15 @@ async def pinned_rows(
 ) -> list[dict[str, Any]]:
     """Up to `limit` of the namespace's live pinned rows whose status is one of
     `statuses`, in key order: each with its `id` and the `version` that is live."""
-    return await (ch or _default_client()).query_all(
+    params: dict[str, Any] = {"org": org, "statuses": list(statuses), "lim": int(limit)}
+    sql = await label_scope.filled(
         f"SELECT toString(memory_id) AS id, version {_LIVE} AND pinned = 1 "
         "ORDER BY memory_key, memory_id LIMIT {lim:UInt32}",
-        params={"org": org, "ns": namespace, "statuses": list(statuses), "lim": int(limit)},
+        params,
+        org=org,
+        targets=[namespace],
     )
+    return await (ch or _default_client()).query_all(sql, params=params)
 
 
 async def shown_chars(
@@ -461,12 +469,9 @@ async def shown_chars(
     pairs = sorted({(str(r["id"]), int(r["version"])) for r in rows})
     if not pairs:
         return {}
-    found = await query_all_sliced(
-        ch or _default_client(),
-        _SHOWN_CHARS_SQL,
-        {"org": org, "ns": namespace, "pairs": pairs, "lim": len(pairs)},
-        "pairs",
-    )
+    params: dict[str, Any] = {"org": org, "pairs": pairs, "lim": len(pairs)}
+    sql = await label_scope.filled(_SHOWN_CHARS_SQL, params, org=org, targets=[namespace])
+    found = await query_all_sliced(ch or _default_client(), sql, params, "pairs")
     return {str(r["id"]): int(r["chars"]) for r in found}
 
 
@@ -483,10 +488,9 @@ async def citing_rows(
     row of the namespace, the last written first:
     each with its `id`, live `version`, `grounding`, `memory_type` and
     `source_resource_id`."""
-    return await (ch or _default_client()).query_all(
-        _CITING_ROWS_SQL,
-        params={"org": org, "ns": namespace, "statuses": list(statuses), "lim": int(limit)},
-    )
+    params: dict[str, Any] = {"org": org, "statuses": list(statuses), "lim": int(limit)}
+    sql = await label_scope.filled(_CITING_ROWS_SQL, params, org=org, targets=[namespace])
+    return await (ch or _default_client()).query_all(sql, params=params)
 
 
 async def cited_evidence(
@@ -503,18 +507,16 @@ async def cited_evidence(
     pairs = sorted({(str(r["id"]), int(r["version"])) for r in rows})
     if not pairs:
         return {}
-    found = await query_all_sliced(
-        ch or _default_client(),
-        _CITED_EVIDENCE_SQL,
-        {
-            "org": org,
-            "ns": namespace,
-            "pairs": pairs,
-            "max_bytes": MAX_STORED_BYTES,
-            "lim": len(pairs),
-        },
-        "pairs",
-    )
+    # `ns` is the namespace a reference names, compared in the stored JSON.
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespace,
+        "pairs": pairs,
+        "max_bytes": MAX_STORED_BYTES,
+        "lim": len(pairs),
+    }
+    sql = await label_scope.filled(_CITED_EVIDENCE_SQL, params, org=org, targets=[namespace])
+    found = await query_all_sliced(ch or _default_client(), sql, params, "pairs")
     return {
         str(r["id"]): list(zip(map(str, r["keys"]), map(str, r["hashes"]), strict=True))
         for r in found
@@ -533,19 +535,20 @@ async def unpinned_ids(
     `statuses`."""
     if not ids:
         return set()
-    rows = await query_all_sliced(
-        ch or _default_client(),
+    params: dict[str, Any] = {
+        "org": org,
+        "statuses": list(statuses),
+        "ids": sorted(set(ids)),
+        "lim": len(ids),
+    }
+    sql = await label_scope.filled(
         f"SELECT toString(memory_id) AS id {_LIVE} AND pinned = 0 "
         "AND memory_id IN {ids:Array(UUID)} LIMIT {lim:UInt32}",
-        {
-            "org": org,
-            "ns": namespace,
-            "statuses": list(statuses),
-            "ids": sorted(set(ids)),
-            "lim": len(ids),
-        },
-        "ids",
+        params,
+        org=org,
+        targets=[namespace],
     )
+    rows = await query_all_sliced(ch or _default_client(), sql, params, "ids")
     return {str(r["id"]) for r in rows}
 
 
@@ -710,7 +713,7 @@ async def pass_mode(org: str, namespace: str, *, ch: _CHClient | None = None) ->
 _OPINION_ROWS = """
     SELECT toString(memory_id) AS id, memory_key, version, content_sha256
     FROM loom.memory FINAL
-    WHERE org = {org:String} AND namespace = {ns:String}
+    WHERE org = {org:String} AND /*label*/
       AND tombstoned_at IS NULL AND status = 'proposed'
       AND user_id = '-' AND session_id = '-'
       AND sensitivity != 'high'"""
@@ -737,7 +740,7 @@ _OPINION_TEXTS_SQL = """
                1, {chars:UInt32}
            ) AS text
     FROM loom.memory
-    WHERE org = {org:String} AND namespace = {ns:String}
+    WHERE org = {org:String} AND /*key*/
       AND (memory_id, version) IN {pairs:Array(Tuple(UUID, UInt64))}
       AND user_id = '-' AND session_id = '-'
       AND sensitivity != 'high' AND redacted_at IS NULL
@@ -754,7 +757,7 @@ _CHOSEN_ROWS_SQL = """
            sensitivity = 'high' AS high,
            (user_id != '-' OR session_id != '-') AS scoped
     FROM loom.memory FINAL
-    WHERE org = {org:String} AND namespace = {ns:String}
+    WHERE org = {org:String} AND /*label*/
       AND memory_id IN {ids:Array(UUID)}
       AND tombstoned_at IS NULL AND status = 'proposed'
     LIMIT {lim:UInt32}
@@ -771,9 +774,9 @@ async def chosen_rows(
     read."""
     if not ids:
         return []
-    rows = await (ch or _default_client()).query_all(
-        _CHOSEN_ROWS_SQL, params={"org": org, "ns": namespace, "ids": list(ids), "lim": len(ids)}
-    )
+    params: dict[str, Any] = {"org": org, "ids": list(ids), "lim": len(ids)}
+    sql = await label_scope.filled(_CHOSEN_ROWS_SQL, params, org=org, targets=[namespace])
+    rows = await (ch or _default_client()).query_all(sql, params=params)
     return [
         {
             "id": str(r["id"]),
@@ -799,10 +802,11 @@ async def opinion_rows(
     the newest first and, of those created in one second, the last written first: each
     with its `id`, `memory_key`, live `version` and the stored `content_sha256` as text.
     With `ids`, only those among the ids named. No value is read."""
-    params: dict[str, Any] = {"org": org, "ns": namespace, "lim": int(limit)}
+    params: dict[str, Any] = {"org": org, "lim": int(limit)}
     sql = _OPINION_ROWS_SQL
     if ids is not None:
         sql, params["ids"] = _OPINION_ROWS_BY_ID_SQL, list(ids)
+    sql = await label_scope.filled(sql, params, org=org, targets=[namespace])
     rows = await (ch or _default_client()).query_all(sql, params=params)
     return [
         {
@@ -829,10 +833,7 @@ async def opinion_texts(
     pairs = sorted({(str(r["id"]), int(r["version"])) for r in rows})
     if not pairs:
         return {}
-    found = await query_all_sliced(
-        ch or _default_client(),
-        _OPINION_TEXTS_SQL,
-        {"org": org, "ns": namespace, "pairs": pairs, "chars": int(chars), "lim": len(pairs)},
-        "pairs",
-    )
+    params: dict[str, Any] = {"org": org, "pairs": pairs, "chars": int(chars), "lim": len(pairs)}
+    sql = await label_scope.filled(_OPINION_TEXTS_SQL, params, org=org, targets=[namespace])
+    found = await query_all_sliced(ch or _default_client(), sql, params, "pairs")
     return {str(r["id"]): str(r["text"]) for r in found}

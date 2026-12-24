@@ -243,9 +243,23 @@ def ledger_identity(op_name: str, args: dict[str, Any], *, failed: bool = False)
     Then a row under an org that still names no user is filed under the unmapped person
     a trusted caller acting as itself named (`X-Loom-Unmapped-Person`, as
     `unmapped:<id>`), as its read receipts are (`_with_unmapped_person`). That is
-    `sent_identity`. Last, one that still names no session is filed under the
-    conversation the client declared (`with_declared_session`)."""
-    return with_declared_session(sent_identity(op_name, args, failed=failed))
+    `sent_identity`. One that still names no session is filed under the conversation the
+    client declared (`with_declared_session`). Last, the row of a call about a private note
+    is filed in the person's own namespace, never in the team's (`_with_filed_namespace`)."""
+    named = with_declared_session(sent_identity(op_name, args, failed=failed))
+    return _with_filed_namespace(named)
+
+
+def _with_filed_namespace(out: dict[str, str]) -> dict[str, str]:
+    """`out` in the namespace the call's rows are filed in (`request_work.file_in`); in none
+    when that is another org's than the row's."""
+    from server.core import request_work
+    from server.core.naming import SENTINEL
+
+    filed = request_work.filed_in()
+    if filed is None:
+        return out
+    return {**out, "namespace": filed[1] if filed[0] == out["org"] else SENTINEL}
 
 
 def sent_identity(op_name: str, args: dict[str, Any], *, failed: bool = False) -> dict[str, str]:
@@ -465,24 +479,48 @@ def begin_request() -> RequestWork:
 
 
 def begin_call() -> None:
-    """`begin_request` for one MCP `tools/call`, and the request-scoped state a
-    batch would carry over: it runs its entries in one task, so the previous
-    entry's hint, traffic class, run, budget shape and source would otherwise ride
-    every later row. Each HTTP request runs in its own context."""
+    """`begin_request` for one MCP entry, and the request-scoped state a batch would carry
+    over: it runs its entries in one task, so the previous entry's hint, traffic class,
+    consumer, runs, budget shape, source, read scope and request tag would otherwise ride
+    every later row, audit row and statement. Each HTTP request runs in its own context.
+
+    `mcp._dispatch_batch` calls it as each entry starts, so the entry's screen, rate
+    charge and routing run clean; `mcp._dispatch_request` again for each message it
+    serves, once those steps ran; and a token refusal's row, in a context of its own.
+    `mcp_call._call_tool` begins a `tools/call` once more because unit tests call it
+    directly and its gates read the work bag this binds. Between the dispatch's run and
+    that one, only the token, which this leaves bound, and the token's consumer, which
+    the call binds again, are set: `loom_activate` before its primer, any other tool
+    from its arguments."""
     from server.core import source_context
+    from server.core.ch import set_query_tag
+    from server.core.logging_config import request_id_var
+    from server.identity.domain.read_scope import clear_request_read_filters
     from server.observability.budget_shape import note_budget_shape
+    from server.observability.consumer import set_current_consumer
     from server.observability.ledger import set_hint_context
-    from server.observability.run_context import set_ledger_run, set_session_run
+    from server.observability.run_context import (
+        set_claim_stamped,
+        set_ledger_run,
+        set_session_run,
+    )
     from server.observability.traffic_class import set_current_traffic_class
 
     begin_request()
     set_hint_context("")
     set_current_traffic_class("")
+    set_current_consumer("")
     # Both are bound again once the call is admitted.
     set_ledger_run("")
     set_session_run("")
+    set_claim_stamped(False)
     note_budget_shape("")
     source_context.note("")
+    # The gate binds a call's own scope; a row filed with none takes the token's alone.
+    clear_request_read_filters()
+    # An entry that files a row tags its statements with its own id (`bind_request`).
+    request_id_var.set(None)
+    set_query_tag("")
 
 
 async def emit_budget_violation(

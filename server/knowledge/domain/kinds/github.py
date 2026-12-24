@@ -40,7 +40,12 @@ from server.knowledge.domain.kinds.issues import (
     IssueRecord,
 )
 from server.knowledge.domain.source_contract import FRESHNESS_TARGET_S, Terms
-from server.knowledge.domain.sources import GITHUB_SOURCE_MIGRATION, IGNORE_LISTS, ITEM_FIELDS
+from server.knowledge.domain.sources import (
+    GITHUB_SOURCE_MIGRATION,
+    IGNORE_LISTS,
+    ITEM_FIELDS,
+    KnowledgeSource,
+)
 
 ADDRESS_ROOT = "github://"
 ITEM_TYPE = "issue_thread"
@@ -121,6 +126,33 @@ def synced_at(detail: Mapping[str, Any], source_uri: str) -> datetime | None:
         return None
     entry = repositories.get(f"{found['owner']}/{found['repo']}")
     return parse_iso_aware(entry.get("listed_at")) if isinstance(entry, Mapping) else None
+
+
+def repositories_of(src: KnowledgeSource) -> dict[str, Mapping[str, Any]]:
+    """Each `repository` item of the source by its id, `owner/name` lower-cased, in the
+    source's order."""
+    return {
+        str(item["id"]): item
+        for item in src.items
+        if item.get("type") == "repository" and item.get("id")
+    }
+
+
+def repo_id_of(state: Mapping[str, Any]) -> int | None:
+    """GitHub's id of a repository as its own entry of the sync state records it; None
+    when the entry holds no positive id, so no answer is compared with a guess."""
+    value = state.get("repo_id")
+    if isinstance(value, str) and value.isascii() and value.isdigit():
+        value = int(value)
+    return value if type(value) is int and value > 0 else None
+
+
+def repo_id_in(detail: Mapping[str, Any], key: str) -> int | None:
+    """GitHub's id of the repository `key` (`owner/name`) as its source's sync state records
+    it (`repo_id_of`); None without its entry."""
+    repositories = detail.get("github_repositories")
+    entry = repositories.get(key) if isinstance(repositories, Mapping) else None
+    return repo_id_of(entry) if isinstance(entry, Mapping) else None
 
 
 def ignore_digest(item: Mapping[str, Any]) -> str:
@@ -315,6 +347,21 @@ def attested_ids(kind_options: Mapping[str, Any]) -> frozenset[int]:
     return frozenset(i for i in ids if type(i) is int) if isinstance(ids, list) else frozenset()
 
 
+def readable_id(detail: Mapping[str, Any], key: str, kind_options: Mapping[str, Any]) -> int | None:
+    """GitHub's id of the repository `key` (`repo_id_in`) when its issues are read as a turn
+    reads them: its last turn found it public, or the stored attestation covers its id
+    (`attested_ids`). None otherwise, for an entry that records no privacy too: a
+    repository made private, or made again as private, after a person's statement is
+    never read. An entry left `private_unattested` is not public whatever its `private`
+    says, since a turn that records no privacy keeps the one an earlier turn wrote."""
+    repo_id = repo_id_in(detail, key)
+    if repo_id is None:
+        return None
+    entry = detail["github_repositories"][key]
+    public = entry.get("private") is False and entry.get("status_reason") != "private_unattested"
+    return repo_id if public or repo_id in attested_ids(kind_options) else None
+
+
 # A person's statement that the namespace's readers are the intended audience of the
 # source's private repositories, without which a private repository is not read.
 PRIVATE_REPOSITORIES_ATTESTED = OptionSpec(
@@ -382,7 +429,11 @@ __all__ = [
     "non_human",
     "parse_attested",
     "parse_credential",
+    "readable_id",
     "record_of",
+    "repo_id_in",
+    "repo_id_of",
+    "repositories_of",
     "revision",
     "synced_at",
     "tags",

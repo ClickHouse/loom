@@ -61,6 +61,7 @@ async def _register_after_init(cfg: Any) -> None:
 
 async def _init(args: argparse.Namespace) -> int:
     from server.code.app.index.gitrepo import shown_remote
+    from server.code.domain.index.state import CLONE_TIMED_OUT, REMOTE_KEY
     from server.code.store.index import CodeRepo
     from server.core.ch import get_client
 
@@ -68,7 +69,6 @@ async def _init(args: argparse.Namespace) -> int:
     git_dir = cfg.git_dir
     if not await asyncio.to_thread(os.path.isdir, git_dir):
         from server.code.app.index.bootstrap import clone_mirror
-        from server.code.domain.index.state import CLONE_TIMED_OUT
         from server.settings import settings
 
         await _require_remote_read(cfg)
@@ -90,7 +90,7 @@ async def _init(args: argparse.Namespace) -> int:
     await connect_code_plane(get_client(), args)
     org, ns = _identity(args)
     repo = CodeRepo()
-    await repo.set_state(org, ns, "repo_remote", shown_remote(cfg))
+    await repo.set_state(org, ns, REMOTE_KEY, shown_remote(cfg))
     await repo.set_state(org, ns, "repo_branch", cfg.git_branch)
     print(f"seeded code_index_state for ({org}, {ns})")
     await _register_after_init(cfg)
@@ -190,30 +190,45 @@ async def _stale_at_head(repo: Any, cfg: Any, args: argparse.Namespace) -> tuple
 async def _heal_stale(repo: Any, cfg: Any, args: argparse.Namespace, embedder: Any) -> int:
     """`reconcile --heal`, under the entry's refresh lease: the stale paths at the head and
     the dependents an earlier heal owes."""
-    from server.code.app.index.dependents import read_owed
+    from server.code.app.index.dependents import read_owed_record
+    from server.core.ch import own_write_reads
 
     head, stale = await _stale_at_head(repo, cfg, args)
     todo = stale[: args.limit] if args.limit else stale
-    # A record a killed or failed heal left is run even when nothing is stale: once
+    # A record a killed or failed step left is run even when nothing is stale: once
     # healed, its files no longer are.
-    owed = await read_owed(repo, cfg.org, cfg.namespace)
+    with own_write_reads():  # its writer may be another process, on another replica
+        owed, revision = await read_owed_record(repo, cfg.org, cfg.namespace)
     if not todo and not owed:
         return 0
-    return await _heal_owing(repo, cfg, head, todo, owed, embedder)
+    return await _heal_owing(repo, cfg, head, todo, owed, embedder, revision=revision)
 
 
 async def _heal_owing(
-    repo: Any, cfg: Any, head: str, todo: list[str], owed: dict[str, Any], embedder: Any
+    repo: Any,
+    cfg: Any,
+    head: str,
+    todo: list[str],
+    owed: dict[str, Any],
+    embedder: Any,
+    *,
+    revision: str = "",
 ) -> int:
     """Heal `todo` and re-resolve the untouched files whose names it changed, as the
     worker's reconcile does: each batch of `code_reconcile_heal_per_pass` paths is
-    recorded before it is written (`reconcile.owe_dependents`), and the dependents step
-    takes its delta from the rows against that record (`resolve_owed_dependents`), then
-    clears it. A run killed between a heal and its step, or whose step fails, leaves the
-    record, and the next run, or the next reconcile, runs the step from it. The batch
-    bounds the record's size."""
-    from server.code.app.index.pass_budget import CodeIngestResult
+    recorded before it is written (`reconcile.owe_dependents`, at `head`), and the
+    dependents step takes its delta from the rows against that record
+    (`resolve_owed_dependents`), then clears it. A run killed between a heal and its
+    step, or whose step fails, leaves the record, and the next run, the next commit or
+    the next reconcile runs the step from it. The batch bounds the record's size.
+
+    A record an earlier step left (`owed`) runs first, as a commit runs it: at the
+    `revision` whose writes it holds, or the commit the index holds for a reconcile's.
+    A path this heal writes again keeps the older record, so a name added and removed in
+    between would never reach the delta. Until that step has run, nothing is healed."""
+    from server.code.app.index.pass_budget import CodeIngestResult, git_text_source
     from server.code.app.index.reconcile import heal, owe_dependents, resolve_owed_dependents
+    from server.core.ch import own_write_reads
     from server.settings import settings
 
     print(f"healing {len(todo)} paths with {embedder.model_name} …")
@@ -222,9 +237,22 @@ async def _heal_owing(
     outcome = CodeIngestResult()
     size = max(1, int(settings.code_reconcile_heal_per_pass))
     stopped = False
-    for start in range(0, max(len(todo), 1), size):
+    if owed:
+        try:
+            with own_write_reads():
+                at = revision or str(await repo.get_state(cfg.org, cfg.namespace, "git_head"))
+                with git_text_source(cfg.git_dir, at):
+                    deps = await resolve_owed_dependents(
+                        repo, cfg, at, owed, result=outcome, reraise=True
+                    )
+        except Exception:  # noqa: BLE001 — the record stays, and nothing is healed
+            stopped = True
+        else:
+            ran = {k: n + (int(getattr(deps, k)) if deps else 0) for k, n in ran.items()}
+            owed = {}
+    for start in range(0, 0 if stopped else max(len(todo), 1), size):
         batch = todo[start : start + size]
-        await owe_dependents(repo, cfg, owed, batch)
+        await owe_dependents(repo, cfg, owed, batch, sha=head)
         if batch:
             res = await heal(repo, cfg, head, batch, embedder=embedder)
             healed = {k: n + int(getattr(res, k)) for k, n in healed.items()}
@@ -638,6 +666,7 @@ async def _describe(args: argparse.Namespace) -> int:
     Parallel across chunks (semaphore-bounded); resumable — described
     chunks are skipped by context_source."""
     from server.code.app.index.describe import _card_for, _describe_chunk
+    from server.code.app.index.embed_text import clip_for_embedding
     from server.code.domain.extract.chunker import Chunk
     from server.code.domain.extract.context_text import build_context_text, with_description
     from server.code.domain.extract.lang_reference import unembedded_by_design
@@ -730,7 +759,9 @@ async def _describe(args: argparse.Namespace) -> int:
             )
         )
         try:
-            vec = await embedder.embed(ctx)
+            # As ingest embeds a chunk's context text: a document, cut as code is.
+            (clipped,) = await clip_for_embedding([ctx], embedder)
+            (vec,) = await embedder.embed_many([clipped])
         except Exception as e:  # noqa: BLE001 — one chunk's embed failure skips that chunk
             print(f"  ! embed failed for {path}#{chunk.scope}: {e}", file=sys.stderr)
             return False
@@ -870,6 +901,7 @@ async def _lint_instructions(args: argparse.Namespace) -> int:
 
 
 async def _stats(args: argparse.Namespace) -> int:
+    from server.code.domain.index.state import shown_value
     from server.code.store.index import CodeRepo
     from server.core.ch import get_client
 
@@ -880,7 +912,8 @@ async def _stats(args: argparse.Namespace) -> int:
     counts = await repo.table_counts(org, ns)
     print(f"code index ({org}, {ns})")
     for k, v in sorted(state.items()):
-        print(f"  {k:24} {str(v['value'])[:60]}  ({v['updated_at']})")
+        # As `code.index_status` returns it: a terminal's text is copied into tickets.
+        print(f"  {k:24} {shown_value(k, str(v['value']))[:60]}  ({v['updated_at']})")
     for t, n in counts.items():
         print(f"  {t:24} {n:,} live rows")
     return 0

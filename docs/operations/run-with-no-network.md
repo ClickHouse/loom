@@ -53,8 +53,9 @@ which `LOOM_LOCAL_EMBEDDING_MODEL_DIR` names:
 | The server image | `/app/models`, which holds `bge-small` and the `jina-v1-tiny` reranker as built |
 
 An embedding model's files are in `<directory>/<alias>/<revision>/`, and a reranker's in
-`<directory>/rerank/<alias>/<revision>/`. Each file is pinned by its sha256 and checked
-at every load: one that does not match is refused, so a damaged copy is never loaded.
+`<directory>/rerank/<alias>/<revision>/`. Each file is pinned by its sha256, which a
+process checks at its first load and again once the file's stat changes
+([providers](deployment.md#providers)): one that does not match is refused.
 
 Fill the directory on a machine that has the network:
 
@@ -68,9 +69,9 @@ Fill the directory on a machine that has the network:
 
   Each command fetches the alias's files at their pinned revision, checks them, runs the
   model once and prints its directory. `fetch` takes `bge-small` (the model
-  `LOOM_EMBEDDING_MODEL=local` names), `bge-base` or `minilm`; `fetch-reranker` takes
-  `jina-v1-tiny` or `jina-v1-turbo`. Without the variable the files go to `var/models`
-  under the working directory.
+  `LOOM_EMBEDDING_MODEL=local` names), `bge-base`, `minilm`, `arctic-m-v2` or
+  `qwen3-0.6b`; `fetch-reranker` takes `jina-v1-tiny` or `jina-v1-turbo`. Without the
+  variable the files go to `var/models` under the working directory.
 
 - **On Loom Lite**, one start with the network fetches the embedding model before the
   server starts. A reranker is fetched by the first search that names `builtin:local`

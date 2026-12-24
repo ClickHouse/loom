@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 import {
   MODES,
   PLANES,
+  errorRecallMode,
   planeEnabled,
   pluginMode,
   promptPointersMode,
@@ -173,10 +174,11 @@ test("the pointers setting is prompt_pack, auto unless set; prompt_context stops
   assert.equal(promptPointersMode({ ...option("true"), LOOM_PROMPT_CONTEXT: "on" }), "on");
 });
 
-test("the recall's mode: first unless set, on for every on-word, off for the rest, which the status check names", () => {
+test("the recall's mode: first unless set, topic by its name, on for every on-word, off for the rest, which the status check names", () => {
   const option = (v) => ({ CLAUDE_PLUGIN_OPTION_PROMPT_RECALL: v });
   assert.equal(promptRecallMode({}), "first");
   assert.equal(promptRecallMode(option(" First ")), "first");
+  assert.equal(promptRecallMode(option(" Topic ")), "topic");
   // `prompt_recall` is free text at install: the words every other switch reads as on.
   for (const v of ["on", "ON", "true", "True", "1", "yes", " yes "]) {
     assert.equal(promptRecallMode(option(v)), "on", v);
@@ -195,6 +197,7 @@ test("the recall's mode: first unless set, on for every on-word, off for the res
   }
   assert.equal(unknownRecallValue({}), "");
   assert.equal(unknownRecallValue(option("first")), "");
+  assert.equal(unknownRecallValue(option("topic")), "");
   // The variable outranks the option, as for the mode itself.
   assert.equal(unknownRecallValue({ LOOM_PROMPT_RECALL: "on", ...option("always") }), "");
   assert.equal(promptRecallMode({ LOOM_PROMPT_RECALL: "on", ...option("always") }), "on");
@@ -208,6 +211,16 @@ test("the recall's mode: first unless set, on for every on-word, off for the res
   assert.equal(unknownRecallValue(option("x".repeat(200))), "x".repeat(24));
   // The prompt's context off rules every mode out.
   assert.equal(promptRecallMode({ LOOM_PROMPT_RECALL: "yes", LOOM_PROMPT_CONTEXT: "off" }), "off");
+});
+
+test("nothing set gives the default the manifest names", () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(root, ".claude-plugin", "plugin.json"), "utf8"));
+  const { prompt_recall: prompt, error_recall: error } = manifest.userConfig;
+  assert.equal(promptRecallMode({}), prompt.default);
+  assert.ok(prompt.description.startsWith(`\`${prompt.default}\` (default): `), prompt.description);
+  // Empty, so that the client saves no word and the plugin's own default applies.
+  assert.equal(error.default, "");
+  assert.ok(error.description.includes(` Empty (default): ${errorRecallMode({})}. `), error.description);
 });
 
 test("record_sessions: LOOM_RECORD_SESSIONS, then the plugin option, then ~/.loom/config.json; off when none is set", () => {

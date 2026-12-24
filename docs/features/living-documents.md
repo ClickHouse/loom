@@ -274,7 +274,9 @@ its state and reason alone.
 - `rests_on`, the decisions the document rests on, in the order its `decisions:`
   frontmatter names them, each in its state ([the Rests on list](#the-rests-on-list)).
   Empty when it names none, null when its marks or its links were not read (the answer's
-  `degraded` names `marks_unread` or `links_unread`) or Loom has not parsed its text yet.
+  `degraded` names `marks_unread` or `links_unread`), Loom has not parsed its text yet,
+  or the text the answer serves leaves part of the frontmatter out, as for
+  [`properties`](knowledge.md#frontmatter-properties).
 
 These fields are null on a read with `known_as_of` or `revision`: they describe the
 document now.
@@ -871,7 +873,8 @@ replaces it:
   ```
 
 - `knowledge.get` answers `replaced_by`, and `replaces`: each document this one replaces,
-  who declared it (`field` or `frontmatter`) and whether it is still `live`.
+  who declared it (`field` or `frontmatter`) and whether it is still `live`. When the text
+  it serves leaves part of the frontmatter out, `replaces` lists only the `field` ones.
 - A `knowledge.list` row carries `replaced_by`; `exclude_replaced: true` leaves those rows
   out.
 
@@ -973,7 +976,8 @@ only by a glob with no literal directory, such as `**/*.ts` (`glob_without_prefi
 
 `memory.for_file` with `include_documents: true` also answers the sections that cover the
 file, in the repository the request names (the trunk of an `extra_namespaces` entry, else
-the first `repo:` tag), and `rendered` ends with them after a blank line:
+the first `repo:` tag, else the `namespace` itself when it is a code namespace), and
+`rendered` ends with them after a blank line:
 
 ```text
 Docs covering src/auth/token.ts (Loom):

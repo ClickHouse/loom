@@ -101,6 +101,14 @@ def stored_author(value: str) -> str:
     return "" if _EMAIL_RE.search(name) else name[:MAX_AUTHOR_CHARS].rstrip()
 
 
+def created_sql(metadata: str) -> str:
+    """The SQL of an item's creation time at its source, read from the JSON column
+    `metadata`: NULL when the source records none."""
+    return (
+        f"parseDateTime64BestEffortOrNull(JSONExtractString({metadata}, '{CREATED_KEY}'), 0, 'UTC')"
+    )
+
+
 def stamped(
     created_at: datetime | str | None,
     author: str,
@@ -212,6 +220,7 @@ __all__ = [
     "SOURCE_CONTAINER",
     "STATUS_KEY",
     "TERMS_KEY",
+    "created_sql",
     "dated_at",
     "display_link",
     "fold",

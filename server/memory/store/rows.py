@@ -14,20 +14,21 @@ from __future__ import annotations
 import json
 import time
 import uuid
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from datetime import datetime, timedelta
-from typing import Any, NamedTuple, Protocol
+from typing import Any, Final, NamedTuple, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from server.core import label_scope
-from server.core.datetimes import naive_utc_now
+from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.hashing import hash_text
 from server.core.label_scope import HEAD_COLUMNS
 from server.core.nesting import nests_past
 from server.core.rmt_carry import register
 from server.memory.domain.delete_marks import carried_trace
 from server.memory.domain.expire_reasons import carried_reason
+from server.memory.domain.temporal_sql import SERVED_STATUSES
 
 # A memory's key: (org, namespace, agent, user_id, session_id, memory_key).
 IdentityKey = tuple[str, str, str, str, str, str]
@@ -276,6 +277,20 @@ class MemoryRow(BaseModel):
             lineage = uuid_or_none(data["cross_promoted_from_memory_id"])
             data["cross_promoted_from_memory_id"] = lineage or ""
         return cls(**data)
+
+
+def served_now(
+    row: MemoryRow | Mapping[str, Any], statuses: Collection[str] = SERVED_STATUSES
+) -> bool:
+    """Whether reads serve `row` now, a stored row or a version about to be written: not
+    deleted, a served status (one of `statuses`), not ended."""
+    deleted = row_field(row, "tombstoned_at") is not None
+    if deleted or row_field(row, "status") not in statuses:
+        return False
+    now = naive_utc_now()
+    # A stored time is naive UTC; a version not yet written may carry its zone.
+    ends = (to_naive_utc(row_field(row, "expires_at")), to_naive_utc(row_field(row, "valid_to")))
+    return all(end is None or end > now for end in ends)
 
 
 def memory_head_state(row: MemoryRow | None) -> dict[str, Any] | None:
@@ -628,7 +643,7 @@ REVISION_RESETS: dict[str, Any] = {
 # when stay visible, namespace.validate reports it, memory.verify re-binds
 # it). Readers bind trust to the content hash through verification_state,
 # never to verified_by alone.
-_ATTESTATION_RESETS: dict[str, Any] = {
+ATTESTATION_RESETS: Final[dict[str, Any]] = {
     "verified_by": "",
     "verified_at": None,
     "verified_sha256": "",
@@ -674,7 +689,7 @@ def capture_columns(origin: str, content_sha256: str) -> dict[str, str]:
 # write that omits one is refused by `check_memory_rows`.
 FIRST_VERSION_DEFAULTS: dict[str, Any] = {
     **REVISION_RESETS,
-    **_ATTESTATION_RESETS,
+    **ATTESTATION_RESETS,
     "cross_promoted_from_memory_id": None,
     "cross_promoted_from_namespace": "",
     "evidence_count": 1,
@@ -839,6 +854,25 @@ def build_embedding_row(**overrides: Any) -> dict[str, Any]:
 ROW_SIGNALS = ("concepts", "temporal_anchor", "temporal_confidence", "mentioned_at")
 
 
+# The columns of a memory version row that decide its search copy's `verified`.
+ATTESTATION_COLUMNS: Final = ("verified_by", "verified_sha256", "content_sha256")
+
+
+def attested_flag(memory_row: Mapping[str, Any]) -> int:
+    """The search copy's `verified` for `memory_row`: 1 when the row's attestation binds
+    its stored content hash (`sql.attested_sql`), which a search reads from the vector
+    row. The hash is read as text (`hash_text`): a raw ClickHouse read pads it."""
+    from server.memory.domain.trust import attests
+
+    return int(
+        attests(
+            memory_row.get("verified_by"),
+            memory_row.get("verified_sha256"),
+            hash_text(memory_row.get("content_sha256")),
+        )
+    )
+
+
 def search_document_row(
     memory_row: Mapping[str, Any],
     *,
@@ -853,7 +887,6 @@ def search_document_row(
     document. Every persisted column is filled, so a later version cannot resurrect a
     default over a real value, and its version is the memory row's, so a newer write's
     retire or fence outranks it even when it lands late."""
-    from server.memory.domain.trust import attests
 
     dim = len(embedding)
     return build_embedding_row(
@@ -893,13 +926,7 @@ def search_document_row(
         content_sha256=str(memory_row.get("content_sha256") or ""),
         version=int(memory_row["version"]),
         # A revision of unchanged content keeps its attestation; the mirror says so.
-        verified=int(
-            attests(
-                memory_row.get("verified_by"),
-                memory_row.get("verified_sha256"),
-                memory_row.get("content_sha256"),
-            )
-        ),
+        verified=attested_flag(memory_row),
         # The memory row's label set and removals, which a read of the document alone applies.
         **label_scope.carried(memory_row, label_scope.DEPENDENT_COLUMNS),
     )

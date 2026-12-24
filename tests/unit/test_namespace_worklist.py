@@ -14,8 +14,11 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import inspect
+import json
 import logging
+import math
 import re
+import time
 import uuid
 from collections.abc import Sequence
 from datetime import UTC, date, datetime, timedelta
@@ -63,8 +66,11 @@ from server.memory.api.models_lifecycle import (
 from server.memory.api.models_stewardship import StewardshipItem, StewardshipReview
 from server.memory.api.models_trust import CheckFlagOut, Confirmation, Origin
 from server.memory.app import (
+    clean_up,
     curator_citing,
     link_suggestions,
+    names_replaced,
+    names_replaced_worklist,
     upstream_worklist,
     user_corrections_worklist,
 )
@@ -74,9 +80,10 @@ from server.memory.app import worklist as worklist_app
 from server.memory.app.pg_admission import ProjectionBehindError
 from server.memory.app.search import pg_validation
 from server.memory.domain import curator as curator_codes
+from server.memory.domain import replaced_names, trust
 from server.memory.domain import stewardship as stewardship_rules
-from server.memory.domain import trust
 from server.memory.domain import worklist as worklist_rules
+from server.memory.domain.clean_up import Group
 from server.memory.domain.definition_disputes import ALLOWED, ALTERNATIVES, BOTH_STAND, State
 from server.memory.domain.definitions import CURATOR_DRAFT_KIND, PRIVATE_CANDIDATE_KINDS
 from server.memory.domain.finding_history import shown_worklist
@@ -94,6 +101,7 @@ from server.memory.domain.worklist import (
     Kind,
     run_numbers,
 )
+from server.memory.store import change_requests as change_requests_store
 from server.memory.store import curator as curator_store
 from server.memory.store import learnings as learnings_store
 from server.memory.store import lifecycle, receipt_reads
@@ -101,6 +109,7 @@ from server.memory.store import link_suggestions as suggestions_store
 from server.memory.store import review_queue as review_queue_store
 from server.memory.store import user_corrections as user_corrections_store
 from server.memory.store import worklist as worklist_store
+from server.memory.store.rows import MemoryRow
 from server.observability import degradations
 from server.observability.consumer import INSPECTOR_CONSUMERS
 from server.operations.base import grant_rank
@@ -178,7 +187,7 @@ def _run(**kw: Any) -> NamespaceWorklistOutput:
     return asyncio.run(namespace_worklist.handle_namespace_worklist(inp))
 
 
-# The entry fields only an `upstream_changed` entry fills.
+# The entry fields only an `upstream_changed` or a `names_replaced` entry fills.
 NOT_UPSTREAM = {
     "user_id": None,
     "session_id": None,
@@ -187,6 +196,7 @@ NOT_UPSTREAM = {
     "upstream_dependents_flagged": None,
     "dependent_kind": None,
     "dependent_state": None,
+    "replaced": None,
 }
 
 # The order every answer keeps: what is served wrong first, then what waits unserved. A
@@ -195,6 +205,7 @@ FIXED_ORDER = [
     "conflict",
     "definition_dispute",
     "user_contradicted",
+    "misleading_memory",
     "evidence_changed",
     "upstream_changed",
     "stale_section",
@@ -205,6 +216,7 @@ FIXED_ORDER = [
     "discussion_decision",
     "proposal",
     "link_suggestion",
+    "change_request",
     "duplicate",
     "learning",
     "curator_draft",
@@ -215,6 +227,7 @@ FIXED_ORDER = [
     "channel_proposed",
     "question",
     "correction",
+    "names_replaced",
 ]
 
 
@@ -477,6 +490,16 @@ def no_suggestions(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def no_change_requests(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The namespace's open change requests, as their store pages them: none."""
+
+    async def page(org: str, namespace: str, **_: Any) -> list[Any]:
+        return []
+
+    monkeypatch.setattr(change_requests_store, "open_page", page)
+
+
+@pytest.fixture(autouse=True)
 def contradicted(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     """The namespace's user corrections that name a memory, as Q8 answers them: none
     until a test adds one."""
@@ -488,6 +511,19 @@ def contradicted(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
 
     monkeypatch.setattr(user_corrections_store, "contradicted", read)
     return rows
+
+
+@pytest.fixture(autouse=True)
+def _nothing_misleading(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The clean-up report of a namespace whose agents reported no memory as misleading."""
+
+    async def report(org: str, namespace: str, groups: Sequence[Group]) -> clean_up.Report:
+        assert (org, namespace, groups) == ("o", "n", ("misleading",))
+        return clean_up.Report(
+            rows={"misleading": ()}, totals={"misleading": 0}, receipts_since=None, unread=()
+        )
+
+    monkeypatch.setattr(clean_up, "report", report)
 
 
 def _contradiction(author: str, key: str = "policy/refunds", sha: str = "a" * 64) -> dict[str, Any]:
@@ -1087,6 +1123,7 @@ def test_a_waiting_item_with_no_time_leaves_the_review_kind_unavailable(
         "conflict",
         "definition_dispute",
         "user_contradicted",
+        "misleading_memory",
         "evidence_changed",
         "upstream_changed",
         "stale_section",
@@ -1096,6 +1133,7 @@ def test_a_waiting_item_with_no_time_leaves_the_review_kind_unavailable(
         "discussion_decision",
         "proposal",
         "link_suggestion",
+        "change_request",
         "duplicate",
         "learning",
         "curator_draft",
@@ -1106,6 +1144,7 @@ def test_a_waiting_item_with_no_time_leaves_the_review_kind_unavailable(
         "channel_proposed",
         "question",
         "correction",
+        "names_replaced",
     ]
     assert [n.model_dump() for n in out.not_listed] == [
         {
@@ -1192,6 +1231,7 @@ def test_a_stewardship_read_that_raises_makes_the_review_kind_unavailable(
         ("conflict", 4),
         ("definition_dispute", 0),
         ("user_contradicted", 0),
+        ("misleading_memory", 0),
         ("evidence_changed", 0),
         ("upstream_changed", 0),
         ("stale_section", 0),
@@ -1201,6 +1241,7 @@ def test_a_stewardship_read_that_raises_makes_the_review_kind_unavailable(
         ("discussion_decision", 0),
         ("proposal", 1),
         ("link_suggestion", 0),
+        ("change_request", 0),
         ("duplicate", 0),
         ("learning", 0),
         ("curator_draft", 0),
@@ -1211,6 +1252,7 @@ def test_a_stewardship_read_that_raises_makes_the_review_kind_unavailable(
         ("channel_proposed", 0),
         ("question", 0),
         ("correction", 0),
+        ("names_replaced", 0),
     ]
     assert [i.kind for i in out.items] == ["conflict", "proposal"]
     assert [n.model_dump() for n in out.not_listed] == [
@@ -1369,6 +1411,7 @@ def test_a_dispute_read_that_raises_makes_the_kind_unavailable_and_the_rest_answ
     assert [(k.kind, k.total) for k in out.kinds] == [
         ("conflict", 4),
         ("user_contradicted", 0),
+        ("misleading_memory", 0),
         ("evidence_changed", 0),
         ("upstream_changed", 0),
         ("stale_section", 0),
@@ -1379,6 +1422,7 @@ def test_a_dispute_read_that_raises_makes_the_kind_unavailable_and_the_rest_answ
         ("discussion_decision", 0),
         ("proposal", 0),
         ("link_suggestion", 0),
+        ("change_request", 0),
         ("duplicate", 0),
         ("learning", 0),
         ("curator_draft", 0),
@@ -1389,6 +1433,7 @@ def test_a_dispute_read_that_raises_makes_the_kind_unavailable_and_the_rest_answ
         ("channel_proposed", 0),
         ("question", 0),
         ("correction", 0),
+        ("names_replaced", 0),
     ]
     assert [n.model_dump() for n in out.not_listed] == [
         {
@@ -1904,6 +1949,9 @@ def test_every_kind_names_a_registered_settling_op_a_listing_role_and_a_rule_ver
         # A writer revises a memory the users contradicted; an admin dismisses the
         # corrections when it still holds, in the reason's words.
         "user_contradicted": ("viewer", "memory.update_by_id", "writer", 1),
+        # A memory agents reported as misleading is every reader's to see and a writer's to
+        # correct, expire or verify.
+        "misleading_memory": ("viewer", "memory.update_by_id", "writer", 1),
         # The report queue is its admins' to list and to settle.
         "report": ("admin", "knowledge.reports.update", "admin", 1),
         "review": ("viewer", "stewardship.review", "writer", 1),
@@ -1924,8 +1972,13 @@ def test_every_kind_names_a_registered_settling_op_a_listing_role_and_a_rule_ver
         # A memory resting on a changed upstream is every reader's to see and a writer's
         # to settle by writing its link again.
         "upstream_changed": ("viewer", "memory.link", "writer", 1),
+        # A memory that names something of a replaced decision is every reader's to see and
+        # a writer's to confirm once a person says it holds.
+        "names_replaced": ("viewer", "memory.verify", "writer", 1),
         # A suggestion is every reader's to see and a writer's to accept or reject.
         LINK_SUGGESTION: ("viewer", "memory.suggestion_decide", "writer", 1),
+        # What an agent asked to change is every reader's to see and a writer's to decide.
+        "change_request": ("viewer", "memory.change_request_decide", "writer", 1),
         # A question is every reader's to see, for them or for anyone, and a writer's to
         # answer.
         "question": ("viewer", "question.answer", "writer", 1),
@@ -1948,18 +2001,28 @@ def test_every_kind_names_a_registered_settling_op_a_listing_role_and_a_rule_ver
     assert worklist_app.LISTERS["curator_draft"] is worklist_app._curator_drafts
     assert worklist_app.LISTERS["correction"] is knowledge_worklist.corrections_waiting
     assert worklist_app.LISTERS["document_draft"] is knowledge_worklist.document_drafts_waiting
-    # The kind is the table's last, and its lister reads its caller.
-    assert KINDS[-1].kind == "correction"
     assert "correction" not in worklist_app.ANY_CALLER
+    # The kind is the table's last, so its read takes the time the others left.
+    assert KINDS[-1].kind == "names_replaced"
+    assert worklist_app.LISTERS["names_replaced"] is names_replaced_worklist.list_names_replaced
     # A lister that reads its caller counts a caller below admin less than an admin, so
     # the stored count of its kind is shown to an admin alone. The upstream kind reads its
     # caller for an entry's count of other writers' rows alone: its total is the
     # namespace's whoever reads. The suggestion kind reads its caller for the held rows it
-    # sees, as the proposals do, whatever its role.
-    assert {"upstream_changed", LINK_SUGGESTION}.isdisjoint(worklist_app.ANY_CALLER)
+    # sees, as the proposals do, whatever its role, the misleading kind for its read scope,
+    # and the kinds of the change requests and of the replaced decisions for its label scope.
+    by_reach = {
+        "upstream_changed",
+        LINK_SUGGESTION,
+        "change_request",
+        "misleading_memory",
+        "names_replaced",
+    }
+    assert by_reach.isdisjoint(worklist_app.ANY_CALLER)
+    assert worklist_app.LISTERS["misleading_memory"] is clean_up.misleading_memories
     assert worklist_app.LISTERS[LINK_SUGGESTION] is link_suggestions.waiting_for_worklist
     assert worklist_rules.NARROWED_BELOW_ADMIN == (
-        set(worklist_app.LISTERS) - worklist_app.ANY_CALLER - {"upstream_changed", LINK_SUGGESTION}
+        set(worklist_app.LISTERS) - worklist_app.ANY_CALLER - by_reach
     )
 
 
@@ -2692,6 +2755,7 @@ def test_an_unknown_kind_name_is_skipped_and_returned(monkeypatch: pytest.Monkey
         ("conflict", 1),
         ("definition_dispute", 0),
         ("user_contradicted", 0),
+        ("misleading_memory", 0),
         ("evidence_changed", 0),
         ("upstream_changed", 0),
         ("stale_section", 0),
@@ -2702,6 +2766,7 @@ def test_an_unknown_kind_name_is_skipped_and_returned(monkeypatch: pytest.Monkey
         ("discussion_decision", 0),
         ("proposal", 1),
         ("link_suggestion", 0),
+        ("change_request", 0),
         ("duplicate", 0),
         ("learning", 0),
         ("curator_draft", 0),
@@ -2712,6 +2777,7 @@ def test_an_unknown_kind_name_is_skipped_and_returned(monkeypatch: pytest.Monkey
         ("channel_proposed", 0),
         ("question", 0),
         ("correction", 0),
+        ("names_replaced", 0),
     ]
     assert ch.statements(RANKING)[1].params["lim"] == 1
 
@@ -2852,6 +2918,7 @@ def test_sections_follow_the_kind_table_and_a_row_is_listed_once_per_kind(
         "conflict",
         "definition_dispute",
         "user_contradicted",
+        "misleading_memory",
         "evidence_changed",
         "upstream_changed",
         "stale_section",
@@ -2862,6 +2929,7 @@ def test_sections_follow_the_kind_table_and_a_row_is_listed_once_per_kind(
         "discussion_decision",
         "proposal",
         "link_suggestion",
+        "change_request",
         "duplicate",
         "learning",
         "curator_draft",
@@ -2872,6 +2940,7 @@ def test_sections_follow_the_kind_table_and_a_row_is_listed_once_per_kind(
         "channel_proposed",
         "question",
         "correction",
+        "names_replaced",
     ]
     assert [(i.kind, i.memory_id) for i in out.items] == [
         ("conflict", _id(2)),
@@ -4556,3 +4625,154 @@ def test_the_suggestion_kind_says_why_no_suggestion_is_made(
     unread = _run(kinds=[LINK_SUGGESTION], count_only=True)
     assert (unread.kinds, [n.kind for n in unread.not_listed]) == ([], [LINK_SUGGESTION])
     assert len(asked) == 3
+
+
+STORE = names_replaced.RowRef("n", "bot", "-", "-", "decisions/store")
+REPLACED_AT = datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)
+REDIS = "Export `REDIS_URL` before the tests."
+
+
+class _NamingNotes:
+    """The live memories of the namespace that name Redis, which `decisions/store` was about
+    until it was replaced: those a test adds. Every candidate is confirmed. `delay` is how
+    long a name's read takes; `judged_at` when the namespace's list was last judged whole."""
+
+    def __init__(self) -> None:
+        self.rows: dict[Any, MemoryRow] = {}
+        self.delay = 0.0
+        self.judged_at = 0.0
+
+    def add(self, key: str, *, session_id: str = "-", tags: tuple[str, ...] = ()) -> None:
+        row = MemoryRow(
+            memory_id=_id(len(self.rows)),
+            org="o",
+            namespace="n",
+            agent="bot",
+            user_id="ada",
+            session_id=session_id,
+            memory_key=key,
+            memory_type="semantic",
+            value=REDIS,
+            value_text=json.dumps(REDIS),
+            confidence=1.0,
+            version=1,
+            pinned=False,
+            created_at=AT,
+            expires_at=None,
+            tags=list(tags),
+        )
+        self.rows[("bot", "ada", session_id, key)] = row
+
+    async def listed(self, org: str, namespace: str) -> names_replaced.Listed:
+        (name,) = replaced_names.dropped("Sessions live in Redis.", None)
+        replacement = names_replaced.Replacement(
+            decision=STORE,
+            memory_id=_id(99),
+            version=1,
+            stood=REPLACED_AT,
+            at=REPLACED_AT,
+            change="set_aside",
+            stands=STORE,
+            stands_id=_id(99),
+            stands_sha="",
+            repos=(),
+            names=(name,),
+        )
+        judged = names_replaced.Judged(None, (replacement,))
+        return names_replaced.Listed({(STORE[1:], _id(99)): judged}, float("inf"), self.judged_at)
+
+    async def read_use(self, *_: Any) -> list[Any]:
+        await asyncio.sleep(self.delay)
+        return list(self.rows)
+
+    async def rows_today(self, _org: str, _ns: str, ids: Any) -> dict[Any, MemoryRow]:
+        return {i: self.rows[i] for i in ids}
+
+    async def confirm(self, _org: str, _ns: str, asked: Any, *_: Any, **__: Any) -> Any:
+        return asked, False
+
+
+@pytest.fixture
+def naming(monkeypatch: pytest.MonkeyPatch) -> _NamingNotes:
+    notes = _NamingNotes()
+    for name in ("listed", "read_use", "confirm"):
+        monkeypatch.setattr(names_replaced_worklist, name, getattr(notes, name))
+    monkeypatch.setattr(names_replaced_worklist.past_time, "rows_today", notes.rows_today)
+    _ch([]).install(monkeypatch)
+    return notes
+
+
+def test_a_memory_that_names_a_replaced_decision_is_listed_with_its_whole_identity(
+    naming: _NamingNotes,
+) -> None:
+    """Fails when an entry leaves out the writer identity, so *Open* finds the copy of
+    another session, or when a person's private note is in the namespace's queue."""
+    naming.add("setup/tests", session_id="s1")
+    naming.add("setup/private", tags=("private-to:team",))
+    out = _run(kinds=["names_replaced"])
+    (entry,) = [e.model_dump() for e in out.entries]
+    assert (entry["target_key"], entry["agent"]) == ("setup/tests", "bot")
+    assert (entry["user_id"], entry["session_id"]) == ("ada", "s1")
+    assert (entry["ref"], entry["state"]) == (_id(0), "set_aside")
+    assert entry["replaced"]["text"].startswith("names `REDIS_URL`; a decision about Redis was")
+    assert entry["replaced"]["memory_key"] == "decisions/store"
+    assert "upstream" not in entry
+
+
+def test_twenty_memories_that_name_one_decision_count_as_one_group(naming: _NamingNotes) -> None:
+    """Fails when the badge counts a decision once a memory, or a count stops at the entries
+    a list returns."""
+    for n in range(20):
+        naming.add(f"setup/{n:02}")
+    listed = _run(kinds=["names_replaced"], limit=5)
+    assert [e.target_key for e in listed.entries] == [f"setup/{n:02}" for n in range(5)]
+    counted = _run(kinds=["names_replaced"], count_only=True)
+    assert counted.entries == []
+    for out in (listed, counted):
+        kind = out.kinds[-1]
+        assert (kind.total, kind.groups_total, kind.capped) == (20, 1, False)
+
+
+def test_a_count_builds_no_entry_and_a_list_only_those_it_returns(
+    monkeypatch: pytest.MonkeyPatch, naming: _NamingNotes
+) -> None:
+    """Fails when each read of the badge builds the mark of every memory and drops them all."""
+    built: list[str] = []
+
+    def mark(c: Any, form: str) -> Any:
+        built.append(c.row.ref.memory_key)
+        return names_replaced.mark(c, form)
+
+    monkeypatch.setattr(names_replaced_worklist, "mark", mark)
+    for n in range(5):
+        naming.add(f"setup/{n}")
+    _run(kinds=["names_replaced"], count_only=True)
+    assert built == []
+    _run(kinds=["names_replaced"], limit=2)
+    assert built == ["setup/0", "setup/1"]
+
+
+def test_a_list_still_being_built_answers_a_floor(naming: _NamingNotes) -> None:
+    """Fails when the decisions a process judged so far are counted as all of them, or what
+    they mark is not listed."""
+    naming.add("setup/tests")
+    naming.judged_at = -math.inf
+    out = _run(kinds=["names_replaced"])
+    kind = out.kinds[-1]
+    assert (kind.total, kind.groups_total, kind.capped) == (1, 1, True)
+    assert [e.target_key for e in out.entries] == ["setup/tests"]
+
+
+@pytest.mark.parametrize("left_s", [0.35, 0.1])
+def test_a_slow_kind_before_it_leaves_the_replaced_decisions_a_capped_count(
+    monkeypatch: pytest.MonkeyPatch, naming: _NamingNotes, left_s: float
+) -> None:
+    """Fails when the last kind reads past what the others left of the call's budget."""
+    naming.add("setup/tests")
+    naming.delay = 5.0
+    monkeypatch.setattr(names_replaced_worklist, "request_time_left_s", lambda _op: left_s)
+    started = time.monotonic()
+    out = _run(kinds=["upstream_changed", "names_replaced"])
+    assert time.monotonic() - started < 1.0
+    read = {k.kind: (k.total, k.capped) for k in out.kinds}
+    assert (read["upstream_changed"], read["names_replaced"]) == ((0, False), (0, True))

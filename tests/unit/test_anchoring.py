@@ -1947,6 +1947,63 @@ async def test_a_closed_gate_writes_version_6_without_pairs_and_an_open_one_7_wi
     assert opened["fm_links"] == [("decisions", "docs/decision:" + "a" * 16)]
 
 
+# A frontmatter with a property, a replaced document and a decision in a passage the
+# original hid, beside a property in plain text.
+_HIDDEN_DECLARED = "owner: payments\nreplaces: knowledge:docs/kb/old.md\n" + _DECISIONS_YAML
+
+
+def _hidden_frontmatter(*, hidden: bool) -> DocumentRow:
+    """A document whose frontmatter holds `_HIDDEN_DECLARED`, in a hidden passage or not."""
+    r = hidden_text.join_parts(
+        [
+            Part("---\nstatus: approved"),
+            Part(_HIDDEN_DECLARED.rstrip("\n"), "vanish" if hidden else ""),
+            Part("---\n# Guide"),
+        ]
+    )
+    spans = hidden_text.spans_json(r.spans, checked=True)
+    return _doc(r.content, namespace="docs").model_copy(update={"hidden_json": spans})
+
+
+@pytest.mark.parametrize("hidden", [True, False])
+async def test_a_hidden_passage_in_the_frontmatter_records_no_property(
+    world: _World, hidden: bool
+) -> None:
+    """Fails when a property a hidden passage declares reaches the parse record, whose
+    `properties` a `knowledge.list` row serves and `property_equals` matches: the
+    frontmatter is read with the passages blanked, as the sections are."""
+    plan = await _plan(_hidden_frontmatter(hidden=hidden))
+    assert plan.parse is not None
+    shown = {"status": "approved"} | ({} if hidden else {"owner": "payments"})
+    assert plan.parse["properties"] == shown and plan.parse["properties_skipped"] == []
+
+
+@pytest.mark.parametrize("hidden", [True, False])
+async def test_a_hidden_passage_in_the_frontmatter_replaces_no_document(
+    world: _World, hidden: bool
+) -> None:
+    """Fails when a `replaces` entry a hidden passage declares reaches the links the write
+    plans or the record the next one compares with."""
+    plan = await _plan(_hidden_frontmatter(hidden=hidden))
+    assert plan.parse is not None
+    declared = () if hidden else (("replaces", "knowledge:docs/kb/old.md"),)
+    assert plan.fm_links == declared and anchoring._links(plan.parse) == declared
+
+
+@pytest.mark.parametrize("hidden", [True, False])
+async def test_a_hidden_passage_in_the_frontmatter_rests_on_no_decision(
+    world: _World, monkeypatch: pytest.MonkeyPatch, hidden: bool
+) -> None:
+    """Fails when a decision a hidden passage names reaches the rests_on edges the write
+    plans or the record's `decisions` pairs, which the Rests on list reads."""
+    monkeypatch.setattr(anchoring.decision_gate, "links_open", _gate(True))
+    plan = await _plan(_hidden_frontmatter(hidden=hidden))
+    assert plan.parse is not None
+    named = [] if hidden else ["decision:" + "a" * 16]
+    assert list(plan.fm_decisions or ()) == named
+    assert anchoring._decision_pairs(plan.parse) == [f"docs/{d}" for d in named]
+
+
 async def test_links_skip_decisions_pairs(world: _World) -> None:
     """Fails when a later build's `decisions` pairs reach the links planner as `replaces`
     entries, which would plan each as a link to a document."""

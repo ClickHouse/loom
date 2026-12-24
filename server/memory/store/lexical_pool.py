@@ -21,7 +21,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from server.core.vectors.search_settings import vector_search_settings
+from server.core.vectors.search_settings import codes_first_applies, vector_search_settings
 from server.memory.domain.search_types import _CHClient
 from server.memory.store.rows import KeyInNamespace
 
@@ -124,11 +124,13 @@ async def level_nearest(
     order is exact while the rows at that score are no more than the read's short list;
     the statement orders by distance alone, the one order that read serves, and reads
     `_CUT_SPARE` rows more, which are sorted here."""
-    vector = vector_search_settings(limit=places + _CUT_SPARE, table="loom.memory_embeddings")
-    if vector:
-        order, limit, settings_head = "distance ASC", places + _CUT_SPARE, f"{vector},"
+    codes = codes_first_applies(table="loom.memory_embeddings")
+    if codes:
+        order, limit = "distance ASC", places + _CUT_SPARE
     else:
-        order, limit, settings_head = f"distance ASC, {_KEY_ORDER}", places, "SETTINGS"
+        order, limit = f"distance ASC, {_KEY_ORDER}", places
+    vector = vector_search_settings(limit=limit, quantized=codes)
+    settings_head = f"{vector}," if vector else "SETTINGS"
     rows = await ch.query_all(
         f"""
         SELECT {_ROW_COLUMNS}

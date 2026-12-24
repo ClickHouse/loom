@@ -15,6 +15,7 @@ from typing import Any
 import pytest
 
 from server.core.hashing import sha256_text
+from server.memory.api.models_bulk import _BulkSetEntry
 from server.memory.app import bulk_rows
 from server.memory.store import pg_memory, rows
 from server.memory.store.rows import MemoryRow, build_memory_version_row, build_revision_row
@@ -119,7 +120,7 @@ def test_memory_versions_carries_the_columns() -> None:
 # -- memory.bulk_set: a batch's rows are built over the stored head and settled in order
 
 
-def _settled(*entries: dict[str, Any]) -> list[dict[str, Any]]:
+async def _settled(*entries: dict[str, Any]) -> list[dict[str, Any]]:
     """The rows of a batch over one held key whose stored text is A, each entry's `value`
     and `pinned`, as `settle_steps` leaves them. Each sets an expiry, so none is unchanged."""
     live = _row(**HELD)
@@ -136,21 +137,25 @@ def _settled(*entries: dict[str, Any]) -> list[dict[str, Any]]:
             "pinned": int(e.get("pinned", False)),
             "version": n,
         }
-        entry = SimpleNamespace(memory_key="policy", ttl_seconds=60)
+        entry = _BulkSetEntry(memory_key="policy", ttl_seconds=60, **e)
         result = SimpleNamespace(memory_key="policy")
         row = bulk_rows._full_version_row(state, new, NOW)
         bulk_rows._keep_row(state, row, entry, result, own_level="", base_tags=[])  # type: ignore[arg-type]
-    bulk_rows.settle_steps(state)
+
+    async def never_judged(_step: Any) -> None:
+        raise AssertionError("a step without a verdict is not judged again")
+
+    await bulk_rows.settle_steps(state, never_judged)
     return state.memory_rows
 
 
-def test_a_batch_that_repeats_the_text_keeps_the_pin_with_its_mark() -> None:
-    (row,) = _settled({"value": A})
+async def test_a_batch_that_repeats_the_text_keeps_the_pin_with_its_mark() -> None:
+    (row,) = await _settled({"value": A})
     assert (row["pinned"], *_marks(row)) == (1, "agent", "agent", NOW)
 
 
-def test_a_batch_that_brings_the_text_back_does_not_confirm_it() -> None:
-    first, second = _settled({"value": B, "pinned": True}, {"value": A, "pinned": True})
+async def test_a_batch_that_brings_the_text_back_does_not_confirm_it() -> None:
+    first, second = await _settled({"value": B, "pinned": True}, {"value": A, "pinned": True})
     assert (first["confirmed_at"], second["confirmed_at"]) == (None, None)
 
 
@@ -160,6 +165,8 @@ def test_a_batch_that_brings_the_text_back_does_not_confirm_it() -> None:
 NOT_A_HEAD_READ = {
     # the attested decisions with no review record yet
     "server/memory/store/decision_reviews.py": {"attested_without_records"},
+    # what a person's own edit writes over a text a person verified
+    "server/memory/domain/protection.py": {"vouched"},
     # what a run wrote, to keep or expire: an attested row stays
     "server/memory/app/run_retention.py": {"load_run_rows"},
 }

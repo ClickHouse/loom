@@ -1020,7 +1020,8 @@ Loom's metrics over OTLP into Prometheus. It holds one group per file of the cha
 latency and server-fault objectives (`objectives`), the ClickHouse pool (`clickhouse`),
 missing telemetry and file descriptors (`process`), failing workers, the audit verifier and
 the integrity census (`workers`), the code-index fleet (`code-tiers`), the vector index
-cache (`vector-index`), trust surges and sign-up floods (`auth`), retention TTLs
+cache (`vector-index`), the CPU of each search leg (`search`), trust surges and sign-up
+floods (`auth`), retention TTLs
 (`retention`) and the usage meter (`meter`).
 With `postgres.host` it adds the Postgres pools, retention sweeps, bloat, wraparound and
 the vacuum horizon (`postgres`), and the delivery pipeline (`delivery`). Each alert's
@@ -1041,11 +1042,16 @@ minute: a write's flush lands within `LOOM_PG_PUBLISH_INTERVAL_MS` and its inser
 the insert bound, 15 + `LOOM_CH_TIMEOUT_WRITE_S` + 5), `backlogNotReadSeconds` (three
 `LOOM_OTEL_METRICS_EXPORT_INTERVAL_S` periods), `sweepRescanAlertSeconds` (twice
 `LOOM_PG_SWEEP_RESCAN_SECONDS`) and `sweepBehindSeconds`; change them with those settings.
-The code-index rules' ratios and floors are the `codeTier*` and `codeLinksBehindRiseRatio`
+`contentKeyRetireBehindSeconds` (a day) sits beyond the largest org's key retirement at the
+default paces ([content key retirement](./monitoring.md#content-key-retirement)). The
+code-index rules' ratios and floors are the `codeTier*` and `codeLinksBehindRiseRatio`
 values; when an entry counts as failing is the `LOOM_CODE_TIER_FAILING_*` settings
 ([when a tier fails](./code-index-operations.md#when-a-tier-fails)).
 `documentIndexCacheMissesPerRead` is the vector index cache misses a replica's document
-searches may average, one for each part whose graph a search loads, `signupOrgsPerHour`
+searches may average, one for each part whose graph a search loads,
+`searchLegCpuDocumentsSeconds` (1.0) and `searchLegCpuScopedSeconds` (0.5) the ClickHouse
+CPU seconds one search may spend at p95 in a document leg and in a memory leg,
+`signupOrgsPerHour`
 the orgs self-service sign-ups may create in an hour, and `jitOrgsPerHour` the personal
 orgs platform sign-ins may create in an hour.
 `alerts.prometheusRule.labels` adds the labels your Prometheus selects rules by.

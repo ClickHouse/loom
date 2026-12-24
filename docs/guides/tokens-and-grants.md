@@ -218,8 +218,9 @@ Roles are ordered; a higher role satisfies every check for a lower one. Each op 
 | `org_admin`      | Every standard namespace of its own org, never a restricted one, a repository or another org's, with the org's accounts and its org-wide views (for example `cost.summary` without a namespace). Carried from sign-in by the org's org admins ([org admins](#org-admins)).                                                                                                                                         |
 | `platform_admin` | Every namespace of every org but restricted ones and repositories (which it reads), and the cross-org operator views. Conferred at login to the handles in `LOOM_PLATFORM_ADMINS`, to its emails only when an IdP verified them, and to members of the IdP group `LOOM_OIDC_PLATFORM_ADMIN_GROUP` names; to every token of a bot registered `--platform-admin`; minted only for a service account, with an expiry. |
 
-Grants carry only `viewer`, `writer` or `admin`, and so do tokens, except a
-`platform_admin` one: a bot's ([Bots and CI](../operations/sso.md#bots-and-ci)) or
+Grants carry only `viewer`, `writer` or `admin`, and so do tokens, except an
+[org admin's](#org-admins) and a `platform_admin` one. A `platform_admin` token is a bot's
+([Bots and CI](../operations/sso.md#bots-and-ci)) or one minted with
 `loom mint-token --platform-admin --subject sa:<name> --ttl-days <n>`, which refuses a token
 that never expires. The role spans every org, so `/v1/admin/bots.create` registers such a
 bot only for a person every org of the namespace directory, and on a cell every org the
@@ -241,12 +242,19 @@ An account becomes an org admin, from its next sign-in, when:
 
 - it redeems its org's owner claim, the first org admin of an org that `org.create` or a
   self-service sign-up made;
+- it is a personal org's first account, made by its owner's first sign-in
+  ([personal orgs](../operations/sso.md#personal-orgs));
 - it signs in through the org's own
   [sign-in connection](../architecture/security.md#an-orgs-own-sign-in-connection) as a
   member of the connection's `admin_group`;
 - an org admin of the org makes it one: **Make org admin** on the **Users** page, or
   `org.admin.add` with `org` and `subject`;
 - a platform admin makes it one: the same page, or `org.update` with `add_org_admin`.
+
+Every way but the connection's admin group writes a row of `loom.org_admins`, which a cell
+keeps, or, with no router, a deployment under the ClickHouse authority. A Postgres-authority
+deployment with no router keeps none: there every change to them and the mint below refuse,
+and only a connection's admin group or a gateway's `roles` claim gives the role.
 
 On a deployment where nobody signs in, the operator mints an org admin's token with
 `loom mint-token --org <org> --subject <account> --roles org_admin`, which refuses a
@@ -435,9 +443,8 @@ curl -s "$LOOM_BASE_URL/v1/grants.create" -H "Authorization: Bearer $ADMIN_TOKEN
   verified, which writes the grant under the person's login name. A removal of the alias
   ends it as a revoke does, within `LOOM_ACL_WATERMARK_POLL_SECONDS` in every process. A
   registry row whose write moves no grants watermark (a first write's registration,
-  `loom namespaces-adopt`, a new collection's directory row, `collections._write_new`)
-  ends it within `LOOM_GRANT_CACHE_TTL_SECONDS` (10 s) instead when its owner is the
-  address.
+  `loom namespaces-adopt`, a new collection's directory row) ends it within
+  `LOOM_GRANT_CACHE_TTL_SECONDS` (10 s) instead when its owner is the address.
 - **Registering is owning.** `namespace.register` makes the caller the namespace's `admin`.
   With self-signup (`LOOM_IDENTITY_PROVIDER=trust-network`) the first principal to claim a
   name owns it; `loom claim-release --org <org> --namespace <ns>` revokes its grants,
@@ -610,13 +617,15 @@ in the Python SDK sends the same call.
   audit row, `grants.resolve`, holding the number of spellings asked and an HMAC of each
   distinct spelling, keyed by the root secret and bound to the org and the namespace; it
   holds no spelling and nothing of the answer
-  ([audit](../features/observability/audit.md)). A reader of the row without the root
-  secret can confirm a guessed address only by calling `grants.resolve` on that namespace,
-  which takes the admin role there. Such an admin can tell which of the addresses they
-  guess were asked about on the namespace, by whom and when, and each call that tests
-  guesses writes an audit row of its own, which names that admin as its actor; an admin of
-  another namespace gets other values from their own calls. `grants.list`, which a viewer
-  may call, shows a member's alias address in `also` when a row is stored under it.
+  ([audit](../features/observability/audit.md)). The ledger row such a call writes keeps
+  nothing of the spellings; a row an earlier build wrote keeps its digest until ledger
+  retention removes it. A reader of the audit row without the root secret can confirm a
+  guessed address only by calling `grants.resolve` on that namespace, which takes the
+  admin role there. Such an admin can tell which of the addresses they guess were asked
+  about on the namespace, by whom and when, and each call that tests guesses writes an
+  audit row of its own, which names that admin as its actor; an admin of another namespace
+  gets other values from their own calls. `grants.list`, which a viewer may call, shows a
+  member's alias address in `also` when a row is stored under it.
 - **A failed read fails the call.** When the grants or the account directory cannot be
   read, the answer is 503 `BACKEND_UNAVAILABLE` with `reason: "grant_directory_unread"`
   and `retryable: true`. A ClickHouse that is unreachable answers 503
@@ -1185,15 +1194,16 @@ of one person at the same moment are kept to one account on one server; on two s
 every predictable name taken, each may pick a different random name, and an operator
 releases the extra one.
 
-To offboard a JIT user, revoke their subject (`loom revoke-token --subject <namespace>`)
-and delete their account: JIT refuses while any inactive account in the org still naming
-their email is revoked outright. Deleting alone is not offboarding (its owner can do it),
-and removing the domain from `LOOM_OIDC_JIT_EMAIL_DOMAINS` stops only new accounts from it,
-not the sign-in of an account that exists; removing the person at the IdP stops both. A
+To offboard a JIT user, revoke their subject in its org
+(`loom revoke-token --subject <namespace> --org <org>`) and delete their account: JIT
+refuses while any inactive account in the org still naming their email is revoked
+outright. Deleting alone is not offboarding (its owner can do it), and removing the
+domain from `LOOM_OIDC_JIT_EMAIL_DOMAINS` stops only new accounts from it, not the
+sign-in of an account that exists; removing the person at the IdP stops both. A
 revocation of a subject has no undo and lasts ten years: to let an offboarded person back
-in, `loom claim-release` the revoked account, which clears its contact so it names no one.
-That is also what a release does to an offboarded account tidied up later: it lets the
-person sign up again, under a new subject.
+in, `loom claim-release` the revoked account, which clears its contact so it names no
+one. That is also what a release does to an offboarded account tidied up later: it lets
+the person sign up again, under a new subject.
 
 **An aggregator acting for its users.** A subject listed in `LOOM_TRUSTED_CALLERS` may send
 `X-Loom-On-Behalf-Of: <subject>`: the call runs as that subject and every ledger row records
@@ -1206,24 +1216,24 @@ with no Loom account. `-` is refused too (403): it stands for no caller, and a
 call that names it is not run as the trusted caller itself. A grant principal's spelling
 is no directory address either, nor is a service account's subject (`sa:`, in any case):
 `loom sso link` refuses it (422), and a sign-in whose provider sends it has no verified
-email. A subject revoked outright
-(`loom revoke-token --subject`) or
-deprovisioned through SCIM is not acted for (403), nor is a bot that `loom bot disable` has
-disabled, or one of its agents (`sa:<bot>`, `sa:<bot>:<agent>`): a disable leaves the
-agents' grants and ends the bot's tokens with a cutoff. Revoking a bot outright refuses
-acting for its agents too. Any other `sa:` subject (a dashboard token's, an agent sign-up
-token's, or one `loom mint-token` minted) is never acted for: it is a token's own subject,
-and its grants must not outlive the token. A token minted under a subject without `sa:`
+email. A subject revoked outright in the org a call acts in
+(`loom revoke-token --subject <it> --org <org>`) or deprovisioned through SCIM is not acted
+for (403), nor is a bot that `loom bot disable` has disabled, or one of its agents
+(`sa:<bot>`, `sa:<bot>:<agent>`): a disable leaves the agents' grants and ends the bot's
+tokens with a cutoff. Revoking a bot outright refuses acting for its agents too. Any other
+`sa:` subject (a dashboard token's, an agent sign-up token's, or one `loom mint-token`
+minted) is never acted for: it is a token's own subject, and its grants must not outlive the
+token. A token minted under a subject without `sa:`
 (`loom mint-token --subject support-bot`) reads to the server like a person's, so a trusted
-caller may act for it until `loom revoke-token --subject` revokes it outright. Mint a token
-that holds direct grants under an `sa:` name that no bot holds and that has no `:` in it,
-since a bot's subject and its agents' (`sa:<bot>:<agent>`) are acted for while the bot is
-active. A cutoff (`--issued-before`) ends a subject's own tokens but not a trusted caller's
-calls for a subject it still acts for (a person, an active bot or one of its agents). Empty
-disables the header. With self-signup open, act for email subjects (a sign-up name cannot
-spell one) or grant each handle in `LOOM_SELF_SIGNUP_ORG` before acting for it: a handle
-nothing reserves there is open to sign-up, and acting for it from a service account or
-another org grants nothing there.
+caller may act for it until `loom revoke-token --subject support-bot --org <org>` revokes it
+outright there. Mint a token that holds direct grants under an `sa:` name that no bot holds
+and that has no `:` in it, since a bot's subject and its agents' (`sa:<bot>:<agent>`) are
+acted for while the bot is active. A cutoff (`--issued-before`) ends a subject's own tokens
+but not a trusted caller's calls for a subject it still acts for (a person, an active bot or
+one of its agents). Empty disables the header. With self-signup open, act for email subjects
+(a sign-up name cannot spell one) or grant each handle in `LOOM_SELF_SIGNUP_ORG` before
+acting for it: a handle nothing reserves there is open to sign-up, and acting for it from a
+service account or another org grants nothing there.
 
 ## Bot flags
 
@@ -1402,16 +1412,27 @@ against the set.
 
 ```bash
 loom revoke-token --jti <jti>                                    # exactly one token
-loom revoke-token --subject my-bot --reason "laptop lost"        # every token for my-bot, in every org
-loom revoke-token --subject my-bot --issued-before <ISO-8601>    # only tokens issued before that instant
+loom revoke-token --subject lee --org acme --reason "left"       # every token of lee in acme
+loom revoke-token --subject lee --org acme --issued-before <ISO-8601>  # only those issued before
+loom revoke-token --subject sa:ci-bot --reason "laptop lost"     # every token of a bot's name
 loom revoke-token --jti <jti> --expires-at <token exp, ISO-8601> # let the row lapse with the token
 loom revoke-token --list                                         # unexpired revocations
 ```
 
-`--issued-before` keeps a token re-minted after a leak working. Without `--expires-at` the
-row is kept for ten years. Revoking a service account from the dashboard
-(`/v1/me/service_accounts.revoke`) revokes its subject the same way, along with the grants
-the token held.
+A subject name is an org's: `--org` names the org the revocation holds in, and the same
+name's account in another org keeps working, so revoking a person in every org is one run
+per org. A token of no one org (`*`) is refused by its subject's revocation in any org. An
+end user's key (`<org>/user:<id>`) names its org, and an `sa:` name is unique in the
+deployment, so neither takes `--org` ([revocation](../architecture/security.md#tokens)).
+`--org -` and an org the deployment does not know are refused, since a revocation there
+would refuse no token.
+A subject's row from before revocations named their org still holds in every org; to free
+another org's account of that name, revoke the subject in the org meant, then narrow the old
+row with `loom revoke-token --jti <subject> --issued-before <now>`
+([deprovisioning](../operations/sso.md#deprovisioning-without-scim)). `--issued-before`
+keeps a token re-minted after a leak working. Without `--expires-at` the row is kept for ten
+years. Revoking a service account from the dashboard (`/v1/me/service_accounts.revoke`)
+revokes its subject the same way, along with the grants the token held.
 
 A `--subject` revocation with neither `--issued-before` nor `--expires-at` is for good: it
 also marks revoked, in their token lists, the service accounts and MCP tokens the subject

@@ -18,7 +18,7 @@ import server.tracker.app.registry_sources as rs
 import server.tracker.app.sources as h
 import server.tracker.domain.sources as qs
 from server.auth.context import current_auth_var
-from server.core.errors import AuthInsufficientError, ValidationError
+from server.core.errors import AuthInsufficientError, GrantBusyError, ValidationError
 from server.core.secrets_at_rest import resealed
 from server.settings import settings
 from server.tracker.api.models import (
@@ -334,9 +334,11 @@ async def test_a_write_that_sets_no_password_carries_the_stored_one_as_it_is(
 async def test_a_write_beside_a_reseal_holds_the_password_under_the_sealing_root(
     _cfg, present, monkeypatch
 ) -> None:
-    """During a sealing root rotation a mapping change reads its row, the reseal writes the
-    next version while the source is probed, and the change's row is the newer one. It
-    holds the password sealed under the sealing root, so the password opens once
+    """During a sealing root rotation a mapping change reads its row and the reseal writes
+    the next version while the source is probed: the stored form of the password is not
+    the one the change read before its probe, so the change answers that the source
+    changed and writes nothing. Sent again, its row is the newer one and holds the
+    password sealed under the sealing root, so the password opens once
     LOOM_SEALING_SECRET_PREVIOUS is removed. The row after it carries that ciphertext as it
     is."""
     ch = _cfg
@@ -355,11 +357,13 @@ async def test_a_write_beside_a_reseal_holds_the_password_under_the_sealing_root
         )
         return await probe(**kw)
 
+    remap = TrackerSourceSetMappingInput(org=ORG, name=SOURCE, mapping=None)
     monkeypatch.setattr(ob, "probe_credential", _resealed_meanwhile)
-    await handle_tracker_source_set_mapping(
-        TrackerSourceSetMappingInput(org=ORG, name=SOURCE, mapping=None)
-    )
+    with pytest.raises(GrantBusyError, match="send it again"):
+        await handle_tracker_source_set_mapping(remap)
+    assert len(ch.inserted["loom.qa_sources"]) == 2
     monkeypatch.setattr(ob, "probe_credential", probe)
+    await handle_tracker_source_set_mapping(remap)
     await _set(PRIVATE, {"containers": ["acme/a"]})
     _, reseal, mapping, audience = ch.inserted["loom.qa_sources"]
     assert mapping["version"] > reseal["version"]
@@ -368,6 +372,29 @@ async def test_a_write_beside_a_reseal_holds_the_password_under_the_sealing_root
         k: v for k, v in reseal.items() if k not in stamps | {"password_enc"}
     }
     assert audience["password_enc"] == mapping["password_enc"]
+    monkeypatch.setattr(settings, "sealing_secret_previous", "")
+    assert rs.decrypt_password(mapping["password_enc"]) == "s3cret"
+    await rs.refresh_db_sources(force=True)
+    assert qs.credentials_for(KEY) == ("loom_ro", "s3cret")
+
+
+async def test_a_write_seals_a_password_under_the_previous_root_again(
+    _cfg, present, monkeypatch
+) -> None:
+    """During a sealing root rotation a mapping change reads the password sealed under
+    the previous root, before `loom secrets reseal` wrote the row: its row holds the
+    password sealed under the sealing root, so it opens once
+    LOOM_SEALING_SECRET_PREVIOUS is removed."""
+    ch = _cfg
+    await handle_tracker_source_add(_add_input())
+    added = ch.inserted["loom.qa_sources"][-1]
+    monkeypatch.setattr(settings, "sealing_secret_previous", settings.sealing_secret)
+    monkeypatch.setattr(settings, "sealing_secret", "the-next-root-secret")
+    await handle_tracker_source_set_mapping(
+        TrackerSourceSetMappingInput(org=ORG, name=SOURCE, mapping=None)
+    )
+    mapping = ch.inserted["loom.qa_sources"][-1]
+    assert mapping["password_enc"] != added["password_enc"]
     monkeypatch.setattr(settings, "sealing_secret_previous", "")
     assert rs.decrypt_password(mapping["password_enc"]) == "s3cret"
     await rs.refresh_db_sources(force=True)

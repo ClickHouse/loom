@@ -28,7 +28,10 @@ either:
 
 Missing per-repo fields fall back to the scalar settings, so a second repo only declares
 what differs; an entry that names no `org` or `repo` while the scalar setting is empty
-too is skipped (a configuration error, never a guess). `classification: "restricted"`
+too is skipped (a configuration error, never a guess), and so is an entry whose
+`git_remote` holds user info that can be a credential (`_credential_in_remote`): the
+remote is stored, shown to the namespace's viewers and logged, and a token has its own
+field, `github_token`. `classification: "restricted"`
 marks a private repository's index: it forces `org_readable` off, registers the
 directory row restricted, and every read of the namespace needs a token that names it
 plus a live direct grant. `indexer: "external"` marks an entry another Loom instance
@@ -53,9 +56,17 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from datetime import datetime
+from functools import lru_cache
 from typing import Any, Final
 
 from server.code.domain.audience import AudienceGrantsError, parse_audience_grants
+from server.code.domain.index.remote import (
+    AmbiguousHost,
+    CredentialInUrl,
+    parse_remote,
+    public_provider,
+    repo_key,
+)
 from server.code.domain.inheritance import Blocked
 from server.core.diagnostics import public_diagnostics
 from server.core.errors import BackendUnavailableError, ValidationError
@@ -195,8 +206,6 @@ class RepoConfig:
         `parse_remote` reads its remote, or its name beside a remote the parser refuses.
         A remote it refuses as an `AmbiguousHost` keeps the provider that refusal
         carries, so the entry is not read by its name."""
-        from server.code.domain.index.remote import AmbiguousHost, parse_remote
-
         for value in (self.git_remote, self.repo):
             if not value:
                 continue
@@ -225,8 +234,6 @@ class RepoConfig:
             return "forgejo"
         if self.provider == "github":
             return "github"
-        from server.code.domain.index.remote import public_provider
-
         # The entry says its server's `#N` names a pull request; Loom cannot tell from the
         # remote, and every reader of the ledger takes `#N` for a PR. On gitlab.com and
         # bitbucket.org, under any alias, `#N` is an issue whatever the entry says.
@@ -335,6 +342,9 @@ _config_errors: dict[str, str] = {}
 _config_errors_logged: set[str] = set()
 # The keys of the errors that leave an entry served with no audience grants.
 _AUDIENCE_ERRORS = ("audience_grants:", "audience_public_restricted:")
+# The keys of the errors that skip no entry: the loader narrowed what the entry asked
+# for, and reads it unless another check skips it.
+_READ_ENTRY_ERRORS = ("classification:", "restricted_org_readable:", *_AUDIENCE_ERRORS)
 _config_evaluated = False
 
 
@@ -362,11 +372,14 @@ def _publish_config_errors(errors: dict[str, str]) -> None:
 
 def config_errors_for(namespace: str) -> list[str]:
     """Why this process could not use the entry for `namespace`, as of its last
-    `configured_repos()` call."""
+    `configured_repos()` call: the reasons the loader skipped it. An error that skips
+    no entry (`_READ_ENTRY_ERRORS`) is none. A key holds no org, so the reason of an
+    entry skipped for a name another org's entry holds is found too."""
     out = []
     for key, msg in _config_errors.items():
-        kind, _, ns = key.partition(":")  # per-entry keys end in the namespace
-        if ns == namespace and kind != "entry":  # `entry:<i>` is an index, not a name
+        if key.startswith(("entry:", *_READ_ENTRY_ERRORS)):  # `entry:<i>` is an index
+            continue
+        if key.partition(":")[2] == namespace:  # per-entry keys end in the namespace
             out.append(msg)
     return out
 
@@ -523,13 +536,18 @@ def default_code_namespace(org: str) -> str:
 def operator_orgs() -> set[str]:
     """The orgs the operator's entries name (`LOOM_CODE_REPOS_JSON`, else the scalar
     repository), without the self-service registry's: a cell's configured orgs
-    (`server.core.cell`)."""
-    return {c.org for c in _operator_entries() if c.org}
+    (`server.core.cell`). An entry skipped for a credential in its remote keeps its org
+    here (`_credential_orgs`): the configuration still names the org, so the cell's
+    fingerprint is the one a build that reads the entry has."""
+    entries, kept = _operator_derivation()
+    return {c.org for c in entries if c.org} | kept
 
 
 def operator_orgs_for(config: Settings) -> set[str]:
     """Configured orgs without changing registry state or the running diagnostics."""
-    return {c.org for c in _configured_from_env(config, {}) if c.org}
+    errors: dict[str, str] = {}
+    entries = _configured_from_env(config, errors)
+    return {c.org for c in entries if c.org} | _credential_orgs(errors)
 
 
 def config_entries() -> list[RepoConfig]:
@@ -605,8 +623,6 @@ def entry_index() -> EntryIndex:
 
 
 def _indexed(entries: Sequence[RepoConfig]) -> EntryIndex:
-    from server.code.domain.index.remote import repo_key
-
     repositories: dict[tuple[str, str], list[RepoConfig]] = {}
     for c in entries:
         repositories.setdefault((c.org, repo_key(c.repo, c.git_remote)), []).append(c)
@@ -677,8 +693,6 @@ def registered_before(branch: RepoConfig, trunk: RepoConfig) -> bool:
 def repository_trunk(cfg: RepoConfig, entries: Iterable[RepoConfig]) -> RepoConfig | None:
     """The trunk of `cfg`'s repository among `entries` (`_repository_trunk`): `cfg` itself
     when it is the trunk, None when the repository has none."""
-    from server.code.domain.index.remote import repo_key
-
     key = repo_key(cfg.repo, cfg.git_remote)
     return _repository_trunk(
         [c for c in entries if c.org == cfg.org and repo_key(c.repo, c.git_remote) == key]
@@ -751,7 +765,8 @@ def _with_registry(env_repos: list[RepoConfig]) -> list[RepoConfig]:
 
 def _scalar_entries(config: Settings, errors: dict[str, str]) -> list[RepoConfig]:
     """The scalar entry, or none: an empty `code_repo` configures no repository, and a
-    repository without its org or namespace is a configuration error, not an entry."""
+    repository without its org or namespace, or whose remote holds a credential
+    (`_credential_in_remote`), is a configuration error, not an entry."""
     base = _scalar_repo(config)
     if not base.repo:
         return []
@@ -766,16 +781,24 @@ def _scalar_entries(config: Settings, errors: dict[str, str]) -> list[RepoConfig
             "is empty — the scalar repo entry is not configured"
         )
         return []
+    if _credential_in_remote(base.git_remote):
+        # Keyed as an entry's refusal is, so `config_errors_for` finds it by namespace.
+        errors[f"git_remote:{base.namespace}"] = _CredentialRefusal(
+            base.namespace, base.org, "LOOM_CODE_GIT_REMOTE", "LOOM_CODE_GITHUB_TOKEN"
+        )
+        return []
     return [base]
 
 
 class _Held:
     """What a `derived_once` block holds for its task: the operator's entries once they
-    are derived, and the configured entries with the registry snapshot they were made
-    from. `ended` once the block is over, which a task started inside it may outlive:
-    nothing of an ended holder is read (`_block`)."""
+    are derived, with the orgs of the entries that derivation skipped for a credential,
+    and the configured entries with the registry snapshot they were made from. `ended`
+    once the block is over, which a task started inside it may outlive: nothing of an
+    ended holder is read (`_block`)."""
 
     operator: list[RepoConfig] | None = None
+    credential_orgs: frozenset[str] = frozenset()
     configured: tuple[tuple[Any, ...], list[RepoConfig]] | None = None
     ended = False
 
@@ -810,18 +833,25 @@ def derived_once() -> Iterator[None]:
         held.ended = True
 
 
-def _operator_entries() -> list[RepoConfig]:
-    """The operator's entries, without the registry's. Inside a `derived_once` block,
-    a copy of the list the block holds."""
+def _operator_derivation() -> tuple[list[RepoConfig], frozenset[str]]:
+    """The operator's entries, without the registry's, and the orgs of the entries the
+    same derivation skipped for a credential (`_credential_orgs`). Inside a
+    `derived_once` block, a copy of the list the block holds."""
     held = _block()
     if held is None or held.operator is None:
         errors: dict[str, str] = {}
         result = _configured_from_env(settings, errors)
         _publish_config_errors(errors)
+        kept = frozenset(_credential_orgs(errors))
         if held is None:
-            return result
-        held.operator = result
-    return list(held.operator)
+            return result, kept
+        held.operator, held.credential_orgs = result, kept
+    return list(held.operator), held.credential_orgs
+
+
+def _operator_entries() -> list[RepoConfig]:
+    """The operator's entries, without the registry's."""
+    return _operator_derivation()[0]
 
 
 def _configured_entries() -> list[RepoConfig]:
@@ -852,7 +882,10 @@ def _registry_snapshot() -> tuple[Any, ...]:
 
 
 def _configured_from_env(config: Settings, errors: dict[str, str]) -> list[RepoConfig]:
-    """Parse explicit operator settings, collecting diagnostics without publishing them."""
+    """Parse explicit operator settings, collecting diagnostics without publishing them.
+    The scalar entry stands in where the array does not parse or every entry of it is
+    skipped, but never for an entry skipped for a credential: the scalar entry would
+    serve that entry's namespace, or one of its own, with another configuration."""
     raw = config.code_repos_json.strip()
     if not raw:
         return _scalar_entries(config, errors)
@@ -878,7 +911,7 @@ def _configured_from_env(config: Settings, errors: dict[str, str]) -> list[RepoC
     clone_holders: dict[str | tuple[int, int], tuple[str, str]] = {}
     for i, e in enumerate(entries):
         if not isinstance(e, dict) or not e.get("namespace"):
-            errors[f"entry:{i}"] = f"code repo entry missing 'namespace', skipped: {e!r}"
+            errors[f"entry:{i}"] = _unnamed_entry(i, e)
             continue
         ns = str(e["namespace"])
         if "." in ns or "/" in ns:
@@ -912,6 +945,10 @@ def _configured_from_env(config: Settings, errors: dict[str, str]) -> list[RepoC
         # read as branches of one repository (`trunk_entry`, the blame siblings): its
         # directory is checked as any entry's.
         if _clone_taken(clone_holders, git_dir, git_remote, ns, errors):
+            continue
+        # Asked last: the entries skipped here are the ones every other check takes, so
+        # what is left is what a build that reads them lists, less them.
+        if _entry_credential_refused(e, ns, org, git_remote, errors):
             continue
         repos.append(
             RepoConfig(
@@ -965,9 +1002,24 @@ def _configured_from_env(config: Settings, errors: dict[str, str]) -> list[RepoC
             )
         )
         repos[-1] = _own_token_only(repos[-1], str(e.get("github_token") or ""))
-    if not repos:
+    if not repos and not any(isinstance(error, _CredentialRefusal) for error in errors.values()):
         repos = _scalar_entries(config, errors)
     return repos
+
+
+# What an array entry that is no object is, as its config error names it.
+_JSON_KINDS = {str: "a string", list: "an array", bool: "a boolean", type(None): "null"}
+
+
+def _unnamed_entry(index: int, e: Any) -> str:
+    """The config error of the array entry at `index` that names no namespace: its keys
+    for an object, what it is for any other value. None of its values, which can be a
+    remote or a token: the error is logged."""
+    if isinstance(e, dict):
+        what = f"its 'namespace' is missing or empty (its keys: {sorted(e)!r})"
+    else:
+        what = f"it is {_JSON_KINDS.get(type(e), 'a number')}, not an object"
+    return f"code repo entry at index {index} of LOOM_CODE_REPOS_JSON skipped: {what}"
 
 
 def _clone_keys(git_dir: str) -> list[str | tuple[int, int]]:
@@ -1037,12 +1089,79 @@ def _entry_clone_fields(
     return git_dir, git_remote
 
 
+# The entries are derived at every `configured_repos()` call outside a `derived_once`
+# block, where parsing each remote adds about two fifths to the derivation: the answer
+# for a remote is kept. A deployment configures far fewer remotes than this.
+@lru_cache(maxsize=1024)
+def _credential_in_remote(git_remote: str) -> bool:
+    """Whether an entry's remote is a URL `parse_remote` refuses for the credential its
+    user info can hold: a user name under https, a password under https or ssh. An entry
+    is not read with one: its remote is stored in `loom.code_index_state`, returned to
+    the viewers of its namespace and logged, and a token reaches git as a header from
+    the entry's `github_token` (`gitrepo.auth_env`). The refusal is not repaired by
+    cutting the user info: the operator, who holds the credential, takes it out. Any
+    other remote the parser refuses (a path on the server, a spelling no job starts for)
+    is the entry's as written."""
+    try:
+        parse_remote(git_remote)
+    except ValueError as refused:
+        return isinstance(refused, CredentialInUrl)
+    return False
+
+
+class _CredentialRefusal(str):
+    """The config error of an entry skipped for `_credential_in_remote`, which holds no
+    part of the remote: `named` is where the operator wrote the remote and `token` where
+    a token goes. It carries the entry's `org`, which the configuration still names
+    (`_credential_orgs`)."""
+
+    org: str
+
+    def __new__(cls, ns: str, org: str, named: str, token: str) -> _CredentialRefusal:
+        text = (
+            f"code repo {ns} skipped: {named} holds user info that can be a credential (a "
+            "user name under https, a password under https or ssh); remove it from the URL "
+            f"(an HTTPS token goes in {token})"
+        )
+        refusal = super().__new__(cls, text)
+        refusal.org = org
+        return refusal
+
+
+def _credential_orgs(errors: Mapping[str, str]) -> set[str]:
+    """The orgs of the entries one derivation skipped for a credential, read from its
+    `errors`. Every other skip leaves its entry's org out, as a build that does not ask
+    about a credential leaves it out."""
+    return {e.org for e in errors.values() if isinstance(e, _CredentialRefusal)}
+
+
+def _entry_credential_refused(
+    e: dict[str, Any], ns: str, org: str, git_remote: str, errors: dict[str, str]
+) -> bool:
+    """Whether the entry's remote, after `_entry_clone_fields` applies the defaults,
+    holds a credential (`_credential_in_remote`); records the entry's config error when
+    it does. A remote the entry does not name itself is the scalar's, which an entry of
+    the scalar repository inherits: the error names that setting. It names
+    `LOOM_CODE_GITHUB_TOKEN` as the token's place only for an entry git sends that
+    token for: one that names no token of its own and no `forge` of another server
+    (`_own_token_only`)."""
+    if not _credential_in_remote(git_remote):
+        return False
+    own = bool(e.get("git_remote"))
+    entry_token = own or bool(e.get("github_token")) or _entry_forge(e) in ("forgejo", "git")
+    errors[f"git_remote:{ns}"] = _CredentialRefusal(
+        ns,
+        org,
+        "git_remote" if own else "LOOM_CODE_GIT_REMOTE, which the entry inherits,",
+        "the entry's github_token" if entry_token else "LOOM_CODE_GITHUB_TOKEN",
+    )
+    return True
+
+
 def _own_token_only(cfg: RepoConfig, entry_token: str) -> RepoConfig:
     """`cfg` without the deployment's GitHub token where the entry names its host as
     another server's (`forge: forgejo` or `git`): the token goes to github.com only, never
     to a host whose remote names another, or does not parse."""
-    from server.code.domain.index.remote import public_provider
-
     reads_github = cfg.pr_source == "github" and public_provider(cfg.git_remote) == "github"
     if cfg.forge in ("forgejo", "git") and not entry_token and not reads_github:
         return replace(cfg, github_token="")

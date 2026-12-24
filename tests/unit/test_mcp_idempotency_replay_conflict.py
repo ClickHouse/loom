@@ -78,6 +78,7 @@ class _Store:
         subject: str,
         row_namespace: str,
         handler_checks: dict[str, str],
+        served_namespaces: list[str],
     ) -> None:
         self.rows[idempotency_key] = (body_hash, response_body)
 

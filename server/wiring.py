@@ -4,17 +4,20 @@ that fills it.
 Platform packages never import a domain (tests/unit/test_package_contracts.py);
 where one needs a domain's answer it declares a seam and this module hands
 the answer in: the namespace directory the auth gate and the ledger read,
+the check behind whoami's `private_notes`,
 the domain facts the state gauges read, the observer the ClickHouse client
 calls after each insert (the memory plane's recent writes and the entity
 graph's write marks), the observer the outbound host check calls for each call to
 an unlisted host (a metric, a log line and a ledger row), the guard it runs before
 each statement in Postgres mode (the security mirrors' barrier and write guard), the
 retention stamps it puts on each row of a table under namespace retention, the writer
-a Postgres commit's audit row names and a namespace's review rule judges, the
-reader of the required regression suites a memory commit asks, the content tables and
-writer the governance journal's guard and governed writes read, the reader of the
-orgs past their deletion's Postgres batches the release leg levels the legal hold
-record with, and the live sources' cards the knowledge catalogue lists.
+a Postgres commit's audit row names and a namespace's review rule judges, the test of a
+person's own call that exempts it from a namespace's memory protection, what adds to that
+protection's refusal the request a person may be sent, the reader of the
+required regression suites a memory commit asks, the content tables and writer the
+governance journal's guard and governed writes read, the reader of the orgs past their
+deletion's Postgres batches the release leg levels the legal hold record with, and the
+live sources' cards the knowledge catalogue lists.
 Every process entry point calls `wire()` once before it serves: server/main.py
 at import, the worker and the CLI before they run, the test suites from their
 conftest.
@@ -25,6 +28,7 @@ from __future__ import annotations
 
 def wire() -> None:
     from server.auth.directory import use_directory
+    from server.auth.routes import use_private_notes
     from server.code.app.index import tier_health
     from server.code.app.index import tier_lags as tier_lag_rows
     from server.code.domain.index import repos, tier_lags
@@ -34,16 +38,18 @@ def wire() -> None:
     from server.core.retention_stamps import set_row_stamper
     from server.erasure.store import census, org_deletions
     from server.erasure.store.consent import ConsentPolicy, use_policy
-    from server.identity.app import retention_stamp
+    from server.identity.app import retention_stamp, reviewers
     from server.identity.app.directory import IdentityDirectory
     from server.knowledge.app import anchor_lag, catalog, hold_release
     from server.knowledge.domain.live_chunks import live_chunk_sql
     from server.live.app.cards import LiveCards
     from server.memory.app import (
         blacklist_guard,
+        change_requests,
         code_link_lag,
         graph_settle,
         graph_write_marks,
+        private_notes,
         provenance,
         suite_holds,
     )
@@ -52,6 +58,7 @@ def wire() -> None:
         blacklist_policy,
         key_slices,
         pg_publish,
+        protection_gate,
         refusals,
         review_gate,
         suite_gate,
@@ -72,6 +79,7 @@ def wire() -> None:
     set_row_stamper(retention_stamp.stamp_rows)
     catalog.register_provider(LiveCards())
     use_directory(IdentityDirectory())
+    use_private_notes(private_notes.availability)
     use_observer(schedule)
     pg_publish.use_writer(provenance.writer_actor)
     governance_journal.install(
@@ -79,6 +87,8 @@ def wire() -> None:
     )
     refusals.use_writer(provenance.writer_actor)
     review_gate.use_writer(provenance.writer_actor)
+    protection_gate.use_own_call(reviewers.own_call)
+    protection_gate.use_next(change_requests.explain)
     hold_release.use_past_batches(org_deletions.past_batches)
     suite_gate.use_reader(
         lambda org, namespace, pairs, ch: suite_holds.read_required(org, namespace, pairs, ch=ch)

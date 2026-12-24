@@ -1,7 +1,7 @@
 """An entry named after another GitHub repository than its remote, across the upgrade to the
 build that reads by the remote, on a real store: what it holds of the other repository goes
 before its first read, once, and only once no older server is live; nothing else goes
-(`server.code.app.pr_history_source`, rule 709 of docs/architecture/rolling-upgrades.md).
+(`server.code.app.pr_history_source`, rule 749 of docs/architecture/rolling-upgrades.md).
 
 The pass runs in this process against a fake GitHub that holds two repositories, `org/app`
 and its fork `fork/app`, which share the number 7. The rows an older build left are written
@@ -28,6 +28,7 @@ from server.code.workers import pr_history as w
 from server.core import instances
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
+from server.core.paths import MIGRATIONS_DIR
 from server.settings import settings
 from tests.integration._resources import unique_org
 
@@ -43,7 +44,10 @@ HISTORY = (
     "code_review_briefs",
 )
 GATE = instances.schema_version()  # this build's
-BEFORE = 365  # a build's that reads by the name
+# The last migration before the gate's own file: the newest build that reads by the name.
+# Read from the journal, so a constant set below the file's number lets that build through.
+(_GATE_FILE,) = MIGRATIONS_DIR.glob("*_pr_history_source_gate.sql")
+BEFORE = int(_GATE_FILE.name.partition("_")[0]) - 1
 
 
 def _merged(repo: str, number: int, days_ago: int) -> MergedPR:

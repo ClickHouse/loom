@@ -9,9 +9,12 @@ target path and injects the rendered block as additional context. Memories
 reach a file through the `files[]` facet the extractor fills, when an entry is
 the file's path, a tail of it (a bare file name, `search/handler.py`) or an
 absolute path that ends in it, never by the file's name alone under another
-directory; or through a link to code in it (`server.memory.app.code_links`).
+directory; or through a link to code in it (`server.memory.app.code_links`). The links
+are those of the repository an `extra_namespaces` entry names, else the first `repo:` tag;
+with neither, a code `namespace` reads its own.
 
-Read-only, VIEWER. Rows tagged `constraint` sort first, then pinned, then
+Read-only, VIEWER. An undecided memory (one nobody decided) is not served here;
+memory.search and memory.list serve it. Rows tagged `constraint` sort first, then pinned, then
 confidence; a row the conflict check linked to an older one of its namespace is
 placed above it (two typed decisions keep their order). In `rendered` a decision
 or constraint prints whole, outside `token_budget`, up to the
@@ -65,9 +68,14 @@ from server.knowledge.api.models_covering import (
     HookMarkRow,
     RepositoryDocumentsOut,
 )
-from server.memory.api.models_common import without_unscoped_fields
+from server.memory.api.models_common import (
+    HoldsPrivateNotes,
+    PrivateNoteOptional,
+    without_unscoped_fields,
+)
 from server.memory.api.models_crud import CodeLink
 from server.memory.api.models_kinds import KindStateOptional
+from server.memory.api.models_replaced import NamesReplacedOptional
 from server.memory.api.models_trust import DecisionTrustOptional, without_unset_trust
 from server.memory.domain.code_change import CodeState
 from server.memory.domain.event_refs import EventFlag
@@ -86,15 +94,18 @@ class MemoryForFileInput(ReplyResume, PerItemInput, AudienceInput):
     # path with no directory is the root's file of that name.
     path: str = Field(min_length=1, max_length=1024)
     # Optional tag filter (any-of), e.g. the "repo:<id>" tags the coding plugins send
-    # for a checkout with a remote. Empty = no tag filter. With no `extra_namespaces`,
-    # the first "repo:" tag names the repository whose code links are read.
+    # for a checkout with a remote. Empty = no tag filter. When no `extra_namespaces` entry
+    # is a code namespace, the first "repo:" tag names the repository whose code links are
+    # read; with neither, a code `namespace` reads its own. With a "repo:" tag, a row tagged
+    # only with other repositories is left out of every namespace read.
     tags: list[str] = Field(default_factory=list, max_length=16)
     # At most this many rows, across every namespace read but the taken-up ones.
     top_k: int = Field(default=8, ge=1, le=50)
     # Cap on the rendered block's rows other than decisions and constraints, which print
     # whole outside it; the hook injects `rendered` verbatim. The header, removal footer and
     # "… more" line can exceed it: the header and footer always print, the "… more" line
-    # whenever a row is left out.
+    # whenever a row is left out. So can what a line says of a replaced decision its memory
+    # names (`names_replaced`): it is not counted, so it pushes no row out.
     token_budget: int = Field(default=300, ge=50, le=4000)
     # Conflicted rows are still live facts a reader should see; duplicates,
     # superseded and rejected rows are not.
@@ -104,8 +115,8 @@ class MemoryForFileInput(ReplyResume, PerItemInput, AudienceInput):
     # and skipped silently when unreadable; its rows carry `namespace` and render as
     # "Team rule (by <actor>):", or "Decision (by <actor>):" for a decision, which carries
     # its source. The tag filter applies to `namespace` (and its `repo:` tags to the
-    # caller's other own namespaces), never to these: a code namespace is already the
-    # repository's.
+    # caller's other own namespaces). These need no tag, as a code namespace is already the
+    # repository's: only a row tagged with other repositories alone is left out.
     extra_namespaces: list[str] = Field(default_factory=list, max_length=2)
     # Also read the first three memory namespaces the caller took up, beyond `namespace`
     # and `extra_namespaces`, for rows about the file: at most two of each, after the
@@ -127,7 +138,9 @@ class MemoryForFileInput(ReplyResume, PerItemInput, AudienceInput):
     )
 
 
-class _MemoryForFileHit(DecisionTrustOptional, KindStateOptional):
+class _MemoryForFileHit(
+    DecisionTrustOptional, KindStateOptional, PrivateNoteOptional, NamesReplacedOptional
+):
     memory_key: str
     memory_type: str
     # The stored JSON text, cut at 600 bytes (a decision or constraint at 48 bytes a token
@@ -188,6 +201,7 @@ class _MemoryForFileHit(DecisionTrustOptional, KindStateOptional):
     @model_validator(mode="after")
     def _scope(self) -> _MemoryForFileHit:
         self.fact_scope, self.fact_branch = wire_of(self.tags)
+        self.mark_private(self.tags)
         return self
 
     @model_serializer(mode="wrap")
@@ -211,7 +225,7 @@ class _MemoryForFilePrintedRow(BaseModel):
     binding: bool = False
 
 
-class MemoryForFileOutput(AudienceEcho):
+class MemoryForFileOutput(AudienceEcho, HoldsPrivateNotes):
     @model_serializer(mode="wrap")
     def _omit_zero_instruction_drops(
         self, handler: SerializerFunctionWrapHandler
@@ -227,20 +241,24 @@ class MemoryForFileOutput(AudienceEcho):
 
     # The path matched, normalised to repo-relative form.
     path: Annotated[str, CONTENT]
-    # Number of `hits` returned (after the `top_k` cut, with the taken-up rows).
+    # Number of `hits` returned (after the `top_k` cut, with the taken-up rows and the
+    # private notes).
     total: int
     # Matching rows: `constraint`-tagged first, then pinned, then by confidence,
     # then newest; a row the conflict check linked to an older one of its namespace is
     # placed above it (two typed decisions keep their order). The rows the caller wrote in
     # their other namespaces (a deployment whose default scope is all_mine) follow these,
     # in the same order among themselves. The rows of the taken-up namespaces
-    # (`include_taken_up`) are last, namespace by namespace in the take-up order.
+    # (`include_taken_up`) follow, namespace by namespace in the take-up order. Last, at
+    # most two of the caller's own private notes about this namespace that name the file,
+    # each with `private: true`: nobody else's answer has them.
     hits: list[_MemoryForFileHit]
     # Prompt-ready block: decisions and constraints whole, the other rows (a refuted or
     # set-aside decision or constraint among them) cut at token_budget;
     # a row the caller wrote in another of their namespaces on one capped line, in the room
     # the others left; a taken-up namespace's row on one capped line that names its
-    # namespace and author, after the other rows and outside token_budget. A row that
+    # namespace and author, after the other rows and outside token_budget; a private note
+    # so too, labelled `(private)`. A row that
     # names code says on its line its code state, the commit
     # its link was anchored at and the day it was first written, and one sentence after the
     # header says

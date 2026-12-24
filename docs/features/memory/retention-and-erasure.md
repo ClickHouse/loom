@@ -109,6 +109,15 @@ their reason and quote blanked, and deletes every stored version of a suggestion
 it that still holds either, unless the live row still holds the same text. A redaction
 whose scrub fails is not done, and answers an error.
 
+A [change an agent asked for](conflicts-and-refusal.md#asking-for-a-change)
+(`loom.memory_change_requests`) holds the suggested text, the reason, who asked and in which
+session, and once decided who decided, with no TTL: what a person rejected is not filed
+again. An erasure deletes it (`change_requests.delete`): a `namespace` erasure the
+namespace's rows; a `session` erasure the rows on the session's memories and those the
+session asked for; a `user_id` erasure the rows on the user's memories and those the user
+asked for under any of their spellings, and it writes `<erased>` for the user where they
+decided a request on another's memory. `memory.redact` deletes every request on the memory.
+
 The server stores no chat with the assistant and caches no answer: a question carries its
 earlier turns, and they are discarded when the request ends. The dashboard keeps a person's
 chats in that person's browser for 30 days from last use. An answer saved there is what
@@ -130,12 +139,25 @@ the row and its prior versions in `loom.memory_versions` stay on disk:
   restoration cannot publish a refused value again. `memory.restore` still reverses an
   automatic supersession or expiry when no refusal applies. See
   [memory consent](../../architecture/memory-consent.md).
+- `memory.delete_version` with `withdraw_version: true` withdraws the version instead of
+  deleting it: it writes the same tombstone and removal record and records no refusal.
+  The same text can be written again, under this key or another, and `memory.restore`
+  brings the version back within its window. It is for a caller that removes its own copy
+  of a source, where the removal decides nothing about the text. It lifts no refusal
+  recorded before. During a rolling upgrade the same call has two answers, by the replica
+  it reaches: one on the release that stores the choice answers 503 `rollout_incomplete`
+  until every replica runs it, and one on the release before answers 422
+  `UNKNOWN_ARGUMENT`, since it does not know the field. Neither writes anything: send the
+  call again after either answer until the upgrade ends.
 - `memory.clear` (admin) tombstones every memory for an agent or user in a namespace;
   `confirm_subject` must repeat the concrete `user_id` or `agent` (neither `'*'` nor `'-'`
   confirms). `agent="*"` with a `user_id` clears that user's rows under every agent, and
   `user_id="*"` with an `agent` that agent's rows for every user. A scope that names nobody
   but `'-'` is refused, as a namespace-wide clear is. Locked rows stay and are counted in
-  `locked_skipped`. Cleared values receive the same permanent refusal as a point deletion.
+  `locked_skipped`, and so do
+  [protected memories](./conflicts-and-refusal.md#protected-memories), in
+  `skipped_protected`, unless a person clears them on their own call. Cleared values
+  receive the same permanent refusal as a point deletion.
 - A decision the extractor mined only from documents that have all been deleted, moved
   or retired is tombstoned by the decision cascade with no refusal. Restoring its
   document within 14 days brings it back; `memory.restore` brings it back alone, and it
@@ -168,9 +190,12 @@ Under the Postgres authority no TTL deletes memory, and the sweep acts on every 
 row.
 
 `memory.touch` changes only a row's expiry, for one key or up to 1,000 (`memory_keys`): a
-new `ttl_seconds`, `clear_expiry=true`, or a new `on_expire`. `memory.sweep_expired`
-(admin) runs one sweep for a namespace on demand, with `dry_run`. An edit to other fields
-keeps a live expiry.
+new `ttl_seconds`, `clear_expiry=true`, or a new `on_expire`. A cleared expiry takes the
+row's `on_expire` and `expire_reason` with it, and so does a `memory.restore` of a deleted
+memory. With `memory_keys`, an agent's touch leaves each
+[protected memory](conflicts-and-refusal.md#protected-memories) it would end sooner, and
+lists it in `skipped_protected`. `memory.sweep_expired` (admin) runs one sweep for a
+namespace on demand, with `dry_run`. An edit to other fields keeps a live expiry.
 
 `memory.apply` previews an expiry of every row a filter selects, up to `limit`, and then
 expires the previewed rows. Its dry run marks each row that is pinned, verified or carries
@@ -258,6 +283,12 @@ The `documents` window counts from `ingested_at`, the time a document's text was
 which an edit of details, a reindex, `loom rechunk` or a save of the same text with no
 new original keeps, and which a draft's publish sets to the time of the publish,
 whatever its text; the `chunks` window counts from when each chunk row was stored.
+A chunk the `chunks` window removes takes its row in `chunk_ivf` with it and records
+nothing, so the centroid of the cluster that row was in may still be computed from its
+vector until that cluster is next re-centred. A user erasure therefore re-centres every
+cluster of each clustered namespace where the user wrote a document; a user whose
+documents the `documents` window took as well leaves nothing for an erasure to find
+([clusters of the coded copy](../../architecture/clickhouse.md#clusters-of-the-coded-copy)).
 
 Under the Postgres authority neither of the last two rows puts a retention TTL on
 `memory`, `memory_versions`, `memory_embeddings` or `documents`: it would delete
@@ -414,11 +445,12 @@ retraction read across namespaces under one window. It is 0 or at least 31, so t
 curator's 30-day read of `used` labels stays inside what the table keeps.
 
 - **Readers count the last N - 1 days.** `include_usage`'s counters, the usage fold's
-  `used_cited` credit, retractions and clock, the quarantine's rejection count and
-  `run.retract_credit` count only credits whose time is inside the last N - 1 days. A
-  label and its compensations share that time, so they enter and leave the window
-  together. The day short of the TTL covers clocks up to 12 hours apart: a compensation
-  written by a replica running behind, and a merging server running ahead of the reader.
+  `used_cited` credit, retractions and clock, the quarantine's rejection count, the
+  `misleading` group of `memory.clean_up` and `run.retract_credit` count only credits whose
+  time is inside the last N - 1 days. A label and its compensations share that time, so
+  they enter and leave the window together. The day short of the TTL covers clocks up to
+  12 hours apart: a compensation written by a replica running behind, and a merging server
+  running ahead of the reader.
   The usage totals keep their whole history.
 - **A credit counts only while its label is kept.** A credit whose label is gone counts
   nothing, even when its compensations remain, and each credit counts at least zero.
@@ -752,10 +784,17 @@ flowchart TD
   version that named an original may have been replaced and merged away) and through their
   documents; then their rows of `loom.blob_uploads` go. The census counts both tables.
   Beside a legal hold a user erasure keeps only the originals a stored version of a held
-  document names, with the user's upload records of them. The release erases them with
-  the document where the held document holds a row of the user's; a record of bytes only
-  another writer's held document names stays until the original is swept or the erasure
-  is requested again. Under the Postgres authority the upload records are rows of
+  document names, with the user's upload records of them, and waits at each held
+  document that names an original the user has an upload record of, whoever wrote it.
+  The release deletes the user's upload record of each original a released document
+  names, unless a document still held or another document the user wrote names it, and
+  the bytes where no live document, unexpired upload or open job of another writer names
+  them. A record the release keeps, since a document that came under a hold after the
+  erasure names its original or no stored version of the released documents names it,
+  stays until the originals sweep deletes the original with its upload records or the
+  user's erasure is requested again, which waits at a document still held and deletes
+  the record with none. Under the Postgres authority the upload records are
+  rows of
   `loom.document_uploaders`, which a user erasure deletes in `pg_document_catalog.delete`,
   beside a hold with the bytes and catalog row of each original that step finds erasable.
   Originals kept in an S3-compatible bucket (`LOOM_DOCUMENT_OBJECT_STORE=s3`) go before
@@ -920,6 +959,14 @@ flowchart TD
   deletes the alias rows they own. A user erasure leaves them: they are catalogue rows,
   with `user_id` `-` on every one, and records of a person kind are refused until a
   person erasure reaches them.
+- **Entity pairs.** The suggestions the entity suggestion pass writes and the decisions
+  admins make on them (`loom.entity_pairs`) name entity addresses, never a user's words
+  ([the suggestion pass](../../architecture/entity-identity.md#the-suggestion-pass)). A
+  namespace erasure deletes them (`entity_pairs.delete`). A user erasure keeps them, so
+  which pairs are decided does not change: `entity.erase_person` writes each row the
+  user decided or revoked again with that principal as `<erased>` and its words empty,
+  matched by the user's spellings as for usage labels, then deletes the older versions
+  that still name them.
 - **Consents to bots that read as a person** (`loom.delegation_consents`): a user erasure
   takes every consent whose person is the user, or that the user set or revoked, under
   any spelling the directory ties to them, and a namespace erasure every consent that
@@ -1269,12 +1316,17 @@ count reopens (`documents.tombstone` for the documents that still name the user)
 the name rewrite, under the ClickHouse authority the removal from a
 `loom authority migrate` pre-copy unless an earlier attempt ran it, the record of held
 documents, and the census.
+Under the Postgres authority it also runs each Postgres step the erasure's Postgres
+ledger row does not record, and `idempotency.delete` and
+`namespaces.forget_optout_adder`, which mark nothing.
 `--completed-since <ISO timestamp>` re-checks the completed
 sagas verified since then instead of the failed ones: the erasures a previous build ran
 during an upgrade, and any erasure whose census a read receipt landed after. With
 `--resume` it deletes only their orphan row links, the read receipts that landed after
 their census and the rows of the history of shared copies stamped before it
-([maintenance](../../operations/maintenance.md#erasure)). See
+([maintenance](../../operations/maintenance.md#erasure)), and re-centres the clustered
+document copies a previous build's erasure left
+([clusters of the coded copy](../../architecture/clickhouse.md#clusters-of-the-coded-copy)). See
 [troubleshooting](../../operations/troubleshooting.md).
 
 At each pass the `erasure_recovery` worker reads the erasures of the last 89 days that are
@@ -1513,13 +1565,21 @@ once.
 turns and participant entries in each selected document, the titles that name them
 (`Meeting · <start> UTC`; Slack keeps its channel names), every older version of those
 documents, deleted ones for good (they can no longer be restored), and the decisions that
-quote them. It takes the text out of the change-history rows the person's code-host logins
-wrote (each keeps its number, files and merge commit), with the decisions read back from
-those changes, and erases the person's words in the copies of each mirror line it
-includes. It keeps the person's turns out of every later sync, upload, turn backfill and
-move into those namespaces, and the person's change-history comments out of every later
-change-history pass. It does not remove their memories, documents or agent conversations:
-a user erasure does. Mentions of the person by other speakers stay.
+quote them, in the current text or in an older version. It also purges the older versions
+of each other document in those namespaces that names the person by email, Slack member
+id or account in an older version though its current text no longer does, such as one
+edited at its source before the preview, which the preview does not list. Such a
+document deleted at its source is removed for good and can no longer be restored, unless
+its deleted text names the person by a name alone: that text stays and its older versions
+go. A document you leave out is never touched, and an older version that names the person
+by a name alone, which another person may share, is not followed. It takes the text out of the
+change-history rows the person's code-host logins wrote (each keeps its number, files and
+merge commit), with the decisions read back from those changes, and erases the person's
+words in the copies of each mirror line it includes. It keeps the person's turns out of
+every later sync, upload, turn backfill and move into those namespaces, and the person's
+change-history comments out of every later change-history pass. It does not remove their
+memories, documents or agent conversations: a user erasure does. Mentions of the person by
+other speakers stay.
 
 Build the request from the preview, never by hand: the SDK's
 `speaker_request_from_preview` and the dashboard send the preview's `preview_id`, the
@@ -1538,8 +1598,7 @@ and the erasure purges every version of its document when one still does. A pass
 person that changed or moved, or a preview Loom no longer confirms (more than 89 days old,
 or taken by an earlier release), answers `PRECONDITION_FAILED` `preview_stale`, naming
 each changed document: preview again, which keeps your choices. A reply, or a change to
-another author's message, comment or block, never refuses. A request that names an account
-or a mirror line, or that accepts a passage removed since the preview, answers 503
+another author's message, comment or block, never refuses. A request answers 503
 `OVERLOADED`, reason `rollout_incomplete`, while a Loom server still runs the release
 before, and erases nothing: try again in a minute. A request with no `preview_id`, built
 by a dashboard tab loaded before an upgrade or an earlier CLI or SDK, answers
@@ -1548,21 +1607,23 @@ A `preview_turns` key is ignored and named in `ignored_args`. The request answer
 `in_progress`; follow it with `erasure.status`, which counts the documents rewritten,
 turns removed, titles rewritten and kept, decisions deleted, documents found after the
 preview, name-only documents not erased and deleted documents purged. Its receipt adds the
-listed documents whose current text no longer held the person (`copies_purged`, every
-version purged), those no stored version held any more (`already_removed`) and those the
+documents whose current text no longer held the person while an older version did
+(`copies_purged`, every version purged), listed or found by an older version, the listed
+ones no stored version held any more (`already_removed`) and those the
 request left out (`left_out`); the change-history rows written without their text
 (`code_rows_stripped`); each account matched, as its hash with its kind and step
 (`matched_ids`); one line per mirror, `include` or `leave`, with the person's documents
-erased there for a platform admin only (`mirror_lines`); the source kinds whose upstream
-system keeps its own original (`upstream_holders`); the copies Loom holds no record of,
-which no erasure reaches (`held_outside`: a table source owner's raw copy, answers the
-chat app posted, Ask AI conversations a browser keeps, results callers kept); and two
-fixed sentences: what the erasure leaves inside a message, comment or block the source
-credits to another author, the code-host and tracker kinds named as "edits by others not
-checked" (`unattributed`), the same on every receipt, and what it covered, worded for the
-kind of view its requester confirmed it from, a namespace admin's, an org admin's or a
-platform admin's, the same on every receipt of that kind whoever reads it
-(`scope_sentence`).
+erased there for a platform admin only (`mirror_lines`: each rewritten, removed, or
+purged of every version that named the person below a head that no longer does); the
+source kinds whose upstream system keeps its own original (`upstream_holders`); the copies
+Loom holds no record of, which no erasure reaches (`held_outside`: a table source owner's
+raw copy, answers the chat app posted, Ask AI conversations a browser keeps, results
+callers kept); and two fixed sentences: what the erasure leaves inside a message, comment
+or block the source credits to another author, the code-host and tracker kinds named as
+"edits by others not checked" (`unattributed`), the same on every receipt, and what it
+covered, worded for the kind of view its requester confirmed it from, a namespace admin's,
+an org admin's or a platform admin's, the same on every receipt of that kind whoever reads
+it (`scope_sentence`).
 
 A legal hold wins: a held document keeps the person's turns, searchable, until the hold
 is released, and the release erases them, a copy in an included mirror too;
@@ -1908,6 +1969,113 @@ A hold outlives its namespace's erasure; see
 [erasure and a hold](../../architecture/legal-holds.md#erasure-and-a-hold).
 
 ## Prune what is never read
+
+`loom memory prune` lists the memories of a namespace to consider removing, each with its
+reason, and changes nothing. It reads `memory.clean_up` (viewer), which holds three groups:
+
+| Group        | Listed when                                                                                                                              |
+| ------------ | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `misleading` | Runs reported it as misleading at least twice, and more often than used, since its text last changed.                                    |
+| `unused`     | It was served on 10 or more of the last 90 days to agents that report what they use, and no run ever reported it as used or as evidence. |
+| `not_served` | It was written more than 90 days ago and no agent was served it for 90 days.                                                             |
+
+Only active and conflicted memories are listed. A memory that is pinned, locked,
+verified for its current text, of sensitivity `high`, or of type `episodic` or `profile`
+is never listed, nor is a definition of the whole namespace, and one with file rules
+only under `misleading`. For `not_served`, a memory was served when any `memory` [read
+receipt](../../architecture/read-receipts.md#kinds) names its key: a search, recall or
+read of it, a lesson beside a code answer, a decision a pull request block, a code read
+or a run lists, a version, event or row its history, timeline, related or inspection
+read lists, and a close row a write's conflict check showed. Each put the memory in
+front of an agent, so it was read. `unused` counts only the days a recall served it to a
+run that reports what it used. A dashboard read does not count as served. A token
+narrowed to one user lists and counts that user's memories alone, those among the first
+1,000 memories of the namespace's group: in a larger group some of that user's memories
+are not listed.
+
+Several agents, users or sessions can hold a memory under the same key. A run reports the
+key, so a use of one of these memories keeps all of them out of `unused`, while a day the
+key was served counts for the newest of them the reader could read. `misleading` counts the
+usage events the deployment still keeps ([the usage ledger](#the-usage-ledger)); a use a
+run reported at any time keeps a memory out of `unused`, unless `memory.move` has since
+given it another key.
+
+`unused` and `not_served` need 90 days of
+[read receipts](../../architecture/read-receipts.md). Before that they are empty, and
+`receipts_since` is the day the org's reads are kept since. The report of a group is kept
+for 10 minutes; each page reads its memories again, so one that was expired, rewritten or
+pinned since is gone from it.
+
+```bash
+loom memory prune --namespace team
+loom memory prune --namespace team --group misleading --apply
+loom memory prune --namespace team --group unused --demote --apply
+```
+
+With `--apply` the command prints up to 50 memories of one group and expires those, each
+only while it is still at the version printed. An expired memory leaves search and recall
+at once. The expiry sweep then removes it, and for 14 days `memory.restore` brings it back.
+`--demote` halves the confidence instead. A namespace with a retention window removes
+memories by age and takes `--demote` only: `may_expire` is false there and `why_not` says
+why.
+
+In the dashboard, the [Clean up tab](../dashboard.md#clean-up) of Memories lists the same
+groups and expires the selected memories or lowers their confidence.
+
+A script does the same with `memory.apply`: send each row's `memory_key` and
+`version_text` in `target.rows` under the row's `agent`, `user_id` and `session_id`.
+
+### Automatic clean-up
+
+An admin can have Loom expire misleading memories on its own, once a day. The setting is
+the namespace's `clean_up_auto`:
+
+| Value                   | What the pass expires                                           |
+| ----------------------- | --------------------------------------------------------------- |
+| `''` (the default)      | nothing                                                         |
+| `misleading`            | memories of the `misleading` group                              |
+| `misleading_and_unused` | those first, then memories of the `unused` group, in one budget |
+
+```bash
+loom namespace set team clean_up_auto=misleading --apply
+```
+
+In the dashboard it is **Clean up automatically** in the namespace's settings, on the
+**General** tab.
+
+The pass (`memory_clean_up`, every `LOOM_MEMORY_CLEAN_UP_INTERVAL_S` seconds, a day by
+default) expires at most 50 memories in a UTC day in each namespace. A pass takes up to 500
+namespaces; when more are left, or its time is over, the next pass goes on from there
+`LOOM_MEMORY_CLEAN_UP_BEHIND_INTERVAL_S` seconds later (300 by default). Of the memories the
+report lists it takes only those a machine captured: source class `extracted`, `observed` or
+`derived`, with no expiry of their own. A memory a person wrote or changed is left alone.
+It takes no memory twice: the version it writes carries the tag `clean-up:taken`, which only
+the server sets, so a memory you bring back stays. Consolidation leaves such a memory out
+too. A copy of it does not carry the tag.
+
+The audit row comes first. A `memory.auto_supersede` record with the reason
+`clean_up_misleading` or `clean_up_unused` names every memory of the turn with the report's
+words in `detail`, and nothing expires when that row cannot be written. A memory that changes
+between the record and its expiry, or whose expiry cannot be written, is left as it is, and
+later passes leave it alone while the record is under 30 days old. The actor is
+`worker:memory_clean_up`.
+
+An expired memory leaves search and recall at once. Until the expiry sweep deletes it,
+`memory.statuses` and `memory.list` answer `expired: true` for it, and `memory.touch` with
+`clear_expiry: true` brings it back; after that `memory.restore` does, for 14 days. **Undo**
+in the Review queue's
+[Auto-resolved tab](./conflicts-and-refusal.md#the-auto-resolved-tab) picks the right one.
+`memory.list` with `deleted_only: true` lists the deleted memories and the expired ones
+together, newest first.
+
+A namespace that removes memories by age, by its own `retention_days`, its org's default or
+`LOOM_RETENTION_MEMORY_DAYS`, cannot turn the clean-up on: `namespace.register` answers 422
+`RETENTION_APPLIES`. Where a retention is set later, the pass leaves the namespace alone and
+counts it as `skipped_retention`. A restricted namespace is read only on a deployment that
+serves restricted namespaces, and each turn there is audited. The pass waits until every
+live server runs `377_private_notes_gate.sql`, since an older build can drop the tag.
+
+### Memories nobody reads
 
 `memory.health` (viewer) reports how many live rows nobody has read. A row is
 `silent` when it has no recall credit and no served read in the last

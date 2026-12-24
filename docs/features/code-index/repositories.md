@@ -163,8 +163,11 @@ Rules:
   read. So every claim it holds is left to expire, up to 60 seconds after the add took
   it, and until then `code.repo.add_branch`, `code.repo.set_access` and
   `code.repo.remove` on that entry answer 503 `GRANT_BUSY`. Where the entry is the
-  trunk, so does `code.repo.set_access` on each of its branches, except a call that
-  turns `inherits_trunk_access` off. A branch added from a
+  trunk, so does a `code.repo.set_access` call on one of its branches that changes the
+  branch's classification or join rule or turns `inherits_trunk_access` on: each holds
+  the trunk's claim with the branch's. A call that turns `inherits_trunk_access` off or
+  sets `audience_grants` holds the branch's claim alone, so it is answered, except on
+  the branch being added, whose claim the add holds too. A branch added from a
   self-service entry takes that entry's registry row: its remote, classification, whether
   it is open to join, path rules and access token. A branch of an operator-configured
   entry takes the entry's configuration, token included, under the classification and
@@ -215,8 +218,8 @@ Rules:
   `/` or `:` in the login of an SSH URL, or for brackets that hold `v`, hex digits, a
   `.` and more text, answers the provider of that host, `git` for a host other than
   GitHub, GitLab and Bitbucket, and its `repo` is not read for it. An entry whose
-  remote an earlier check refuses, as for brackets around a host name, a credential,
-  a dot segment in its path or a port that is no number, is read by its `repo`.
+  remote an earlier check refuses, as for brackets around a host name, a dot segment in
+  its path or a port that is no number, is read by its `repo`.
 - A branch's row copies the entry's remote, so an entry takes a branch only over a
   remote the registry holds: a path on the server, a `file:///<path>` URL, or a remote
   that `code.repo.add` takes and that holds no credential. Over any other the call
@@ -228,19 +231,21 @@ Rules:
   again. Where it has none, as a repository whose path holds a square bracket has none,
   keep the entry, whose index stays readable and takes no further commit, since no clone
   or fetch starts for it (the next rule), and ask the operator to list the repository
-  over a path on the server: such an entry takes a branch. User info that can
-  be a credential has a sentence of its own: a user name under `https`, a password under
-  `https` or `ssh`, an `@` in the authority of a `file` URL. Every other such remote is
+  over a path on the server: such an entry takes a branch. An `@` in the authority of
+  a `file` URL, before which a credential can stand, has a sentence of its own. An
+  operator's entry whose remote holds a user name under `https`, or a password under
+  `https` or `ssh`, is not read at all
+  ([configure the entry](../../operations/code-index-operations.md#configure-the-entry)):
+  a branch of its namespace answers `NOT_A_REPO`, and `code.index_status`, `code.repos`
+  and `loom code stats` show a stored remote without the user info of its URL. Every
+  other such remote is
   one `code.repo.add` refuses, for example a URL under `http://` or `git+ssh://`, one
   with a query or a fragment, one whose path holds a dot segment, and a `file` URL with
   a host, `localhost` included: a repository job mounts the text after `file://` as the
   path, so the operator writes the path.
 - A clone, a fetch or an `ls-remote` of an entry starts for a network remote only when
-  `code.repo.add` takes that remote. One more form starts a job, which an operator's
-  entry can hold: an `https://` URL that `code.repo.add` refuses for its user info
-  alone, and that URL is shown with its user info to the viewers of the entry's
-  namespace. For an entry whose network remote is any other, no clone and no fetch
-  starts, and the entry shows the fixed reason
+  `code.repo.add` takes that remote. For an entry whose network remote is any other,
+  no clone and no fetch starts, and the entry shows the fixed reason
   `repository job refused: the entry's remote is not a path on the server or a remote code.repo.add takes`.
   The remote is read as the entry holds it, and one that holds a character that does
   not print, a tab among them, starts no job and shows the same reason.
@@ -1175,7 +1180,8 @@ when its rule is `approval` and its directory row is a repository's. `code.repos
 lists any repository, whatever its rule, to its members and requesters; to a caller who
 may not read it, it lists none whose directory row is missing, deleted or unread. Over
 MCP, a code or tracker tool that names a restricted repository the caller may not read,
-by its namespace, its repository or a near name, gets `UNKNOWN_NAMESPACE` unless
+by its namespace, its repository or a near name, gets the answer of an unknown name
+([MCP](../../reference/mcp.md#code-reads-that-find-nothing)) unless
 `code.repos` lists it to the caller. A name that does not exist gets the same answer,
 except for a token whose claim covers every namespace or names that one, whose call on a
 name that does not exist runs. A
@@ -1225,9 +1231,16 @@ Writes and admin ops on a branch keep their own grants, and so does a member's t
 there.
 
 - `code.repo.add_branch` takes `inherits_trunk_access`, true by default. Send false to
-  keep the new branch's readers its own from creation. On a repository with no trunk yet,
-  and from a branch added before its trunk, true leaves the branch undecided, and the
-  same rule as for a branch registered before the upgrade decides it.
+  keep the new branch's readers its own from creation. True leaves the branch undecided
+  on a repository with no trunk yet, from another entry on `master` or `main` than the
+  trunk, from a branch added before its trunk, from a branch whose own
+  `inherits_trunk_access` is not true (false, undecided, or an operator entry that sets
+  none), and where the new branch is registered classified otherwise than its trunk or
+  under a stricter join rule. So true on a copy of a branch that does not take
+  the trunk's readers, by its value, its classification or its join rule, leaves the copy
+  undecided. The same rule as for a branch registered before the upgrade then decides it,
+  and never opens it on a restricted repository: an org admin turns it on there through
+  the preview.
 - An operator entry takes `"inherits_trunk_access": true` or `false`. An entry that
   leaves it out takes its trunk's readers unless it is restricted or its join rule is
   stricter.
@@ -1325,11 +1338,13 @@ configured, records each write.
 `code.repos` names each row's trunk in `trunk_namespace`: the row's own namespace on the
 trunk, and empty where the repository has no trunk, on a branch registered before its
 trunk, and on another entry on `master` or `main`. In the card's Settings, the trunk's
-controls say they reach the inheriting branches, and opening a restricted trunk lists the
-branches that keep their own readers and stay as they are. Each branch that keeps its own
-readers has its own controls. Opening one of them asks for that branch's own namespace,
-typed. When opening or loosening the trunk fails on the server's side, the page says that
-a branch the change had not reached keeps its own readers, to be changed on its own row.
+controls say they reach every branch that takes the trunk's readers, and that restricting
+the trunk also restricts a branch set to take its readers that only a stricter join rule
+keeps apart. Opening a restricted trunk lists the branches that keep their own readers
+and stay as they are. Each branch that keeps its own readers has its own controls.
+Opening one of them asks for that branch's own namespace, typed. When opening or
+loosening the trunk fails on the server's side, the page says that a branch the change
+had not reached keeps its own readers, to be changed on its own row.
 
 A change on a branch that sets it apart from its trunk, classified differently or with a
 stricter join rule, also turns its `inherits_trunk_access` off, and the answer says so in
@@ -1417,8 +1432,11 @@ An operator entry may set the list itself, which its maintainers can then not ch
 
 The entry's value is narrowed at once on the process that reads it, and stored once per
 configuration change, at the first registry read: one process at a time, only when
-`LOOM_CONFIG_GENERATION` is newer than the generation stored, and audited with the actor
-`config:code_repos`. An equal generation with another value stores only what both values
+`LOOM_CONFIG_GENERATION` is newer than the generation stored, audited with the actor
+`config:code_repos`, and journalled with that generation, so a restore that lacks the
+change reports it as re-applied from configuration
+([widening changes after a restore](../../operations/backup-and-recovery.md#widening-changes-after-a-restore)).
+An equal generation with another value stores only what both values
 allow, and the `code_audience_config_unversioned` health problem, the
 `code_audience_config` readiness check and `loom doctor` say so: raise the generation
 with every change ([upgrades](../../operations/upgrades.md#repository-audience-grants)),

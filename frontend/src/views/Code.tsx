@@ -304,12 +304,12 @@ export function CodeView() {
 
   // A session's timeline is the page's object at its address (`?session=`), drawn in place of
   // the list and the repository. An id the timeline would refuse is dropped unread, with the
-  // compare and the window that go with it.
+  // compare, the window and the kind of step that go with it.
   const session = useUrlParam("session");
   const timeline = isSessionId(session);
   useEffect(() => {
     if (session === null || timeline) return;
-    for (const key of ["session", "compare", "hours"]) setViewParam(key, null);
+    for (const key of ["session", "compare", "hours", "show"]) setViewParam(key, null);
   }, [session, timeline]);
   if (timeline) {
     return (
@@ -717,8 +717,10 @@ function RepositoriesHome({
   /** The links a repository holds now, primary first. */
   const linksOf = (g: RepoGroup): string[] => g.primary.bound_trackers ?? [];
 
-  // One call on the branch: a trunk's access reaches every branch that takes its readers.
-  // Opening asks for that branch's own namespace, typed, never filled in from another's.
+  // One call on the branch: a trunk's access reaches every branch that takes its readers,
+  // and a restriction also a branch set to take them that only a stricter join rule keeps
+  // apart. Opening asks for that branch's own namespace, typed, never filled in from
+  // another's.
   const setAccess = async (
     g: RepoGroup,
     b: CodeRepoSummary,

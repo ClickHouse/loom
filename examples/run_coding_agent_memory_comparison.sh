@@ -83,3 +83,7 @@ for _ in $(seq 1 45); do
 done
 python -m examples.compare_coding_agent_memory --graph-memory \
   "$scratch/deps/node_modules/@modelcontextprotocol/server-memory/dist/index.js"
+# Standard output is the comparison's JSON, so the walkthrough prints to standard error.
+LOOM_API_KEY=$(python -m server.cli mint-token --subject evaluate --org evaluation --namespaces '*' --roles admin)
+export LOOM_API_KEY
+python -m server.cli evaluate memory >&2

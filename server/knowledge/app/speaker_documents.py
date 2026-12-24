@@ -17,7 +17,7 @@ from collections import Counter
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 
 from server.clients import slack
 from server.core.background import bounded_gather
@@ -44,7 +44,7 @@ from server.knowledge.app import (
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.app.sources import credential_of
 from server.knowledge.domain import access_list, convert, kinds, speaker_text
-from server.knowledge.domain.discussion import TurnMap, discussion_kind
+from server.knowledge.domain.discussion import TurnMap, discussion_kind, turn_mapped_doc
 from server.knowledge.domain.hidden_text import HiddenMarks
 from server.knowledge.domain.legal_holds import HeldSet, source_name_of, source_names_of
 from server.knowledge.domain.removals import Removal, privacy_removal
@@ -111,8 +111,8 @@ class LoadedDoc:
     source_uri: str
     row: DocumentRow
     text: str
-    # The stored map, or one read from the text when none is stored or the stored one is
-    # a turnless `section` map.
+    # The stored map, or for a discussion one read from the text when none is stored or
+    # the stored one is a turnless `section` map.
     turn_map: TurnMap
     tags: tuple[str, ...]
     source_names: frozenset[str]  # every `source:` tag of the head: what hold coverage tests
@@ -238,12 +238,15 @@ async def _loaded(org: str, ns: str, rows: Sequence[DocumentRow]) -> dict[str, L
     out: dict[str, LoadedDoc] = {}
     for row in rows:
         metadata = _metadata(row)
-        if not discussion_kind(metadata):
+        if not turn_mapped_doc(metadata):
             continue
         item_time = item_time_of(metadata)
         stored = maps.get((row.source_uri, row.revision))
         turn_map = stored
-        if stored is None or (stored.time_precision == "section" and not stored.turns):
+        # A page that is no discussion is read only by its stored map of block authors:
+        # its `Name: text` paragraphs are prose, not turns.
+        unmapped = stored is None or (stored.time_precision == "section" and not stored.turns)
+        if unmapped and discussion_kind(metadata):
             turn_map = _parsed_map(row.content, item_time)
         if turn_map is None:
             continue
@@ -262,15 +265,24 @@ async def _loaded(org: str, ns: str, rows: Sequence[DocumentRow]) -> dict[str, L
 
 
 async def load_current(org: str, ns: str, uris: Sequence[str]) -> dict[str, LoadedDoc]:
-    """The live head of each discussion document of `uris` with its turn map: the stored
-    one, else one read from the text (a Meet export's markers, or `<label>: ` paragraphs);
-    a document with neither is left out. Two statements; the head read answers a
-    Postgres head ClickHouse does not have yet."""
+    """The live head of each turn-mapped document of `uris` with its turn map: the stored
+    one, else, for a discussion, one read from the text (a Meet export's markers, or
+    `<label>: ` paragraphs); a document with neither is left out. Two statements; the head
+    read answers a Postgres head ClickHouse does not have yet."""
     # person-only: an admin's speaker preview and erasure read the person's turns in the text
     if not uris:
         return {}
     rows = await documents_store.get_many_by_uris(org, ns, list(uris), own_write=True)
     return await _loaded(org, ns, rows)
+
+
+async def turn_maps(
+    org: str, ns: str, pairs: Sequence[tuple[str, int]]
+) -> dict[tuple[str, int], TurnMap]:
+    """The stored map of each (address, revision) of `pairs` that has one, turns included:
+    a version below a head, whose map a speaker erasure judges the decisions mined from it
+    by. One keyed read per form field's worth of pairs (`turn_maps_many`)."""
+    return await discussion_reads.turn_maps(org, ns, pairs)
 
 
 async def load_deleted(org: str, ns: str, uris: Sequence[str]) -> dict[str, LoadedDoc]:
@@ -669,6 +681,21 @@ async def matching_by_hash(
     return [u for u, _ in found]
 
 
+async def named_in_any_version(
+    org: str, ns: str, person: HashedPerson, *, limit: int, after: str = ""
+) -> list[str]:
+    """S6a: the addresses of `ns` any stored version of which names the person by email,
+    Slack id or upstream id, whatever its head holds now, by address after `after`."""
+    return await store.named_in_any_version(
+        org,
+        ns,
+        prefix=key_prefix(org),
+        hashes=person.emails | person.slack_ids | person.uids,
+        limit=limit,
+        after=after,
+    )
+
+
 RETAINED_ROWS = 64  # not a setting: rows below a head the saga's rewrite reads an address
 RETAINED_ROW_BYTES = 1_000_000  # not a setting: bytes of one such row it reads
 # not a setting: bytes one read of a page's copies carries, whatever its addresses hold
@@ -687,6 +714,7 @@ async def retained_copies(
     rows, a row past RETAINED_ROW_BYTES, the rows past RETAINED_READ_BYTES for the page)
     is `partial`, which `speaker_match.gone` reads as a copy that may hold the passage."""
     floors = {u: (d.row.revision, d.row.version) if d else None for u, d in heads.items()}
+    # not served: only the run hashes a copy holds and whether any holds text leave
     found = await store.retained_text(
         org, ns, floors, per=RETAINED_ROWS, cap=RETAINED_ROW_BYTES, total=RETAINED_READ_BYTES
     )
@@ -708,13 +736,26 @@ async def source_kinds(org: str, namespaces: Sequence[str]) -> list[str]:
     return sorted({s.kind for s in await sources_store.active_sources_in(org, list(namespaces))})
 
 
-async def version_heads(org: str, ns: str, uris: Sequence[str]) -> dict[str, int]:
-    """Each address's head revision, which the versions below it are purged under; an
-    address with no row is absent."""
+class VersionHead(NamedTuple):
+    """An address's head, a deleted one included: its revision and its document's id."""
+
+    revision: int
+    doc_id: str
+
+
+async def version_head_ids(org: str, ns: str, uris: Sequence[str]) -> dict[str, VersionHead]:
+    """Each address's head, a deleted one included, with the id of its document: a
+    document written at the address since has another; an address with no row is absent."""
     if not uris:
         return {}
     facts = await document_state.head_facts(org, ns, uris)
-    return {u: f.revision for u, f in facts.items()}
+    return {u: VersionHead(f.revision, f.doc_id) for u, f in facts.items()}
+
+
+async def version_heads(org: str, ns: str, uris: Sequence[str]) -> dict[str, int]:
+    """Each address's head revision, which the versions below it are purged under; an
+    address with no row is absent."""
+    return {u: h.revision for u, h in (await version_head_ids(org, ns, uris)).items()}
 
 
 async def head_titles(org: str, ns: str, uris: Sequence[str]) -> dict[str, str]:
@@ -944,11 +985,16 @@ async def purge_older_versions(
     """Every version below each address's head (`below`), clean later ones included, and
     a `knowledge.document.purged` row naming `cause`, `older_versions` and `pass_id` (the
     id of the erasure, run or held item that purged) for each address done: the head
-    stays."""
+    stays. An erasure's receipt counts the content keys the purge deletes."""
     if not below:
         return PurgeResult(done=[], left=[], statements=0)
     res = await document_purge.purge_documents(
-        org, ns, sorted(below), below_revision=dict(below), vectors="now"
+        org,
+        ns,
+        sorted(below),
+        below_revision=dict(below),
+        vectors="now",
+        sagas=[pass_id] if cause == "erasure" else [],
     )
     await removal_audit.audit_removed(
         [_removed_row(org, ns, u, cause, older_versions=True) for u in res.done],
@@ -1005,22 +1051,26 @@ def _removed_row(
 
 
 async def remove_deleted(
-    org: str, ns: str, uris: Sequence[str], *, erasure_id: str, held: HeldSet
+    org: str, ns: str, docs: Mapping[str, str], *, erasure_id: str, held: HeldSet
 ) -> document_removals.RemoveResult:
-    """A privacy removal record (cause `erasure`) for each deleted document of `uris`, so
-    `knowledge.restore` answers it purged and the whole purge may run."""
-    if not uris:
+    """A privacy removal record (cause `erasure`) for each deleted document of `docs`
+    (address -> the doc_id read at its head), so `knowledge.restore` answers it purged and
+    the whole purge may run. An address whose head is another document by now is left
+    alone and answered in `moved`: the removal record names the head it finds, and the
+    erasure's one record of the address would name what was written there since."""
+    if not docs:
         return document_removals.RemoveResult()
     return await document_removals.privacy_remove(
         org,
         ns,
-        list(uris),
+        sorted(docs),
         cause="erasure",
         source=None,
         pass_id=erasure_id,
         actor=SPEAKER_ERASURE_ACTOR,
         held=held,
         decided=document_removals.decided_for(None, "erasure"),
+        expected=docs,
     )
 
 
@@ -1058,6 +1108,7 @@ async def purge_deleted(
         removed_doc_ids=removed_ids,
         removed_at=removed_at,
         vectors="now",
+        sagas=[erasure_id],
     )
     if res.unremoved:
         again = [by_uri[u] for u in res.unremoved if u in by_uri]
@@ -1075,6 +1126,15 @@ async def purge_deleted(
     )
     left = sorted({*res.left, *res.unremoved, *(set(docs) - set(wanted))})
     return PurgeResult(done=done, left=left, statements=res.statements)
+
+
+async def unrecorded_removals(org: str, ns: str, docs: Mapping[str, str]) -> set[str]:
+    """The addresses of `docs` (address -> a deleted document's doc_id) that hold no
+    privacy record of that document: its removal was never written."""
+    if not docs:
+        return set()
+    records = await document_removals.removed_records_of(org, ns, sorted(docs))
+    return set(docs) - set(_erasure_records(records, docs))
 
 
 async def deleted_residue(org: str, ns: str, docs: Mapping[str, str]) -> dict[str, int]:

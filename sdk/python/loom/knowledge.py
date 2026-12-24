@@ -232,6 +232,13 @@ def _links(derived_from: list[dict[str, Any]] | None, replaces: list[str] | None
     return {name: list(value) for name, value in given.items() if value is not None}
 
 
+def _label_fields(labels: list[str] | None, derived_from_run: str) -> dict[str, Any]:
+    """The `labels` and `derived_from_run` of a write, each sent only when given: `[]`
+    declares content from outside Loom."""
+    out: dict[str, Any] = {} if labels is None else {"labels": list(labels)}
+    return out | ({"derived_from_run": derived_from_run} if derived_from_run else {})
+
+
 def _draft_fields(change_note: str | None, expected_draft_sha256: str | None) -> dict[str, str]:
     """The `change_note` and `expected_draft_sha256` of a text write, each sent only when
     given, so a write without them carries no field a server a release behind would name
@@ -479,6 +486,8 @@ class KnowledgeClient:
         change_note: str | None = None,
         expected_draft_sha256: str | None = None,
         decisions: list[str] | None = None,
+        labels: list[str] | None = None,
+        derived_from_run: str = "",
     ) -> dict[str, Any]:
         """Insert (or replace) content for a source_uri. Prior chunks are
         soft-superseded; search returns the latest content by default. The title,
@@ -515,7 +524,14 @@ class KnowledgeClient:
         on it; on `draft` the edit waits for a person, and the next one sends the
         answer's `content_sha256` as `expected_draft_sha256`. `change_note` is as `add`
         takes it. Raises `OlderReplicaError` when the server that answered did not
-        check `expected_revision`."""
+        check `expected_revision`.
+
+        `labels` names the namespaces the text came from beyond what the run read,
+        `[]` for content from outside Loom; `derived_from_run` names a run whose reads
+        it derives from. A bot's upsert that read nothing and sends neither, nor
+        `derived_from`, is refused 422 `derivation_required` once every live replica
+        records runs' reads. A server a release behind ignores them and the SDK raises
+        `NotAppliedError`."""
         payload: dict[str, Any] = self._scope()
         payload.update(
             {
@@ -532,6 +548,7 @@ class KnowledgeClient:
         payload.update(_links(derived_from, replaces))
         payload.update(_draft_fields(change_note, expected_draft_sha256))
         payload.update(_decisions(decisions))
+        payload.update(_label_fields(labels, derived_from_run))
         return await self._agent.transport.post("/v1/knowledge.upsert", payload)
 
     async def bulk_delete(
@@ -607,6 +624,7 @@ class KnowledgeClient:
         fields: list[str] | None = None,
         fresh: bool = False,
         links: Mapping[str, Any] | None = None,
+        explain: Literal["facets"] | None = None,
     ) -> dict[str, Any] | None:
         """Fetch a single document by source_uri. Returns None when missing, unless a
         live document replaces the address (a rename) or you hold an open draft there (a
@@ -687,10 +705,21 @@ class KnowledgeClient:
         `links` also returns the document's links in the answer's `graph`: the linked
         items as `nodes` and each link once as an `edge`, strong links unless
         `{"authority": "all"}`. It takes `relations` (1 to 16 names), `direction`
-        (`out`, `in` or `both`), `limit` (links at most; unset serves every link up to
-        the node cap) and the `cursor` of a cut's `next`. A read with `known_as_of` or
-        `revision`, a catalogue card's, or a server that does not know `links` raises
-        `NotAppliedError`."""
+        (`out`, `in` or `both`), `depth` (hops to walk; past the server's
+        `knowledge_links_traverse_max_hops` it walks that many and names it in
+        `applied`), `limit` (links per node at most; unset serves every link up to the
+        node cap), `as_of` (the links as they stood then) and the `cursor` of a cut's
+        `next`. A node with more links than the server walks through is listed with
+        `hub: True` and a `cut.next` that walks on from it; a graph cut at the node cap
+        or the reply budget names the `next` that serves the rest. A read with
+        `known_as_of` or `revision`, a catalogue card's, or a server that does not know
+        `links` raises `NotAppliedError`.
+
+        `facets` holds the typed values the document's source profile reads, by field.
+        `explain="facets"` also answers where each value came from, in `facet_explain`:
+        its rule, input, and, for a value read from the revision served, its span and an
+        excerpt of the text there. A read with `known_as_of` or `revision`, or a server
+        that does not know `explain`, raises `NotAppliedError`."""
         payload = self._scope()
         payload["source_uri"] = source_uri
         payload["include_superseded"] = include_superseded
@@ -701,6 +730,8 @@ class KnowledgeClient:
             payload["fresh"] = True
         if links is not None:
             payload["links"] = dict(links)
+        if explain is not None:
+            payload["explain"] = explain
         if known_as_of is not None:
             payload["known_as_of"] = (
                 known_as_of.isoformat() if isinstance(known_as_of, datetime) else known_as_of
@@ -782,6 +813,7 @@ class KnowledgeClient:
         include_hidden: bool = False,
         include_superseded: bool = False,
         fresh: bool = False,
+        links: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Fetch several documents in one answer. Each of `items` names one:
         `{"source_uri": ...}`, with its `namespace` (the agent's by default) and `lines`
@@ -803,10 +835,15 @@ class KnowledgeClient:
         whole. `fields` keeps only those fields of each item, as `get` does, and
         `include_hidden` and `include_superseded` apply to every item.
 
-        The server bounds how many documents one call names (`knowledge_fetch_max_items`,
-        20 unless an admin changed it): more is refused (`ValidationError`, reason
-        `limit_exceeded`). A server a release behind refuses the call
-        (`ValidationError`), as it needs `source_uri`.
+        `links` (as `get` takes it) also returns one `graph` walked from every item you
+        may read. A server that does not walk from several items names `links` in
+        `ignored_args`, and `NotAppliedError` names it.
+
+        The server bounds how many documents one call names: `knowledge_fetch_max_items`
+        (20 unless an admin changed it), or with `links` `knowledge_links_traverse_max_seeds`
+        (50), every item a seed and the documents past `knowledge_fetch_max_items` deferred;
+        more is refused (`ValidationError`, reason `limit_exceeded`). A server a release
+        behind refuses the call (`ValidationError`), as it needs `source_uri`.
 
         `fresh=True` reads each document served from its source too, as `get` does: each
         item holds `fresh` or `fresh_unavailable`, read with its first page. The server
@@ -817,6 +854,8 @@ class KnowledgeClient:
         payload["items"] = [dict(item) for item in items]
         if fields is not None:
             payload["fields"] = list(fields)
+        if links is not None:
+            payload["links"] = dict(links)
         if reply_chars is not None:
             payload["reply_chars"] = reply_chars
         if include_hidden:

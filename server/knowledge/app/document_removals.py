@@ -15,7 +15,6 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-from server.core import key_rewrite, pg
 from server.core.datetimes import utc_now
 from server.core.errors import HoldsUnreadableError, LegalHoldError
 from server.core.logging_config import log_value
@@ -32,6 +31,7 @@ from server.knowledge.app.removal_audit import (
     audit_removed,
 )
 from server.knowledge.domain.assigned_source import AssignedSourceRefused, assigned_config
+from server.knowledge.domain.corrections import is_uuid
 from server.knowledge.domain.legal_holds import HoldsUnreadable, source_names_of
 from server.knowledge.domain.mcp_worker_source import WorkerSourceRefused, worker_config
 from server.knowledge.domain.removals import (
@@ -96,6 +96,8 @@ _SETTLING_STATES = frozenset({"removed", "purged", "cancelled"})
 class RemoveResult:
     removed: list[str] = field(default_factory=list)
     deferred: list[str] = field(default_factory=list)
+    # Addresses whose head is no longer the document `expected` named: left alone.
+    moved: list[str] = field(default_factory=list)
 
 
 def _unique(uris: Sequence[str], limit: int, what: str) -> list[str]:
@@ -233,6 +235,7 @@ async def privacy_remove(
     decided: Decided,
     rule_id: str = "",
     change_id: str = "",
+    expected: Mapping[str, str] | None = None,
 ) -> RemoveResult:
     """Record first, then tombstone through the document funnel, which takes the
     documents out of every read at once; the purge worker then deletes every version and
@@ -242,7 +245,11 @@ async def privacy_remove(
     `rule_id` when given: the rule that removes it is the one a released deferral asks
     about. A new record names `decided`; one written over keeps how it was decided, and
     takes `decided` only when it names nothing. Idempotent per (change or pass, address).
-    Writes the `knowledge.document.removed` and `.deferred` audit rows."""
+    With `expected` (address -> the doc_id the caller read at its head), an address whose
+    head is now another document, or that `expected` does not name, is left alone and
+    answered in `moved`: what was written there since is not what the caller decided to
+    remove. One it names with no row left is removed as without it. Writes the
+    `knowledge.document.removed` and `.deferred` audit rows."""
     if cause not in PRIVACY_CAUSES:
         raise ValueError(f"not a privacy cause: {cause!r}")
     wanted = _unique(uris, MAX_ADDRESSES, "privacy_remove")
@@ -250,6 +257,20 @@ async def privacy_remove(
     if not wanted:
         return result
     heads = await document_state.head_facts(org, namespace, wanted)
+    if expected is not None:
+        result.moved = [
+            u
+            for u in wanted
+            if u not in expected
+            or (
+                (h := heads.get(u)) is not None
+                and record_doc_id(h.doc_id) != record_doc_id(expected[u])
+            )
+        ]
+        moved = set(result.moved)
+        wanted = [u for u in wanted if u not in moved]
+        if not wanted:
+            return result
     hashes = {uri: address_sha256(uri) for uri in wanted}
     prior = await store.records_of_cause(org, namespace, list(hashes.values()), cause)
     reused = {uri: r for uri in wanted if (r := _reusable(prior.get(hashes[uri]), heads.get(uri)))}
@@ -762,12 +783,14 @@ def _rows(org: str, namespace: str, group: Sequence[Removal], uris: set[str]) ->
 
 
 async def _defer_held(
-    org: str, namespace: str, group: list[Removal], pass_id: str
+    org: str, namespace: str, group: list[Removal], pass_id: str, deferrals: list[int]
 ) -> tuple[list[Removal], int]:
     """The records of `group` no active hold covers, and the addresses deferred: a record
     a hold covers (by every source tag of its head, the record's source, or its address)
     is written `deferred` with the holds' numbers and its `knowledge.document.deferred`
-    audit row. HoldsUnreadable when the holds cannot be read."""
+    audit row. Each hold's count also goes to `deferrals` once its records are written,
+    before the next hold's and the audit row. HoldsUnreadable when the holds cannot be
+    read."""
     held = await legal_holds.held_set(org, namespace)
     if held.empty() or not group:
         return group, 0
@@ -781,11 +804,14 @@ async def _defer_held(
     if not by_holds:
         return group, 0
     deferred: list[Removal] = []
+    covered: set[str] = set()
     for nos, records in by_holds.items():
         deferred += await set_state(
             org, namespace, records, "deferred", hold_ids=nos, pass_id=pass_id
         )
-    covered = {r.source_uri for records in by_holds.values() for r in records}
+        uris = {r.source_uri for r in records} - covered
+        covered |= uris
+        deferrals.append(len(uris))
     await removal_audit.audit_removed(
         _rows(org, namespace, deferred, {r.source_uri for r in deferred}),
         event_type=removal_audit.DEFERRED,
@@ -820,15 +846,17 @@ async def purge_batch(
     pass_id: str,
     *,
     due_by: datetime | None = None,
+    deferrals: list[int] | None = None,
 ) -> Purged:
     """One batch of `removed` records of a namespace: defer what a legal hold covers,
     purge, repair what is still live. The vector copies' window closes by `due_by`, or
-    when None by the oldest record's removal plus `PURGE_DUE_BY`. The caller rewrites the
-    org's content key partition under the Postgres authority before `record_purged`. A
-    namespace whose holds cannot be read purges nothing and counts its addresses
-    deferred."""
+    when None by the oldest record's removal plus `PURGE_DUE_BY`. A namespace whose holds
+    cannot be read purges nothing and counts its addresses deferred. Each count of
+    addresses a hold deferred also goes to `deferrals`, for a batch that raises later."""
+    if deferrals is None:
+        deferrals = []
     try:
-        group, deferred = await _defer_held(org, namespace, group, pass_id)
+        group, deferred = await _defer_held(org, namespace, group, pass_id, deferrals)
     except HoldsUnreadable as e:
         log.warning(
             "document purge: legal holds of %s/%s unread, nothing purged there: %s",
@@ -854,14 +882,14 @@ async def purge_batch(
         removed_at=removed_at,
         vectors="window",
         due_by=due_by,
-        rewrite_keys=False,
+        sagas=_erasures(group),
     )
     more = 0  # addresses a hold placed since the batch began defers before the repair
     if result.unremoved:
         unremoved = set(result.unremoved)
         again = [r for r in group if r.source_uri in unremoved]
         try:
-            again, more = await _defer_held(org, namespace, again, pass_id)
+            again, more = await _defer_held(org, namespace, again, pass_id, deferrals)
         except HoldsUnreadable:
             again = []  # left `removed` for the next walk
         if again and await tombstone_again(
@@ -875,10 +903,16 @@ async def purge_batch(
                 removed_at=removed_at,
                 vectors="window",
                 due_by=due_by,
-                rewrite_keys=False,
+                sagas=_erasures(again),
             )
             result = _merged(result, second)
     return Purged(org, namespace, group, result, deferred=deferred + more, more=more)
+
+
+def _erasures(records: Sequence[Removal]) -> list[str]:
+    """The erasures that wrote `records` (cause `erasure`, the erasure's id as `pass_id`):
+    their receipts count the keys a purge of the records deletes, whichever pass runs it."""
+    return sorted({r.pass_id for r in records if r.cause == "erasure" and is_uuid(r.pass_id)})
 
 
 async def record_purged(batch: Purged, pass_id: str) -> tuple[int, int, int]:
@@ -910,22 +944,11 @@ async def record_org(run: Sequence[Purged], pass_id: str) -> list[tuple[int, int
     """Write the records of a run of one org's purged batches: each batch's
     `record_purged` answer, (purged, left, deferred), or the error that left its records
     `removed` for the next pass; a batch that purged nothing answers its addresses left
-    and deferred. Under the Postgres authority the org's content key partition is
-    rewritten first, once for the run (`key_rewrite.rewrite`), so a source key the purges
-    deleted is out of the partition's file before any address reads `purged`: a rewrite
-    that raises is the error of every batch that purged, and writes none."""
-    failed: Exception | None = None
-    if pg.enabled() and any(b.result.done for b in run):
-        try:
-            await key_rewrite.rewrite(run[0].org)
-        except Exception as e:  # noqa: BLE001 — the run's records wait for the next pass, never another org's
-            failed = e
+    and deferred."""
     answers: list[tuple[int, int, int] | Exception] = []
     for b in run:
         if not b.group:
             answers.append((0, b.left, b.deferred))
-        elif failed is not None:
-            answers.append(failed)
         else:
             try:
                 answers.append(await record_purged(b, pass_id))

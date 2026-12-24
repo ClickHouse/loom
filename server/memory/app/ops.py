@@ -45,14 +45,27 @@ from server.memory.api.models_temporal import (
 )
 from server.memory.app.provenance import label_actor, writer_actor
 from server.memory.domain.lock import refuses_retirement
-from server.memory.store import ReindexPosition, categories, operator_edges
+from server.memory.domain.protection import MemoryProtectedError
+from server.memory.store import (
+    ReindexPosition,
+    categories,
+    operator_edges,
+    protection_gate,
+)
 from server.memory.store.lifecycle import reject_by_identity
 from server.memory.store.pg_memory import AdmissionContendedError
 from server.memory.store.reads import kind_heads
 from server.memory.store.rows import identity_key
-from server.memory.store.usage import rejection_count
+from server.memory.store.usage import (
+    EVIDENCE_EVENT,
+    HARM_EVENT,
+    MISLED_EVENT,
+    USED_EVENT,
+    rejection_count,
+)
 from server.observability import metrics
 from server.observability.budget_shape import note_budget_shape
+from server.observability.consumer import UI_CONSUMER, current_consumer
 from server.observability.run_context import current_ledger_run, ledger_run_for
 
 log = logging.getLogger(__name__)
@@ -61,10 +74,12 @@ log = logging.getLogger(__name__)
 async def handle_memory_outcome(input: MemoryOutcomeInput) -> MemoryOutcomeOutput:
     """Record an outcome callback against a memory row.
 
-    Positive appends an evidence usage event (feeds ranking + promote gate).
-    Negative is audit-logged and counted; once the negative count crosses
-    LOOM_MEMORY_NEGATIVE_DEMOTE_THRESHOLD (>0) the memory is auto-quarantined
-    (status -> 'rejected') unless it is locked or a definition's namespace-wide row. The
+    Positive appends an evidence usage event (feeds ranking + promote gate), and from the
+    dashboard a `used` one too: a person confirms what they relied on.
+    Negative is audit-logged and counted as harm and as misleading; once the negative
+    count crosses LOOM_MEMORY_NEGATIVE_DEMOTE_THRESHOLD (>0) the memory is auto-quarantined
+    (status -> 'rejected') unless it is locked, a definition's namespace-wide row or one
+    only a person may change. The
     evidence count is read back from the totals table and is eventually consistent.
     """
     import server.memory.store as memory_repo
@@ -101,20 +116,27 @@ async def handle_memory_outcome(input: MemoryOutcomeInput) -> MemoryOutcomeOutpu
     # the caller's principal: `run.retract_credit` cancels it by either.
     run_id, actor = current_ledger_run(), label_actor()
 
+    async def label(event_type: str, count: int) -> None:
+        await memory_repo.record_usage_event(
+            memory_id=memory_id,
+            org=input.org,
+            namespace=input.namespace,
+            event_type=event_type,
+            event_count=count,
+            run_id=run_id,
+            actor=actor,
+            ch=ch,
+        )
+
+    weight = int(input.weight)
     if input.outcome in ("positive", "used"):
         try:
-            await memory_repo.record_usage_event(
-                memory_id=memory_id,
-                org=input.org,
-                namespace=input.namespace,
-                # `used` = relied on (search-side reinforcement); `evidence` =
-                # positive outcome (promote gate + reinforcement).
-                event_type="evidence" if input.outcome == "positive" else "used",
-                event_count=int(input.weight),
-                run_id=run_id,
-                actor=actor,
-                ch=ch,
-            )
+            # `used` = relied on (search-side reinforcement); `evidence` = positive
+            # outcome (promote gate + reinforcement).
+            if input.outcome == "positive":
+                await label(EVIDENCE_EVENT, weight)
+            if input.outcome == "used" or current_consumer() == UI_CONSUMER:
+                await label(USED_EVENT, weight)
         except Exception:  # noqa: BLE001 — a failed usage write reports recorded=False
             return MemoryOutcomeOutput(recorded=False, evidence_count_after=0)
 
@@ -126,18 +148,11 @@ async def handle_memory_outcome(input: MemoryOutcomeInput) -> MemoryOutcomeOutpu
         # is counted in the totals (memory.health) and subtracted from the
         # search-side reinforcement at LOOM_MEMORY_HARM_REINFORCEMENT_WEIGHT,
         # floored at the write-time base. Distinct from the `rejection` counter below, which
-        # is the quarantine gate.
+        # is the quarantine gate. `misled` names the memory itself as what sent the caller
+        # wrong, which a `harm` from a failed run does not.
         try:
-            await memory_repo.record_usage_event(
-                memory_id=memory_id,
-                org=input.org,
-                namespace=input.namespace,
-                event_type="harm",
-                event_count=int(input.weight),
-                run_id=run_id,
-                actor=actor,
-                ch=ch,
-            )
+            await label(HARM_EVENT, weight)
+            await label(MISLED_EVENT, 1)
         except Exception as e:  # noqa: BLE001 — best effort, the audit row stands
             log.warning("memory.outcome harm event failed for %s: %s", memory_id, e)
 
@@ -161,8 +176,9 @@ async def handle_memory_outcome(input: MemoryOutcomeInput) -> MemoryOutcomeOutpu
             )
             rejections = await rejection_count(input.org, input.namespace, memory_id, ch=ch)
             # A locked memory, or a definition's namespace-wide row, is not quarantined; the
-            # reject skips every copy that is either.
+            # reject skips every copy that is either, and every one only a person may reject.
             if rejections >= threshold and not refuses_retirement(row):
+                leaves = await protection_gate.skipper(input.org, input.namespace, "reject", ch=ch)
                 # The row resolved above, as the authority holds it.
                 try:
                     rejected = await reject_by_identity(
@@ -172,13 +188,13 @@ async def handle_memory_outcome(input: MemoryOutcomeInput) -> MemoryOutcomeOutpu
                         row.user_id,
                         row.memory_key,
                         f"auto-quarantine: {rejections} negative outcomes",
-                        skip=refuses_retirement,
+                        skip=lambda copy: refuses_retirement(copy) or leaves(copy),
                         ch=ch,
                     )
                     # Only if the named row itself was rejected: a lock or a delete since
                     # the read above leaves it.
                     quarantined = memory_id in rejected
-                except AdmissionContendedError:
+                except (AdmissionContendedError, MemoryProtectedError):
                     # The outcome is recorded, and a retry would count it again: the
                     # next negative outcome over the threshold quarantines the key.
                     log.warning("memory.outcome: quarantine of %s contended, left", memory_id)
@@ -230,9 +246,12 @@ def _reindex_texts(r: dict[str, Any]) -> tuple[str, str, str]:
     """(excerpt, embed text, key-axis text) of a stored row: memory.set's own
     builder over the stored value (the mirror row carries it as
     `content_excerpt`; a procedural value is parsed back to the dict its text
-    comes from)."""
+    comes from). A shared copy's row carries its excerpt, which memory.promote embeds
+    alone (`shared.reindex_copies`)."""
     from server.memory.domain.embed_text import embedding_texts
 
+    if r.get("scope") == "shared":
+        return r["content_excerpt"], r["content_excerpt"], ""
     serialized = str(r.get("content_excerpt") or "")
     value: Any = serialized
     if str(r.get("memory_type") or "") == "procedural":
@@ -336,11 +355,36 @@ async def _recheck_reindexed_heads(
 _REINDEX_POSITION = "memory.reindex position"
 
 # The keys of a reindex page's row that are not copied into its embedding row as read: the
-# version read and the page position (`created_at_s`) are not columns, and the excerpt, hash
-# and attestation are recomputed from the stored value, as memory.set computes them.
+# version read, the page position (`created_at_s`) and the excerpt the vector embeds
+# (`stored_excerpt`) are not columns, and the excerpt, hash and attestation are recomputed
+# from the stored value, as memory.set computes them (a shared copy's insert takes the hash
+# and attestation of its source).
 _REINDEX_KEYS_NOT_COPIED = frozenset(
-    {"memory_version", "created_at_s", "content_excerpt", "content_sha256", "verified"}
+    {
+        "memory_version",
+        "created_at_s",
+        "stored_excerpt",
+        "content_excerpt",
+        "content_sha256",
+        "verified",
+    }
 )
+
+
+def _reindex_attestation(r: dict[str, Any]) -> dict[str, Any]:
+    """The hash and attestation of a reindexed memory's row, from its stored value as
+    memory.set computes them; none for a shared copy's, whose insert takes its source's."""
+    from server.core.hashing import hash_text, served_row_value, sha256_value
+
+    if r.get("scope") == "shared":
+        return {}
+    canonical_hash = sha256_value(served_row_value({"value": r["content_excerpt"]}))
+    return {
+        "content_sha256": canonical_hash,
+        "verified": int(
+            bool(r.get("verified")) and hash_text(r.get("content_sha256")) == canonical_hash
+        ),
+    }
 
 
 def _reindex_cursor(p: ReindexPosition, scope: tuple[str, ...]) -> str:
@@ -458,8 +502,10 @@ async def _page_vectors(
 
 
 async def handle_memory_reindex(input: MemoryReindexInput) -> MemoryReindexOutput:
-    """Re-embed a namespace's memories with no vector of the current embedding model (another
-    model's, or a stub waiting or marked failed), or all of them with `force`, a page a call."""
+    """Re-embed a namespace's memories with no vector of the current model (all of them with
+    `force`), then the memories and shared copies whose search text holds JSON escapes, a page
+    a call. Such an escape is a non-ASCII character as `\\uXXXX`. A memory without a vector of
+    the model holds another model's, or a stub waiting or marked failed."""
     import server.memory.store as memory_repo
     from server.core.ch import get_client
     from server.embedding import get_embedder
@@ -481,15 +527,21 @@ async def handle_memory_reindex(input: MemoryReindexInput) -> MemoryReindexOutpu
     # By rows read, not admitted: a refused insert must not end or repeat the walk.
     next_cursor = _reindex_cursor(position, scope) if position else None
 
+    page = [(r, _reindex_texts(r)) for r in rows]
+    # A vector found by its excerpt is current when this build cuts the same excerpt: a
+    # backslash the writer put in a procedure's text is no escape.
+    stale = [(r, t) for r, t in page if r.get("stored_excerpt") != t[0]]
+    rows, texts = [r for r, _t in stale], [t for _r, t in stale]
+    current = len(page) - len(stale)
     if not rows:
         return MemoryReindexOutput(
             processed=0,
-            skipped_already_current=0,
+            next_cursor=next_cursor,
+            skipped_already_current=current,
             target_model=target_model,
             target_dim=embedder.dim,
         )
 
-    texts = [_reindex_texts(r) for r in rows]
     paired = await _page_vectors(embedder, texts)
     if not paired:
         raise RequestDeadlineError(
@@ -508,16 +560,10 @@ async def handle_memory_reindex(input: MemoryReindexInput) -> MemoryReindexOutpu
     # would; a key without axis text gets memory.set's zero vector at dim 0.
     embedding_rows = []
     for r, (excerpt, _t, _k), (vec, key_vec) in embedded:
-        from server.core.hashing import hash_text, served_row_value, sha256_value
-
-        canonical_hash = sha256_value(served_row_value({"value": r["content_excerpt"]}))
         embedding_rows.append(
             memory_repo.build_embedding_row(
                 **{k: v for k, v in r.items() if k not in _REINDEX_KEYS_NOT_COPIED},
-                content_sha256=canonical_hash,
-                verified=int(
-                    bool(r.get("verified")) and hash_text(r.get("content_sha256")) == canonical_hash
-                ),
+                **_reindex_attestation(r),
                 content_excerpt=excerpt,
                 embedding_model=target_model,
                 embedding_dim=embedder.dim,
@@ -528,8 +574,14 @@ async def handle_memory_reindex(input: MemoryReindexInput) -> MemoryReindexOutpu
             )
         )
     admitted = await memory_repo.insert_embedding_rows(embedding_rows, ch=ch)
+    # A shared copy's insert proved it against its source under the publication fence.
+    own = [
+        (r, w)
+        for (r, _t, _v), w in zip(embedded, embedding_rows, strict=True)
+        if r.get("scope") != "shared"
+    ]
     await _recheck_reindexed_heads(
-        [r for r, _t, _v in embedded], embedding_rows, ch=ch, model=target_model
+        [r for r, _w in own], [w for _r, w in own], ch=ch, model=target_model
     )
     # One above versions read before the embed call: under the BM25 watermark.
     await memory_repo.index_late_rows(admitted, ch=ch)
@@ -538,7 +590,7 @@ async def handle_memory_reindex(input: MemoryReindexInput) -> MemoryReindexOutpu
         processed=len(admitted),
         left_out=paired.count(None),
         next_cursor=next_cursor,
-        skipped_already_current=0,
+        skipped_already_current=current,
         target_model=target_model,
         target_dim=embedder.dim,
     )

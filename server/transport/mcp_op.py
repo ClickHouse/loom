@@ -55,6 +55,7 @@ from server.operations.toolsets import (
 from server.transport.mcp_config import _TRANSPORT_ERROR_ID, _ok
 from server.transport.mcp_descriptions import EMPTY_RESULT_RULE, HELP_ONLY_ARGS, TOOL_DESCRIPTIONS
 from server.transport.mcp_ledger import emit_token_refusal
+from server.transport.mcp_runs import CLAIM_RUN_OPS
 
 LOOM_OP_TOOL_NAME = "loom_op"
 # The code for a name no op (or tool) answers to, direct or through loom_op.
@@ -94,21 +95,18 @@ def _purpose(op: Any) -> str:
     return textwrap.shorten(first, 140, placeholder="…", break_on_hyphens=False)
 
 
-def _required(op: Any) -> list[str]:
-    from server.transport.arg_feedback import required_args
-
-    return required_args(op)
-
-
 def _row(op: Any, purpose: str | None = None) -> dict[str, Any]:
     """One catalog row: the op, its required AND optional args, and a line of purpose.
     The row names every arg the listed schema has, then the hidden ones
-    `HELP_ONLY_ARGS` names, so the call after a help call needs no second help."""
-    from server.transport.arg_feedback import optional_args, shaped
+    `HELP_ONLY_ARGS` names, so the call after a help call needs no second help. A run id
+    the connection can claim (`CLAIM_RUN_OPS`) is optional, as in that schema."""
+    from server.transport.arg_feedback import optional_args, required_args, shaped
 
     model = op.input_model
-    row: dict[str, Any] = {"op": op.name, "required": [shaped(model, n) for n in _required(op)]}
-    named = (*optional_args(op), *HELP_ONLY_ARGS.get(op.name, ()))
+    claimed = ("run_id",) if op.name in CLAIM_RUN_OPS else ()
+    required = [shaped(model, n) for n in required_args(op) if n not in claimed]
+    row: dict[str, Any] = {"op": op.name, "required": required}
+    named = (*claimed, *optional_args(op), *HELP_ONLY_ARGS.get(op.name, ()))
     optional = [shaped(model, n) for n in named]
     if optional:
         row["optional"] = optional
@@ -629,7 +627,7 @@ _INSTEAD: dict[str, str] = {
     "code.hook_events": "the code hook posts what it checked; nothing to call",
     "code.agent_use": "a person's report of how coding agents use the code index; nothing to call",
     "code.agent_sessions": (
-        "a person's list of the coding-agent sessions on the code index; nothing to call"
+        "a person's list of coding-agent sessions in the repositories they read; nothing to call"
     ),
     "code.session_timeline": "a person's replay of one coding-agent session; nothing to call",
     "code.coverage.watch": (
@@ -653,6 +651,15 @@ _INSTEAD: dict[str, str] = {
     "knowledge.suites.list": "a maintainer keeps the suite from a file; nothing to call",
     "knowledge.suites.submit_results": "a runner records results; nothing to call",
     "knowledge.suites.dismiss_drafts": "a maintainer dismisses drafts in the dashboard",
+    "session.list": operator_read(
+        "over HTTP or an SDK, where a person reads their own coding sessions too",
+        "the CLI's `loom call` with this operation",
+    ),
+    "session.receipt": operator_read(
+        "on the session timeline a run opens on the dashboard's Runs page, where a person reads "
+        "their own coding sessions too",
+        "the CLI's `loom call` with this operation",
+    ),
     "session.brief_close": (
         f"{OPERATIONS_BY_NAME['session.brief_close'].refused_instead} Nothing to call."
     ),

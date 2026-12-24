@@ -20,8 +20,8 @@ and conversations in one call. `memory.search` is not an MCP tool of its own. Se
 | `memory.search_trace`     | The vector leg of `memory.search`, with a per-hit scoring breakdown (no fusion, assembly or reranker).                                                                |
 | `memory.search_trace_log` | Past searches of the namespace: keys and scores returned, abstain, risk, latency.                                                                                     |
 | `memory.get`              | One row by exact key: `agent`'s row first, then the user's under any agent, a live row before a retired one. A miss that names no user gets the key's user in `next`. |
-| `memory.bulk_get`         | Up to 1,000 keys in one round trip, each as `memory.get` answers it (without `conflict_verdict` and `code`); `missing` lists misses.                                  |
-| `memory.list`             | Keys and types under the identity, by recency or score; at most 1,000 per call.                                                                                       |
+| `memory.bulk_get`         | Up to 1,000 keys in one round trip, each as `memory.get` answers it (without `conflict_verdict`); `missing` lists misses.                                             |
+| `memory.list`             | Keys, types and the [state of linked code](#code-state) under the identity, by recency or score; at most 1,000 per call.                                              |
 | `memory.timeline`         | Rows about an entity, tag set or key prefix, in time order.                                                                                                           |
 | `memory.related`          | Rows that share entities with a known key, ranked by overlap.                                                                                                         |
 | `memory.recall`           | The raw conversation turns behind the facts. See [below](#memoryrecall).                                                                                              |
@@ -31,6 +31,25 @@ All are viewer ops. Reads default to `agent="*"` (every author in the namespace)
 membership is the read boundary, and `agent` records authorship. Pass `agent` only to
 narrow to one author. When a `memory.search` narrowed that way abstains, its
 `abstain_reason` names the agent, with or without a time field.
+
+### Code state
+
+A row of `memory.list`, `memory.get`, `memory.bulk_get` or `memory.get_by_id` that is
+[linked to code](../../concepts/memory.md#memories-linked-to-code) carries `code_state`, the
+state of that code as last indexed: `fresh`, `moved`, `changed`, `unresolved` or `missing`,
+the worst of its links. When the code changed, was not found again or is gone,
+`changed_since` names the commit. A row with no link, or with links only in repositories the
+caller may not read, carries neither field. `changed`, `unresolved` and `missing` ask the
+reader to check the code before acting on the memory.
+
+`memory.get` also names code that the linked code calls or reads and that changed since the
+memory was written, in `dependencies_changed`, with a sentence for the reader in
+`dependencies_note`. The other three reads leave it out.
+
+`known_version` on `memory.list` compares the memories, not their code: an `unchanged`
+answer reads no link. When the links cannot be read in time, the rows come without a state
+and `degraded` holds `<op>: code_links_dropped`, for example
+`memory.list: code_links_dropped`.
 
 ## `memory.search`
 
@@ -52,6 +71,7 @@ narrow to one author. When a `memory.search` narrowed that way abstains, its
 | `fact_scope`, `fact_branch`, `fact_scope_label` | Where a memory kept for one session, branch or person applies, its branch, and the label a line prints ([scoped memories](#memories-kept-for-one-session-branch-or-person)); absent on a row that applies everywhere.                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | `fact_scope_ended`                              | A session memory whose session idled, or a branch memory written before its branch merged ([scoped memories](#memories-kept-for-one-session-branch-or-person)); absent otherwise.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `contradicted_by_user`                          | The date of the newest user correction that marks the hit as said to be wrong ([marked memories](user-corrections.md#marked-memories)); `""` when nothing marks it.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `names_replaced`, `names_replaced_more`         | What the hit names that a decision was about, when that decision was replaced or set aside since: the newest one, and how many more there are ([a name a replaced decision was about](history-and-provenance.md#a-name-a-replaced-decision-was-about)); absent otherwise. It moves no hit.                                                                                                                                                                                                                                                                                                                                                                                                 |
 
 The response adds `abstain`, `abstain_code`, `retrieval_risk`, `candidates_total`,
 `namespaces_searched`, `pending_extraction`, `degraded` and `next`.
@@ -153,11 +173,11 @@ A chunk of a row's value is tested by its key, among the rows the read reaches (
 session and run bounds): it is served when some live row of that key passes the required
 tags and none carries an excluded tag, so another writer's row under the same key decides
 for it too. Records, entity summaries and `derived_aggregate` carry no tags to check, so a
-search with a hard tag filter serves none of them. A session digest is written from a
-session's turns, not from memory rows, and is served as without the filter. A `page` call
-reads the rows the first page's filter kept: one whose hard tag filter (`tags` without
-`tags_soft`, with or without `tags_every`, and `exclude_tags`) keeps other rows than the
-first page's answers 422, and one that sends none reads the page as parked.
+search with a hard tag filter serves none of them. A session digest repeats the texts of
+its session's memories, is not checked for their tags, and is served as without the filter.
+A `page` call reads the rows the first page's filter kept: one whose hard tag filter
+(`tags` without `tags_soft`, with or without `tags_every`, and `exclude_tags`) keeps other
+rows than the first page's answers 422, and one that sends none reads the page as parked.
 
 `entity_filter` accepts at most 64 names before deduplication. In each namespace searched,
 a name expands to its cluster in that namespace's identity ([a name's cluster](../entity-graph.md#a-names-cluster))
@@ -187,7 +207,8 @@ says what taking a namespace up is).
   `candidates_total`, the page handle and `next` are those of the same request with
   `this`. The taken-up hits are answered whether or not the home search abstains.
 - **Its bounds.** The first three taken-up namespaces, in fan-out order, are each read
-  once, for three rows, by the dense leg with the request's query vector and filters.
+  once, for three rows, by the dense leg with the request's query vector and filters. A
+  `context.pack` reads ten more of each, as it drops some of them.
   The reinforcement boost (`reinforcement_weight`) and the recency re-rank
   (`recency_pool_weight`) do not apply to its rows: a namespace's rows are ranked by
   similarity alone. No model is called and the query is not embedded again.
@@ -256,6 +277,27 @@ says what taking a namespace up is).
 `taken_up_memories` section ([`context.pack`](../unified-search.md#contextpack)).
 `memory.ask`, `memory.search_trace`, `search.query` and the other operations with a
 `namespace_scope` answer 422 to it.
+
+`private_results` holds up to three of the caller's own
+[private notes](../../architecture/security.md#private-notes) about the addressed namespace,
+whatever the `namespace_scope`. Each carries `private: true`, `private_to`, the caller's own
+`namespace` and its `author`.
+
+- **Only their owner is answered them.** Anybody else's answer is the one it would be with
+  no note written, and has no such field. Neither has the answer to a caller who has none,
+  to a later `page`, or to a search at another time.
+- **The namespace's results do not move.** `results`, their counts, their verdict and
+  `coverage` are those of the same search without the notes. A note that `all_mine` found
+  is in `results` with the same two fields and is not listed twice.
+- **Its bounds.** The notes are read as a taken-up namespace is: beside the search, by
+  similarity alone, over the threshold of the caller's own namespace, adding at most 300 ms.
+  A read that fails or is slow answers none, and `degraded` says
+  `memory.search: private_notes_unread`. The filters of the request hold but `agent`: a note
+  is the person's, whichever agent saved it. A reply over its
+  [budget](../../reference/read-envelope.md#reply-budget) leaves the notes out before any of
+  `results`, with the same word in `degraded`.
+- **Where it is recorded.** The served counters and the read receipts of a note are those of
+  the caller's own namespace.
 
 #### Reviewed rows only
 
@@ -393,6 +435,30 @@ lineage the request names with `X-Loom-Lineage`, the branch it names with
 no session or branch memory. `loom_search` serves every scoped memory, labelled, when the
 call sets `include_scoped: true`, as an agent does to review the notes kept for its task.
 
+Of these surfaces, all but `loom_search` also leave out two kinds of memory, in every mode:
+
+- one nobody decided (`stage=undecided`, see
+  [stage and speaker](extraction.md#stage-and-speaker)), until a person decides it, as a
+  pin does; a pack also leaves out the copy `memory.promote` made of one, while the memory
+  holds the copied text;
+- one tagged only with repositories the request does not name: a memory with no `repo:`
+  tag, or with one of the request's, is served. `context.pack` and `memory.stack` take
+  the request's repositories from `X-Loom-Repo-Ids`, which lists every repository the
+  checkout answers to, a fork and its upstream for example; `memory.for_file` takes them
+  from the `repo:` tags of its `tags`. A request that names none is served every
+  repository's memories, except that `memory.for_file` then reads only the untagged ones
+  of a namespace the caller took up.
+
+Such a memory leaves before the limit, so the next one takes its place; a pack with a query
+drops the undecided ones at the end of its search, which looks for a few more hits and does
+not count them for its confidence. A chunk of a session's raw turns is judged by its
+memory's repository alone, so the turns an undecided or scoped memory came from can still be
+printed. A count or a sum a pack prints rests only on memories it would serve, so on none
+kept for another session, branch or person either. A session digest that repeats a memory
+the pack leaves out is not printed. A pack prints no date difference, no current-state
+observation and no entity summary. `memory.search`, `memory.list` and `loom_search` still
+serve both kinds, the undecided one labelled.
+
 `memory.apply_everywhere` makes a scoped memory apply everywhere, as a new version
 without its scope tags; the provenance tags (`lineage:`, `branch:`, `repo:`) stay, and
 `undo: true` restores the scope the last one removed. `loom memory apply-everywhere
@@ -486,11 +552,11 @@ from the tags the search legs already read with each hit:
 ### Ranking terms beyond relevance
 
 Each has a request field and a deployment default. `personalization="none"` turns every
-user-derived term off for one request.
+user-derived term off for one request, and `semantic` mode, the default, has none of them.
 
 | Term          | Control                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Reinforcement | Use lifts a row, decaying with a half-life (`LOOM_MEMORY_SEARCH_REINFORCEMENT_WEIGHT` 0.15, `…_HALF_LIFE_DAYS` 90). Use comes from `run.complete(memories_used=…)`, `memory.outcome_run`, `memory.outcome` and the keys `memory.ask` cites; the `usage_fold` worker folds it. A `harm` event takes back earned boost but never ranks a row below its relevance.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| Reinforcement | Use lifts a row, decaying with a half-life (`LOOM_MEMORY_SEARCH_REINFORCEMENT_WEIGHT` 0.15, `…_HALF_LIFE_DAYS` 90). Use comes from `run.complete(memories_used=…)`, `memory.outcome_run`, `memory.outcome` and the keys `memory.ask` cites; the `usage_fold` worker folds it. A `harm` event takes back earned boost but never ranks a row below its relevance. Being shown adds nothing. A pinned row takes no boost, and a locked or verified one does not decay.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | Confidence    | `confidence_weight` (default 0.1) × the row's `confidence`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | Metadata      | Soft tags and categories, `demote_tags`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | Key match     | Rows whose key covers the question's content words, as a tie-break (`LOOM_MEMORY_SEARCH_KEY_MATCH_MODE`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
@@ -564,6 +630,35 @@ as "Loom does not know". Branch on `abstain_code`, never on the free-text
 `abstain_reason`. If `pending_extraction > 0`, a deferred `memory.set_from_messages` for
 this scope has not run yet, so a thin result is not evidence of absence.
 
+### Where an empty answer looked
+
+An answer that found nothing says where it looked, in one sentence in `searched`:
+"Nothing found. Searched: payments and your private notes, nothing else."
+
+- **Which answers have it.** A `memory.search` with no hit in any of its lists, a
+  `memory.get` that answers `found: false`, and a `loom_search` with no hit in any section.
+  Over MCP the text of each starts with it, and a search that abstains has it too,
+  beside the nearest memories. An answer that found something, a later `page` and a
+  `loom_search` that ran neither its memory nor its knowledge section have none.
+- **What it names.** The addressed namespace, unless `namespaces` leaves it out, then the
+  others the read was over: those `namespace_scope` or `namespaces` added, and in
+  `loom_search` those of the memory and knowledge sections. An `all_mine` search that ended
+  on a close match before it reached a namespace does not name it: search that one by name.
+  It names five and counts the others.
+- **Your private notes** are named to every person whose
+  [private notes](../../architecture/security.md#private-notes) the read looks for, whether
+  or not they have written one. A service account, a token that does not reach the person's
+  own namespace and a read at another time do not name them.
+- **What was cut.** A namespace or the private notes that failed or were not read in time
+  are in a second sentence instead: "Not searched in time: deploy." So is a taken-up
+  namespace whose matches were dropped because their rows were not read. In `loom_search` a
+  namespace that one of the two sections searched is in the first sentence, and
+  `coverage` names the section that failed.
+- **What it leaves out.** Memories the caller may not read are never counted or mentioned.
+  The sentence is the same whether or not one matched in another person's private notes or
+  in a namespace the caller does not reach. For the same reason a repository is named as
+  searched when the permission checks of its connected documents ran out of time.
+
 ### Paging
 
 `candidates_total` is the size of the fused pool, counted in rows. One key holds a row
@@ -616,7 +711,8 @@ async with Agent(org="acme", namespace="support", agent="triage-bot") as agent:
 The SDK returns a `MemorySearchResult`: a list of `MemorySearchHit` with the envelope
 (`abstain`, `abstain_code`, `retrieval_risk`, `pending_extraction`, `degraded`, `next`)
 as attributes. Under `namespace_scope="taken_up"` the hits of the taken-up namespaces are
-in its `taken_up_results`, apart from the list. Over HTTP it is `POST /v1/memory.search`;
+in its `taken_up_results`, apart from the list, and the caller's private notes in its
+`private_results`. Over HTTP it is `POST /v1/memory.search`;
 from a terminal, `loom memory-search --namespace support --query "deploy window"`.
 
 ## `memory.search_trace`
@@ -823,8 +919,9 @@ Per namespace, `namespace.register` sets `retrieval_defaults` (`search_mode`, `t
   no further, so where rows a service account attested fill it, the page holds fewer
   than `top_k` rows.
 - **A row attested moments ago can be absent from a `reviewed_only` search** until its
-  search copy carries the attestation; the vector reconcile worker repairs a copy that
-  missed it.
+  search copy carries the attestation: `memory.verify` writes it there after it answers,
+  and `memory.proposal_decide` before it answers an acceptance. The vector reconcile
+  worker repairs a copy that missed it.
 
 ## Related
 

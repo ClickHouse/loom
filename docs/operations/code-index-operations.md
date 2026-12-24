@@ -51,9 +51,9 @@ when the deployment indexes more than one repository.
   on the server's `PATH`). C/C++ needs scip-clang and the project's build setup.
 
 - **An embedder.** Chunks are embedded with the server's `LOOM_EMBEDDING_MODEL`.
-  `loom code backfill --embed` refuses the fake embedder unless you pass
-  `--allow-fake-embedder` (development only), and exits 2 before indexing when an
-  HTTP provider refuses the credentials: a 403, a 401 outside the workload-token
+  `loom code backfill --embed` and `--phase embed` refuse the fake embedder unless you
+  pass `--allow-fake-embedder` (development only), and `--embed` exits 2 before indexing
+  when an HTTP provider refuses the credentials: a 403, a 401 outside the workload-token
   bearer mode, where the next call reads the token file again, or Gemini's 400 for a
   bad key, from its own API (`API_KEY_INVALID`) or its OpenAI-compatible endpoint.
 - **Writable git mirrors.** The workers run as uid 999 and fetch into the bare clones
@@ -170,13 +170,21 @@ add refuses any other, so the two spell a host alike.
 
 An entry's `git_remote` is a path on the server, a `file:///<path>` URL or a remote
 `code.repo.add` takes: an `https://` or `ssh://` URL or `login@host:path`, with no
-password under `ssh://`, no query, no fragment and no character that does not print (a
-tab among them; percent-encoded where a URL's path holds one). A token goes in
-`github_token` or
-`LOOM_CODE_GITHUB_TOKEN`. An `https://` URL may also hold a user name, or a user name
-and a token, with no `/`, `?`, `#`, `@`, square bracket, backslash, white space or
-non-printing character in them, written or percent-encoded, and the URL is shown with
-them to the viewers of the entry's namespace. For any other remote that is no path and
+query, no fragment and no character that does not print (a tab among them;
+percent-encoded where a URL's path holds one). A token goes in `github_token` or
+`LOOM_CODE_GITHUB_TOKEN`, never in the URL: git receives it as a header, under the user
+name `x-access-token` for `github.com`, `x-token-auth` for `bitbucket.org` and `oauth2`
+for any other host. An entry
+whose `git_remote` holds a user name under `https://`, or a password under `https://`
+or `ssh://`, is not read: the remote is stored in the index state, returned to the
+viewers of the entry's namespace and written to the server log. The same holds for the
+scalar entry when `LOOM_CODE_GIT_REMOTE` holds one, and for an entry that inherits it.
+The server logs the reason once, naming the entry and no part of the URL, and counts
+the entry in `loom.code.repos_config_errors`
+([upgrading such an entry](upgrades.md#credentials-in-a-repository-remote)). The
+scalar entry does not stand in for an entry skipped this way, and a `loom code`
+command that reads the entry, run for its namespace, exits with the reason. For any
+other remote that is no path and
 no `file` URL, as `host:path` with no login, a URL under `git+ssh://` or one that reads
 as `local/<10 hex>/<name>`, the name of a
 [repository added by path](#repositories-added-by-path), no clone and no fetch starts:
@@ -316,8 +324,9 @@ and a `.loomignore` file at the indexed commit are honoured as excludes. A depen
 vendored as a git submodule is not in the bare mirror; give it its own entry and name it
 in `depends_on`. The gauge `loom.code.repos_config_errors` reports entries the server
 could not use (invalid JSON, a nameless entry, a namespace with `.` or `/`, a duplicate
-namespace, a clone an earlier entry holds with another remote, an `indexer` that is
-neither `local` nor `external`); 0 means the value parsed
+namespace, a clone an earlier entry holds with another remote, a `git_remote` that
+holds a credential, an `indexer` that is neither `local` nor `external`); 0 means the
+value parsed
 clean. While it is not 0 the mirror sweep removes nothing on any host, so the mirrors,
 checkouts and lock files of removed repositories stay until the error is fixed. Entries
 that share a `git_dir` share its clone only when their `git_remote` values, after the
@@ -546,6 +555,13 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
   streams, so a file of many chunks is embedded across all
   of them, and `LOOM_LOCAL_EMBEDDING_BATCH_SIZE` does not apply. A process holds the
   model once (about 250 MB for `bge-small`) and about 20 MB more per stream.
+  `local:qwen3-0.6b` takes no streams: each stream would hold up to a 2048-token text's
+  activations, so it embeds batches within its token budget, one inference at a time on
+  the process's share of the CPUs, and logs why at the start. Each worker process holds
+  its own copy of the model: `local:qwen3-0.6b` about 1.7 GB in a bare process and up to
+  0.9 GB more while it embeds, and `local:arctic-m-v2` 2.1 GB in a worker on Arm and up
+  to 3.1 GB while 8 streams embed long chunks, about 106 MB a stream. The sized count
+  below counts arctic's copies and streams.
   `--phase embed` and a hosted model embed as before: one batched call at a time for
   each file or page.
 - One process parses and extracts at about one core. `--workers N` runs the index
@@ -587,7 +603,13 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
   yet, and an entry with `embed_reuse_from`, which copies the vectors that namespace
   holds. Where such a run still embeds most of its chunks (that namespace holds few of
   them, or the embedding model changed since the namespace was indexed), pass
-  `--workers 1` below 16 CPUs.
+  `--workers 1` below 16 CPUs. It stays at one with `local:qwen3-0.6b`, whatever the
+  run embeds: the model already runs one inference at a time on every CPU, and each
+  worker would hold another copy of it. With `local:arctic-m-v2`, whatever the run
+  embeds, it is at most the copies of the model (2.25 GB each: a worker's 3.1 GB peak
+  above, less its 8 streams at 110 MB, rounded up) that the memory still free holds once
+  the streams' activations are set aside, one stream per CPU at 110 MB however many
+  workers share them: 2 workers on 32 CPUs with 8 GiB free, 4 with 12 GiB.
   It stays at one where free memory cannot be read (no `/proc/meminfo` and
   no cgroup memory limit, as on a host that is not Linux): nothing there says a second
   worker fits, so `--workers N` or the setting names the count. It stays at one when a
@@ -603,9 +625,12 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
   `--no-edges-second-pass`, and is sized from the host because it runs the pass
   anyway. `--workers 1` keeps any run in the command's
   own process; on a host the backfill shares with a busy server, set the flag or the
-  setting. The run cuts its files into about four batches per worker, from 25 to 200
-  files each, so no worker waits while another finishes the heaviest batch. The cursor
-  is an index into the file list, so a run resumes at it under any worker count.
+  setting. Under Loom Lite (`LOOM_STORAGE=chdb`) every run stays in the command's own
+  process, which holds the data directory that chDB lets one process open; a run that
+  names more workers says on standard error that it runs one. The run cuts its files into
+  about four batches per worker, from 25 to 200 files each, so no worker waits while
+  another finishes the heaviest batch. The cursor is an index into the file list, so a
+  run resumes at it under any worker count.
 - The first full backfill of a namespace also re-derives every file's edges after the
   name table is complete, so cross-file references bind (`--no-edges-second-pass` skips
   it, unless batches were written side by side by this run or by an earlier run that
@@ -898,6 +923,46 @@ fails with one of node's or V8's out-of-memory messages, the harness ends its ou
 `>> scip-python ran out of memory: heap <n> MiB`, which the tier's record shows as the line
 that says why. The record's fix is to raise `LOOM_CODE_SCIP_PY_HEAP_MB`, and inside the
 sandbox `LOOM_CODE_SANDBOX_MEMORY_MB` with it.
+
+**Python deltas.** The harness narrows a Python delta to its window. It writes a temporary
+window config, `scip-pyrightconfig.json`, which scip-python reads before
+`pyrightconfig.json`: the checkout's `pyrightconfig.json` with `include` set to the window's
+changed `.py` files. The window config is removed when the pass ends, and a pass removes one
+a killed pass left behind before it indexes. scip-python indexes the changed files and the
+files they import, directly or through other files, so a pass's memory and time follow that
+import closure rather than the size of the tree, and a window with a file whose imports
+reach most of the tree costs about as much as a whole-tree pass. The window config keeps the
+checkout's `exclude` as it is, so pyright applies it, or its defaults when it names none, as
+in a whole-tree pass. With no `exclude` entry pyright reads (a relative path in a list),
+pyright also leaves out each virtual environment directory it walks into, but not a file
+`include` names inside one, so the window config leaves out the changed files inside one. So
+a window leaves out what a whole-tree pass leaves out, and a changed file under `exclude` is
+indexed only when a window file imports it. One that only unchanged files import keeps its
+old rows, which a whole-tree pass would replace, and they read as current: `code.callers`
+and `code.callees` serve its old edges and do not name it in `scip_stale_files`. They stay
+until a window that changes it again, and in which a window file imports it, directly or
+through other files, indexes it again, or until a first run does.
+
+A first run indexes the whole tree, with a whole-tree pass's memory and time. Where that may
+not fit `LOOM_CODE_SCIP_PY_HEAP_MB`, raise the heap first, and inside the sandbox
+`LOOM_CODE_SANDBOX_MEMORY_MB` with it: a run that does not fit fails on every pass and
+leaves the watermark unset, so no delta runs again. Then delete the entry's watermark, and
+the next pass starts the first run:
+
+```sql
+DELETE FROM loom.code_index_state
+WHERE org = '<org>' AND namespace = '<namespace>' AND state_key = 'scip_commit_py'
+```
+
+Until that run applies, Python files are read against `scip_commit`, the C++ tier's
+watermark. On an entry with no C++ tier every Python file reads stale. On an entry with a
+C++ tier, a Python file changed since the Python tier last ran reads as current once the C++
+tier has run after the change, though its compiler rows are still the old ones.
+
+A delta indexes the whole tree too when the checkout has its own `scip-pyrightconfig.json`,
+when its `pyrightconfig.json` names an `include`, or when the harness cannot read that file
+as one plain JSON object of the checkout, as with a link to a shared config; the pass's
+output names which. A list of changed files cannot stand in for what such a config selects.
 
 **Tier scheduling.** A tier's pass starts at the entry its last pass left as its cursor,
 and before each entry compares the entry's last run on this process with the time left
@@ -2806,6 +2871,18 @@ write of this step that fails is printed on stderr and counted among the run's e
 and the run still records its pass; run it again to retire the rest. The run
 leaves the watermark and the cursor alone, and refuses `--paths-file`, `--limit` and
 `--languages` (exit 2). After a rollback, run it again once the newer build serves.
+
+**Registration facts.** The [registration facts](../architecture/code-index-architecture.md#registration-facts)
+of C, C++, JavaScript, TypeScript and Python files, which say where a function is put in a
+table or handles an event and where code calls through one, need no command. Each file gets
+them when it is indexed, and `code_ingest` reads those of the files indexed before, at most
+2,000 a pass, with the budget its reconciliation and re-extraction leave. The pass reports
+the files read as `registration_files` and the rows written, tombstones included, as
+`registration_rows`.
+`LOOM_CODE_REGISTRATION_FACTS=false` stops the writes and the reads and keeps the rows as
+they are; turned on again, the pass reads what changed meanwhile within a day. A file
+whose parse or extraction fails has none until a repair or a later look, at most one a day,
+reads it. An entry another Loom instance indexes has none.
 
 The optional lanes are switched by settings; after turning one on, run the repair over
 the matching paths:

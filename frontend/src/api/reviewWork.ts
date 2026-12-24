@@ -13,6 +13,7 @@ export const REVIEW_KINDS = [
   "conflict",
   "definition_dispute",
   "user_contradicted",
+  "misleading_memory",
   "evidence_changed",
   "upstream_changed",
   "stale_section",
@@ -22,6 +23,7 @@ export const REVIEW_KINDS = [
   "review",
   "discussion_decision",
   "proposal",
+  "change_request",
   "duplicate",
   "learning",
   "curator_draft",
@@ -31,6 +33,7 @@ export const REVIEW_KINDS = [
   "channel_pending_notice",
   "question",
   "correction",
+  "names_replaced",
 ];
 
 /** The most kinds one namespace.worklist call names (`kinds`' bound), on a replica a release
@@ -39,9 +42,9 @@ export const KINDS_PER_READ = 20;
 
 /** One kind's count: its decisions, whether the count is a floor, and the role that settles
  *  one. The decisions are the open conflicts (`open_conflicts`: two conflicted rows that
- *  name each other are one conflict), the changed upstreams (`groups_total`), else the
- *  rows (`total`); a server a release behind sends no `open_conflicts`, so there its
- *  conflicted rows count. */
+ *  name each other are one conflict), the changed upstreams and the replaced decisions
+ *  (`groups_total`), else the rows (`total`); a server a release behind sends no
+ *  `open_conflicts`, so there its conflicted rows count. */
 export interface KindCount {
   n: number;
   capped: boolean;

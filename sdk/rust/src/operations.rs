@@ -199,6 +199,24 @@ impl crate::Client {
         self.call("memory.auto_retirements", &request, options)
             .await
     }
+    /// Call `memory.clean_up`.
+    pub async fn memory_clean_up(
+        &self,
+        request: crate::MemoryCleanUpInput,
+    ) -> Result<crate::MemoryCleanUpOutput, crate::Error> {
+        self.memory_clean_up_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `memory.clean_up` with per-request options and metadata.
+    pub async fn memory_clean_up_with_options(
+        &self,
+        request: crate::MemoryCleanUpInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::MemoryCleanUpOutput>, crate::CallFailure> {
+        self.call("memory.clean_up", &request, options).await
+    }
     /// Call `memory.move`.
     pub async fn memory_move(
         &self,
@@ -216,6 +234,24 @@ impl crate::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::MemoryMoveOutput>, crate::CallFailure> {
         self.call("memory.move", &request, options).await
+    }
+    /// Call `memory.move_to_team`.
+    pub async fn memory_move_to_team(
+        &self,
+        request: crate::MemoryMoveToTeamInput,
+    ) -> Result<crate::MemoryMoveToTeamOutput, crate::Error> {
+        self.memory_move_to_team_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `memory.move_to_team` with per-request options and metadata.
+    pub async fn memory_move_to_team_with_options(
+        &self,
+        request: crate::MemoryMoveToTeamInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::MemoryMoveToTeamOutput>, crate::CallFailure> {
+        self.call("memory.move_to_team", &request, options).await
     }
     /// Call `memory.clear`.
     pub async fn memory_clear(
@@ -1308,6 +1344,61 @@ impl crate::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::MemorySuggestionDecideOutput>, crate::CallFailure> {
         self.call("memory.suggestion_decide", &request, options)
+            .await
+    }
+    /// Call `memory.suggest_change`.
+    pub async fn memory_suggest_change(
+        &self,
+        request: crate::SuggestChangeInput,
+    ) -> Result<crate::SuggestChangeOutput, crate::Error> {
+        self.memory_suggest_change_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `memory.suggest_change` with per-request options and metadata.
+    pub async fn memory_suggest_change_with_options(
+        &self,
+        request: crate::SuggestChangeInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::SuggestChangeOutput>, crate::CallFailure> {
+        self.call("memory.suggest_change", &request, options).await
+    }
+    /// Call `memory.change_requests`.
+    pub async fn memory_change_requests(
+        &self,
+        request: crate::ChangeRequestsInput,
+    ) -> Result<crate::ChangeRequestsOutput, crate::Error> {
+        self.memory_change_requests_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `memory.change_requests` with per-request options and metadata.
+    pub async fn memory_change_requests_with_options(
+        &self,
+        request: crate::ChangeRequestsInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::ChangeRequestsOutput>, crate::CallFailure> {
+        self.call("memory.change_requests", &request, options).await
+    }
+    /// Call `memory.change_request_decide`.
+    pub async fn memory_change_request_decide(
+        &self,
+        request: crate::ChangeRequestDecideInput,
+    ) -> Result<crate::ChangeRequestDecideOutput, crate::Error> {
+        self.memory_change_request_decide_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `memory.change_request_decide` with per-request options and metadata.
+    pub async fn memory_change_request_decide_with_options(
+        &self,
+        request: crate::ChangeRequestDecideInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::ChangeRequestDecideOutput>, crate::CallFailure> {
+        self.call("memory.change_request_decide", &request, options)
             .await
     }
     /// Call `memory.consolidate`.
@@ -4651,6 +4742,42 @@ impl crate::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::CostAgentSummaryOutput>, crate::CallFailure> {
         self.call("cost.agent_summary", &request, options).await
+    }
+    /// Call `session.receipt`.
+    pub async fn session_receipt(
+        &self,
+        request: crate::SessionReceiptInput,
+    ) -> Result<crate::SessionReceiptOutput, crate::Error> {
+        self.session_receipt_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `session.receipt` with per-request options and metadata.
+    pub async fn session_receipt_with_options(
+        &self,
+        request: crate::SessionReceiptInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::SessionReceiptOutput>, crate::CallFailure> {
+        self.call("session.receipt", &request, options).await
+    }
+    /// Call `session.list`.
+    pub async fn session_list(
+        &self,
+        request: crate::SessionListInput,
+    ) -> Result<crate::SessionListOutput, crate::Error> {
+        self.session_list_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `session.list` with per-request options and metadata.
+    pub async fn session_list_with_options(
+        &self,
+        request: crate::SessionListInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::SessionListOutput>, crate::CallFailure> {
+        self.call("session.list", &request, options).await
     }
     /// Call `usage.month`.
     pub async fn usage_month(

@@ -148,8 +148,19 @@ async def handle_task_history(input: TaskHistoryInput) -> TaskHistoryOutput:
     task = await repo.fetch_task(input.org, input.task_id)
     if task is None or not await _readable(task):
         return TaskHistoryOutput(found=False, events=[])
-    rows = await repo.task_history(input.org, input.task_id, limit=input.limit)
-    return TaskHistoryOutput(found=True, events=[_event_payload(r) for r in rows])
+    # One event past the limit says whether the task has more.
+    rows = await repo.task_history(
+        input.org,
+        input.task_id,
+        inbox=str(task["inbox"]),
+        since_seq=input.since_seq,
+        limit=input.limit + 1,
+    )
+    return TaskHistoryOutput(
+        found=True,
+        events=[_event_payload(r) for r in rows[: input.limit]],
+        truncated=len(rows) > input.limit,
+    )
 
 
 async def handle_task_updates(input: TaskUpdatesInput) -> TaskUpdatesOutput:

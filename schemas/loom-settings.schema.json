@@ -398,7 +398,7 @@
         "auth_required": {
           "default": true,
           "type": "boolean",
-          "description": "True: every operation requires a valid bearer JWT. False (laptop demos only): missing tokens are not rejected, and the dashboard acts as the single user. Under the single-user identity provider, which auth off infers, an op call without one takes the install's org and acts as the single user where only this machine reaches the server (`server.auth.single_user`); under another, it names its org. Under either, a code call that names no org takes code_org, or over MCP, when it names no namespace either, its connection's code scope (X-Loom-Code-Scope); never the install's org. identity_provider=single-user forces auth off regardless."
+          "description": "True: every operation requires a valid bearer JWT. False (laptop demos only): missing tokens are not rejected, and the dashboard acts as the single user. Under the single-user identity provider, which auth off infers, an op call without one takes the install's org and acts as the single user where only this machine reaches the server (`server.auth.single_user`); under another, it names its org. Under either, a code call that names no org takes code_org, or over MCP, when it names no namespace either, its connection's code scope (X-Loom-Code-Scope); never the install's org. With neither, a read of one repository over MCP on a single-user server takes the org that holds every configured repository. identity_provider=single-user forces auth off regardless."
         },
         "auth_security_event_transmitters_json": {
           "default": "",
@@ -423,6 +423,11 @@
           ],
           "type": "string",
           "description": "Which processes run the WorkerSupervisor: auto = the one process of the deployment holding the `workers_supervisor` lease (a KeeperMap key under ClickHouse-only, a loom.leases row under the Postgres authority; server/workers/leader.py), and none outside the deployment (no LOOM_DEPLOYMENT); on = always (under the Postgres authority, only while the cell gate lets the process serve); off = never (a pure web replica)."
+        },
+        "backup_destination": {
+          "default": "",
+          "type": "string",
+          "description": "Where `loom backup run` writes: `s3:<named collection>` (the deployment's own bucket) or `disk:<backup disk>`. Empty: `loom backup run` refuses. Read at startup."
         },
         "bedrock_region": {
           "default": "",
@@ -652,7 +657,7 @@
           "exclusiveMinimum": 0,
           "maximum": 5000,
           "type": "integer",
-          "description": "Longest wait, ms, of the usage-event flusher's ticks and shutdown drain, the write-mark timer's flush and the read-receipt sender's inserts, which no request waits on, except run.retract_credit while a tick is already sending."
+          "description": "Longest wait, ms, of the usage-event flusher's ticks and shutdown drain, the write-mark timer's flush and the read-receipt sender's inserts, which no request waits on, except run.retract_credit, and a run.complete that waits for its labels, while a tick is already sending."
         },
         "ch_batched_insert_wait_max_ms": {
           "default": 50,
@@ -908,7 +913,7 @@
           "default": 0,
           "minimum": 0,
           "type": "integer",
-          "description": "Worker processes of a `loom code backfill` index phase that passes no `--workers`. 0 = sized from the host's CPUs and free memory and the run's files."
+          "description": "Worker processes of a `loom code backfill` index phase that passes no `--workers`. 0 = sized from the host's CPUs and free memory and the run's files. A LOOM_STORAGE=chdb run always uses one process."
         },
         "code_backport_gaps_budget_s": {
           "default": 1800.0,
@@ -1673,7 +1678,7 @@
         "code_git_remote": {
           "default": "",
           "type": "string",
-          "description": "The scalar entry's fetch remote; empty = `https://github.com/<owner>/<name>.git`."
+          "description": "The scalar entry's fetch remote; empty = `https://github.com/<owner>/<name>.git`. A URL with a user name under `https://`, or a password under `https://` or `ssh://`, is refused: a token goes in `code_github_token`."
         },
         "code_git_timeout_s": {
           "default": 120.0,
@@ -1960,7 +1965,7 @@
         "code_org": {
           "default": "",
           "type": "string",
-          "description": "The scalar repository entry's loom org; empty is never a default for a code.* request, which then must name its own."
+          "description": "The scalar repository entry's loom org; empty is never a default for a code.* request, which then must name its own, but for a read of one repository over MCP with no token on a single-user server (`auth_required`)."
         },
         "code_org_readable": {
           "default": false,
@@ -2120,6 +2125,11 @@
           "default": 1000,
           "type": "integer",
           "description": "Max distinct chunk commits a run compares; past it the stale set is a floor (`truncated`)."
+        },
+        "code_registration_facts": {
+          "default": true,
+          "type": "boolean",
+          "description": "Store where the code puts functions in tables, event emitters and lists, and the calls through them: at ingest, and for files indexed before, 2,000 a pass. Off writes, reads and retires no `loom.code_registrations` row."
         },
         "code_repo": {
           "default": "",
@@ -3009,7 +3019,7 @@
         "code_symbol_uses_hub_fan_in": {
           "default": 200,
           "type": "integer",
-          "description": "Fan-in at or above which the `uses` block says `skipped: hub` instead of listing sites, and a review brief marks a touched function `hub` and reads its history after the others'. 0 = never."
+          "description": "Fan-in at or above which the `uses` block says `skipped: hub` instead of listing sites, and a review brief marks a touched function `hub` and reads its history after the others'. A changed function or constant that this many definitions outside tests use is not named on the memories linked to its callers. 0 = never."
         },
         "code_test_gate_run_templates": {
           "default": "",
@@ -4268,6 +4278,83 @@
           "type": "integer",
           "description": "Days a retired entity record still resolves its address, 1 to 3,650; a record retired longer ago reads as absent."
         },
+        "knowledge_entity_name_candidates_max": {
+          "default": 4,
+          "maximum": 10,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Suggestions a name-only entity mention gets at most, 1 to 10, best name score first."
+        },
+        "knowledge_entity_resolution_behind_interval_seconds": {
+          "default": 15,
+          "maximum": 300,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Seconds the entity suggestion pass waits, instead of its interval, after a pass that left a namespace a full window or stopped at its deadline (1 to 300)."
+        },
+        "knowledge_entity_resolution_interval_seconds": {
+          "default": 300,
+          "maximum": 86400,
+          "minimum": 60,
+          "type": "integer",
+          "description": "Seconds between entity suggestion passes, 60 to 86,400."
+        },
+        "knowledge_entity_suggestions_max": {
+          "default": 10000,
+          "maximum": 1000000,
+          "minimum": 100,
+          "type": "integer",
+          "description": "Open entity suggestions kept per namespace, 100 to 1,000,000; past it the oldest open suggestion is dropped and counted."
+        },
+        "knowledge_extractor_matches_per_item_max": {
+          "default": 500,
+          "maximum": 10000,
+          "minimum": 10,
+          "type": "integer",
+          "description": "The distinct extractor matches one item keeps, 10 to 10,000, in profile order: its extractors with a link or mention output share one allowance, the rest counted per item and extractor (`capped`), and those with a key output share another, the rest giving no key and counted in a dry run's totals (`key_capped`)."
+        },
+        "knowledge_extractors_per_source_max": {
+          "default": 64,
+          "maximum": 512,
+          "minimum": 1,
+          "type": "integer",
+          "description": "The reference extractors one source profile runs, Loom's defaults it names included, 1 to 512; a profile past it is refused with 422 `extractors_max`."
+        },
+        "knowledge_facet_count_access_lists_max": {
+          "default": 1000,
+          "maximum": 20000,
+          "minimum": 64,
+          "type": "integer",
+          "description": "The distinct access lists of mirrored items one facet count checks, 64 to 20,000; the items of the rest are left out, and coverage names leg `facet_counts` partial."
+        },
+        "knowledge_facet_count_max_fields": {
+          "default": 8,
+          "maximum": 32,
+          "minimum": 1,
+          "type": "integer",
+          "description": "The facet fields one search's `facet_counts` may name, 1 to 32; more is refused with 422 `limit_exceeded` naming this setting."
+        },
+        "knowledge_facet_count_max_values": {
+          "default": 50,
+          "maximum": 1000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "The values a search's facet counts list per field, most frequent first, 1 to 1,000; the rest sum in `other_count`. A larger `facet_values` is served at this value."
+        },
+        "knowledge_facet_rules_per_source_max": {
+          "default": 256,
+          "maximum": 2048,
+          "minimum": 1,
+          "type": "integer",
+          "description": "The facet rules one source profile declares, 1 to 2,048; a profile past it is refused with 422 `facet_rules_max`."
+        },
+        "knowledge_facets_per_item_max": {
+          "default": 64,
+          "maximum": 1024,
+          "minimum": 8,
+          "type": "integer",
+          "description": "The facet values one item holds over all its profile's facet rules, 8 to 1,024; the rest are dropped and counted under their rule (`cap`)."
+        },
         "knowledge_fetch_fresh_max_items": {
           "default": 10,
           "maximum": 50,
@@ -4280,7 +4367,14 @@
           "maximum": 200,
           "minimum": 1,
           "type": "integer",
-          "description": "The most documents, 1 to 200, one knowledge.get names in `items`; a call naming more is refused with 422 `limit_exceeded`, which names this setting."
+          "description": "The most documents, 1 to 200, one knowledge.get reads of those it names in `items`. Without `links` a call naming more is refused with 422 `limit_exceeded`, which names this setting; with `links` a call may name up to knowledge_links_traverse_max_seeds, and those past this many are deferred under a `cap` cut whose `next` reads them."
+        },
+        "knowledge_frontmatter_properties_max": {
+          "default": 32,
+          "maximum": 256,
+          "minimum": 1,
+          "type": "integer",
+          "description": "The frontmatter properties a document's `properties` hold, 1 to 256; the rest are listed in its skipped properties."
         },
         "knowledge_gaps_enabled": {
           "default": false,
@@ -4405,7 +4499,7 @@
           "maximum": 100000,
           "minimum": 10,
           "type": "integer",
-          "description": "The links one read page takes per address key of an item, past the links a read wants, 10 to 100,000: a larger page reads a busy item in fewer statements."
+          "description": "The visible links past which a node a links read reaches is a hub, listed and not walked through (an item read is always walked), and the links one read page takes per address key past the links a read wants, 10 to 100,000."
         },
         "knowledge_links_per_item_max": {
           "default": 2000,
@@ -4414,12 +4508,26 @@
           "type": "integer",
           "description": "The link rows one item may own over all its asserters, 100 to 20,000. Past it a write keeps its strong links first; the rest are counted in the source's `links_capped`, not stored."
         },
+        "knowledge_links_traverse_max_hops": {
+          "default": 3,
+          "maximum": 4,
+          "minimum": 1,
+          "type": "integer",
+          "description": "The most hops one links read walks, 1 to 4; a deeper `depth` is read at this one and named in `applied`."
+        },
         "knowledge_links_traverse_max_nodes": {
           "default": 2500,
           "maximum": 20000,
           "minimum": 100,
           "type": "integer",
-          "description": "The most nodes one links read answers, the item read included, 100 to 20,000; past it the graph is cut with reason `nodes` and a `next` that reads on."
+          "description": "The most nodes one links read answers, the items read included, 100 to 20,000; past it the graph is cut with reason `nodes` and a `next` that reads on."
+        },
+        "knowledge_links_traverse_max_seeds": {
+          "default": 50,
+          "maximum": 200,
+          "minimum": 1,
+          "type": "integer",
+          "description": "The most items one links read starts from, 1 to 200 (the wire bound of `items`); a `knowledge.get` with `links` and more `items` is refused with 422 `limit_exceeded` naming this setting."
         },
         "knowledge_live_search_max_ancestors": {
           "default": 3,
@@ -4540,6 +4648,20 @@
           "minimum": 60,
           "type": "integer",
           "description": "Seconds a no-row source's chunks must have aged before a delete retires them (a first write's are younger); never less than an ingest pass plus 5 minutes of clock skew."
+        },
+        "knowledge_page_retries": {
+          "default": 6,
+          "maximum": 10,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Times one failing listing page is asked again, each at half the size before and never below knowledge_page_size_floor, before the listing is stuck there; 0: stuck at once."
+        },
+        "knowledge_page_size_floor": {
+          "default": 1,
+          "maximum": 100,
+          "minimum": 1,
+          "type": "integer",
+          "description": "The smallest page a source's listing asks for after a page failed with a server error or no answer; at this size a failing page is asked again at the same size."
         },
         "knowledge_query_history_enabled": {
           "default": false,
@@ -5137,7 +5259,7 @@
           "default": 200000,
           "minimum": 0,
           "type": "integer",
-          "description": "Live chunks a namespace must hold before knowledge.vector_search_set accepts `hnsw`: below it brute force is as fast."
+          "description": "Live chunks from which a graph of a namespace's documents pays off: below it a scan is as fast, and a dry run of `hnsw` warns `below_min_size`."
         },
         "knowledge_window_stride_share": {
           "default": 0.82,
@@ -5239,7 +5361,7 @@
         "latency_budget_multiplier": {
           "default": 1.0,
           "type": "number",
-          "description": "Scales every op's p99 budget (OP_BUDGETS_P99_MS in server/settings/catalog.py, tuned for local CH) at the comparison site, and sets the entity identity read's timeout (50 ms times this; past it a read matches names as written and lists identity_unavailable) and the upstream notes read's (50 ms times this; past it a read lists no upstream change and names upstream_unavailable). Set e.g. 20.0 on Cloud so SLO alerts don't fire on baseline RTT, name-matching reads keep their clusters and reads name changed upstreams."
+          "description": "Scales every op's p99 budget (OP_BUDGETS_P99_MS in server/settings/catalog.py, tuned for local CH) at the comparison site, and sets the entity identity read's timeout (50 ms times this; past it a read matches names as written and lists identity_unavailable), the upstream notes read's (50 ms times this; past it a read lists no upstream change and names upstream_unavailable) and the one that confirms names_replaced (100 ms times this; past it a read leaves the field out and names names_replaced_unread). Set e.g. 20.0 on Cloud so SLO alerts don't fire on baseline RTT, name-matching reads keep their clusters and reads name changed upstreams."
         },
         "latency_budget_overrides": {
           "default": "",
@@ -5444,7 +5566,7 @@
           "default": 16,
           "minimum": 1,
           "type": "integer",
-          "description": "Texts per local ONNX inference batch; smaller values reduce peak memory. Every input is still embedded, in order; this does not limit input count or length. `loom code backfill --embed` embeds one text per inference whatever this says."
+          "description": "Texts per local ONNX inference batch; smaller values reduce peak memory. Every input is still embedded, in order; this does not limit input count or length. A model with a pinned token budget (`local:qwen3-0.6b`) splits a batch to fit it. `loom code backfill --embed` embeds one text per inference whatever this says, except with such a model."
         },
         "local_embedding_model_dir": {
           "default": "var/models",
@@ -6175,6 +6297,19 @@
           "type": "number",
           "description": "Seconds a namespace's classify_endpoint may take to answer a write's classification; past it the write keeps the caller's memory_type."
         },
+        "memory_clean_up_behind_interval_s": {
+          "default": 300,
+          "maximum": 3600,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Seconds the automatic clean-up waits, instead of `memory_clean_up_interval_s`, after a pass that left namespaces for the next one: 500 done, or the pass's time over (1 to 3600)."
+        },
+        "memory_clean_up_interval_s": {
+          "default": 86400,
+          "minimum": 3600,
+          "type": "integer",
+          "description": "Seconds between passes of the automatic clean-up, which expires at most 50 memories a UTC day in each namespace that turned it on (`clean_up_auto`)."
+        },
         "memory_code_links_batch": {
           "default": 500,
           "minimum": 1,
@@ -6605,7 +6740,7 @@
             }
           ],
           "default": null,
-          "description": "Recall-equivalents one `harm` event (a relied-on row in a run that ended badly) subtracts. Floored at the write-time base: harm cancels earned reinforcement, never ranks below cosine and never deletes. None = the `used` weight; 0 = counted in memory.health, not charged."
+          "description": "What one `harm` event (a relied-on row in a run that ended badly) subtracts. Floored at the write-time base: harm cancels earned reinforcement, never ranks below cosine and never deletes. None = the `used` weight; 0 = counted in memory.health, not charged."
         },
         "memory_instructions_locate_max_rows_to_read": {
           "default": 10000000,
@@ -6893,7 +7028,7 @@
         "memory_search_embed_bound_s": {
           "default": 2.5,
           "type": "number",
-          "description": "Per-attempt bound (seconds) on every embed a memory search makes and on a knowledge search's query embed. After the retries a query embed answers 503 EMBED_TIMEOUT (memory.ask drops its knowledge read), a side leg's embed (sub-query, set-expansion phrase, date-difference operand) drops its leg, and an entity's embed drops that entity's boost. 0 = unbounded."
+          "description": "Per-attempt bound (seconds) on every embed a memory search makes, on a knowledge search's query and rewrite embeds and on the query embed of `loom_search`'s catalogue section. After the retries a query embed answers 503 EMBED_TIMEOUT (memory.ask drops its knowledge read), a side leg's embed (sub-query, set-expansion phrase, date-difference operand) drops its leg, and an entity's embed drops that entity's boost. `local:qwen3-0.6b`'s query lane keeps a cancelled try's inference, and its vector, for the retry for one bound. 0 = unbounded."
         },
         "memory_search_entity_boost_max_pairs": {
           "default": 400,
@@ -7135,7 +7270,7 @@
         "memory_search_reinforcement_weight": {
           "default": 0.15,
           "type": "number",
-          "description": "Weight of the decayed-reinforcement rank term (recalls and positive memory.outcome signals, fading with time since last reinforcement). 0 disables; the term is capped below relevance."
+          "description": "Weight of the decayed-reinforcement rank term (reported use, citations and positive memory.outcome signals, fading with time since the last one), in every search mode but semantic. 0 disables; the term is capped below relevance."
         },
         "memory_search_rerank_timeout_s": {
           "default": 8.0,
@@ -7305,12 +7440,12 @@
             }
           ],
           "default": null,
-          "description": "Recall-equivalents one `used_cited` event (memory.ask crediting the keys its answer cited) adds; `used` stays for labels an agent wrote. None = the `used` weight; 0 = recorded, not ranking."
+          "description": "What one `used_cited` event (memory.ask crediting the keys its answer cited) adds; `used` stays for labels an agent wrote. None = the `used` weight; 0 = recorded, not ranking."
         },
         "memory_used_reinforcement_weight": {
           "default": 2,
           "type": "integer",
-          "description": "Recall-equivalents one `used` event (run.complete memories_used, memory.outcome \"used\") adds to search-side reinforcement; the boost follows use, not exposure. 0 = recorded, not reinforcing."
+          "description": "What one `used` event (run.complete memories_used, memory.outcome \"used\") adds to a memory's reinforcement count, where a positive memory.outcome adds 1 and being returned adds nothing. 0 = recorded, not reinforcing."
         },
         "memory_user_corrections_enabled": {
           "default": true,
@@ -8144,7 +8279,25 @@
           "default": 2000,
           "minimum": 1,
           "type": "integer",
-          "description": "Milliseconds a Postgres write (a memory or knowledge commit, a dataset write, a ClickHouse send, an intake check, a shared-row write, the digest) or a `memory.redact` waits for any one lock before answering a retryable 503, so a long knowledge erasure, a forget or a slow commit does not hold every pooled connection it blocks. A memory write does not wait for its namespace's refusal lock or its user's erasure lock: an erasure holding one answers it 503 at once. It is also how long a read that judges a head once it settles (a write whose commit answer was lost, a sensitivity relabel's close of its owed facts, by the sweep or the projection repair) waits on each head's lock, and how long a read that drops a knowledge head ClickHouse no longer backs waits for its namespace's lock before it leaves the head to a later read."
+          "description": "Milliseconds a Postgres write (a memory or knowledge commit, a dataset write, a ClickHouse send, an intake check, a shared-row write, the digest) or a `memory.redact` waits for any one lock before answering a retryable 503, so a long knowledge erasure, a forget or a slow commit does not hold every pooled connection it blocks. A memory write does not wait for its namespace's refusal lock or its user's erasure lock: an erasure holding one answers it 503 at once. It is also how long a read that judges a head once it settles (a write whose commit answer was lost, a sensitivity relabel's close of its owed facts, by the sweep or the projection repair) waits on each head's lock, and how long a read that drops a knowledge head ClickHouse no longer backs waits for each lock it takes (its namespace's, its org's rows) before it leaves the head to a later read."
+        },
+        "pg_content_key_retire_interval_s": {
+          "default": 86400,
+          "minimum": 60,
+          "type": "integer",
+          "description": "Seconds after an org's content key retirement was claimed before its next one is, so the key deletes of an interval share one re-wrap of the org's keys; an org's first deletes after a quiet interval are claimed at once."
+        },
+        "pg_content_key_rewrap_read_bytes_per_second": {
+          "default": 33554432,
+          "minimum": 65536,
+          "type": "integer",
+          "description": "Bytes a second a content key retirement's statements read from outside shared buffers at most, measured from their own plans."
+        },
+        "pg_content_key_rewrap_wal_bytes_per_second": {
+          "default": 8388608,
+          "minimum": 65536,
+          "type": "integer",
+          "description": "Bytes of WAL a second a content key retirement's statements write at most, measured from their own plans (the standbys absorb it under synchronous replication)."
         },
         "pg_dedicated_long_max_sessions": {
           "default": 1,
@@ -8667,12 +8820,6 @@
           "type": "integer",
           "description": "Days `loom.memory_usage_events` rows are kept, for every namespace (a namespace's retention_days does not reach it); 0 = forever, else at least 31. Its readers count only credits of the last N - 1 days, and only while the credit's label is kept; the usage totals keep their whole history. The table drops whole parts of its monthly partitions, so a row stays up to about N + 32 days. After N is set or lowered, the retention_recalc worker recalculates every partition's expiry, so rows written before also leave. A change of N can leave out or count again credits between the two windows' starts until the larger N has passed, never below zero."
         },
-        "retention_patch_fold_age_s": {
-          "default": 604800,
-          "minimum": 86400,
-          "type": "integer",
-          "description": "Seconds a lightweight update's patch part may stay unfolded before the restamp worker recalculates its partition, which folds it into the parts."
-        },
         "retention_read_receipts_days": {
           "default": 190,
           "maximum": 3650,
@@ -8791,6 +8938,13 @@
           ],
           "type": "string",
           "description": "Who sees the presence of runs in namespaces they cannot read, which shows at most the person, agent, client, namespace, branch, files and symbols, state, check results, open questions and PR numbers of an active run, and the start, outcome and requirement ids of a run linked to a PR; never goals, summaries, replies or commands. \"maintainers\" (admins of the repository's code namespace; its other readers get anonymous overlaps), \"readers\" (every reader of its code index, who then sees unpushed branch names and paths) or \"off\". No one outside a restricted namespace sees its runs. Advertised in GET /v1/health as run_presence_scope."
+        },
+        "run_reads_retention_days": {
+          "default": 30,
+          "maximum": 365,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Days a run's record of the namespaces it read is kept: a run begun within it may be continued (`run.begin` `parent_run`), and an older one reads as unknown. Rows carry their expiry from the write, so a change applies to rows written after it."
         },
         "run_stuck_fail_streak": {
           "default": 3,
@@ -10003,12 +10157,19 @@
           "type": "integer",
           "description": "Seconds between re-reads of which vector columns are coded and which coded tables carry patch parts. A write that embeds reads again on its own when the reading is older than a few seconds (codes_state.FRESH_READING_S)."
         },
+        "vector_cold_read_ms": {
+          "default": 150,
+          "maximum": 60000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Milliseconds of server time at which one statement of a document search's vector leg names the leg's read cold (`tier: cold` in coverage)."
+        },
         "vector_index_builds_in_flight": {
           "default": 2,
           "maximum": 32,
           "minimum": 1,
           "type": "integer",
-          "description": "Builds of a vector index that has never been ready running at once in the deployment, 1 to 32, as each index's pass counts them when it begins; the others wait as `queued`, oldest first. A rebuild that drops copies of rows takes no slot."
+          "description": "Builds of a vector index that has never been ready running at once in the deployment, 1 to 32, as each index's pass counts them when it begins; the others wait as `queued`, oldest first. A rebuild that drops copies of rows takes no slot. Each namespace's copy back-fill into the coded copy takes one until it is ready."
         },
         "vector_index_builds_in_flight_per_org": {
           "default": 1,
@@ -10149,7 +10310,7 @@
           "maximum": 50000000,
           "minimum": 10000,
           "type": "integer",
-          "description": "The scan threshold of documents, 10,000 to 50,000,000: rows of one namespace past which its `ivf` coded copy is clustered and an `ivf` read's probes are cut to it."
+          "description": "The scan threshold of documents, 10,000 to 50,000,000: rows of one namespace past which its `ivf` coded copy is clustered and an `ivf` read's probes are cut to it, and the copy back-fill of an `hnsw` namespace trains its centroids first; also the most rows of the coded copies one search reads whole."
         },
         "vector_method_threshold_entities": {
           "default": 1070000,
@@ -10178,6 +10339,13 @@
           "minimum": 10000,
           "type": "integer",
           "description": "The scan threshold of tracker items, 10,000 to 50,000,000. Reserved: nothing reads it yet."
+        },
+        "vector_scan_concurrent_read_min_rows": {
+          "default": 1024,
+          "maximum": 10000000,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Rows below which ClickHouse reads a range on one thread, sent on every vector-ranked read; 0 sends nothing, so the engine's default (163,840) applies."
         },
         "vector_search_quantized_codes": {
           "default": true,
@@ -10306,6 +10474,13 @@
           "minimum": 1,
           "type": "integer",
           "description": "Token exchanges (RFC 8693) one trust may make in 10 minutes, deployment-wide: a workload's, and a delegating bot's for every person it reads as; past it /oauth/token answers 429 until older ones age out."
+        },
+        "write_label_max_namespaces": {
+          "default": 16,
+          "maximum": 64,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Namespaces one write's label may name after its removals (the target, its default label, what the public or everyone in the org reaches). A wider label is refused (label_too_wide) rather than stored for almost nobody."
         }
       }
     }

@@ -146,7 +146,7 @@ from collections.abc import (
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from enum import Enum, StrEnum
-from typing import TYPE_CHECKING, Any, TypeGuard, overload
+from typing import TYPE_CHECKING, Any, overload
 from uuid import UUID
 
 from server.auth import machines
@@ -193,6 +193,7 @@ from server.knowledge.app import (
     source_draw,
     source_freshness,
     source_gate,
+    source_profile,
     suite_checks,
     suppression,
     sync_health,
@@ -219,7 +220,7 @@ from server.knowledge.domain.document_gate import SATISFIED, held_record
 from server.knowledge.domain.item_links import LinkTally
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable, source_names_of
 from server.knowledge.domain.mcp_worker_source import HINTED_AT, worker_copied
-from server.knowledge.domain.removals import Decided
+from server.knowledge.domain.removals import Decided, Mechanism
 from server.knowledge.domain.source_controls import (
     RULES_UNREADABLE,
     Change,
@@ -228,6 +229,7 @@ from server.knowledge.domain.source_controls import (
 )
 from server.knowledge.domain.source_exclusions import UNREADABLE as EXCLUSIONS_UNREADABLE
 from server.knowledge.domain.source_exclusions import ExclusionsUnreadable
+from server.knowledge.domain.source_profile import StoredProfile
 from server.knowledge.domain.source_rules import Fetched, RulesUnreadable, recorded_fields
 from server.knowledge.domain.sources import (
     BUDGET_UNAVAILABLE,
@@ -512,7 +514,8 @@ class TurnResult:
     # None after a read of the listed addresses alone, and once the turn is recorded.
     copies: list[dict[str, str]] | None = None
     # The addresses the turn wrote, and those an item moved away from (`_retire_moved`):
-    # `copies` was read before both, so `retire_absent` leaves them.
+    # `copies` was read before both, so `retire_absent` leaves them. It adds those it
+    # retires, so what follows it in the turn leaves them too.
     addresses_touched: set[str] = field(default_factory=set)
     # New files held back past the room.
     held: int = 0
@@ -582,6 +585,11 @@ class TurnResult:
     uncharged: list[_Uncharged] = field(default_factory=list)
     # Dependency failures in a row with no item written between them.
     streak: int = 0
+    # A kind that asks a failing page again smaller (github): a page of its items or their
+    # comments still failed at every size (`page_step.PageStuck`), so the turn asks each
+    # later page once, and an upstream that fails every page costs it one step-down and
+    # not one a listing.
+    page_stuck: bool = False
     # The upstream hold the source's last turn recorded, which one this turn sets renews
     # (`start_waits`).
     upstream_hold: dependency_holds.Hold | None = None
@@ -631,8 +639,10 @@ class TurnResult:
             # A request's stamp: only an admin's act after the answer releases the
             # source, and a request the turn read is before it.
             at = source_ops._request_stamp()
+            # Ahead of `disabled`, since `fail` changes no status once it is set; a status
+            # other than `failed` replaces whatever the turn ended before.
+            self.fail(UPSTREAM_DISABLED, disabled_error(reason))
             self.disabled = {"reason": reason, "action": DISABLED_ACTION, "at": at}
-            self.status, self.error = UPSTREAM_DISABLED, disabled_error(reason)
 
     def answered(self) -> None:
         """An item was fetched and written: the dependencies its write exercised
@@ -810,6 +820,8 @@ class Pass:
     # deadline or for a failed connection: no later turn of the pass sends them one, so a
     # worker that hangs costs the pass one deadline and not one a source.
     unwatched: set[UUID] = field(default_factory=set)
+    # Each source's link profile, read once a pass (`source_profile.pass_profiles`).
+    profiles: dict[tuple[str, str, str], StoredProfile] = field(default_factory=dict)
 
     def cut_by(self) -> str:
         """Which of the pass's bounds is reached: the document bound before the time
@@ -1509,8 +1521,9 @@ async def _sync_turn(
         log.info("knowledge_source_sync: %s was removed before its turn", _cursor_of(src))
         return None
     except (NotDue, StartBusy) as e:
-        # Turned within half the interval or its upstream held (NotDue), or other turns
-        # held the namespace's sources lease past the start's wait (StartBusy).
+        # Turned within half the interval, its upstream held or paused since the pass
+        # read it (NotDue), or other turns held the namespace's sources lease past the
+        # start's wait (StartBusy).
         log.debug(
             "knowledge_source_sync: %s does not turn now (%s)", _cursor_of(src), type(e).__name__
         )
@@ -1572,6 +1585,7 @@ async def _kind_turn(
             discussion_writes.turn_reads(),
             screening.sync_turn(policy) as screened,
             item_links_write.tally_into(links),
+            source_profile.pass_profiles(run.profiles),
         ):
             turn = await _turn_of(src)(src, await _read_held(src, state), run)
             await revalidation.run_phase(src, state, run, turn)
@@ -2192,7 +2206,8 @@ async def purge_replaced(src: KnowledgeSource, turn: TurnResult) -> None:
     a turn that raises records none of its state, so an address it wrote and did not
     purge waits for its next write. A held address leaves the queue, since a hold keeps
     it, and holds that cannot be read purge nothing. The oldest `ROLLING_PURGE_PER_TURN`
-    are purged a turn."""
+    are purged a turn, after a read of the holds by address beside the purge
+    (`legal_holds.held_documents`): the turn's own set was read at its start."""
     clock = turn.rolling
     if clock is None:
         return
@@ -2213,20 +2228,25 @@ async def purge_replaced(src: KnowledgeSource, turn: TurnResult) -> None:
     ]
     if not part:
         return
+    done: Sequence[str] = ()
     try:
-        res = await document_purge.purge_documents(
-            src.org,
-            namespace,
-            part,
-            below_revision={u: int(queue[u][0]) for u in part},
-            vectors="window",
-            due_by=utc_now() + PURGE_DUE_BY,
-        )
-    except Exception as e:  # noqa: BLE001 — a failed purge must not lose the turn's state; the queue stays
+        # Read here, beside the delete: the turn's own set was read at its start.
+        kept = await legal_holds.held_documents(src.org, namespace, part)
+        if free := [u for u in part if u not in kept]:
+            res = await document_purge.purge_documents(
+                src.org,
+                namespace,
+                free,
+                below_revision={u: int(queue[u][0]) for u in free},
+                vectors="window",
+                due_by=utc_now() + PURGE_DUE_BY,
+            )
+            done = res.done
+    except Exception as e:  # noqa: BLE001 — a failed purge, or holds unread beside it, must not lose the turn's state; the queue stays
         log.warning("source %s: replaced versions not purged: %s", src.source_id, type(e).__name__)
         return
-    for uri in res.done:
-        queue.pop(uri, None)
+    for uri in (*kept, *done):
+        queue.pop(uri, None)  # purged, or a hold wins: the address keeps its older versions
 
 
 async def _queue_heads(
@@ -2448,7 +2468,7 @@ def grant_retries(turn: TurnResult, keep: Callable[[str, str], bool]) -> int:
     up again at once. Answers how many."""
     n = 0
     for file_id, entry in turn.waits.items():
-        if _spent(entry) and keep(file_id, str(entry[2])):
+        if failures.given_up(entry) and keep(file_id, str(entry[2])):
             turn.waits[file_id] = [entry[0], failures.GIVE_UP_PASSES - 1, entry[2]]
             n += 1
     return n
@@ -2535,7 +2555,8 @@ async def retire_absent(
     turn: TurnResult,
     *,
     copies: Sequence[dict[str, str]] | None = None,
-) -> None:
+    mechanism_of: Callable[[str], Mechanism] | None = None,
+) -> bool:
     """Retire the source's documents whose item a complete listing lacks, or that
     sit at an address that is no longer their item's. `listed` maps each listed
     item's id to its address; `copies` are the documents judged, those of the part of
@@ -2552,18 +2573,22 @@ async def retire_absent(
     nothing. The turn's read of every copy (`turn.copies`)
     predates its writes, so an address the turn wrote, or retired as an item's old one,
     is left alone. Each retirement and deferral records how it was decided: an item the
-    listing lacks by the listing (its count and digest), one listed at another address by
-    that lookup. The confirmed ones are retired a page at a time once the lookups end,
-    even when the lookups spent the pass's time: each already counted in the pass's
-    document bound, which bounds them as it bounds the lookups. A stop asked for ends
-    them (`PassStopped`)."""
+    listing lacks by the listing (its count and digest), or by `mechanism_of(id)` when
+    given, for a caller whose `listed` is no complete listing and whose `copies` beyond it
+    are its own candidates; one listed at another address by that lookup. The confirmed
+    ones are retired a page at a time once the lookups end, even when the lookups spent
+    the pass's time: each already counted in the pass's document bound, which bounds them
+    as it bounds the lookups. A stop asked for ends them (`PassStopped`). The addresses
+    retired join `turn.addresses_touched`. Answers whether every document judged was
+    decided: False when unread holds decided none, or when the pass bound or a stop `gone`
+    answered ended the lookups early."""
     docs = turn.copies if copies is None else copies
     if docs is None:
         # A full turn reads every copy before it lists; a keyed read cannot say what is absent.
         raise RuntimeError("retire_absent needs the turn's read of every copy")
     held = await turn_holds(src, turn)
     if held is None:
-        return
+        return False
     namespace = home(src)[0]
     waiting = await document_removals.deferred_uris(src.org, namespace, source_name=src.name)
     relisted = {
@@ -2585,10 +2610,11 @@ async def retire_absent(
         )
     except HoldsUnreadable as e:
         log.warning("source %s: document heads unread, nothing retired: %s", src.source_id, e)
-        return
-    listing: Decided | None = None  # computed once, for the first item the listing decides
+        return False
+    decisions: dict[Mechanism, Decided] = {}  # one per mechanism, the listing's digest once
     moved = document_removals.decided_for(src, "lookup")
     doomed: dict[Decided, list[str]] = {}
+    whole = True  # no bound or stop ended the lookups before the last document
     for doc in absent:
         uri = doc["source_uri"]
         if uri in kept and uri in waiting:
@@ -2596,17 +2622,23 @@ async def retire_absent(
         address = listed.get(doc["file_id"])
         if bound := run.cut_by():
             turn.mark(TurnMark.PASS_BOUND, bound=bound)
+            whole = False
             break
         run.left -= 1
         decided = moved
         if address is None:
             found_gone = await gone(doc["file_id"])
             if found_gone is None:
+                whole = False
                 break
             if not found_gone:
                 continue
-            listing = listing or document_removals.decided_for(src, "listing", listed=listed.keys())
-            decided = listing
+            mechanism = mechanism_of(doc["file_id"]) if mechanism_of is not None else "listing"
+            if mechanism not in decisions:
+                decisions[mechanism] = document_removals.decided_for(
+                    src, mechanism, listed=listed.keys()
+                )
+            decided = decisions[mechanism]
         if uri in kept:
             turn.deferred += await _defer_retired(src, {uri: kept[uri]}, decided, run.pass_id)
             continue
@@ -2619,6 +2651,8 @@ async def retire_absent(
                 src, page, cause="store_retired", decided=decided, pass_id=run.pass_id
             )
             turn.removed += len(done)
+            turn.addresses_touched.update(done)
+    return whole
 
 
 async def _cancel_relisted(src: KnowledgeSource, uris: set[str], pass_id: str) -> None:
@@ -2800,11 +2834,6 @@ def bound_source_uri(src: KnowledgeSource, uri: str) -> str:
     return mirror_uri(uri, src.source_id) if bound and uri else uri
 
 
-def _spent(entry: Any) -> TypeGuard[list[Any]]:
-    """Whether a wait entry ([revision, passes, reason]) waited all its passes."""
-    return (failures.wait_passes(entry) or 0) >= failures.GIVE_UP_PASSES
-
-
 def _waiting(turn: TurnResult, f: dict[str, Any]) -> list[Any] | None:
     """The file's wait entry, dropped when its revision changed since, or when it is not
     an entry (`failures.wait_passes`)."""
@@ -2856,9 +2885,11 @@ async def sync_item(
     the turn must stop listing); then it costs one of the pass bound and
     `fetch_and_write` runs, answering `written`, `unchanged` (fetched again and nothing
     to write), `skipped`, `waiting`, `given_up` or `stop`; only a new item `written`
-    takes room under the bound. A written item that moved to a new address has its old
-    one retired. With `refetch`, a stored copy at this revision is fetched again all
-    the same (a kind's own conversion changed, a page read too soon after its edit).
+    takes room under the bound. An item that moved to a new address owns `moved` aliases
+    from its earlier addresses before the fetch (`item_links_write.record_move`), and
+    once written has its old one retired. With `refetch`, a stored copy at this revision
+    is fetched again all the same (a kind's own conversion changed, a page read too soon
+    after its edit).
     In a gated turn, right after the address check, an item the gate keeps out (past the
     source's retention, or matched by an exclusion rule) is recorded in `kept_out` and
     never fetched or written; `meta` is the listing's own description of it, else
@@ -2898,7 +2929,7 @@ async def sync_item(
     entry = _waiting(turn, f)
     # From here a released file is any listed file: a turn that settles it without a
     # write drops its record, so the release makes one full listing and not one a turn.
-    if _spent(entry):
+    if failures.given_up(entry):
         # It waited its passes on this revision: unconverted until it changes.
         turn.unconverted_for(str(entry[2]))
         _forget_held(turn, file_id)
@@ -2933,8 +2964,7 @@ async def sync_item(
         return False
     if (kept := await _rechecked(src, f, uri, prior, turn, meta)) is not None:
         return kept
-    run.left -= 1
-    outcome = await streak_checked(src, turn, await fetch_and_write())
+    outcome = await streak_checked(src, turn, await _fetched(src, uri, prior, run, fetch_and_write))
     if outcome == "stop":
         return False
     if outcome not in ("waiting", "given_up"):
@@ -2946,6 +2976,22 @@ async def sync_item(
     if outcome == "written":
         await _written(src, uri, prior, run, turn)
     return True
+
+
+async def _fetched(
+    src: KnowledgeSource,
+    uri: str,
+    prior: dict[str, str] | None,
+    run: Pass,
+    fetch_and_write: Callable[[], Awaitable[str]],
+) -> str:
+    """The item's fetch and write, which cost one of the pass bound. An item that moved
+    records its `moved` aliases first: no text a later derive reads holds the move, and
+    a failure fails the turn, so the next pass meets the move again."""
+    run.left -= 1
+    if prior and prior["source_uri"] != uri:
+        await item_links_write.record_move(src, prior["source_uri"], uri)
+    return await fetch_and_write()
 
 
 def _fetches_stopped(run: Pass, turn: TurnResult) -> bool:
@@ -3125,7 +3171,7 @@ async def sync_file(
 def _given_up(turn: TurnResult, file_id: str, revision: str) -> bool:
     """Whether the file waited its passes on `revision` and was given up on."""
     entry = turn.waits.get(file_id)
-    return _spent(entry) and entry[0] == revision
+    return failures.given_up(entry) and entry[0] == revision
 
 
 async def _settled_before_fetch(f: dict[str, Any], run: Pass, turn: TurnResult) -> str:
@@ -3687,7 +3733,7 @@ async def write_document(
     when another writer took the address, or the source's exclusion list came to name it,
     while the item was fetched: the check before the fetch is seconds old by now. `hidden`:
     the passages an extracted file hid, stored with the text; its description is taken from
-    the text without them. `turn_map`: a meeting or chat item's, stored after its row
+    the text without them. `turn_map`: a meeting, chat or page item's, stored after its row
     (`discussion_writes.write_item`). `source_date`: the item's time, stored as the source
     date instead of `modifiedTime`. `description`: stored as given instead of one taken
     from the text (a chat's would hold its first message and author). In a gated turn an
@@ -3935,7 +3981,9 @@ async def _write_state(
     A complete turn that served a request settles it (`_settle_request`). A source that
     holds no follow item as registered now keeps its follow keys cleared, whatever the
     turn resolved (`slack_follow.clear_follow_state`), and a recording source that lists
-    meeting ids now keeps no keys of a walk by scope (`stale_walk_keys`)."""
+    meeting ids now keeps no keys of a walk by scope (`stale_walk_keys`); nor does a page
+    store source whose workspace item an update removed during the turn keep its
+    traversal's."""
     read_detail = json_object(read.get("detail", ""))
     asked = read_detail.get("requested_at")
     async with source_ops.sources_lease(src.org, src.namespace, wait_s=wait_s):
@@ -3966,7 +4014,7 @@ async def _write_state(
             slack_follow.clear_follow_state(detail, proposing=proposing)
         if not proposing:
             slack_follow.clear_propose_state(detail)
-        for key in stale_walk_keys(fresh):
+        for key in stale_walk_keys(fresh, was=src):
             detail.pop(key, None)
         # With the turn's own stamp, on every turn: a reader is shown the reason of the
         # last turn alone (`sync_of`), and a turn that ran to its end writes it empty.
@@ -4030,7 +4078,8 @@ def _recovery_request(
     if not recovered or not isinstance(waits, dict):
         return None
     if not any(
-        _spent(w) and failures.dependency_of_reason(str(w[2])) in recovered for w in waits.values()
+        failures.given_up(w) and failures.dependency_of_reason(str(w[2])) in recovered
+        for w in waits.values()
     ):
         return None
     return source_ops.request_over(detail, full=False, retry=["dependency"])
@@ -4096,6 +4145,7 @@ def _record_turn(detail: dict[str, Any], turn: TurnResult, now: str) -> None:
         detail["dependency_hold"] = turn.dependency_hold
     else:
         detail.pop("dependency_hold", None)
+    _count_extractors(detail, turn)
     detail.update(turn.kind_state)
     if turn.rederived:
         prior = detail.get(rolling.REDERIVED_KEY)
@@ -4108,7 +4158,9 @@ def _record_turn(detail: dict[str, Any], turn: TurnResult, now: str) -> None:
     if turn.waits_read:
         detail["file_waits"] = turn.waits
         # The files given up for their size, kept with the waits until each changes.
-        detail["too_large"] = sum(_spent(w) and w[2] == "too_large" for w in turn.waits.values())
+        detail["too_large"] = sum(
+            failures.given_up(w) and w[2] == "too_large" for w in turn.waits.values()
+        )
         if turn.waits_reset_for:
             detail["waits_reset_for"] = turn.waits_reset_for
         if turn.retry_granted_for is not None:
@@ -4140,6 +4192,17 @@ def _date_first_full(detail: dict[str, Any], turn: TurnResult, now: str) -> None
     walked = turn.kind_state.get("full_listed_at")
     if (turn.full and turn.complete) or (walked and walked != detail.get("full_listed_at")):
         detail.setdefault(FIRST_FULL_KEY, now)
+
+
+def _count_extractors(detail: dict[str, Any], turn: TurnResult) -> None:
+    """Each reference extractor's counts since its version first ran, in the sync state
+    `detail`: a new version's label starts at zero, and a label the turn's derives no
+    longer run is dropped."""
+    extractors = turn.links.extractor_counts(detail.get("extractor_counts"))
+    if extractors:
+        detail["extractor_counts"] = extractors
+    else:
+        detail.pop("extractor_counts", None)
 
 
 def _ok_at(stored: Mapping[str, Any], turn: TurnResult, now: str) -> str:

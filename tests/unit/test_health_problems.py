@@ -1426,6 +1426,16 @@ def test_health_lists_out_of_date_gaps_as_counts_at_info(
 # --- loom doctor -----------------------------------------------------------
 
 
+def _journal_answered(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The governance journal line of a deployment whose journal answers. The doctor reads
+    the journal through a ClickHouse client these tests do not connect, and a journal it
+    could not check fails the doctor."""
+    from server.cli import doctor
+
+    line = ("governance_journal", doctor.PASS, "journal on Postgres")
+    monkeypatch.setattr(doctor, "_doctor_governance_journal_check", lambda: line)
+
+
 def test_doctor_prints_the_same_problem_list(
     capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1434,6 +1444,7 @@ def test_doctor_prints_the_same_problem_list(
     from tests.unit.test_cli_doctor import _passing_httpx_client
 
     monkeypatch.setattr("httpx.Client", _passing_httpx_client)
+    _journal_answered(monkeypatch)
     monkeypatch.setattr(settings, "jwt_secret", "test-secret")
     monkeypatch.setattr(settings, "embedding_model", "fake-ngram-1024")
     monkeypatch.setattr(settings, "llm_provider", "fake")
@@ -1460,6 +1471,7 @@ def test_doctor_fails_on_an_error_problem(
     from tests.unit.test_cli_doctor import _passing_httpx_client
 
     monkeypatch.setattr("httpx.Client", _passing_httpx_client)
+    _journal_answered(monkeypatch)
     monkeypatch.setattr(settings, "jwt_secret", "test-secret")
     monkeypatch.setattr(settings, "llm_provider", "fake")
     monkeypatch.setattr(settings, "require_real_providers", True)
@@ -1477,6 +1489,7 @@ def test_doctor_json_emits_checks_and_problems(
     from tests.unit.test_cli_doctor import _passing_httpx_client
 
     monkeypatch.setattr("httpx.Client", _passing_httpx_client)
+    _journal_answered(monkeypatch)
     monkeypatch.setattr(settings, "jwt_secret", "test-secret")
     monkeypatch.setattr(settings, "llm_provider", "fake")
     monkeypatch.setattr(settings, "require_real_providers", False)
@@ -1858,14 +1871,25 @@ def test_a_host_called_with_no_key_is_a_runtime_problem(monkeypatch: pytest.Monk
     assert len(_endpoint_problems(s, model_endpoints_seen=other, endpoint_names="hosts")) == 2
 
 
-def test_a_closed_sql_surface_is_a_warning_that_names_its_cause(
+def test_a_closed_sql_surface_is_a_warning_that_names_its_cause_where_shown(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     s = _settings(monkeypatch)
     for closed in (None, ""):
-        problems = collect_problems(s, HealthState(env={}, sql_surface_closed=closed))
-        assert "sql_surface_unprovisioned" not in _codes(problems)
-    state = HealthState(env={}, sql_surface_closed="the role holds CREATEROLE")
-    problem = _by_code(collect_problems(s, state), "sql_surface_unprovisioned")
-    assert problem.severity == "warn" and problem.message.endswith("the role holds CREATEROLE")
-    assert "`loom migrate`" in problem.fix
+        for shown in (False, True):
+            state = HealthState(env={}, sql_surface_closed=closed, sql_surface_cause_shown=shown)
+            assert "sql_surface_unprovisioned" not in _codes(collect_problems(s, state))
+    cause = "the role holds CREATEROLE"
+    hidden = _by_code(
+        collect_problems(s, HealthState(env={}, sql_surface_closed=cause)),
+        "sql_surface_unprovisioned",
+    )
+    assert (hidden.severity, hidden.message) == ("warn", "The SQL surface's views admit no row.")
+    assert hidden.fix.startswith("Run `loom migrate`") and "`loom doctor`" in hidden.fix
+    state = HealthState(env={}, sql_surface_closed=cause, sql_surface_cause_shown=True)
+    shown = _by_code(collect_problems(s, state), "sql_surface_unprovisioned")
+    assert (shown.severity, shown.message) == (
+        "warn",
+        f"The SQL surface's views admit no row: {cause}",
+    )
+    assert shown.fix.startswith("Act on the cause above, then run `loom migrate`")

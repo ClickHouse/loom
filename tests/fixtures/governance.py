@@ -12,7 +12,9 @@
 - `JournalPg`: `loom.governance_journal`, its head row and its key table, answering the
   statements `PostgresStore` sends, with the head row's lock and a rolled-back
   transaction leaving nothing.
-- `journal_env`: a deployment id, a sealing root, and the ring installed."""
+- `journal_env`: a deployment id, a sealing root, and the ring installed.
+- `outbox_lacks`: the outbox rows a reconcile's drain finds the journal lacking, and the
+  journal lease it takes."""
 
 from __future__ import annotations
 
@@ -22,7 +24,7 @@ import contextlib
 import hashlib
 import struct
 import uuid
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -65,6 +67,9 @@ class AuditKeyRing:
         return audit_keys.vkey(self.keys[kid].public_key)
 
     async def sign_note(self, body: str, *, kids: Sequence[str] | None = None) -> str:
+        return self.note(body, kids=kids)
+
+    def note(self, body: str, *, kids: Sequence[str] | None = None) -> str:
         assert body.endswith("\n")
         lines = []
         for kid in kids if kids is not None else [self.active_kid]:
@@ -174,11 +179,6 @@ class MemoryJournalStore(BucketStore):
             raise PermissionError(f"{key} is under object lock")
         self.objects.pop(key, None)
         self.versions.pop(key, None)
-
-    def drop_data_key(self, period: str) -> None:
-        """Destroy a month's data key, as a key retirement does."""
-        self.objects.pop(f"keys/data/{period}", None)
-        self.versions.pop(f"keys/data/{period}", None)
 
     def _forget(self) -> None:
         self._objects.clear()
@@ -321,6 +321,8 @@ class JournalPg:
         if sql == journal_store.PG_CONTROL:
             kinds = journal_store.CONTROL_KINDS
             return [self.rows[s] for s in sorted(self.rows) if self.rows[s]["kind"] in kinds]
+        if sql == journal_store.PG_KEY_PERIODS:
+            return [{"period": period} for period in sorted(self.keys)]
         raise AssertionError(sql)
 
     async def fetchrow(self, sql: str, *args: Any) -> Any:
@@ -337,6 +339,9 @@ class JournalPg:
         self._check()
         if sql == journal_store.PG_KEY_INSERT:
             self.keys.setdefault(args[0], args[1])
+            return
+        if sql == journal_store.PG_KEY_DELETE:
+            self.keys.pop(args[0], None)
             return
         raise AssertionError(sql)
 
@@ -360,6 +365,29 @@ def journal_env(monkeypatch: pytest.MonkeyPatch) -> AuditKeyRing:
     ring.add("ak-1")
     ring.install(monkeypatch)
     return ring
+
+
+def outbox_lacks(monkeypatch: pytest.MonkeyPatch, rows: Sequence[Mapping[str, Any]]) -> list[str]:
+    """A ClickHouse outbox whose rows the journal lacks are `rows`
+    (`journal_replay._missing_rows`), and a journal lease an applied drain takes at once:
+    the names of the leases taken."""
+    from server.cli import journal_replay
+    from server.core import governance_journal, leases
+
+    taken: list[str] = []
+
+    async def missing(st: Any, *, in_pg: bool, ch: Any) -> list[Mapping[str, Any]]:
+        return list(rows)
+
+    @contextlib.asynccontextmanager
+    async def lease(name: str, *, ttl_s: float) -> AsyncIterator[None]:
+        taken.append(name)
+        yield
+
+    monkeypatch.setattr(governance_journal, "outbox_store", lambda: "clickhouse")
+    monkeypatch.setattr(journal_replay, "_missing_rows", missing)
+    monkeypatch.setattr(leases, "cluster_lease", lease)
+    return taken
 
 
 def outbox_row(
@@ -392,12 +420,50 @@ def outbox_row(
     }
 
 
+def restore_row(
+    ring: AuditKeyRing,
+    point: datetime,
+    *,
+    ended: datetime | None = None,
+    body: dict[str, Any] | None = None,
+    kid: str | None = None,
+) -> dict[str, Any]:
+    """A `restore.reconciled` outbox row as `loom reconcile --apply` writes it: a run to
+    `point` that ended at `ended` (now), its note signed by `kid` (the ring's active key),
+    then its body updated with `body`."""
+    import json
+
+    from server.core import governance_journal
+    from server.core.datetimes import iso_utc_ms
+    from server.insights.domain import audit_chain as chain
+
+    run_id, ended = str(uuid.uuid4()), ended or datetime.now(UTC)
+    text = chain.mark_text(run_id, chain.epoch(point), chain.epoch(ended))
+    signed = {
+        "run_id": run_id,
+        "points": [["clickhouse", iso_utc_ms(point)]],
+        "reconciled_at": iso_utc_ms(ended),
+        "note": ring.note(text, kids=[kid or ring.active_kid]),
+        "key_id": kid or ring.active_kid,
+    }
+    record_id = governance_journal.stable_record_id("restore.reconciled", run_id)
+    row = outbox_row(datetime.now(UTC), kind="restore.reconciled", record_id=record_id)
+    row["body"] = json.dumps({**signed, **(body or {})})
+    return {**row, "org": "", "namespace": "", "filed_on": "deployment"}
+
+
 def genesis_pending(
-    ring: AuditKeyRing, *, store: str = "bucket", at: datetime | None = None
+    ring: AuditKeyRing,
+    *,
+    store: str = "bucket",
+    at: datetime | None = None,
+    coverage_start: str = "2026-03-01T09:58:00.000000Z",
+    previous_store: Mapping[str, Any] | None = None,
 ) -> journal_store.Pending:
-    """The genesis the drainer appends, naming every key of `ring`."""
+    """The genesis the drainer appends, naming every key of `ring` and the store the
+    deployment journalled to before, if any."""
     body = {
-        "coverage_start": "2026-03-01T09:58:00.000000Z",
+        "coverage_start": coverage_start,
         "outbox_migration": 279,
         "store": store,
         "failure_domain": "zone-b",
@@ -410,7 +476,7 @@ def genesis_pending(
             }
             for k in ring.keys.values()
         ],
-        "previous_store": None,
+        "previous_store": previous_store,
     }
     start = at or datetime(1970, 1, 1, tzinfo=UTC)
     return journal_store.control("genesis", journal_store.genesis_id(), start, body)

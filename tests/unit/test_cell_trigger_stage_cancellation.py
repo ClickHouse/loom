@@ -129,6 +129,7 @@ def stage_case(monkeypatch, tmp_path, run_driver):
             assert kwargs == {
                 "writer": gate.SUBJECT,
                 "rules": {("owned", "scratch"): ""},
+                "protection": frozenset(),
                 "targets": 7,
                 "documents": block.documents,
             }

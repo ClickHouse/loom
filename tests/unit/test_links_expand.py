@@ -38,7 +38,7 @@ from server.knowledge.api.models_knowledge import (
 )
 from server.knowledge.api.models_links import ExpandRequest
 from server.knowledge.app import item_links_read, knowledge_search, links_expand
-from server.knowledge.app.item_links_read import _disjoint
+from server.knowledge.app.item_links_read import disjoint
 from server.memory.api.models_loom_search import SearchInput
 from server.memory.app.loom_search import handler
 from server.operations.registry import OPERATIONS_BY_NAME
@@ -115,18 +115,20 @@ KnowledgeReads = Sequence[str] | Exception | None
 
 
 async def _plan(
-    _input: SearchInput,
+    request: SearchInput,
     *,
     parked: Any = None,
     served: Any = None,
     knowledge: KnowledgeReads = ("pub",),
 ) -> Any:
-    """A search.query plan of what is held now, by relevance, with no named set of
-    namespaces, whose knowledge section reads `knowledge`."""
+    """A search.query plan of `request` for what is held now, by relevance, with no named
+    set of namespaces, whose knowledge section reads `knowledge`."""
     scope: Any = knowledge
     if knowledge is not None and not isinstance(knowledge, Exception):
         scope = SimpleNamespace(namespaces=list(knowledge))
     return SimpleNamespace(
+        input=request,
+        namespace=request.namespace,
         view="full",
         order="relevance",
         instants=None,
@@ -561,7 +563,7 @@ def test_disjoint_batches_keep_items_sharing_a_key_apart() -> None:
     a = SeedRef("pub", P, P, "pub", (1, 2))
     b = SeedRef("team", P, P, "team", (1,))
     c = SeedRef("pub", Q, Q, "pub", (3,))
-    assert _disjoint([a, b, c]) == [[a, c], [b]]
+    assert disjoint([a, b, c]) == [[a, c], [b]]
 
 
 # --- mirrored copies ----------------------------------------------------------------------

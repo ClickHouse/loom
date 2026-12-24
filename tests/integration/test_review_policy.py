@@ -49,7 +49,7 @@ from server.memory.app.restore import handle_memory_restore
 from server.memory.app.write import handle_memory_set
 from server.memory.domain import review_policy
 from server.memory.domain.memory_types import NOT_SEARCHABLE_ADVISORIES
-from server.memory.store import pg_memory, pg_publish, reads, review_gate
+from server.memory.store import pg_memory, pg_publish, protection_gate, reads, review_gate
 from tests.integration import _in_process
 from tests.integration import test_memory_code_links as links
 from tests.integration._eventually import wait_until
@@ -600,15 +600,18 @@ async def connected() -> AsyncIterator[Any]:
 
 @pytest.fixture
 def writing_as() -> Iterator[Callable[[str], None]]:
-    """Set who this process's writes are judged and audited as; the wired writer is back
-    after the test."""
+    """Set who this process's writes are judged and audited as, a person's as their own
+    calls; what was wired is back after the test."""
     wired = review_gate._writer, pg_publish._writer
+    own_call = protection_gate._own_call
 
     def _as(actor: str) -> None:
         review_gate.use_writer(lambda: actor)
         pg_publish.use_writer(lambda: actor)
+        protection_gate.use_own_call(lambda: review_policy.is_person(actor))
 
     yield _as
+    protection_gate.use_own_call(own_call)
     review_gate.use_writer(wired[0])
     if wired[1] is not None:
         pg_publish.use_writer(wired[1])
@@ -695,7 +698,7 @@ async def test_a_failed_policy_read_refuses_a_service_account_with_503_in_both_k
         assert refused.value.status_code == 503
         assert refused.value.to_detail() == {
             "code": "OVERLOADED",
-            "message": "the namespace's review rule could not be read; nothing was written",
+            "message": "the namespace's rules could not be read; nothing was written",
             "retry_after_s": 1,
         }
     writing_as(f"human:{ALICE}")
@@ -716,7 +719,7 @@ async def test_a_namespace_table_outage_stores_nothing(
     read = review_gate.read
     outage = {"on": True, "reads": 0}
 
-    async def _flaky(ch: Any, org: str, namespaces: Any) -> dict[str, str]:
+    async def _flaky(ch: Any, org: str, namespaces: Any) -> dict[str, review_policy.NamespaceRules]:
         outage["reads"] += 1
         if outage["on"]:
             raise TimeoutError("the namespace table did not answer")
@@ -939,9 +942,9 @@ async def test_a_restore_racing_the_turn_on_is_refused_under_the_postgres_author
         MemoryDeleteInput(org=space.org, namespace=NS, agent=AGENT, memory_key="facts/retired")
     )
     rules_for = review_gate.rules_for
-    raced: list[dict[tuple[str, str], str]] = []
+    raced: list[review_gate.CommitRules] = []
 
-    async def _then_turned_on(rows: Any, *, writer: str, ch: Any) -> dict[tuple[str, str], str]:
+    async def _then_turned_on(rows: Any, *, writer: str, ch: Any) -> review_gate.CommitRules:
         rules = await rules_for(rows, writer=writer, ch=ch)
         if not raced:
             # The register's committed insert and its policy bump land before it answers.
@@ -956,7 +959,7 @@ async def test_a_restore_racing_the_turn_on_is_refused_under_the_postgres_author
     )
     with pytest.raises((pg_memory.AdmissionContendedError, AuthInsufficientError)):
         await handle_memory_restore(restore)
-    assert raced and raced[0] == {(space.org, NS): ""}, "the first read saw the rule off"
+    assert raced and raced[0].review == {(space.org, NS): ""}, "the first read saw the rule off"
     assert "facts/retired" not in await _heads(space.org)
     assert space.get("facts/retired")["found"] is False
 
@@ -1231,7 +1234,7 @@ _SENT_BY: dict[str, Callable[..., Any]] = {
 }
 # The rule read under the Postgres authority, which `pg_registry.select` builds for
 # `review_gate.read`. The cases that count one for a covered write fail when it changes.
-RULE_READ_PG = "SELECT namespace, review_policy FROM loom.namespaces WHERE "
+RULE_READ_PG = "SELECT namespace, review_policy, memory_protection FROM loom.namespaces WHERE "
 
 
 async def _rule_reads(ch: Any, sent: list[tuple[str, str]], tag: str) -> int:
@@ -1748,9 +1751,12 @@ def test_a_bundle_import_sends_a_pending_proposal_once_and_prune_withdraws_one_t
     """Fails when a second `loom import` of an unchanged bundle writes a pending proposal
     again or stops naming its key as waiting, when `--prune` leaves the proposal of a key
     that left the bundle in the review queue or a dry run does not list it, when a
-    proposal whose concept changed keeps its earlier content, when a rejected proposal
-    is not proposed again by the next run or is sent once more by the run after it, or
-    when a person's import of a changed concept is not stored as the proposal's content."""
+    proposal whose concept changed keeps its earlier content, when a run after a
+    rejection proposes the unchanged concept again, does not name and count it or names
+    its key as waiting, when a concept that changed since the rejection is not proposed,
+    by the service account or by a person, whose plain write over a rejected proposal the
+    target refuses, or when a person's import of a changed concept is not stored as the
+    pending proposal's content."""
     source = {"namespace": "bundle-source", "agent": "writer-a"}
     facts = {
         "fact/b1": "The archive bucket is replicated to a second region.",
@@ -1831,32 +1837,79 @@ def test_a_bundle_import_sends_a_pending_proposal_once_and_prune_withdraws_one_t
     assert waiting(fourth) == ["fact/b4"]
     assert _copies(space, "okf-sync") == held
 
-    read = space.call("memory.get_by_id", {"memory_id": proposal}, "alice")
-    verdict = {"decision": "reject", "approved_sha256": {"fact/b4": read["content_sha256"]}}
-    decided = space.call("memory.proposal_decide", {"memory_keys": ["fact/b4"], **verdict}, "alice")
-    assert [(d["memory_key"], d["status"]) for d in decided["results"]] == [("fact/b4", "rejected")]
-    # No listing returns a rejected row, so the concept reads as new to the next run.
-    assert _copies(space, "okf-sync") == {"fact/b1": held["fact/b1"]}
-    fifth = imp(bundle)
-    assert "0 written, 1 stored as a proposal, 1 unchanged, 0 failed" in fifth
-    again = _copies(space, "okf-sync")
-    assert again["fact/b1"] == held["fact/b1"]
-    assert again["fact/b4"][0] == "proposed" and again["fact/b4"][1] != held["fact/b4"][1]
-    sixth = imp(bundle)
-    assert "0 written, 2 unchanged, 0 failed" in sixth and waiting(sixth) == ["fact/b4"]
-    assert _copies(space, "okf-sync") == again
+    def reject() -> tuple[str, int]:
+        """A person rejects the pending proposal of fact/b4, by the hash of the text read.
+        No listing returns the rejected row; its (status, version) as a read by key
+        serves it."""
+        pending = _pending(space, "fact/b4")["memory_id"]
+        read = space.call("memory.get_by_id", {"memory_id": pending}, "alice")
+        verdict = {"decision": "reject", "approved_sha256": {"fact/b4": read["content_sha256"]}}
+        asked = {"memory_keys": ["fact/b4"], **verdict}
+        decided = space.call("memory.proposal_decide", asked, "alice")["results"]
+        assert [(d["memory_key"], d["status"]) for d in decided] == [("fact/b4", "rejected")]
+        assert _copies(space, "okf-sync") == {"fact/b1": held["fact/b1"]}
+        return by_key()
 
-    # The rule does not cover a person, whose plain write over a proposal the target refuses.
+    def by_key() -> tuple[str, int]:
+        asked = {"agent": "okf-sync", "memory_keys": ["fact/b4"], "fields": ["status", "version"]}
+        got = space.call("memory.bulk_get", asked, "alice")["results"]["fact/b4"]
+        return got["status"], got["version"]
+
+    def proposed(value: str, before: int) -> int:
+        """fact/b4 is a pending proposal that holds `value`, at another version than
+        `before`, beside the accepted fact/b1; the proposal's version."""
+        now = _copies(space, "okf-sync")
+        assert now["fact/b1"] == held["fact/b1"]
+        assert now["fact/b4"][0] == "proposed" and now["fact/b4"][1] != before
+        pending = _pending(space, "fact/b4")["memory_id"]
+        assert space.call("memory.get_by_id", {"memory_id": pending}, "alice")["value"] == value
+        return int(now["fact/b4"][1])
+
+    stands = reject()
+    assert stands[0] == "rejected"
+    named = "  skipped semantic/fact-b4.md: rejected at the target"
+    dry = imp(bundle, "--dry-run")
+    assert named in dry.splitlines() and "fact-b4.md →" not in dry
+    assert "dry run: 0 of 2 rows (1 unchanged, 1 rejected at the target)" in dry
+    for _run in range(2):
+        left_alone = imp(bundle)
+        assert named in left_alone.splitlines()
+        assert "0 written, 1 unchanged, 0 failed, 1 rejected at the target (" in left_alone
+        assert ", 0 pruned" in left_alone and "stored as" not in left_alone
+        assert waiting(left_alone) == [] and by_key() == stands
+        assert _copies(space, "okf-sync") == {"fact/b1": held["fact/b1"]}
+    assert space.call("memory.proposals", {}, "alice")["proposals"] == []
+
+    # The review judged that content: a changed concept is a new review of new content.
     edited = "Release notes are written by the release owner, then read by support."
     at_source("memory.set", "fact/b4", memory_type="semantic", value=edited)
-    by_person = _loom(space.main, space.tokens["alice"], "import", export(4), *to)
+    fifth = imp(export(4))
+    assert "0 written, 1 stored as a proposal, 1 unchanged, 0 failed" in fifth
+    assert waiting(fifth) == ["fact/b4"] and "rejected at the target" not in fifth
+    version = proposed(edited, stands[1])
+
+    # The rule does not cover a person, whose plain write over a proposal the target refuses.
+    revised = "Release notes are written by the release owner, then checked by support."
+    at_source("memory.set", "fact/b4", memory_type="semantic", value=revised)
+    to_person = ["import", export(5), *to]
+    by_person = _loom(space.main, space.tokens["alice"], *to_person)
     assert "0 written, 1 stored as a proposal, 1 unchanged, 0 failed" in by_person
     assert waiting(by_person) == ["fact/b4"]
-    last = _copies(space, "okf-sync")
-    assert last["fact/b1"] == held["fact/b1"]
-    assert last["fact/b4"][0] == "proposed" and last["fact/b4"][1] != again["fact/b4"][1]
-    proposal = _pending(space, "fact/b4")["memory_id"]
-    assert space.call("memory.get_by_id", {"memory_id": proposal}, "alice")["value"] == edited
+    proposed(revised, version)
+
+    # Nor over a rejected one: the import sends her changed concept as a proposal.
+    stands = reject()
+    final = "Release notes are written by the release owner, then signed off by support."
+    plain = {"agent": "okf-sync", "memory_key": "fact/b4", "memory_type": "semantic"}
+    refused = space.post("memory.set", {**plain, "value": final}, "alice")
+    assert refused.status_code == 403, f"{refused.status_code} {refused.text[:400]}"
+    assert refused.json()["detail"]["code"] == "AUTH_INSUFFICIENT", refused.text[:400]
+    assert by_key() == stands
+    at_source("memory.set", "fact/b4", memory_type="semantic", value=final)
+    over_rejected = _loom(space.main, space.tokens["alice"], "import", export(6), *to)
+    assert "0 written, 1 stored as a proposal, 1 unchanged, 0 failed" in over_rejected
+    assert waiting(over_rejected) == ["fact/b4"]
+    proposed(final, stands[1])
 
 
 # ------------------------------------------------------------------ under load

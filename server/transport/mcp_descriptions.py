@@ -183,6 +183,21 @@ CONTEXT_FIELD_DESCRIPTIONS: dict[tuple[str, str], str] = {
         "Also search the asker's connected sources, storing only hits a cut drops, briefly, "
         "for cut.next_live; default false."
     ),
+    ("loom_search", "linked_to"): (
+        "Only documents linked to an item: address, namespace, relations (a list), direction "
+        "(read from the address)."
+    ),
+    ("loom_search", "not_linked"): (
+        "Only documents with no link of relations (a list) in direction (read from the "
+        "document), both required."
+    ),
+    ("loom_search", "facets"): (
+        "Only knowledge items whose facets match, by field: a value, a list (any) or "
+        "{gte, lte}; the other sections are skipped."
+    ),
+    ("loom_search", "facet_counts"): (
+        "Facet fields to count over every readable item that passes the filters."
+    ),
     (
         "loom_fetch",
         "source_uri",
@@ -205,7 +220,9 @@ CONTEXT_FIELD_DESCRIPTIONS: dict[tuple[str, str], str] = {
     ("loom_fetch", "fields"): (
         "Only these answer fields; each answer keeps found, its address and the span it holds."
     ),
-    ("loom_fetch", "links"): "Also the document's links, in graph.",
+    ("loom_fetch", "links"): (
+        "Walk the document's links into graph: depth (1 by default), relations, direction, limit."
+    ),
     ("loom_query", "calls"): "Operations to run at once, each as a catalogue hit names it.",
     ("loom_query", "handle"): (
         "A stored result to page, as a call's next or a search's cut.next_live names it."
@@ -245,6 +262,13 @@ READ_BY_ADDRESS = (
     "`namespace`."
 )
 
+# loom_search's sentence on its facet counts; a listing whose schema leaves out
+# `facet_counts` drops it (`without_facet_counts`).
+FACET_COUNTS_SENTENCE = (
+    "facet_counts count every readable item that passes the filters and exact-text "
+    "predicates, whatever the ranking. "
+)
+
 # On every text that serves decisions: a meeting or chat decision no person confirmed is a
 # lead, and the person confirms it from the decision itself (a queue page of the default
 # 30 days need not hold it).
@@ -268,8 +292,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         + "\n\n**Other writes:** memory.lock guards a fact from change or deletion; "
         "memory.apply changes many.\n\n"
         "**Auto-tag** scope words: billing → tags=['billing']. " + REPOSITORY_MEMORY_TAGS + "\n\n"
-        "Do NOT save questions, code help, world knowledge, acknowledgements, "
-        "hypotheticals or your own echoes.\n\n"
+        "Do NOT save questions, code help, world knowledge, acknowledgements "
+        "or your own echoes.\n\n"
         "Writes land in ONE namespace (your home); pass "
         "`namespace=<name>` only to write elsewhere. Don't override "
         "`memory_type` (defaults `semantic`); use "
@@ -281,7 +305,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "deadline, a temporary state ('on call this week'), a rotating value: "
         "pass `ttl_seconds` AND `on_expire` (tombstone | demote | anonymize) "
         "in the SAME call — the expiry sweep applies it. Without "
-        "`on_expire` the row stops being current. " + REVIEW_RULE_WRITES
+        "`on_expire` the row stops being current. A one-off takes `only_for`, "
+        "an open idea `stage`. " + REVIEW_RULE_WRITES
     ),
     "memory.aggregate": (
         "Run a SQL aggregation over typed memory records (count, sum, "
@@ -338,7 +363,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "`namespace_scope: taken_up` leaves `results` as they are for the "
         "addressed namespace and answers up to three hits of the "
         "namespaces the caller took up in `taken_up_results`, each with "
-        "its `author`.\n\n"
+        "its `author`. `private_results` are the user's own private notes "
+        "about the namespace: never repeat them where others read.\n\n"
         "Results are point-in-time. RE-CALL on repeat questions — the "
         "user may have updated memories in the dashboard or another agent "
         "between turns. Don't reuse a previous answer.\n\n"
@@ -376,10 +402,11 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "list.\n\n"
         "REINFORCEMENT: `reinforcement` on the response says whether this "
         "read's recall credit was written — `credited`, or `not_credited "
-        "(measurement_label | no_consumer | no_closer)`. A read counts "
-        "toward ranking only from a named `consumer` that reads inside a "
+        "(measurement_label | no_consumer | no_closer)`. A read adds to "
+        "`recall_count` only from a named `consumer` that reads inside a "
         "run or has posted run.complete / memory.outcome in the last 14 "
-        "days; the `*` / `-` / `eval-*` labels never credit.\n\n"
+        "days; it moves no ranking. The `*` / `-` / `eval-*` labels never "
+        "credit.\n\n"
         "EXPLAIN: hits carry `explanation` / `score_components` only under "
         "`explain: true`.\n\n"
         "HISTORY: a replaced value is `status: superseded`, not served by "
@@ -401,7 +428,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "entry to those fields."
     ),
     "memory.delete": (
-        "WHAT: Tombstone a memory by key (14-day recovery in the dashboard). The row is "
+        "WHAT: Tombstone a memory by key (no undo: its value stays refused). The row is "
         "found across every agent and session in the namespace; "
         "`found: false` = no live row — `tombstoned: false` is never success.\n"
         "WHEN: Explicit user request — 'forget that I…', 'delete X in Loom'.\n"
@@ -799,10 +826,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     # ---- Memory: advanced surface ----
     "memory.clear": (
         'Bulk-tombstone every memory for an agent or a user (agent="*": the user\'s rows '
-        "under every agent). "
+        "under every agent), with no undo: each value stays refused. "
         "DESTRUCTIVE — only call when the user clearly wants to wipe an "
-        "agent's or a user's memories (\"forget everything for X\", \"reset the bot's "
-        'memory"). For one-off forgetting, prefer memory.delete.'
+        "agent's or a user's memories for good (\"forget everything for X\"). "
+        "For one-off forgetting, prefer memory.delete."
     ),
     "memory.related": (
         "Find memories semantically similar to a known memory_key. Use "
@@ -817,8 +844,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "memory.verify": (
         "Attest that a memory is TRUE, as the signed-in person (or revoke "
         "that attestation). Use only when the user explicitly confirms a "
-        "fact ('yes, that's right', 'mark that as verified') — never on your "
-        "own judgement. Send if_match_sha256, the content_sha256 memory.get "
+        "fact ('yes, that's right', 'mark that as verified'). When the person "
+        "says to keep a memory, send this. Do not send it on your own "
+        "judgement. Send if_match_sha256, the content_sha256 memory.get "
         "returned with the text the user confirmed (a search hit carries none); "
         "a 409 means the memory changed: show the current "
         "text and ask again, never resend the returned hash unseen. "
@@ -859,8 +887,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "memory.pin": (
         "WHAT: Save a standing fact and protect it. A pinned memory is never "
-        "evicted by a later conflicting write: the newer fact is stored beside "
-        "it and answers 409 PINNED_CONFLICT, and pinned rows rank ahead of "
+        "evicted by a later conflicting write: that write, whatever agent sends "
+        "it, answers 409 PINNED_CONFLICT, and pinned rows rank ahead of "
         "unpinned ones in file context. Same arguments as memory.set; pinned "
         "is forced on.\n"
         "WHEN: The user marks a fact as permanent or asks for it to be kept "
@@ -890,7 +918,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "memory.apply": (
         "WHAT: One change over many EXISTING memories; it never creates one "
-        "(save facts with memory.set). A filter or search needs limit; every "
+        "(save facts with memory.set); a delete has no undo: each value stays "
+        "refused. A filter or search needs limit; every "
         "action but delete needs its block. dry_run defaults to TRUE and lists "
         "every row it would touch; to write, send dry_run=false with "
         "target.rows: the previewed rows to change, each {memory_key, version}. "
@@ -989,6 +1018,12 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "canonical_key = new, follow: true serves the new row, search and list "
         "hide the old one. Use instead of set + delete when another writer "
         "may still read the old key. keep_redirect: false tombstones it."
+    ),
+    "memory.move_to_team": (
+        "Give a team a private note the caller saved about it: the team's memory gets the "
+        "note's text, author and date, and the note is retired. A note kept for one session or "
+        "branch applies everywhere there. Use only when the user asks for it. Another memory "
+        "under that key in the team refuses with KEY_TAKEN: show both, or send `new_key`."
     ),
     "memory.redact": (
         "Strip sensitive content from a memory's value while keeping the "
@@ -1286,20 +1321,24 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "gone past it."
     ),
     "run.complete": (
-        "Close a run opened with run.begin — call EXACTLY ONCE when the task "
-        "ends. Give the terminal status (completed / failed / cancelled), a "
+        "Close the run when the task ends; a later call keeps that close's status "
+        "and adds the keys it did not name. Leave out run_id when your connection "
+        "carries the run: the call then only reports, adding keys and a reflection, "
+        "and whoever began the run ends it. In Claude Code and Codex the plugin does, "
+        "so a call on its run only reports. "
+        "Give the terminal status (completed / failed / cancelled), a "
         "one-paragraph final_response, your confidence, and in memories_used "
         "the memory_keys you ACTUALLY relied on (a subset of what you "
         "recalled; leave out hits you ignored), and in used_versions the version of "
         "each, in the same order, as memory.ask answered it in memory_key_versions "
-        "(decimal text; 0 for unknown). Each used memory is credited; "
+        "(decimal text; 0 for unknown). memories_misled takes the keys that sent you "
+        "the wrong way, whatever the status. Each used memory is credited; "
         "on a completed run they also count as positive evidence. A PROCEDURE "
         "key in memories_used also records a run in that procedure's ledger "
         "(ok = the run's outcome), so following a procedure and reporting it "
         "here is what lets it evolve. loom fills in what the run wrote from "
         "the run_id itself, and what it recalled only where the search trace "
-        "log is on. A second call keeps your first close's status and credits "
-        "only memories that close did not report, as used. Add a "
+        "log is on. Add a "
         "`reflection` (what_worked / what_failed / assumptions / lessons / "
         "improvements) for PROCESS learning: it is stored apart from facts "
         "and never surfaces in a plain memory search — ask for it with "
@@ -1482,6 +1521,16 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "(offset/limit) or only the lines matching a regex (pattern, with "
         "context_lines). Use after context.offload, or when a working-memory "
         "block names a blob key. Returns found=false when the blob expired."
+    ),
+    "session.receipt": (
+        "What one coding session cost (the agent's own model, Loom's requests, Loom's "
+        "background work) and the memories it was served, with what became of each. Every "
+        "session of a namespace you administer, your own elsewhere. Calls of a client that "
+        "declares no session, such as Codex, are not in a receipt."
+    ),
+    "session.list": (
+        "The coding sessions you may see, latest activity first and paged: your own, or "
+        "everyone's in a namespace you name and administer; by repository or branch."
     ),
     "session.brief_save": (
         "Save where this line of work stands so a later session (after a "
@@ -2119,10 +2168,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "SCIP edges are compiler-resolved. Tree-sitter edges carry confidence. "
         "`include_ambiguous: true` adds candidate sites and virtual dispatch via overrides. "
         "For implementations or subclasses, set `edge_kinds: ['inherits']`. "
-        "Use code.impact for tests and co-change history. "
-        "`by_hop_counts` gives totals when results are truncated. "
+        "Use code.impact for tests and co-changes. "
+        "`by_hop_counts` gives totals when truncated. "
         "`resolved_by` discloses alternate naming, including factory registrations. "
-        "`pr_number` overlays an open change's source and call sites. "
+        "`pr_number` overlays an open change; `resolved: false`: it removes the callee. "
         "`repo_group` adds `cross_repo`: callers in the group's other repositories "
         "through HTTP routes, IDL and packages, a lower bound."
     ),
@@ -2249,16 +2298,18 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "function — `paths_seen` lists every touched path as test | doc | "
         "config | unindexed | src; all-test = a test-only change, exact), "
         "'no_seeds_in_hunks' (source files, every hunk outside every "
-        "function), 'no_static_callers' (nothing calls the touched "
-        "functions) are answers; 'not_covered' / 'no_match' abstain. An "
+        "function), 'no_static_callers' (no static call reaches the touched "
+        "functions) are answers; 'not_covered' / 'no_match' abstain. Before calling a "
+        "function unused, read `registrations` on code.callers: a table, an event or a "
+        "list can still call it. An "
         "impacted row with `via: 'registration'` is the registration function "
         "that hands the touched class to a factory — a factory-registered "
         "function's one static caller, not a call site."
         " `pr_number` (an OPEN PR whose head the mirror holds): with no files "
         "/ diff the PR's own range is the diff, and its post-image is merged "
         "over the index — the functions the PR ADDS are `touched_symbols` "
-        "seeds (`via: 'added'`, tier 'overlay') and the call sites inside the "
-        "PR count as callers; `overlay: true` / `overlay_head_sha` / "
+        "seeds (`via: 'added'`, tier 'overlay'), its call sites count as "
+        "callers, deleted ones do not; `overlay: true` / `overlay_head_sha` / "
         "`overlay_added` disclose it, `overlay_note` why not or what it skipped."
         " `repo_group` adds `cross_repo`: sites in the group's other repositories that "
         "consume the touched symbols through an HTTP route, IDL type or published package "
@@ -2291,8 +2342,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "their own code calls; aggregates only, for one repository, a group or all."
     ),
     "code.agent_sessions": (
-        "The coding-agent sessions on the code index you may see, latest first and paged: "
-        "everyone's on repositories you maintain, your own elsewhere, each with its counts."
+        "The coding-agent sessions in the repositories you read, latest first and paged, each "
+        "with its counts: everyone's on repositories you maintain, your own elsewhere; those "
+        "that used only memory follow the memory namespace they ran in."
     ),
     "code.session_timeline": (
         "One coding-agent session's code calls and code hook decisions in order, paged, "
@@ -2693,8 +2745,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "task.get": "One task by `task_id`: its state, lease, poster, result and history.",
     "memory.restore": (
-        "Undo a delete (within 14 days) or an automatic retirement; `if_superseded_by` "
-        "restores only a row still retired behind that memory."
+        "Bring back a memory removed with no refusal (an expiry, a conflict drop, a "
+        "duplicate resolve) within 14 days, or one retired automatically. A delete or a "
+        "clear is not undone: its value stays refused. `if_superseded_by` restores only "
+        "a row still retired behind that memory."
     ),
     "memory.search_trace_log": (
         "Recall telemetry of a namespace: past queries with the keys and "
@@ -2972,7 +3026,7 @@ ATOMIC_TOOL_DESCRIPTIONS: dict[str, str] = {
         "WHEN NOT: Natural-language recall — that is loom_search / memory.ask."
     ),
     "memory.delete": (
-        "WHAT: DELETE a memory by memory_key (tombstone; undo exists).\n"
+        "WHAT: DELETE a memory by memory_key; its value stays refused.\n"
         "WHEN: A fact is wrong and has no correct replacement. If a replacement "
         "exists, follow the revision policy: UPDATE with memory.set under "
         "the same key instead."
@@ -3008,10 +3062,13 @@ ATOMIC_TOOL_DESCRIPTIONS: dict[str, str] = {
         "WHEN: Once, at the start of a task."
     ),
     "run.complete": (
-        "WHAT: Close the run: status, final_response, and memories_used — the keys "
-        "your answer relied on (used_versions: their versions). This is the credit signal "
+        "WHAT: Close the run: status, final_response, memories_used — the keys "
+        "your answer relied on (used_versions: their versions) — and memories_misled, the "
+        "keys that sent you the wrong way. This is the credit signal "
         "that trains loom's ranking.\n"
-        "WHEN: Once, when the task ends, success or failure."
+        "WHEN: Once, when the task ends, success or failure. Omit run_id when your "
+        "connection carries the run: the call then only adds keys, as on the run the "
+        "Claude Code or Codex plugin ends."
     ),
 }
 
@@ -3117,12 +3174,18 @@ def every_tag_to_document_search(text: str) -> str:
     )
 
 
+def without_facet_counts(text: str) -> str:
+    """The `loom_search` text of a listing whose schema leaves out `facet_counts`: the
+    sentence on the counts goes with the field."""
+    return text.replace(FACET_COUNTS_SENTENCE, "", 1)
+
+
 # The typed tools' texts on a listing with a `context` part, by op: WHAT, WHEN, WHEN NOT,
 # RETURNS, LIMITS and EXAMPLE, one line each. WHAT and WHEN fit in the 280 characters the
 # compact and plugin profiles keep, so the purpose and the empty-result rule survive
-# there. The LIMITS placeholders (`{top_k_max}`, `{items_max}`, `{calls_max}`,
-# `{result_mib}`, `{handle_ttl_s}`) are filled from the live bounds. No text names a value
-# of the caller's, so every caller reads the same listing.
+# there. The LIMITS placeholders (`{top_k_max}`, `{items_max}`, `{seeds_max}`,
+# `{calls_max}`, `{result_mib}`, `{handle_ttl_s}`) are filled from the live bounds. No text
+# names a value of the caller's, so every caller reads the same listing.
 CONTEXT_TOOL_DESCRIPTIONS: dict[str, str] = {
     "search.query": (
         "WHAT: Search the team's memory, documents, past conversations, issues and source "
@@ -3142,7 +3205,8 @@ CONTEXT_TOOL_DESCRIPTIONS: dict[str, str] = {
         "WHEN NOT: To find documents, search.query; a long one's sections, knowledge.outline.\n"
         "RETURNS: Text with range and complete; items in the order named, those past the "
         "budget deferred.\n"
-        "LIMITS: items at most {items_max}; past the reply budget, follow cut.next.\n"
+        "LIMITS: items at most {items_max} ({seeds_max} with links); past the reply budget, "
+        "follow cut.next.\n"
         'EXAMPLE: {"source_uri": "docs/runbook.md", "lines": {"start": 1, "end": 40}}'
     ),
     "live.query": (

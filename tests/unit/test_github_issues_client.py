@@ -16,9 +16,10 @@ from typing import Any
 import httpx
 import pytest
 
-from server.clients import github_feed, github_issues, upstream_draw
+from server.clients import github_feed, github_issues, page_step, upstream_draw
 from server.core import gcra, upstream_budget
 from server.core.upstream_budget import BudgetKey
+from tests.unit.clock_fake import ManualClock
 from tests.unit.github_issues_fake import APP_ID, INSTALLATION, TOKEN, FakeGitHub, at, pem
 from tests.unit.upstream_budget_fake import FakeBudgets
 
@@ -113,7 +114,9 @@ OTHER_LEVELS: dict[str, Any] = {
     "forty_letters": "w" * 40,
     "empty": "",
     "number": 7,
+    "true": True,
     "list": ["write"],
+    "object": {"write": "admin"},
     "none": None,
 }
 
@@ -124,6 +127,25 @@ async def test_a_level_of_another_shape_is_refused_and_never_named(
 ) -> None:
     """Fails when a refusal holds any of a level the answer states in another shape."""
     fake.permissions = {**READ, "contents": level}
+    with pytest.raises(github_issues.PermissionRefused) as refused:
+        await github_issues.installation(app)
+    assert refused.value.names == (f"contents:{github_issues.UNRECOGNISED_LEVEL}",)
+    assert str(refused.value) == "github installation: beyond read: contents:unrecognised_level"
+
+
+@pytest.mark.parametrize("level", ["NaN", "Infinity", "1e999"])
+async def test_a_level_stated_as_a_bare_nan_or_infinity_is_refused_and_never_named(
+    fake: FakeGitHub, app: github_feed.Application, level: str
+) -> None:
+    """Fails when a refusal names `nan` or `inf`, the text of a value that is no string."""
+    # The answer's bytes, queued: the writer `FakeGitHub` answers through states none of
+    # these, and the client's reader takes each as a number, one past a double's range
+    # (`1e999`) as infinity.
+    stated = f'{{"issues": "read", "metadata": "read", "contents": {level}}}'
+    body = f'{{"token": "{TOKEN}", "permissions": {stated}}}'
+    assert isinstance(json.loads(body)["permissions"]["contents"], float)
+    path = f"/app/installations/{INSTALLATION}/access_tokens"
+    fake.queue(path, httpx.Response(201, content=body.encode()))
     with pytest.raises(github_issues.PermissionRefused) as refused:
         await github_issues.installation(app)
     assert refused.value.names == (f"contents:{github_issues.UNRECOGNISED_LEVEL}",)
@@ -440,6 +462,312 @@ async def test_a_comment_query_error_is_a_vendor_error_or_a_rate_limit(fake: Fak
     assert limited.value.retry_after_s == github_issues.DEFAULT_RETRY_AFTER_S
     with pytest.raises(github_issues.NotFound):
         await github_issues.comments(_inst(), REPO, 99, max_bytes=100)
+
+
+# -- a page that fails, asked again smaller ---------------------------------------------------
+
+STEP = page_step.StepPolicy(floor=1, retries=6)
+
+
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> ManualClock:
+    found = ManualClock()
+    monkeypatch.setattr(page_step, "_sleep", found.async_sleep)
+    return found
+
+
+@pytest.mark.parametrize(
+    ("error", "transient"),
+    [
+        (github_issues.VendorError("x", status=500), True),
+        (github_issues.VendorError("x", status=502), True),
+        (github_issues.VendorError("x", status=503), True),
+        (github_issues.VendorError("x", status=504), True),
+        (github_issues.Unreachable("x"), True),
+        (github_issues.VendorError("x", status=501), False),
+        (github_issues.VendorError("x", status=422), False),
+        (github_issues.VendorError("x", status=410), False),
+        (github_issues.VendorError("x: body is not JSON"), False),
+        (github_issues.CredentialRefused("x", status=401), False),
+        (github_issues.NotFound("x", status=404), False),
+        (github_issues.RateLimited("x", retry_after_s=1), False),
+        (github_issues.TooLarge("x"), False),
+        (TimeoutError(), False),
+    ],
+)
+def test_only_a_server_error_or_no_answer_is_worth_a_smaller_page(
+    error: BaseException, transient: bool
+) -> None:
+    assert github_issues.transient(error) is transient
+
+
+async def test_a_body_cut_short_is_no_answer_and_worth_a_smaller_page(
+    fake: FakeGitHub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    served = fake.answer
+
+    def cut(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/issues"):
+            raise httpx.RemoteProtocolError("peer closed connection")
+        return served(request)
+
+    monkeypatch.setattr(fake, "answer", cut)
+    with pytest.raises(github_issues.Unreachable) as failed:
+        await github_issues.issue_page(_inst(), REPO, since="")
+    assert github_issues.transient(failed.value)
+
+
+def _entries(first: int, n: int) -> list[dict[str, Any]]:
+    return [{"number": k, "updated_at": at(k)} for k in range(first, first + n)]
+
+
+async def test_a_page_number_link_asked_smaller_starts_where_it_did(fake: FakeGitHub) -> None:
+    query = "state=all&sort=updated&direction=asc&per_page=100&since=2026-01-01T00%3A00%3A00Z"
+    url = f"https://api.github.com/repositories/1000/issues?{query}&page=3"
+    # Two pages of 100 were read: the page of 12 holding the 201st entry is the 17th, which
+    # starts at the 193rd, so its first 8 were read already.
+    fake.queue("/repositories/1000/issues", httpx.Response(200, json=_entries(193, 12)))
+    page = await github_issues.issue_page(_inst(), REPO, since="", url=url, per_page=12)
+    assert [i["number"] for i in page.issues] == [201, 202, 203, 204]
+    [request] = fake.requests
+    assert (request.url.scheme, request.url.host, request.url.path) == (
+        "https",
+        "api.github.com",
+        "/repositories/1000/issues",
+    )
+    params = dict(request.url.params)
+    assert params == {
+        "state": "all",
+        "sort": "updated",
+        "direction": "asc",
+        "since": "2026-01-01T00:00:00Z",
+        "per_page": "12",
+        "page": "17",
+    }
+
+
+async def test_a_page_number_link_asked_at_its_own_size_is_sent_as_it_is(
+    fake: FakeGitHub,
+) -> None:
+    fake.issue(REPO, 1, updated=1)
+    for url, size in (
+        ("https://api.github.com/repositories/1000/issues?per_page=100&page=3", 100),
+        # One that names no size is never asked at another.
+        ("https://api.github.com/repositories/1000/issues?page=3", 50),
+    ):
+        fake.requests.clear()
+        await github_issues.issue_page(_inst(), REPO, since="", url=url, per_page=size)
+        assert str(fake.requests[0].url) == url
+
+
+async def test_a_cursor_link_asked_smaller_sends_the_same_cursor(fake: FakeGitHub) -> None:
+    for n in range(1, 1051):
+        fake.issue(REPO, n, updated=n)
+    url = (
+        "https://api.github.com/repositories/1000/issues"
+        "?state=all&sort=updated&direction=asc&per_page=100&after=700"
+    )
+    page = await github_issues.issue_page(_inst(), REPO, since="", url=url, per_page=50)
+    assert [i["number"] for i in page.issues] == list(range(701, 751))
+    [request] = fake.requests
+    assert request.url.host == "api.github.com"
+    assert request.url.path == "/repositories/1000/issues"
+    assert (request.url.params["after"], request.url.params["per_page"]) == ("700", "50")
+    assert "per_page=50" in page.next_url and "after=750" in page.next_url
+
+
+async def test_a_failing_page_of_the_installation_s_list_is_asked_again_smaller(
+    fake: FakeGitHub, clock: ManualClock
+) -> None:
+    for n in range(249):
+        fake.repo(f"acme/r{n:03d}")  # with acme/api, three pages of 100
+    served, failed = fake.answer, []
+
+    def second_page_fails_once(request: httpx.Request) -> httpx.Response:
+        if request.url.params.get("page") == "2" and not failed:
+            failed.append(request)
+            fake.requests.append(request)
+            return httpx.Response(502)
+        return served(request)
+
+    fake.answer = second_page_fails_once  # type: ignore[method-assign]
+    found, complete = await github_issues.installed_repositories(_inst(), policy=STEP)
+    assert complete and len({r.full_name for r in found}) == len(found) == 250
+    asked = [(r.url.params.get("per_page"), r.url.params.get("page")) for r in fake.requests]
+    # The page of 50 holding the 101st starts there; the pages after it keep that size.
+    assert asked == [("100", None), ("100", "2"), ("50", "3"), ("50", "4"), ("50", "5")]
+    assert clock.sleeps == [1]
+
+
+async def test_a_page_of_the_installation_s_list_that_keeps_failing_ends_it_incomplete(
+    fake: FakeGitHub, clock: ManualClock
+) -> None:
+    for n in range(249):
+        fake.repo(f"acme/r{n:03d}")
+    served = fake.answer
+
+    def second_page_fails(request: httpx.Request) -> httpx.Response:
+        if request.url.params.get("page"):
+            fake.requests.append(request)
+            return httpx.Response(503)
+        return served(request)
+
+    fake.answer = second_page_fails  # type: ignore[method-assign]
+    found, complete = await github_issues.installed_repositories(_inst(), policy=STEP)
+    assert len(found) == 100 and not complete
+    assert len(fake.requests) == 1 + 7 and clock.sleeps == [1, 2, 4, 8, 16, 16]
+
+
+async def test_a_failing_comment_page_is_asked_again_smaller_from_its_cursor(
+    fake: FakeGitHub, clock: ManualClock
+) -> None:
+    fake.issue(REPO, 1, updated=1)
+    for n in range(120):
+        fake.comment(REPO, 1, body=f"{n:03d}", minute=n)
+    fake.queue("/graphql", httpx.Response(502))
+    nodes, total = await github_issues.comments(_inst(), REPO, 1, max_bytes=10**6, policy=STEP)
+    assert total == 120 and [n["body"] for n in nodes] == [f"{n:03d}" for n in range(120)]
+    asked = [json.loads(r.content)["variables"] for r in fake.requests]
+    # The page after the one that answered at 50 is asked at the full size again.
+    assert [(v["last"], v["before"]) for v in asked] == [(100, None), (50, None), (100, "70")]
+
+
+async def test_a_comment_page_that_answered_smaller_does_not_count_against_the_page_bound(
+    fake: FakeGitHub, clock: ManualClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(github_issues, "MAX_COMMENT_PAGES", 2)
+    fake.issue(REPO, 1, updated=1)
+    for n in range(250):
+        fake.comment(REPO, 1, body=f"{n:03d}", minute=n)
+    # Without a failure the bound reads the newest 200.
+    nodes, total = await github_issues.comments(_inst(), REPO, 1, max_bytes=10**6, policy=STEP)
+    assert (len(nodes), total) == (200, 250)
+    # The newest page answers only at 3 and does not count: two full pages follow, so the
+    # read holds the 200 a read without the failure holds, and three more.
+    fake.requests.clear()
+    for _ in range(5):
+        fake.queue("/graphql", httpx.Response(502))
+    nodes, total = await github_issues.comments(_inst(), REPO, 1, max_bytes=10**6, policy=STEP)
+    assert [n["body"] for n in nodes] == [f"{n:03d}" for n in range(47, 250)] and total == 250
+    asked = [json.loads(r.content)["variables"] for r in fake.requests]
+    assert [v["last"] for v in asked] == [100, 50, 25, 12, 6, 3, 100, 100]
+
+
+async def test_a_comment_page_that_keeps_failing_is_stuck(
+    fake: FakeGitHub, clock: ManualClock
+) -> None:
+    fake.issue(REPO, 1, updated=1)
+    fake.comment(REPO, 1, body="Seen again.")
+    for _ in range(3):
+        fake.queue("/graphql", httpx.Response(504))
+    with pytest.raises(page_step.PageStuck) as stuck:
+        await github_issues.comments(
+            _inst(), REPO, 1, max_bytes=100, policy=page_step.StepPolicy(1, 2)
+        )
+    assert (stuck.value.position, stuck.value.size, stuck.value.tries) == ("comment page 1", 25, 3)
+    assert stuck.value.status == 504
+    # By default a failing page is stuck at once.
+    fake.queue("/graphql", httpx.Response(502))
+    with pytest.raises(page_step.PageStuck):
+        await github_issues.comments(_inst(), REPO, 1, max_bytes=100)
+
+
+# -- whether issues still exist, and one issue's own lookup -----------------------------------
+
+
+async def test_an_exist_query_sends_each_number_as_a_typed_variable(fake: FakeGitHub) -> None:
+    for n in (57, 68):
+        fake.issue(REPO, n, updated=1)
+    fake.issue(REPO, 79, updated=1, pull_request=True)
+    found = await github_issues.exist(_inst(), REPO, [57, 68, 79, 95])
+    assert found == {57: True, 68: True, 79: False, 95: False}
+    [request] = fake.requests
+    body = json.loads(request.content)
+    # The aliases are built from the batch's index alone (0 to 3): no digit of the input
+    # is in the query's text.
+    assert not any(d in body["query"] for d in "56789")
+    assert "$n0: Int!" in body["query"] and "i3: issue(number: $n3)" in body["query"]
+    numbers = {"n0": 57, "n1": 68, "n2": 79, "n3": 95}
+    assert body["variables"] == {"owner": "acme", "name": "api", **numbers}
+
+
+async def test_an_exist_query_reads_whole_or_raises(fake: FakeGitHub) -> None:
+    errors = [{"type": "NOT_FOUND", "path": ["repository", "i0"]}, {"type": "INTERNAL"}]
+    answer = {"data": {"repository": {"i0": None, "i1": {"number": 2}}}, "errors": errors}
+    fake.queue("/graphql", httpx.Response(200, json=answer))
+    with pytest.raises(github_issues.VendorError, match="graphql_error"):
+        await github_issues.exist(_inst(), REPO, [1, 2])
+    # A repository it does not resolve decides none of its issues.
+    with pytest.raises(github_issues.VendorError, match="unexpected answer"):
+        await github_issues.exist(_inst(), "acme/gone", [1])
+    fake.queue("/graphql", httpx.Response(200, json={"errors": [{"type": "RATE_LIMITED"}]}))
+    with pytest.raises(github_issues.RateLimited):
+        await github_issues.exist(_inst(), REPO, [1])
+    fake.queue("/graphql", httpx.Response(502))
+    with pytest.raises(github_issues.VendorError) as failed:
+        await github_issues.exist(_inst(), REPO, [1])
+    assert failed.value.status == 502
+
+
+def _moved(repo_id: int) -> httpx.Response:
+    location = f"https://api.github.com/repositories/{repo_id}/issues/12"
+    return httpx.Response(301, headers={"location": location})
+
+
+async def test_an_issue_s_lookup_tells_present_gone_moved_and_renamed_apart(
+    fake: FakeGitHub,
+) -> None:
+    entry = fake.issue(REPO, 5, updated=3, title="Join order")
+    repo_id = fake.repos[REPO].repo_id
+    found = await github_issues.lookup(_inst(), REPO, 5, repo_id=repo_id)
+    assert found.outcome == "present" and found.issue == entry
+    assert (await github_issues.lookup(_inst(), REPO, 6, repo_id=repo_id)).outcome == "gone"
+    path = f"/repos/{REPO}/issues/5"
+    fake.queue(path, httpx.Response(410, json={"message": "This issue was deleted"}))
+    assert (await github_issues.lookup(_inst(), REPO, 5, repo_id=repo_id)).outcome == "gone"
+    # Transferred: the redirect names another repository's id. Renamed: its own.
+    fake.queue(path, _moved(repo_id + 1))
+    moved = await github_issues.lookup(_inst(), REPO, 5, repo_id=repo_id)
+    assert (moved.outcome, moved.issue) == ("moved", None)
+    fake.queue(path, _moved(repo_id))
+    assert (await github_issues.lookup(_inst(), REPO, 5, repo_id=repo_id)).outcome == "renamed"
+    # Never followed: one request each.
+    assert fake.paths().count(path) == 4
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        httpx.Response(301, headers={"location": "https://api.github.com/repos/acme/web/issues/5"}),
+        httpx.Response(
+            301, headers={"location": "https://evil.example.com/repositories/9/issues/1"}
+        ),
+        httpx.Response(
+            301, headers={"location": "https://api.github.com:8443/repositories/9/issues/1"}
+        ),
+        httpx.Response(500),
+        httpx.Response(403, json={"message": "Forbidden"}),
+        httpx.Response(200, json=["not", "an", "issue"]),
+    ],
+)
+async def test_any_other_answer_to_an_issue_s_lookup_raises(
+    fake: FakeGitHub, answer: httpx.Response
+) -> None:
+    fake.issue(REPO, 5, updated=3)
+    fake.queue(f"/repos/{REPO}/issues/5", answer)
+    with pytest.raises(github_issues.VendorError) as failed:
+        await github_issues.lookup(_inst(), REPO, 5, repo_id=fake.repos[REPO].repo_id)
+    assert not isinstance(failed.value, github_issues.NotFound)
+
+
+async def test_a_lookup_s_rate_limit_and_refused_token_raise_as_such(fake: FakeGitHub) -> None:
+    path = f"/repos/{REPO}/issues/5"
+    fake.queue(path, httpx.Response(429, headers={"retry-after": "30"}))
+    with pytest.raises(github_issues.RateLimited):
+        await github_issues.lookup(_inst(), REPO, 5, repo_id=1000)
+    fake.queue(path, httpx.Response(401, json={"message": "Bad credentials"}))
+    with pytest.raises(github_issues.CredentialRefused):
+        await github_issues.lookup(_inst(), REPO, 5, repo_id=1000)
 
 
 # -- the upstream budget ---------------------------------------------------------------------

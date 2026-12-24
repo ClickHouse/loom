@@ -50,9 +50,9 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-from server.core import label_scope, request_work
+from server.core import label_scope
 from server.core.background import gather_or_cancel
-from server.core.ch import set_query_tag, stops_when_cut
+from server.core.ch import query_step_tag, stops_when_cut
 from server.core.repo_base import _default_client
 from server.knowledge.app import bm25 as knowledge_bm25
 from server.knowledge.app import copy_freshness, coverage_tally, search
@@ -835,15 +835,16 @@ async def _cut_rows(reads: _Postings) -> list[dict[str, Any]]:
     """The chunks of the namespaces the request's audience cut, which a postings ranking
     does not read, ranked from their text over the ranking's first window under the
     request's scope over those namespaces alone, whatever the state of their copies, and
-    selecting `aud_held`, under a query tag of its own. It raises when it fails, and its
-    statement stops when its task is cancelled (`stops_when_cut`)."""
-    set_query_tag("knowledge.search.audience_count")
+    selecting `aud_held`, under the request's query tag with a step of its own
+    (`query_step_tag`). It raises when it fails, and its statement stops when its task is
+    cancelled (`stops_when_cut`)."""
     cut = reads.q.audience_withheld
     held = copy_freshness.Withheld(audience=frozenset(cut))
-    scope, common = await search.cut_where(
-        dataclasses.replace(reads.q, namespaces=cut, audience_withheld=())
-    )
-    return await _held_ranked(reads, held, scope, common)
+    with query_step_tag("audience_count"):
+        scope, common = await search.cut_where(
+            dataclasses.replace(reads.q, namespaces=cut, audience_withheld=())
+        )
+        return await _held_ranked(reads, held, scope, common)
 
 
 async def _held_ranked(
@@ -1010,28 +1011,18 @@ _DESCRIPTIONS = {
     "by what ranked them (postings|text)",
     "loom.knowledge.lexical_page_short": "Lexical pages of knowledge.search returned short: "
     "the postings ranked more ids without a row than the windows of one search read",
-    "loom.search.lexical_capped": "Searches whose keyword ranking read a sample: a needed "
-    "word held more postings in a namespace than knowledge_bm25_capped_blocks_max blocks",
 }
 
 
-def _add(
-    name: str,
-    n: int,
-    attributes: dict[str, str] | None = None,
-    *,
-    meter: str = "loom.knowledge",
-    unit: str = "1",
-) -> None:
-    """Add `n` to the counter `<meter>.<name>`, made in `unit` the first time. Never
-    raises."""
-    counter = f"{meter}.{name}"
+def _add(name: str, n: int, attributes: dict[str, str] | None = None) -> None:
+    """Add `n` to the counter `loom.knowledge.<name>`. Never raises."""
+    counter = f"loom.knowledge.{name}"
     try:
         if counter not in _COUNTERS:
             from opentelemetry import metrics as _metrics
 
-            _COUNTERS[counter] = _metrics.get_meter(meter).create_counter(
-                name=counter, description=_DESCRIPTIONS[counter], unit=unit
+            _COUNTERS[counter] = _metrics.get_meter("loom.knowledge").create_counter(
+                name=counter, description=_DESCRIPTIONS[counter], unit="1"
             )
         _COUNTERS[counter].add(n, attributes=attributes)
     except Exception:  # noqa: BLE001 — telemetry must never fail the search
@@ -1059,11 +1050,3 @@ def _count_ranked(method: str, namespaces: int) -> None:
 def _count_short() -> None:
     """One `loom.knowledge.lexical_page_short` count."""
     _add("lexical_page_short", 1)
-
-
-def count_lexical_capped() -> None:
-    """One `loom.search.lexical_capped` count for the request: a search whose keyword
-    ranking read a sample of a namespace's postings, counted once however many of the
-    request's searches did (`request_work.count_once`). Never raises."""
-    if request_work.count_once("loom.search.lexical_capped"):
-        _add("lexical_capped", 1, meter="loom.search", unit="{search}")

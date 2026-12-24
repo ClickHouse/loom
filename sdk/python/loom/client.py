@@ -3083,12 +3083,38 @@ class MemoryOps:
             "_ops.MemoryChainOutput", await self._agent.call("memory.chain", body, **options)
         )
 
+    async def change_request_decide(
+        self, body: _ops.MemoryChangeRequestDecideBody | None = None, /, **options: Any
+    ) -> _ops.MemoryChangeRequestDecideOutput:
+        """`memory.change_request_decide`."""
+        return cast(
+            "_ops.MemoryChangeRequestDecideOutput",
+            await self._agent.call("memory.change_request_decide", body, **options),
+        )
+
+    async def change_requests(
+        self, body: _ops.MemoryChangeRequestsBody | None = None, /, **options: Any
+    ) -> _ops.MemoryChangeRequestsOutput:
+        """`memory.change_requests`."""
+        return cast(
+            "_ops.MemoryChangeRequestsOutput",
+            await self._agent.call("memory.change_requests", body, **options),
+        )
+
     async def changes(
         self, body: _ops.MemoryChangesBody | None = None, /, **options: Any
     ) -> _ops.MemoryChangesOutput:
         """`memory.changes`."""
         return cast(
             "_ops.MemoryChangesOutput", await self._agent.call("memory.changes", body, **options)
+        )
+
+    async def clean_up(
+        self, body: _ops.MemoryCleanUpBody | None = None, /, **options: Any
+    ) -> _ops.MemoryCleanUpOutput:
+        """`memory.clean_up`."""
+        return cast(
+            "_ops.MemoryCleanUpOutput", await self._agent.call("memory.clean_up", body, **options)
         )
 
     async def clear(
@@ -3438,6 +3464,15 @@ class MemoryOps:
         """`memory.move`."""
         return cast("_ops.MemoryMoveOutput", await self._agent.call("memory.move", body, **options))
 
+    async def move_to_team(
+        self, body: _ops.MemoryMoveToTeamBody | None = None, /, **options: Any
+    ) -> _ops.MemoryMoveToTeamOutput:
+        """`memory.move_to_team`."""
+        return cast(
+            "_ops.MemoryMoveToTeamOutput",
+            await self._agent.call("memory.move_to_team", body, **options),
+        )
+
     async def outcome(
         self, body: _ops.MemoryOutcomeBody | None = None, /, **options: Any
     ) -> _ops.MemoryOutcomeOutput:
@@ -3669,6 +3704,15 @@ class MemoryOps:
         """`memory.statuses`."""
         return cast(
             "_ops.MemoryStatusesOutput", await self._agent.call("memory.statuses", body, **options)
+        )
+
+    async def suggest_change(
+        self, body: _ops.MemorySuggestChangeBody | None = None, /, **options: Any
+    ) -> _ops.MemorySuggestChangeOutput:
+        """`memory.suggest_change`."""
+        return cast(
+            "_ops.MemorySuggestChangeOutput",
+            await self._agent.call("memory.suggest_change", body, **options),
         )
 
     async def suggestion_decide(
@@ -4920,6 +4964,22 @@ class SessionOps:
         return cast(
             "_ops.SessionBriefSaveOutput",
             await self._agent.call("session.brief_save", body, **options),
+        )
+
+    async def list(
+        self, body: _ops.SessionListBody | None = None, /, **options: Any
+    ) -> _ops.SessionListOutput:
+        """`session.list`."""
+        return cast(
+            "_ops.SessionListOutput", await self._agent.call("session.list", body, **options)
+        )
+
+    async def receipt(
+        self, body: _ops.SessionReceiptBody | None = None, /, **options: Any
+    ) -> _ops.SessionReceiptOutput:
+        """`session.receipt`."""
+        return cast(
+            "_ops.SessionReceiptOutput", await self._agent.call("session.receipt", body, **options)
         )
 
 

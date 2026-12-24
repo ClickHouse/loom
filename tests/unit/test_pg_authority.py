@@ -20,6 +20,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from clickhouse_connect.driver.exceptions import DatabaseError
@@ -34,6 +35,7 @@ from server.memory.api.models_bulk import MemoryBulkSetOutput
 from server.memory.app import pg_admission
 from server.memory.domain.fact_scope import EVERYWHERE_KEY
 from server.memory.domain.redaction_lineage import REDACTED_VALUE
+from server.memory.domain.search_types import hit_row_key
 from server.memory.store import pg_memory
 from server.memory.store.pg_publish import ClaimExpired
 from server.memory.store.rows import MemoryRow, _hydrate, identity_key
@@ -1557,13 +1559,16 @@ async def test_a_postgres_batch_catches_up_to_the_generation_after_its_lookups(
     async def verdicts(*a: Any, **kw: Any) -> dict[int, Any]:
         return {}
 
+    async def settled(*a: Any) -> None:
+        return None
+
     monkeypatch.setattr(settings, "pg_admission_gap_rows", 5)
     monkeypatch.setattr(bulk_set.pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_memory, "generation", generation)
     monkeypatch.setattr(pg_memory, "capture", capture)
     monkeypatch.setattr(pg_admission, "wait_searchable", wait_searchable)
     monkeypatch.setattr(bulk_set, "_bulk_conflict_verdicts", verdicts)
-    monkeypatch.setattr(bulk_set, "_apply_verdicts", lambda *a: None)
+    monkeypatch.setattr(bulk_set, "_apply_verdicts", settled)
 
     state = _BulkWriteState()
     state.generations = {("o", "*"): 3, ("o", "n"): 8}
@@ -2784,6 +2789,7 @@ async def test_a_stale_hit_is_replaced_from_the_remainder_and_left_off_the_next_
         final_hits=page,
         page_tail=tail,
         candidates_total=9,
+        candidate_notes={hit_row_key(h) for h in (page[0], page[1], tail[0])},
         stale_dropped=0,
         actual_work={},
     )
@@ -2792,6 +2798,7 @@ async def test_a_stale_hit_is_replaced_from_the_remainder_and_left_off_the_next_
     # left off the remainder and the total. Every stale row read is counted.
     assert [h.memory_key for h in kept] == ["p1", "p3", "chunk:s:0", "t2"]
     assert ctx.stale_dropped == 3 and ctx.candidates_total == 6
+    assert ctx.candidate_notes == {hit_row_key(page[0])}
     assert [h.memory_key for h in ctx.page_tail] == ["t4", "t5"]
 
 
@@ -3075,7 +3082,9 @@ async def test_a_namespace_named_like_a_policy_scope_is_refused(namespace: str) 
 
     row = {"org": "o", "namespace": namespace, "memory_key": "k", "memory_id": str(uuid.uuid4())}
     with pytest.raises(ValidationError):
-        await pg_memory.commit_versions([row], [{}], writer="human:test", rules={})
+        await pg_memory.commit_versions(
+            [row], [{}], writer="human:test", rules={}, protection=frozenset()
+        )
 
 
 def test_a_page_parked_under_clickhouse_carries_revision_without_chunk_identity() -> None:
@@ -3546,7 +3555,9 @@ async def test_a_commit_does_not_queue_for_its_refusal_locks_and_bounds_its_othe
         "version": 1,
     }
     with pytest.raises(_Stop):
-        await pg_memory.commit_versions([row], [{}], writer="human:test", rules={})
+        await pg_memory.commit_versions(
+            [row], [{}], writer="human:test", rules={}, protection=frozenset()
+        )
     lock = "SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 0))"
     tried = [refusals._scope("namespace", "o", "n"), refusals._scope("user_erasure", "o", "-")]
     assert first == [
@@ -3697,6 +3708,7 @@ async def test_the_ledger_describes_the_page_the_authority_left(
         final_hits=[_hit("kept"), _hit("gone")],
         page_tail=[],
         candidates_total=2,
+        candidate_notes=set(),
         stale_dropped=0,
         actual_work={"candidates_total": 2, "items_by_source": {"fact": 2}},
     )
@@ -3724,6 +3736,7 @@ async def test_a_stale_row_only_in_the_tail_still_lowers_the_ledgers_total(
         final_hits=[_hit("kept")],
         page_tail=[_hit("gone")],
         candidates_total=2,
+        candidate_notes=set(),
         stale_dropped=0,
         actual_work={"candidates_total": 2},
     )
@@ -4688,7 +4701,7 @@ async def test_a_verdict_linking_an_erased_memory_is_reached_again(
     admission = pg_memory.Admission(gap_check=lambda rows: True)
     with pytest.raises(pg_memory.PeerErased):
         await pg_memory.commit_versions(
-            [row], [{}], writer="human:test", rules={}, admission=admission
+            [row], [{}], writer="human:test", rules={}, protection=frozenset(), admission=admission
         )
     assert asked == [[uuid.UUID(own)], [uuid.UUID(erased)]]
 
@@ -6742,7 +6755,7 @@ async def test_a_restore_commits_in_batches_and_leaves_a_pending_rest_to_the_wor
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(settings, "pg_restore_batch_rows", 2)
     monkeypatch.setattr(snapshot_rows.store, "insert_memory_versions", _insert)
-    assert await snapshot_rows.insert_version_rows([{}] * 7, ch=None) is True
+    assert await snapshot_rows.insert_version_rows([{}] * 7, ch=None) == (True, 0)
     assert calls == [(2, True), (2, True), (2, False), (1, False)]
 
 
@@ -6885,10 +6898,10 @@ async def test_a_snapshot_under_postgres_reads_the_authoritys_heads(
 
     pages = [
         [
-            {"created_at": datetime(2026, 1, 2), "k": 2},
-            {"created_at": datetime(2026, 1, 1), "k": 1},
+            {"namespace": "n", "created_at": datetime(2026, 1, 2), "k": 2},
+            {"namespace": "n", "created_at": datetime(2026, 1, 1), "k": 1},
         ],
-        [{"created_at": datetime(2026, 1, 3), "k": 3}],
+        [{"namespace": "n", "created_at": datetime(2026, 1, 3), "k": 3}],
         [],
     ]
     asked: list[Any] = []
@@ -8478,11 +8491,11 @@ async def test_a_commit_owes_the_retirement_from_the_head_it_locks(
     monkeypatch.setattr(pg, "transaction", _transaction)
     high = {**row, "memory_type": "semantic", "sensitivity": "high"}
     committed = await pg_memory.commit_versions(
-        [high], [{}], writer="human:test", rules={}, admission=admission
+        [high], [{}], writer="human:test", rules={}, protection=frozenset(), admission=admission
     )
     assert committed.targets[0] & pg_memory.OLD_VECTORS
     committed = await pg_memory.commit_versions(
-        [{**high, "sensitivity": ""}], [{}], writer="human:test", rules={}
+        [{**high, "sensitivity": ""}], [{}], writer="human:test", rules={}, protection=frozenset()
     )
     assert not committed.targets[0] & pg_memory.OLD_VECTORS
 
@@ -8554,7 +8567,7 @@ async def _commit_on(
         row = {"org": "o", "namespace": ns, "agent": "a", "user_id": "-", "session_id": "-"}
         rows.append(row | {"memory_key": "k", "memory_id": str(uuid.uuid4()), "version": 1})
     return await pg_memory.commit_versions(
-        rows, [{}] * len(rows), writer="human:test", rules={}, **kwargs
+        rows, [{}] * len(rows), writer="human:test", rules={}, protection=frozenset(), **kwargs
     )
 
 
@@ -9148,6 +9161,8 @@ async def test_a_commits_audit_row_names_the_caller_not_the_rows_earlier_writer(
     async def _commit_versions(rows: Any, audit_rows: Any, **_: Any) -> Any:
         audits.extend(audit_rows)
 
+    # The memory protection judges a tombstone too, so the commit takes the generations.
+    monkeypatch.setattr(pg_memory, "policy_generations", AsyncMock(return_value={}))
     monkeypatch.setattr(pg_memory, "commit_versions", _commit_versions)
     row = {"org": "o", "namespace": "n", "memory_key": "k", "memory_id": "m", "version": 2}
     row |= {"actor": "user:earlier", "tombstoned_at": datetime(2026, 1, 1)}

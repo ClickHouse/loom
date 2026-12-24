@@ -852,7 +852,8 @@ class CodeCatchUpOutput(AudienceEcho):
     # Why it is not: `not_requested` (no `remember`), `receipts_off`, `replicas_behind`
     # (a replica one release behind cannot erase it yet; run again later),
     # `nothing_returned` (no pull request listed), `already_past` (your position here is
-    # past it and stays) or `write_failed` (the list is served all the same).
+    # past it and stays) or `write_failed` (the position could not be confirmed and may
+    # have been kept; the list is served all the same).
     remember_cause: Literal[
         "",
         "not_requested",
@@ -872,6 +873,11 @@ class CodeCatchUpOutput(AudienceEcho):
     namespace: str = ""
     # Id of this call's trace row; pass it to `code.outcome`.
     trace_run_id: str = ""
+    # Off the wire: each run decision the listed pull requests list, by the (run id,
+    # namespace, key) its `via: run` ref names, as (the namespace that holds the row, the
+    # version of the head its record was read with), kept as it is listed, for the refs'
+    # read receipts: a pull request's runs are listed without their decisions.
+    _run_decisions: dict[tuple[str, str, str], tuple[str, int]] = PrivateAttr(default_factory=dict)
 
 
 class CodeSymbolHistoryInput(_CodeIdentity, ReplyResume, PerItemInput, AudienceInput):

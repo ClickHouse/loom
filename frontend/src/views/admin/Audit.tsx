@@ -29,7 +29,8 @@ import { oneOf } from "../../lib/oneOf";
 import { usePageTab } from "../../lib/usePageTab";
 import { useUrlParam } from "../../lib/useUrlParam";
 import { sharedHealth } from "../../lib/sharedReads";
-import { canSeeReads, hasOrgAdminClaim } from "../../lib/role";
+import { canSeeReads } from "../../lib/namespaceUpdate";
+import { hasOrgAdminClaim } from "../../lib/role";
 import { NO_NAMESPACE_PICKED, useNamespaceRoleRead } from "../../lib/namespaceRole";
 import { callReason, roleReason } from "../../lib/callReason";
 import { parseChTime } from "../../lib/chTime";
@@ -277,6 +278,8 @@ export function summarize(event_type: string, subject: Record<string, unknown>, 
       return s("cause") === "retention"
         ? "Older messages removed from a thread for retention"
         : "Document rewritten by a speaker erasure";
+    case "governance.restore_not_reapplied":
+      return restoreNotReapplied(subject, s);
     case "erasure.suppressions_remove":
       // `removed: false`: the entry was already removed, and the call changed nothing.
       return subject["removed"] === false ? "Words-kept-out entry already removed" : "Words-kept-out entry removed";
@@ -309,6 +312,32 @@ export function summarize(event_type: string, subject: Record<string, unknown>, 
       return hint ? `${label} — ${hint}` : label;
     }
   }
+}
+
+/** A widening change a restore did not re-apply: the change in the event's own words, the
+ *  ids it names and what makes it again. The subject holds ids and those words, never a
+ *  value, so nothing else is read from it. The redo text marks op names as code (`op`),
+ *  which a line of plain text prints bare. */
+function restoreNotReapplied(subject: Record<string, unknown>, s: (k: string) => string): string {
+  const ids = isRecord(subject["ids"])
+    ? Object.entries(subject["ids"])
+        .filter(([, v]) => typeof v === "string")
+        .map(([k, v]) => `${k} ${String(v)}`)
+        .join(", ")
+    : "";
+  const control = s("control");
+  const how = s("redo").replaceAll("`", "");
+  const redo = control && control !== "—" ? `Redo in ${control}: ${how}` : `Redo: ${how}`;
+  const notes = [
+    // The restored row could not be read by its key: the change may still be held.
+    subject["checked"] === false ? "not checked: confirm before redoing" : "",
+    s("superseded_by") ? "superseded by a later restriction; do not redo" : "",
+    s("reverses") ? `reverses ${s("reverses")}` : "",
+    // Filed on the org: the namespace it was made in was not restored, and is not named.
+    subject["namespace_missing"] === true ? "its namespace was not restored" : "",
+  ].filter(Boolean);
+  const named = ids ? ` (${ids})` : "";
+  return `Not re-applied after a restore: ${s("label")}${named}. ${redo}${notes.length ? `. ${notes.join("; ")}` : ""}`;
 }
 
 /** A slack source's attested add, channels added or channels read again, or its opt-out

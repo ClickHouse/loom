@@ -48,10 +48,10 @@ def _stub_projections(monkeypatch: pytest.MonkeyPatch) -> None:
 
     import server.identity.app.namespace_ontology as ont
 
-    async def _cold(org, ns):
-        return {}
+    async def _cold(org, ns, **_):
+        return None  # the vocabulary unread: no notes, no fold
 
-    monkeypatch.setattr(ont, "load_namespace_ontology", _cold)
+    monkeypatch.setattr(ont, "snapshot_or_none", _cold)
 
 
 def _input() -> MemorySetFromMessagesInput:

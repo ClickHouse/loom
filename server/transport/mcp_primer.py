@@ -13,6 +13,7 @@ This module renders them and answers `prompts/*` and `resources/*`;
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 import uuid
@@ -21,15 +22,19 @@ from typing import Any
 from server.auth import bot_flags
 from server.auth.fanout import knowledge_search_reads_collections
 from server.auth.jwt import AuthorizationClaims
+from server.code.app.call_identity import code_call_identity
+from server.code.app.common import record_code_connection
 from server.code.domain.scope import current_code_scope
 from server.core import request_work
+from server.core.ch import stops_when_cut
 from server.core.errors import AuthInsufficientError
 from server.core.listed_names import quoted_name
 from server.core.request_ids import bind_request
 from server.memory.domain.prompt_fence import UNTRUSTED_NOTE
+from server.observability import invocation
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.operations.toolsets import resolve_toolset, toolset_parts
-from server.transport._common import begin_call
+from server.transport import code_answers
 from server.transport.mcp_config import (
     _LOOM_PRIMER_RESOURCE_URI,
     _LOOM_PROMPT_NAME,
@@ -217,7 +222,6 @@ async def _render_primer_and_emit(
     line for it. Shared by the `loom` prompt and the loom_activate tool so
     picker- and tool-driven activations record identically in cost/audit."""
     request_id = str(uuid.uuid4())
-    begin_call()  # a batch's earlier entry leaves nothing on this row
     bind_request(op_name, request_id)
     started = request_work.request_began()
     defaults = await _caller_defaults(auth, client_name)
@@ -396,43 +400,36 @@ async def _profile_section(auth: Any, defaults: dict[str, Any] | None) -> str:
     """The caller's authored profile sections, fenced, for the end of the primer; ""
     when the default workspace has none or the render fails. Inlined because a "call
     profile.render at conversation start" nudge does not fire reliably. The render runs
-    as the caller, under the token's read scope: a token pinned to one user gets that
-    user's sections and the namespace's own, and one whose scope needs a user or a
-    session the handshake cannot name gets none, and nor does a caller whose profile the
-    primer withholds (`profile_withheld`)."""
+    as the token `mcp._dispatch_request` bound, `auth`, under its read scope: a token
+    pinned to one user gets that user's sections and the namespace's own, and one whose
+    scope needs a user or a session the handshake cannot name gets none, and nor does a
+    caller whose profile the primer withholds (`profile_withheld`)."""
     if not (defaults and defaults["namespace"]) or profile_withheld(auth):
         return ""
     try:
-        from server.auth.context import current_auth_var
         from server.identity.app.namespace_classification import is_restricted
         from server.identity.app.restricted_access import note_restricted_access
         from server.memory.api.models_profile import ProfileRenderInput
         from server.memory.app.profile import handle_profile_render
 
-        # The render resolves its read scope from the bound token, as `profile.render`
-        # does, and the note's row reads its token_id column.
-        bound = current_auth_var.set(auth)
-        try:
-            # fills the snapshot the row reads; no gate classified this default
-            if auth is not None and await is_restricted(defaults["org"], defaults["namespace"]):
-                await note_restricted_access(
-                    auth,
-                    op="mcp.primer",
-                    org=defaults["org"],
-                    namespace=defaults["namespace"],
-                    transport="mcp",
-                )
-            rendered_out = await handle_profile_render(
-                ProfileRenderInput(
-                    org=defaults["org"],
-                    namespace=defaults["namespace"],
-                    agent=defaults.get("agent", "claude-desktop"),
-                    format="xml",
-                    scope="namespace",
-                )
+        # fills the snapshot the row reads; no gate classified this default
+        if auth is not None and await is_restricted(defaults["org"], defaults["namespace"]):
+            await note_restricted_access(
+                auth,
+                op="mcp.primer",
+                org=defaults["org"],
+                namespace=defaults["namespace"],
+                transport="mcp",
             )
-        finally:
-            current_auth_var.reset(bound)
+        rendered_out = await handle_profile_render(
+            ProfileRenderInput(
+                org=defaults["org"],
+                namespace=defaults["namespace"],
+                agent=defaults.get("agent", "claude-desktop"),
+                format="xml",
+                scope="namespace",
+            )
+        )
     except Exception:  # noqa: BLE001 — the primer ships without the profile when the classification or the render fails
         return ""
     if rendered_out.section_count == 0:
@@ -700,17 +697,62 @@ async def _emit_initialize_event(auth: Any, client_name: str | None) -> None:
         log.warning("initialize ledger row failed (non-fatal): %s", e)
 
 
+# not a setting: what reading the caller's repositories may add to the handshake
+_CONNECTION_WAIT_S = 1.0
+
+
+async def _code_connection(
+    auth: Any, toolset: str | None, schema_profile: str | None
+) -> tuple[str, str]:
+    """`code_answers.connection_binding` of a verified caller's connection that lists code
+    tools: the binding to count, and what its instructions say. ("", "") for any other, for
+    the assistant's, whose primer says how its calls name a namespace, and where its reads
+    fail or outlast `_CONNECTION_WAIT_S`. A caller that answers an audience is told of no
+    repository, as it gets no profile (`profile_withheld`)."""
+    if (
+        auth is None
+        or _reads_nothing(auth)
+        or plugin_plane(schema_profile) == "memory"
+        or assistant_connection(toolset)
+        or not any(op.name.startswith("code.") for op in listed_ops(toolset))
+    ):
+        return "", ""
+    try:
+        with stops_when_cut():
+            async with asyncio.timeout(_CONNECTION_WAIT_S):
+                return await code_answers.connection_binding(
+                    auth, for_audience=profile_withheld(auth)
+                )
+    except Exception as e:  # noqa: BLE001 — the handshake never fails on its repository
+        log.warning("the connection's repository is unread: %s: %s", type(e).__name__, e)
+        return "", ""
+
+
+def count_code_connection(binding: str, client_name: str | None) -> None:
+    """Count an `initialize` in `loom.code.connections`, by the client its header declares,
+    as its calls are counted, else the one it names; none with no `binding`."""
+    if not binding:
+        return
+    named = invocation.declared("client") or _client_name_to_agent(client_name)
+    # No call is in flight, and a client this does not know is one over MCP.
+    with invocation.bind({"transport": "mcp"}):
+        client = code_call_identity(body_client=named).client
+    record_code_connection(client, binding)
+
+
 async def _initialize_instructions(
     auth: Any,
     toolset: str | None = None,
     *,
     schema_profile: str | None = None,
     client_name: str | None = None,
+    code_line: str = "",
 ) -> str:
     """Session-start instructions for the `initialize` result: the rules, the
-    code scope, the workspace, then the profile. Coding connections use fixed
-    wording for implicit scopes and read usage hints during the session. Other
-    connections also get their current mentor hint. A connection that lists the
+    code scope or what a connection with none is told of its repository
+    (``code_line``, from `_code_connection`), the workspace, then the profile. Coding
+    connections use fixed wording for implicit scopes and read usage hints during the
+    session. Other connections also get their current mentor hint. A connection that lists the
     code plane (`code_only_listing`) carries no memory, workspace or `loom_op` text,
     and a coding-agent plugin's (`_plugin_instructions`) one paragraph, since its
     hooks carry the routing and the context tools a `context` part keeps carry
@@ -746,6 +788,8 @@ async def _initialize_instructions(
             else f"\n\n**Code index scope for this connection:** `{scope[0]}/{scope[1]}` — "
             "applied to every loom_code_* call that names no namespace."
         )
+    elif code_line:
+        scope_line = f"\n\n{code_line}"
     # A coding client needs the workspace name only when it must pass one, and the
     # code plane never must: its calls fill in a namespace they leave out, and
     # `loom_search` takes none.
@@ -961,7 +1005,7 @@ async def _mentor_line(
         from server.identity.domain.read_scope import resolve_read_filters
         from server.insights.app import mentor as _mentor
 
-        # The handshake binds no request, so the token alone answers. A token whose
+        # The handshake names no user or session, so the token alone answers. A token whose
         # scope does not resolve raises here and gets no line.
         token_scope = resolve_read_filters(requested=None, user_id=None, session_id=None, auth=auth)
         if token_scope.narrowed:

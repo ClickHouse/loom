@@ -40,6 +40,11 @@ from server.tracker.domain.sources import SOURCE_NAME_RE
 # The kinds a source may be. Each has a config parser here and a probe in
 # `server.knowledge.app.source_probes`.
 KINDS = ("gdrive", "github", "linear", "notion", "recording", "slack")
+# The kind a worker source's row and listings carry (`wire_kind`).
+WORKER_KIND = "mcp"
+# Every kind a source row carries and a search's `kinds` selects sources by: a key kind
+# may take none of them.
+ROW_KINDS: frozenset[str] = frozenset((*KINDS, WORKER_KIND))
 # The kind whose items are chat channels, each a container of its own copies.
 CHAT_KIND = "slack"
 
@@ -88,6 +93,10 @@ LINEAR_DATA_SETS = ("issues", "projects", "project_updates", "documents", "custo
 LINEAR_DEFAULT_INCLUDE = LINEAR_DATA_SETS[:-1]
 # A page store's page and database ids, together, at most.
 MAX_PAGE_STORE_IDS = 20  # not a setting: the add op's wire contract, few enough to probe each
+# A page store source's exclusion items (`exclude_data_source`, `exclude_creator`), at most.
+MAX_NOTION_EXCLUSIONS = 100  # not a setting: the add and update ops' wire contract
+# A page store's item types that keep pages out of a workspace item's reading.
+NOTION_EXCLUSIONS = ("exclude_data_source", "exclude_creator")
 
 # The title a recording turn gives a transcript from its listing (source_sync_recording),
 # which names the meeting: "Meeting <id> <YYYY-MM-DD HH:MM> UTC".
@@ -195,6 +204,11 @@ SOURCE_PAUSE_MIGRATION = 365
 # is turned on only once every live process runs it: an older build's mining leg would
 # mine every read channel at once, whatever its notice said.
 SLACK_MINING_NOTICE_MIGRATION = 359
+# The migration whose build first reads a page store source's `workspace` item and its
+# exclusions (`NOTION_EXCLUSIONS`). Such a source is added or changed only once every live
+# process runs it: an older build would read it as a source with no page or database, and
+# a full turn of it would retire every copy the source holds.
+NOTION_WORKSPACE_MIGRATION = 378
 # A follow item's patterns: a channel name's characters, `*` and `?`, and no class.
 MAX_FOLLOW_GLOBS = 20  # not a setting: the add and update ops' wire contract
 MAX_GLOB_CHARS = 100  # not a setting: the add and update ops' wire contract
@@ -224,7 +238,15 @@ ITEM_FIELDS: dict[str, dict[str, frozenset[str]]] = {
         "filter": frozenset({"name_contains", "kinds", "modified_after", "in"}),
     },
     "github": {"repository": frozenset({"id", "owner", "name", *IGNORE_LISTS})},
-    "notion": {"page": frozenset({"id"}), "database": frozenset({"id"})},
+    "notion": {
+        "page": frozenset({"id"}),
+        "database": frozenset({"id"}),
+        "workspace": frozenset(),
+        # A data source's id, or a page-store link to it, stored as its dashed id.
+        "exclude_data_source": frozenset({"id"}),
+        # A person's or an integration's id (a dashed UUID).
+        "exclude_creator": frozenset({"id"}),
+    },
     "linear": {
         "project": frozenset({"id", "slug_id"}),
         "team": frozenset({"id", "key", "include"}),
@@ -317,6 +339,7 @@ DOCUMENT_MAPS = frozenset(
         "file_waits",
         "pictures_checked",
         "child_pages",
+        "data_sources",
         "worker_copies",
         "rolling_purge_below",
         "rolling_expired",
@@ -508,18 +531,25 @@ def same_address_copies(source_uris: Iterable[str], registrations: Iterable[str]
     return sorted({mirror_uri(address, sid) for address in addresses for sid in ids} - own)
 
 
+def copy_tag(src: KnowledgeSource) -> str:
+    """The tag that marks the source's documents its own: `source-id:<id>` for a mirrored
+    source, `source:<name>` for any other."""
+    if src.access == MIRRORED_ACCESS:
+        return source_id_tag(src.source_id)
+    return source_tag(src.name)
+
+
 def home(src: KnowledgeSource) -> tuple[str, str]:
-    """Where the source's documents live and the tag that marks them its own: the
-    namespace and `source:<name>`, or for a mirrored source its mirror and
-    `source-id:<id>`. ValueError for an `access` this build does not know, or a
-    mirrored source whose mirror is not known."""
+    """Where the source's documents live and the tag that marks them its own
+    (`copy_tag`): the namespace, or for a mirrored source its mirror. ValueError for an
+    `access` this build does not know, or a mirrored source whose mirror is not known."""
     if src.access == NAMESPACE_ACCESS:
-        return src.namespace, source_tag(src.name)
+        return src.namespace, copy_tag(src)
     if src.access != MIRRORED_ACCESS:
         raise ValueError("a source's access is not one this build knows")
     if not src.mirror:
         raise ValueError("a mirrored source's mirror is not known")
-    return src.mirror, source_id_tag(src.source_id)
+    return src.mirror, copy_tag(src)
 
 
 def has_home(src: KnowledgeSource) -> bool:
@@ -548,6 +578,26 @@ def backfill_state_at(src: KnowledgeSource) -> tuple[str, str]:
     namespace, _tag = home(src)
     who = src.source_id if src.access == MIRRORED_ACCESS else src.name
     return namespace, BACKFILL_KEY_PREFIX + who
+
+
+# The re-derivation's state of a source, which its turn lease holder writes, and the
+# cancel or resume a namespace admin writes beside it (`item_derive_keys`).
+DERIVE_KEY_PREFIX = "item_derive:"
+DERIVE_CONTROL_PREFIX = "item_derive_control:"
+# The key of the alias catch-up's row of a namespace, and of its org row (namespace '').
+DERIVE_ALIASES_KEY = "item_derive_aliases"
+# The key of the alias repair's row of the namespace a check cut short stopped in: the
+# last address it reached there, under that namespace, so the namespace's erasure
+# deletes it.
+DERIVE_ALIAS_REPAIR_KEY = "item_derive_alias_repair"
+
+
+def item_derive_keys(src: KnowledgeSource) -> tuple[str, str]:
+    """The `loom.code_index_state` keys of the re-derivation's state and control rows for
+    `src`, which live where its copies do (`home`): by name, or for a mirrored source,
+    whose addresses are its mirror's, by id, as its turn backfill's."""
+    who = src.source_id if src.access == MIRRORED_ACCESS else src.name
+    return DERIVE_KEY_PREFIX + who, DERIVE_CONTROL_PREFIX + who
 
 
 def source_tags(tags: list[str]) -> set[str]:
@@ -647,7 +697,7 @@ def _page_store_ids(config: dict[str, Any], key: str) -> list[str]:
         raise BadConfigError(f"config.{key}: a list of ids")
     ids: list[str] = []
     for value in raw:
-        normal = _page_store_id(value) if isinstance(value, str) else ""
+        normal = page_store_id(value) if isinstance(value, str) else ""
         if not normal:
             raise BadConfigError(f"config.{key}: {shown(value)} is not an id (32 hex digits)")
         if normal not in ids:
@@ -655,7 +705,7 @@ def _page_store_ids(config: dict[str, Any], key: str) -> list[str]:
     return ids
 
 
-def _page_store_id(value: str) -> str:
+def page_store_id(value: str) -> str:
     """The dashed lower-case form of an id given with or without dashes, or ""."""
     hexes = value.strip().lower().replace("-", "")
     if not re.fullmatch(r"[0-9a-f]{32}", hexes):
@@ -731,6 +781,11 @@ def item_bounds(kind: str) -> str:
         return (
             f"1 to {MAX_PROJECTS} project items, 1 to {MAX_TEAMS} team items or one workspace item"
         )
+    if kind == "notion":
+        return (
+            f"1 to {MAX_PAGE_STORE_IDS} page and database items, or one workspace item with up "
+            f"to {MAX_NOTION_EXCLUSIONS} exclusion items"
+        )
     return f"1 to {max_items(kind)} items"
 
 
@@ -746,6 +801,9 @@ def check_item_counts(kind: str, items: Sequence[Mapping[str, Any]], where: str)
     a tracker source's projects, teams and workspace each up to their own bound
     (`LINEAR_ITEM_BOUNDS`), any other kind's items up to `max_items` in all. Before short
     ids resolve the count is a lower bound (`named_count`)."""
+    if kind == "notion":
+        # Exclusions count against their own bound (`notion_item_rules`).
+        items = [i for i in items if i.get("type") not in NOTION_EXCLUSIONS]
     if kind != "linear":
         if named_count(items) > max_items(kind):
             raise BadConfigError(f"{where}: at most {max_items(kind)} items for a {kind} source")
@@ -775,6 +833,33 @@ def check_tracker_items(items: Sequence[Mapping[str, Any]], *, credential_mode: 
     if {"team", "workspace"} <= types:
         raise BadConfigError(
             "a workspace item reads every team the credential sees; remove the team items"
+        )
+
+
+def notion_item_rules(items: Sequence[Mapping[str, Any]], *, credential_mode: str) -> None:
+    """BadConfigError for page store items no source reads together: more than one
+    workspace item, a workspace item beside pages or databases, an exclusion with no
+    workspace item, more than MAX_NOTION_EXCLUSIONS exclusions, no item that reads pages,
+    or a workspace item or an exclusion on a source that does not hold its own token."""
+    types = [str(i.get("type") or "") for i in items]
+    workspaces = types.count("workspace")
+    exclusions = sum(t in NOTION_EXCLUSIONS for t in types)
+    if workspaces > 1:
+        raise BadConfigError("items: one workspace item at most")
+    if workspaces and {"page", "database"} & set(types):
+        raise BadConfigError(
+            "items: a workspace item reads every shared page; remove the page and database items"
+        )
+    if exclusions and not workspaces:
+        raise BadConfigError("items: exclusions apply to a workspace item")
+    if exclusions > MAX_NOTION_EXCLUSIONS:
+        raise BadConfigError(f"items: at most {MAX_NOTION_EXCLUSIONS} exclusion items")
+    if not {"page", "database", "workspace"} & set(types):
+        raise BadConfigError("items: a page, a database or a workspace")
+    if (workspaces or exclusions) and credential_mode != "shared":
+        raise BadConfigError(
+            "items: a workspace item reads with a shared integration token; a connected "
+            "account reads its own pages"
         )
 
 
@@ -814,13 +899,25 @@ def _item(kind: str, raw: Any, where: str, *, private: bool = False) -> dict[str
         return _repository_item(raw, where)
     if item_type == "team":
         return _team_item(raw, where)
-    if item_type == "workspace":
+    if item_type == "workspace" and kind == "linear":
         return {"type": "workspace"} | _include_field(raw, where)
     if item_type == "propose":
         return _propose_item(raw, where, private=private)
     item_id = raw.get("id")
-    if item_type in ("page", "database"):
-        normal = _page_store_id(item_id) if isinstance(item_id, str) else ""
+    if kind == "notion" and item_type == "workspace":
+        return {"type": "workspace"}
+    if item_type == "exclude_data_source":
+        from server.knowledge.domain.source_links import notion_id  # it imports this module
+
+        normal = notion_id(item_id) if isinstance(item_id, str) else ""
+        if not normal:
+            raise BadConfigError(
+                f"{where}.id: exclude_data_source: a data source id or a link to it, not "
+                f"{shown(item_id)}"
+            )
+        return {"type": item_type, "id": normal}
+    if item_type in ("page", "database", "exclude_creator"):
+        normal = page_store_id(item_id) if isinstance(item_id, str) else ""
         if not normal:
             raise BadConfigError(f"{where}.id: {shown(item_id)} is not an id (32 hex digits)")
         return {"type": item_type, "id": normal}
@@ -905,7 +1002,9 @@ def item_data_sets(item: Mapping[str, Any]) -> tuple[str, ...]:
 
 def data_sets(src: KnowledgeSource) -> tuple[str, ...]:
     """The data sets a tracker source's team and workspace items read between them, in
-    LINEAR_DATA_SETS order; none for a source of project items."""
+    LINEAR_DATA_SETS order; none for a source of project items or of another kind."""
+    if src.kind != "linear":
+        return ()
     named = {
         d for i in src.items if i.get("type") in ("team", "workspace") for d in item_data_sets(i)
     }
@@ -1025,6 +1124,19 @@ def channel_items(items: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
     return [dict(i) for i in items if i.get("type") == "channel"]
 
 
+def probed_items(kind: str, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The items a probe of a source of `kind` samples from: a slack source's channel
+    items, since its follow item's channels are checked by each sync turn; a page store
+    source's items but its exclusions, which are no readable thing and are checked on an
+    add or update alone (one whose data source is gone since keeps nothing out); every
+    item of any other kind."""
+    if kind == "slack":
+        return channel_items(items)
+    if kind == "notion":
+        return [i for i in items if i.get("type") not in NOTION_EXCLUSIONS]
+    return items
+
+
 def single_item(items: Iterable[Mapping[str, Any]], kind: str) -> dict[str, Any] | None:
     """A Slack source's one item of type `kind` (`follow` or `propose`), None when it
     holds none."""
@@ -1121,8 +1233,9 @@ def config_from_items(
 def fits_id_list(kind: str, items: list[dict[str, Any]]) -> bool:
     """Whether the id-list config form holds `items`: not when an item is a gdrive item
     other than a plain folder, there are more folders than the form holds, a project is
-    named only by its short id, or a tracker item is a team or the workspace, whose ids an
-    older build would read as projects."""
+    named only by its short id, a tracker item is a team or the workspace, whose ids an
+    older build would read as projects, or a page store item is neither a page nor a
+    database."""
     if not items or not all(item.get("id") for item in items):
         return False
     if kind == "gdrive":
@@ -1130,7 +1243,7 @@ def fits_id_list(kind: str, items: list[dict[str, Any]]) -> bool:
         return plain and len(items) <= MAX_FOLDERS
     if kind == "linear":
         return all(i["type"] == "project" for i in items)
-    return kind == "notion"
+    return kind == "notion" and all(i["type"] in ("page", "database") for i in items)
 
 
 def item_ids(items: list[dict[str, Any]], item_type: str) -> list[str]:
@@ -1176,7 +1289,7 @@ def options_in(kind: str, config: dict[str, Any]) -> dict[str, Any]:
 def worker_source_marker(source_kind: str, legacy_kind: str, mode: str) -> bool:
     """Recognize any marker on the raw columns, as `WORKER_HISTORY` does; a partially
     written worker row is never native."""
-    return "mcp" in (source_kind, legacy_kind) or mode == "worker"
+    return WORKER_KIND in (source_kind, legacy_kind) or mode == "worker"
 
 
 def is_worker_source(src: KnowledgeSource) -> bool:
@@ -1196,7 +1309,7 @@ def always_withholds(src: KnowledgeSource) -> bool:
 def wire_kind(src: KnowledgeSource) -> str:
     """The kind a source's listings answer: any worker marker reads as `mcp`, so a client
     can tell every worker row apart."""
-    return "mcp" if is_worker_source(src) else src.kind
+    return WORKER_KIND if is_worker_source(src) else src.kind
 
 
 # The migration that adds `worker_subject`: an assigned source is written only once
@@ -1328,11 +1441,12 @@ def turn_mapped(src: KnowledgeSource) -> bool:
     """Whether `src`'s meeting and chat documents get turn maps, from its sync
     (`discussion_writes.write_item`) or, for the transcripts an older build wrote, from
     the turn backfill: a Zoom recording source's transcripts, a Drive source's Meet
-    exports and a Slack source's threads and channel-days. A recording source of a
-    removed provider keeps transcripts that never get one."""
+    exports, a Slack source's threads and channel-days and a Notion source's meeting
+    pages. A recording source of a removed provider keeps transcripts that never get
+    one."""
     if src.kind == "recording":
         return src.config.get("provider") == "zoom"
-    return src.kind in {"gdrive", "slack"}
+    return src.kind in {"gdrive", "slack", "notion"}
 
 
 # `AccessRule.reader_policy`: who reads the copies a source stores
@@ -1460,12 +1574,22 @@ def id_list_config(src: KnowledgeSource) -> dict[str, Any] | None:
     return config_from_items(src.kind, src.items, include_in(src.config))
 
 
-def stale_walk_keys(src: KnowledgeSource) -> tuple[str, ...]:
+def stale_walk_keys(src: KnowledgeSource, *, was: KnowledgeSource | None = None) -> tuple[str, ...]:
     """The sync-state keys `src` keeps none of: a recording source that lists meeting ids
     walks no windows, so the keys of a walk by scope it ran before go
-    (`recording_scope.WALK_KEYS`); () for every other source."""
+    (`recording_scope.WALK_KEYS`), and a page store source without a workspace item
+    traverses nothing (`kinds.notion.WALK_KEYS`). When `was`, the source as it stood
+    before, read its workspace, its `child_pages` go too: the traversal's map holds every
+    page it knew, which a page turn would read as children of its own pages. () for every
+    other source."""
     if src.kind == "recording" and recording_scope.is_id_list(src.config):
         return recording_scope.WALK_KEYS
+    if src.kind == "notion":
+        # It imports this module.
+        from server.knowledge.domain.kinds.notion import CHILD_PAGES, WALK_KEYS, reads_workspace
+
+        if not reads_workspace(src.items):
+            return (*WALK_KEYS, CHILD_PAGES) if was and reads_workspace(was.items) else WALK_KEYS
     return ()
 
 
@@ -1742,10 +1866,11 @@ CHECKS_HELD_SHOWN = 20  # not a setting: a wire bound the status's readers rely 
 # The parts of a stored sync state a reader sees, with their types. The rest (`full`,
 # `full_listed_at`, `file_waits`, `waits_reset_for`, `retry_granted_for`,
 # `retry_classes`, `retry_for`, `request_idle_at`, `push_delivered_at`, `cut_at`,
-# `LAST_OK_AT`, and a page store's `child_pages`) is the worker's own bookkeeping, a
-# removed source's `removal` the governance pass's (`REMOVAL_MARK`), and an assigned
-# source's `rate_budget` its admin's declared rate, which inspect answers to an admin.
-# `checks_held` and `checks_held_total` are derived from the stored record of held files
+# `LAST_OK_AT`, and a page store's `child_pages`, `data_sources`, `changes` and `queue`)
+# is the worker's own bookkeeping, a removed source's `removal` the governance pass's
+# (`REMOVAL_MARK`), and an assigned source's `rate_budget` its admin's declared rate, which
+# inspect answers to an admin. `checks_held` and `checks_held_total` are derived from the
+# stored record of held files, and a page store's `traversal` from its traversal's state
 # (`sync_of`).
 SYNC_FIELDS: dict[str, type] = {
     "requested_at": str,
@@ -1780,6 +1905,8 @@ SYNC_FIELDS: dict[str, type] = {
     "too_large": int,
     "comments_cut": int,
     "comments_unread": int,
+    # A page store's: the blocks the pages the last turn wrote left out, by type.
+    "skipped_blocks": dict,
     # What the secret screen did over the last turn's writes.
     "secrets_masked": int,
     "secrets_held": int,
@@ -1794,6 +1921,11 @@ SYNC_FIELDS: dict[str, type] = {
     "links_invalid": int,
     "links_capped": int,
     "links_refused": dict,
+    # The facet rows the last turn's writes stored, the facet values its rules dropped,
+    # and each facet rule's counts.
+    "facets_written": int,
+    "facets_dropped": int,
+    "facet_rules": dict,
     # A rolling source's: the copies derived again since it began rolling, and when its
     # window began to apply ('' while it is not rolling); the age of its oldest live copy
     # and the copies the governance pass removed at their window's end, none derived again.
@@ -1880,6 +2012,10 @@ def sync_of_state(state: dict[str, Any]) -> dict[str, Any]:
     shown.update(checks_held_shown(state))
     if repositories := repositories_shown(state):
         shown["repositories"] = repositories
+    from server.knowledge.domain.kinds.notion import traversal_shown  # it imports this module
+
+    if (traversal := traversal_shown(state)) is not None:
+        shown["traversal"] = traversal
     # Governed state Loom could not read blocks the source whatever its last turn did:
     # governance can block a source whose sync is off.
     blocked = state.get("blocked")
@@ -1923,15 +2059,18 @@ def disabled_record(state: Mapping[str, Any]) -> dict[str, str] | None:
 
 
 # A github repository's status in its source's sync state: read, not readable (a refusal,
-# a private repository with no attestation), or paused by a rate limit.
-REPOSITORY_STATUSES = ("ok", "no_access", "rate_limited")
+# a private repository with no attestation, a rename), paused by a rate limit, or left out
+# of the installation (its issues are retired after the second complete list that lacks it).
+REPOSITORY_STATUSES = ("ok", "no_access", "rate_limited", "withdrawn_pending")
 
 
 def repositories_shown(state: Mapping[str, Any]) -> list[dict[str, Any]]:
     """A github source's repositories as its sync block serves them, by name: each one's
-    status and why, when a rate limit lets its reads go on, when its last listing that
-    reached its end started, the stamp its next listing starts from and its stored
-    copies. Ids, times and counts only; [] for any other source."""
+    status and why, since when a page of its listing has been stuck and at which size
+    while that is why it is `no_access` (the `stuck` record names the reason it set), when
+    a rate limit lets its reads go on, when its last listing that reached its end started,
+    the stamp its next listing starts from and its stored copies. Ids, times and counts
+    only; [] for any other source."""
     found = state.get("github_repositories")
     if not isinstance(found, Mapping):
         return []
@@ -1940,20 +2079,31 @@ def repositories_shown(state: Mapping[str, Any]) -> list[dict[str, Any]]:
         value = entry.get(key)
         return value if isinstance(value, str) else ""
 
+    def count(entry: Mapping[str, Any], key: str) -> int:
+        value = entry.get(key)
+        return value if type(value) is int else 0
+
     out = []
     for name, entry in sorted(found.items()):
         if not isinstance(entry, Mapping):
             continue
-        status, documents = text(entry, "status"), entry.get("documents")
+        status, reason = text(entry, "status"), text(entry, "status_reason")
+        stuck = entry.get("stuck")
+        if not (
+            isinstance(stuck, Mapping) and status == "no_access" and stuck.get("reason") == reason
+        ):
+            stuck = {}  # none, or one an older build kept past a status it set otherwise
         out.append(
             {
                 "repository": name,
                 "status": status if status in REPOSITORY_STATUSES else "",
-                "reason": text(entry, "status_reason"),
+                "reason": reason,
+                "stuck_since": text(stuck, "at"),
+                "stuck_size": count(stuck, "size"),
                 "reset_at": text(entry, "reset_at"),
                 "last_synced_at": text(entry, "listed_at"),
                 "stamp": text(entry, "stamp"),
-                "documents": documents if type(documents) is int else 0,
+                "documents": count(entry, "documents"),
             }
         )
     return out
@@ -2111,6 +2261,10 @@ __all__ = [
     "CUT_REASONS",
     "CUT_TIME",
     "DEFAULT_BACKFILL_DAYS",
+    "DERIVE_ALIASES_KEY",
+    "DERIVE_ALIAS_REPAIR_KEY",
+    "DERIVE_CONTROL_PREFIX",
+    "DERIVE_KEY_PREFIX",
     "DISABLED_ACTION",
     "DISCOVER_ORG_WIDE",
     "DOCUMENTS_BEFORE_GATE",
@@ -2143,6 +2297,7 @@ __all__ = [
     "MAX_IGNORE_CHARS",
     "MAX_IGNORE_ENTRIES",
     "MAX_ITEMS",
+    "MAX_NOTION_EXCLUSIONS",
     "MAX_PAGE_STORE_IDS",
     "MAX_PROJECTS",
     "MAX_SLACK_CHANNELS",
@@ -2151,6 +2306,8 @@ __all__ = [
     "MAX_WORKSPACES",
     "MIRRORED_ACCESS",
     "NAMESPACE_ACCESS",
+    "NOTION_EXCLUSIONS",
+    "NOTION_WORKSPACE_MIGRATION",
     "PASSED_STATUSES",
     "PAUSED",
     "POLICY_COLLECTION_WIDE",
@@ -2172,6 +2329,7 @@ __all__ = [
     "REPOSITORY_STATUSES",
     "REVOKED_CLOCK_KEYS",
     "REVOKED_PURGE_MIGRATION",
+    "ROW_KINDS",
     "SAMPLE_ITEMS",
     "SLACK_BACKFILL_MIGRATION",
     "SLACK_CHANNEL_ID_RE",
@@ -2188,6 +2346,7 @@ __all__ = [
     "TRACKER_ID_RE",
     "UPSTREAM_DISABLED",
     "UPSTREAM_DISABLED_MIGRATION",
+    "WORKER_KIND",
     "AccessRefused",
     "AccessRule",
     "KnowledgeSource",
@@ -2219,6 +2378,7 @@ __all__ = [
     "is_worker_source",
     "item_bounds",
     "item_data_sets",
+    "item_derive_keys",
     "item_ids",
     "item_key",
     "items_from_config",
@@ -2233,8 +2393,10 @@ __all__ = [
     "mirror_uri_suffix",
     "named_count",
     "normalize_name",
+    "notion_item_rules",
     "options_in",
     "owner_only",
+    "page_store_id",
     "parse_config",
     "parse_data_sets",
     "parse_include",
@@ -2243,6 +2405,7 @@ __all__ = [
     "paused_option",
     "private_access",
     "private_slack",
+    "probed_items",
     "prompt_not_before",
     "propose_item",
     "reads_as_added",

@@ -848,6 +848,16 @@ back as a new fact. A coding capture's fact that a stored memory already states 
 by `loom.verify_durable`, which reinforces that memory.
 See [Claude Code](../integrations/claude-code.md).
 
+A session that saved or read a [private note](../../architecture/security.md#private-notes)
+repeats it too. In any namespace but the person's own, the sentences of `messages`,
+`last_messages` and `session_values` that restate one of the person's notes, and their keys
+in `served_keys`, are cut before the turns are stored as evidence or queued, and a fact that
+still restates one is not written. A capture whose every turn is cut writes nothing. The
+facts distilled from observed steps (`observe.record`) leave out the notes of the person who
+wrote each step, one saved after the step included. While the notes cannot be read, the call
+answers 503 `OVERLOADED` with `reason: "private_notes_unread"`, and a queued capture or a
+session of observed steps waits.
+
 ## Fact quality on the read side
 
 A deterministic classifier (`server/memory/domain/fact_quality.py`) runs on agent-facing reads
@@ -1177,20 +1187,18 @@ attestation. Nothing new is stored.
   `decision` row is `decided`, and every other row is `""`. A pinned row is always
   `decided`: a pin is a person standing behind it.
 
-A line printed for an agent (the `context.pack` sections, `loom_search`, the reader block,
-the pre-edit block) carries one label before an undecided memory's text, `(undecided)` or
-`(undecided, said=assistant)`, and its section opens with one legend line naming each
-label it printed:
+A line `loom_search` or the reader block prints for an agent carries one label before an
+undecided memory's text, `(undecided)` or `(undecided, said=assistant)`, and its section
+opens with one legend line naming each label it printed:
 
 ```text
 undecided: put forward, never decided; said=assistant: said by the assistant, adopted by no user turn; lines marked undecided are not rules: ask the user before acting on one.
 ```
 
 Where a line names its writer (`by=`), the said part adds "(by names whose session saved
-it, not who said it)". A raw `context.pack` reply prints each legend part once. A
-labelled line has no `[use: …]` tail, and `use_guidance.reasons` carries
-`stage_undecided`. The `memory.ask` window marks the row in its type parenthesis,
-`(decision; undecided, not a rule)`.
+it, not who said it)". A labelled line has no `[use: …]` tail, and
+`use_guidance.reasons` carries `stage_undecided`. The `memory.ask` window marks the row in
+its type parenthesis, `(decision; undecided, not a rule)`.
 
 A capture stores a floated idea as the option, then the hedge: "Move CI caching to a
 Redis sidecar — floated by the assistant; the user said maybe later". A decided row
@@ -1198,9 +1206,9 @@ prints the option alone, so a pinned idea loses the hedge on every line, and an
 undecided decision record's statement prints without its "Proposed" verb. The JSON
 `value` stays the stored text; `stage` says how to read it.
 
-No undecided memory reaches the session-start primer (its pinned and recent listings and
-its search), the memory stack, the profile, a symbol's lessons, the review brief's
-decision listing or the memory excerpts of `code.ask`. A search still finds it,
+No undecided memory reaches `context.pack` in any mode, the memory stack,
+`memory.for_file` (the pre-edit block), the profile, a symbol's lessons, the review
+brief's decision listing or the memory excerpts of `code.ask`. A search still finds it,
 labelled, and `memory.list undecided_only=true` lists every one, as the dashboard's
 Memories page does under Status → Undecided. An agent that meets an undecided line asks
 the user before acting on it and never rewrites it as decided; the user decides it by
@@ -1214,10 +1222,11 @@ then reads decided whether or not it is pinned
 ### Why a memory no longer appears at session start
 
 A memory a coding session stored from an option nobody decided (an assistant's
-suggestion, or a user's "maybe") reads `stage=undecided`. Loom leaves it out of the
-session-start primer, the profile and the memory stack, and a search still finds it,
-labelled `(undecided)` or `(undecided, said=assistant)`. Older memories said by the
-assistant alone are read the same way. To make one standing context, decide it: say so
+suggestion, or a user's "maybe") reads `stage=undecided`. Loom leaves it out of every
+`context.pack` (session start and prompts), the block before an edit, the profile and the
+memory stack, and a search still finds it, labelled `(undecided)` or
+`(undecided, said=assistant)`. Older memories said by the assistant alone are read the same
+way. To make one standing context, decide it: say so
 in a session ("yes, move CI caching to the Redis sidecar"), and the session's capture
 adopts it; or pin it, or edit it on the dashboard. To see them all, filter the
 dashboard's Memories by Status → Undecided. A capture held in capture review, when that
@@ -1379,6 +1388,8 @@ Field lists: [operations reference](../../reference/operations.md#memory),
 - `learning_candidates`: rules that wrote a new candidate or this session's support of one.
 - `adopted`: stored undecided memories this capture's user turns decided, each revised
   into a new version ([adoption](#a-users-decision-adopts-a-stored-idea)).
+- `dropped_private`: facts not written because they restate one of the caller's private
+  notes ([echoes](#echoes-session_values)); told only to the person who owns the notes.
 - `ignored_args`: request fields not applied: unknown keys, `agent_learnings=true`
   while the setting is off, and `proposed` and `expire_offered_before` in a namespace that
   is not the caller's own.

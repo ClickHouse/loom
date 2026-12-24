@@ -139,6 +139,8 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "memory.record.write",
             "memory.set_from_messages",
             "memory.stack",
+            # an agent asks a person for a change; a person makes it on the memory itself
+            "memory.suggest_change",
             "memory.timeline",
             # the agent asks the user and answers an offer; `loom memory user-corrections
             # undecline` reopens one, and the Health page lists and dismisses corrections
@@ -294,10 +296,6 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "tombstones each row at the version its preview showed"
         ),
         "memory.search_trace": "Recall Lab explains each ranking with memory.search explain=true",
-        "memory.touch": (
-            "an agent's keep-alive on memories it relies on; the memory drawer changes an "
-            "expiry with memory.set, which audits the change"
-        ),
         "memory.update": (
             "the memory drawer saves an edit with memory.set and brings an earlier version "
             "back with memory.update_by_id, by the id it holds"
@@ -389,6 +387,13 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
     {
         "identity.members_in": (
             f"{CLIENT_CALL}: a bot checks a conversation's members before it posts"
+        ),
+    },
+    # ---- the coding sessions a person can see
+    {
+        "session.list": (
+            f"{CLIENT_CALL}; the dashboard opens a session from its run or from the Code page's "
+            "list (code.agent_sessions)"
         ),
     },
 )

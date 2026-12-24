@@ -32,7 +32,7 @@ import {
   withPrinted,
 } from "../lib/doc-context.mjs";
 import { sectionFinder, textSha256 } from "../lib/doc-sections.mjs";
-import { lookupFileContext, targetPath, targetPaths } from "../lib/file-context.mjs";
+import { READ_LOOKUP_TIMEOUT_MS, lookupFileContext, targetPath, targetPaths } from "../lib/file-context.mjs";
 import { sessionStatePath } from "../lib/tmp-state.mjs";
 import { hostEnv, withEnv } from "./host-env.mjs";
 import { placeCache, seedCache } from "./seeded-cache.mjs";
@@ -324,7 +324,7 @@ const lookedUp = (res) =>
     tokenBudget: 300,
     entry: null,
     repoIds: [],
-    post: async () => res,
+    post: async () => ({ status: 200, body: res }),
   });
 
 test("a read offers the covering section in the memory block", async () => {
@@ -791,8 +791,9 @@ test("while the repository lookup is unanswered, an answer with only the documen
   const docsOnly = { ...answerFor(box), total: 0, rendered: DOCS_RENDERED, printed: [] };
   const srv = await loom({ [FILE]: off, "src/other.ts": docsOnly });
   try {
-    // The checkout's last repository lookup is one the server did not answer.
-    seedCache(box.dir, box.tmp, { ts: Date.now(), indexed: false, unresolved: true });
+    // Unanswered within the read's own bound: an entry with a lower one, or none, is looked up again (`standsFor`).
+    const unanswered = { ts: Date.now(), indexed: false, unresolved: true, boundMs: READ_LOOKUP_TIMEOUT_MS };
+    seedCache(box.dir, box.tmp, unanswered);
     placeCache(box.tmp, srv.url, TOKEN);
     const first = await hook(box, srv.url, "PostToolUse", read(box));
     assert.equal(first.systemMessage, OFF.notice, "the notice still shows");

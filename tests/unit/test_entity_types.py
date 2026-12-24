@@ -7,12 +7,16 @@ from __future__ import annotations
 
 import json
 from collections.abc import Sequence
+from dataclasses import replace
 from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from server.identity.domain import relation_map, relations, type_tree
+from server.identity.domain.relations import RelationDef
+from server.identity.domain.type_tree import TypeEntry
 from server.memory.api.models_bulk import (
     MemoryBulkSetInput,
     MemoryBulkSetOutput,
@@ -20,9 +24,8 @@ from server.memory.api.models_bulk import (
     _BulkSetResult,
 )
 from server.memory.api.models_facts import FactsListInput, FactsRelatedInput
-from server.memory.app import bulk_set, facts, pipeline
+from server.memory.app import bulk_set, facts, pipeline, write_notes
 from server.memory.app.bulk_rows import _BulkWriteState
-from server.memory.app.extract import handler
 from server.memory.app.extract.extract import _extraction_system_prompt
 from server.memory.app.extract.parse import _parse_fact_list
 from server.memory.app.extract.prompts import ENTITY_TYPES_HEADER, entity_types_block
@@ -49,16 +52,33 @@ def _prompt(types: Sequence[tuple[str, str]] = (), verbs: Sequence[str] = (), **
     )
 
 
-def _accepts(monkeypatch: pytest.MonkeyPatch, *types: str, verbs: tuple[str, ...] = ()) -> None:
+def _accepts(
+    monkeypatch: pytest.MonkeyPatch,
+    *types: str,
+    verbs: tuple[str, ...] = (),
+    aliases: dict[str, tuple[str, ...]] | None = None,
+) -> None:
+    """The namespace accepts these types (with `aliases` by type) and verbs."""
     from server.identity.app import namespace_ontology
 
     entries = tuple(namespace_ontology.OntologyEntry("entity_type", t, "", "") for t in types)
     entries += tuple(namespace_ontology.OntologyEntry("relation_verb", v, "", "") for v in verbs)
+    defs = [RelationDef(v) for v in verbs]
+    snapshot = namespace_ontology.OntologySnapshot(
+        entries=entries,
+        relations=relations.index(defs),
+        relation_map=relation_map.build(defs),
+        types=type_tree.build(TypeEntry(t, "accepted", (aliases or {}).get(t, ())) for t in types),
+    )
 
     async def load(org: str, namespace: str) -> tuple[Any, ...]:
         return entries
 
+    async def load_snapshot(org: str, namespace: str) -> namespace_ontology.OntologySnapshot:
+        return snapshot
+
     monkeypatch.setattr(namespace_ontology, "load_ontology", load)
+    monkeypatch.setattr(namespace_ontology, "load_snapshot", load_snapshot)
 
 
 @pytest.mark.asyncio
@@ -160,6 +180,20 @@ def test_the_sweep_prompt_carries_the_types_block() -> None:
     assert ENTITY_TYPES_HEADER not in slim_sweep_system_prompt(quoting, "")
 
 
+def _stored(*keys: str) -> Any:
+    """A stand-in for memory.bulk_set, or for the batch write under it, whose result of
+    each entry, by key, is a row that states its facts when its key is among `keys` (all
+    when none are given)."""
+
+    async def write(bulk_input: Any, **_kw: Any) -> MemoryBulkSetOutput:
+        results = [_BulkSetResult(memory_key=e.memory_key, version=1) for e in bulk_input.entries]
+        for r in results:
+            r._states_facts = not keys or r.memory_key in keys
+        return MemoryBulkSetOutput(written=results)
+
+    return write
+
+
 def test_a_fact_keeps_the_types_of_its_own_entities() -> None:
     reply = {
         "facts": [
@@ -186,29 +220,32 @@ async def test_the_write_step_passes_the_accepted_types_by_key(
 
     async def write(bulk_input: Any, **kw: Any) -> MemoryBulkSetOutput:
         passed.update(kw)
-        return MemoryBulkSetOutput(
-            written=[_BulkSetResult(memory_key=e.memory_key, version=1) for e in bulk_input.entries]
-        )
+        return await _stored()(bulk_input)
 
     monkeypatch.setattr(bulk_set, "handle_memory_bulk_set", write)
+    _accepts(monkeypatch, "Service", aliases={"Service": ("svc",)})
     state = WorkflowState(
         org="o",
         namespace="n",
         agent="a",
         user_id="u",
-        namespace_entity_types=[("Service", "a deployed service")],
         extracted_facts=[
             {
                 "key": "billing_owner",
                 "value": "The billing API is owned by payments.",
-                "entities": ["billing api", "payments"],
-                "entity_types": {"billing api": "service", "payments": "team"},
+                "entities": ["Billing API", "payments", "ledger"],
+                "entity_types": {"billing api": "service", "payments": "team", "ledger": "SVC"},
             },
             {"key": "user_tea", "value": "User drinks green tea."},
         ],
     )
     await pipeline._step_bulk_write(state, {})
-    assert passed == {"entity_types": {"billing_owner": {"billing api": "Service"}}}
+    # By the type's name or an alias, in any case; the entity as its triples store it.
+    types = {"billing api": "Service", "ledger": "Service"}
+    assert passed == {"entity_types": {"billing_owner": types}}
+    assert [(n.name, n.reason, n.suggest) for n in state.ontology_notes] == [
+        ("team", "type_unregistered", "")
+    ]
 
 
 @pytest.mark.asyncio
@@ -251,25 +288,113 @@ async def test_an_ingest_offers_the_accepted_types_and_writes_the_ones_the_model
 
 
 @pytest.mark.asyncio
-async def test_a_type_outside_the_accepted_set_warns_once() -> None:
-    state = SimpleNamespace(
-        extracted_facts=[
-            {"entity_types": {"a": "service", "b": "gizmo"}},
-            {"entity_types": {"c": "gizmo"}, "relations": [["a", "owns", "c"]]},
-        ]
+async def test_an_ingest_notes_each_term_once_and_warns_of_all_but_an_alias(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    RecordingCH(strict=False).install(monkeypatch)
+    monkeypatch.setattr(bulk_set, "_write_batch", _stored())
+    _accepts(monkeypatch, "Service")
+    from server.identity.app import namespace_ontology
+
+    snapshot = await namespace_ontology.load_snapshot("o", "n")
+    rel = RelationDef("customer_of", aliases=("client_of",))
+    accepted = replace(snapshot, relation_map=relation_map.build([rel]))
+
+    async def load_snapshot(org: str, namespace: str) -> namespace_ontology.OntologySnapshot:
+        return accepted
+
+    monkeypatch.setattr(namespace_ontology, "load_snapshot", load_snapshot)
+    counted: list[tuple[str, int]] = []
+    monkeypatch.setattr(
+        write_notes.metrics, "record_ontology_notes", lambda r, n=1: counted.append((r, n))
     )
-
-    async def ontology(org: str, namespace: str) -> dict[str, list[str]]:
-        return {"entity_type": ["Service"], "relation_verb": ["own"]}  # `owns` as stored
-
-    with pytest.MonkeyPatch.context() as mp:
-        mp.setattr("server.identity.app.namespace_ontology.load_namespace_ontology", ontology)
-        warnings = await handler._ontology_warnings(SCOPE, state)  # type: ignore[arg-type]
-    assert warnings == ["entity_type:gizmo not in accepted ontology"]
+    fact = {"entities": ["acme", "bob"], "entity_types": {"bob": "gizmo"}}
+    state = WorkflowState(
+        org="o",
+        namespace="n",
+        agent="a",
+        user_id="u",
+        extracted_facts=[
+            {**fact, "key": "k1", "value": "v1", "relations": [["acme", "client_of", "bob"]]},
+            {**fact, "key": "k2", "value": "v2", "relations": [["acme", "renews_on", "may"]]},
+        ],
+    )
+    await pipeline._step_bulk_write(state, {})
+    notes = list(state.ontology_notes)
+    assert [(n.name, n.reason) for n in notes] == [
+        ("client_of", "alias"),
+        ("gizmo", "type_unregistered"),
+        ("renews_on", "unregistered"),
+    ]
+    assert write_notes.warning_texts(notes) == [
+        "gizmo is not an entity type here; the memory was stored, the type was not. "
+        "Accepted types include Service.",
+        "renews_on is not a relation in this namespace's vocabulary; the fact was stored as "
+        "written. Nothing to do.",
+    ]
+    # The bulk write answers and counts each fact's notes once it is stored.
+    assert [[n["reason"] for n in r["ontology_notes"]] for r in state.written] == [
+        ["alias", "type_unregistered"],
+        ["unregistered", "type_unregistered"],
+    ]
+    assert counted == [
+        ("alias", 1),
+        ("type_unregistered", 1),
+        ("unregistered", 1),
+        ("type_unregistered", 1),
+    ]
 
 
 @pytest.mark.asyncio
-async def test_a_failed_ontology_read_drops_the_warnings_and_says_so(
+async def test_an_ingest_notes_only_the_facts_whose_rows_state_them(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A fact the bulk write refused, found unchanged or merged stored nothing a note
+    could describe: neither its type nor its verb note is answered or counted."""
+    RecordingCH(strict=False).install(monkeypatch)
+    monkeypatch.setattr(bulk_set, "_write_batch", _stored("k1"))
+    _accepts(monkeypatch, "Service", verbs=("owns",))
+    counted: list[tuple[str, int]] = []
+    monkeypatch.setattr(
+        write_notes.metrics, "record_ontology_notes", lambda r, n=1: counted.append((r, n))
+    )
+    fact = {"entities": ["acme", "bob"]}
+    state = WorkflowState(
+        org="o",
+        namespace="n",
+        agent="a",
+        user_id="u",
+        extracted_facts=[
+            {**fact, "key": "k1", "value": "v1", "entity_types": {"bob": "gizmo"}},
+            {
+                **fact,
+                "key": "k2",
+                "value": "v2",
+                "entity_types": {"acme": "widget"},
+                "relations": [["acme", "renews_on", "may"]],
+            },
+        ],
+    )
+    await pipeline._step_bulk_write(state, {})
+    assert [(n.name, n.reason) for n in state.ontology_notes] == [("gizmo", "type_unregistered")]
+    assert counted == [("type_unregistered", 1)]
+
+
+def test_a_type_for_an_entity_its_fact_does_not_name_is_dropped_without_a_note() -> None:
+    """The extractor, not the caller, gave the type: there is no `entity_types` to fix,
+    so the `entity_not_named` note a direct write gets is left out, and the type too."""
+    snapshot = SimpleNamespace(
+        relation_map=relation_map.build([]),
+        types=type_tree.build([TypeEntry("Service", "accepted", ())]),
+        cold=False,
+        relation_state=lambda _spelling, _stored: None,
+    )
+    fact = {"entities": ["billing api", "x"], "entity_types": {"x": "service"}}
+    assert pipeline._fact_notes(snapshot, fact, [], {}) == ([], {})
+
+
+@pytest.mark.asyncio
+async def test_a_failed_ontology_read_drops_the_notes_and_says_so(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from server.identity.app import namespace_ontology
@@ -283,11 +408,15 @@ async def test_a_failed_ontology_read_drops_the_warnings_and_says_so(
     monkeypatch.setattr(namespace_ontology._ontology_cache, "get", lambda _k: None)
     monkeypatch.setattr(ontology_store, "_default_client", lambda: Down())
     monkeypatch.setattr(
-        handler._degradations, "partial", lambda op, reason, *_a: noted.append((op, reason))
+        namespace_ontology.degradations,
+        "partial",
+        lambda op, reason, *_a: noted.append((op, reason)),
     )
-    state = SimpleNamespace(extracted_facts=[{"relations": [["a", "owns", "b"]]}])
-    assert await handler._ontology_warnings(SCOPE, state) == []  # type: ignore[arg-type]
-    assert noted == [("memory.set_from_messages", "ontology_warnings_dropped")]
+    state = WorkflowState(org="o", namespace="n", agent="a", user_id="u")
+    facts_ = [{"relations": [["a", "owns", "b"]], "entity_types": {"a": "service"}}]
+    assert await pipeline._write_snapshot(state, facts_) is None
+    assert noted == [("identity", "ontology_unread")]
+    assert pipeline._fact_notes(None, facts_[0], [("a", "owns", "b")], {}) == ([], {})
 
 
 @pytest.mark.asyncio
@@ -326,6 +455,35 @@ async def test_the_write_stores_each_typed_entity_its_row_names() -> None:
     assert ch.inserted("loom.entity_type_rows") == [
         {**row, "entity": "billing api", "entity_type": "service"},
         {**row, "entity": "maria", "entity_type": "person"},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_the_write_stores_the_type_of_an_entity_named_only_as_a_relation_end() -> None:
+    """The type rows keep each entity the row names in its entities or as an end of a
+    triple it keeps (`ontology_notes.named_set`), as the notes judge it: a type the notes
+    say was stored is stored."""
+    ch = RecordingCH()
+    bulk = MemoryBulkSetInput(
+        org="o",
+        namespace="n",
+        agent="a",
+        user_id="u",
+        entries=[
+            _BulkSetEntry(
+                memory_key="k",
+                value="Platform owns the ledger.",
+                entities=["platform"],
+                relations=[("platform", "owns", "Ledger")],
+            )
+        ],
+    )
+    results = [_BulkSetResult(memory_key="k", version=1, memory_id=ROW)]
+    types = {"k": {"platform": "team", "ledger": "service", "gone": "team"}}
+    await write_entity_types(bulk, results, types, ch=ch)
+    assert [(r["entity"], r["entity_type"]) for r in ch.inserted("loom.entity_type_rows")] == [
+        ("ledger", "service"),
+        ("platform", "team"),
     ]
 
 
@@ -411,7 +569,13 @@ async def test_an_entitys_type_is_the_one_the_most_rows_gave_it() -> None:
     )
     assert got == {"billing api": "service", "maria": "team"}
     (read,) = ch.statements("FROM loom.entity_type_rows")
-    assert read.params == {"org": "o", "ns": "n", "entities": ["billing api", "maria"]}
+    # The vote counts the rows of the memory rows the request's label scope admits.
+    assert read.params == {
+        "org": "o",
+        "ns": "n",
+        "entities": ["billing api", "maria"],
+        "ls_t0": "n",
+    }
 
 
 @pytest.mark.asyncio

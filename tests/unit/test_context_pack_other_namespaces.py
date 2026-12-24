@@ -821,6 +821,7 @@ def test_context_pack_section_positions(monkeypatch: pytest.MonkeyPatch) -> None
         "mentor": "_advisory_mentor",
         "memory_stack": "_pack_memory_stack",
         "memories": "_pack_memories",
+        "private_notes": "_pack_private_notes",
         "procedures": "_pack_procedures",
         "knowledge": "_pack_knowledge",
         "conversations": "_pack_conversations",

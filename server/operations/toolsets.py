@@ -144,6 +144,9 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         # Learnings / curation triage queue.
         "learnings.list",
         "learnings.review",
+        # Only a person decides what an agent asks to change; the agent reads what waits
+        # (memory.change_requests) and asks (memory.suggest_change).
+        "memory.change_request_decide",
         # The Review queue's own views: the suggestions it renders and the allowlist.
         # conflicts.list and conflicts.resolve stay callable, so an agent with nobody
         # at a dashboard settles the namespace it administers or owns.
@@ -303,6 +306,9 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         # A person decides which names are one entity, from where a wrong join shows; an
         # agent reads the decisions with entity.history and tells the user.
         "entity.decide",
+        # A person's receipt of one coding session, and the list they pick it from.
+        "session.list",
+        "session.receipt",
         # Only a person closes or reopens a workstream, by typing a loom: work switch.
         "session.brief_close",
         # A regression suite holds the answers an agent is graded against: an agent on
@@ -669,7 +675,7 @@ ASSISTANT_OP_INPUTS: dict[str, frozenset[str]] = {
             "uri_prefix",
         }
     ),
-    "knowledge.get": frozenset({"source_uri", "chars", "lines", "revision"}),
+    "knowledge.get": frozenset({"source_uri", "chars", "lines", "revision", "links"}),
 }
 
 
@@ -785,7 +791,7 @@ ASSISTANT_FOUND_FIELD: dict[str, tuple[str, ...]] = {
     "namespace.taxonomy": ("tags",),
     "namespace.summary": ("type_counts",),
     # A call that names no kind answers the totals alone: a kind is a find when
-    # something of it waits (`event_args._found_rows`).
+    # something of it waits (`event_args.HIT_FINDS`).
     "namespace.worklist": ("kinds",),
 }
 

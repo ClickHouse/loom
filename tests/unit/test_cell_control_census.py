@@ -252,6 +252,9 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/memory/store/pg_calibration.py": {("copy", "INSERT INTO", "{table}"): 1},
     # The secret reseal over its fixed list of sealed Postgres columns.
     "server/cli/secrets.py": {("_reseal_pg_table", "UPDATE", "{table}"): 1},
+    # The reconcile's planned version of a governance table's Postgres head
+    # (`governance_fields.TABLE_KEYS`), none of them a cell control table.
+    "server/core/governance_replay.py": {("pg_update", "UPDATE", "{table}"): 1},
     # The audit keys (`loom.audit_keys`): a key's earlier versions once it is resealed or
     # blanked, and the rows the upgrade's copy carried into Postgres.
     "server/core/audit_keys.py": {
@@ -301,6 +304,21 @@ GENERIC_SQL_EXCLUSIONS = {
         ("backfill_step", "UPDATE", "{set_clause}"): 1
     },
     "server/erasure/workers/retention_restamp.py": {("_submit", "UPDATE", "{set_clause}"): 1},
+    # The retention ledgers' entries a native backup's restore resets, each ledger its own
+    # statement (`RESTORE_RESETS`).
+    "server/storage/retention_state.py": {("_reset_sql", "INSERT INTO", "{table}"): 1},
+    # The fold of one partition's patch parts, which the fold worker and `loom backup`
+    # share.
+    "server/core/patch_parts.py": {("fold", "ALTER TABLE", "{table}"): 1},
+    # A native backup's restore into a fresh database: each table of a group emptied of
+    # what the restore's own migrate wrote into it, and each table the retention settings
+    # manage given the TTL it carried in the backup, read from a copy of its definition
+    # there that the restore created and drops.
+    "server/core/backup_groups.py": {("truncate_statement", "TRUNCATE TABLE", "{table}"): 1},
+    "server/cli/backup.py": {
+        ("_take_backup_definitions", "ALTER TABLE", "{table}"): 1,
+        ("_take_backup_definitions", "DROP TABLE IF EXISTS", "{copy}"): 1,
+    },
     "server/knowledge/store/pg_suites.py": {
         ("_insert_sql", "INSERT INTO", "{table}"): 1,
     },
@@ -423,14 +441,19 @@ GENERIC_SQL_EXCLUSIONS = {
         # `TABLE_INDEX`, loom.knowledge_catalog_index.
         ("purge_index_tombstones", "DELETE FROM", "{TABLE_INDEX}"): 1,
     },
+    # A retirement's re-wraps of an org's keys on `part`, the org's loom.content_keys
+    # partition: a heap page's, a key page's and one row's a delete in flight held.
+    "server/erasure/store/key_retirement.py": {
+        ("_heap_page", "UPDATE", "{part}"): 1,
+        ("_key_page", "UPDATE", "{part}"): 1,
+        ("_rewrap_row", "UPDATE", "{part}"): 1,
+    },
     # A decision's review records on `TABLE`, loom.decision_reviews: an upgrade record an
     # erasure reached after it was stored, and every record of a purged decision.
     "server/memory/store/decision_reviews.py": {
         ("delete_by_review_ids", "DELETE FROM", "{TABLE}"): 1,
         ("delete_by_memory_ids", "DELETE FROM", "{TABLE}"): 1,
     },
-    # The trigger a cut-off pg_repack left on an org's content key partition.
-    "server/core/key_rewrite.py": {("_drop_left_behind", "DROP TRIGGER", "{table}"): 1},
     # A user erasure's alias map rows: a mention whose canonical name the erasure removes
     # is mapped as itself first (`_KEEP_MEMBERS`, a module constant).
     "server/erasure/store/steps_memory.py": {

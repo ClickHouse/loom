@@ -150,6 +150,7 @@ WRITE_PATHS: dict[str, tuple[str, str]] = {
     "code_pr_decision_reads": ("builder", "test_repository_column_sets_match_schema.py"),
     "code_pr_history": ("gap", "code"),
     "code_pr_reviews": ("gap", "code"),
+    "code_registrations": ("builder", "test_repository_column_sets_match_schema.py"),
     "code_repair_done": ("builder", "test_repository_column_sets_match_schema.py"),
     "code_repos": ("gap", "code"),
     "code_review_briefs": ("gap", "code"),
@@ -198,6 +199,7 @@ WRITE_PATHS: dict[str, tuple[str, str]] = {
     "entity_communities": ("gap", "memory"),
     "entity_decisions": ("builder", "test_entity_decisions_erasure.py"),
     "entity_records": ("builder", "test_repository_column_sets_match_schema.py"),
+    "entity_pairs": ("builder", "test_repository_column_sets_match_schema.py"),
     "entity_edge_memories": ("gap", "memory"),
     "entity_edge_rows": ("builder", "test_triple_row_links.py"),
     "entity_name_keys": (
@@ -241,6 +243,7 @@ WRITE_PATHS: dict[str, tuple[str, str]] = {
     "memory_ask_precedents": ("gap", "memory"),
     "memory_belief_sources": ("gap", "memory"),
     "memory_categories": ("gap", "memory"),
+    "memory_change_requests": ("builder", "test_change_requests.py"),
     "memory_chunk_sources": ("gap", "memory"),
     "memory_chunks": ("gap", "memory"),
     "memory_doc_stats": ("view", "memory_doc_stats_refresh"),

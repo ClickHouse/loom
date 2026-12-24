@@ -134,6 +134,9 @@ def test_the_memories_page_asks_for_the_fields_it_renders() -> None:
     # Nor `instruction_refs`, the badges' refs: they come with every entry too.
     assert "instruction_refs" not in fields
     assert "instruction_refs" in read_projection.LIST_ENTRY_ALWAYS
+    # Nor `protected`, the badge of a memory only a person may change.
+    assert "protected" not in fields
+    assert "protected" in read_projection.LIST_ENTRY_ALWAYS
     known = set(memory_crud._MemoryListEntry.model_fields)
     assert fields <= known, sorted(fields - known)
     assert re.search(r"fields: MEMORIES_LIST_FIELDS,\s*previewChars: CARD_VALUE_CHARS", reads)
