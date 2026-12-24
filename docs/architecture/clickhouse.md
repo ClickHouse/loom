@@ -968,9 +968,7 @@ the table's parts, and a revision written meanwhile is in both or in neither.
 
 The statement sends `use_query_condition_cache = 0`. The cache skips granules by part name,
 and the filter holds sets that subqueries build (the head test among them), whose rows
-change while the parts do not. On ClickHouse 26.12 the reduced read returned the same rows
-with the cache off as with it on, its median at most 4 ms higher, on every layout below but
-the 63-part one; the medians below were measured with the cache on.
+change while the parts do not.
 
 Two cases differ from `FINAL`:
 
@@ -997,6 +995,10 @@ distance, on 3,072-dim vectors after two warm-up runs, which returned the same r
 | 340,000 | none            | 63 over 13 partitions | on    | 290 ms    | 300 ms  |
 | 340,000 | none            | 13, one a partition   | on    | 236 ms    | 169 ms  |
 | 23,520  | 40%             | 28 over 6 partitions  | on    | 92 ms     | 103 ms  |
+
+Measured on ClickHouse 26.12 on every layout above but the 63-part one, the reduced read
+returned the same rows with the cache off as with it on, its median at most 4 ms higher; the
+table's medians were measured with the cache on.
 
 The set reads the identity columns of every version the identity tests select: alone, it
 took 39 to 61 ms and 30 to 34 MiB at 340,000 rows, and grows with the rows it reads. Where
