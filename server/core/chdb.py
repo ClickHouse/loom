@@ -97,9 +97,9 @@ _temp_dir: Path | None = None
 class ChdbUnavailable(RuntimeError):
     """chDB cannot do what Loom asks: it is missing or older than `MIN_CHDB_CORE`, lacks
     what Loom uses, another process holds the data directory, the clickhouse-connect
-    release lacks the summaries Loom replaces, or a statement names a login, which its one
-    user would ignore. `reason` is the message, in Loom's words: it quotes no engine
-    text."""
+    release lacks the summaries Loom replaces or the backend it reaches them through, or a
+    statement names a login, which its one user would ignore. `reason` is the message, in
+    Loom's words: it quotes no engine text."""
 
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
@@ -171,10 +171,10 @@ def sync_client(
 def _count_rows_written(client: Any) -> None:
     """Report the rows and bytes each statement wrote in its summary, as a server's
     `X-ClickHouse-Summary` carries them. clickhouse-connect's chDB client maps only the
-    engine's read counts and time for a query or command, so
-    `server.core.ch.CHClient.execute` would return 0 for every write, and takes an insert
-    sent as data to write the rows it read, which chdb-core 26.12 reports as 0. The
-    engine's counts include the rows its materialized views wrote, as a server's do. It
+    engine's read counts and time for a query or command, and counts an insert sent as data
+    as writing the rows it read (0 on chdb-core 26.12), so `server.core.ch.CHClient.execute`
+    would return 0 for every write. The engine's counts include the rows its materialized
+    views wrote, as a server's do. It
     replaces the driver's private `ChdbBackend._summary` and `_insert_summary`, reached
     through `ChdbClient._backend`, so a driver release that lacks any of them is refused
     here, at the first connection, naming each one it lacks and the release to install."""
