@@ -1046,8 +1046,7 @@ class ReplyBudget:
         continuation in it as the transport names it (`sent_adds`). MCP names a tool
         there, so a continuation can be longer than its dump: 34 characters through
         `loom_op`. `key` is one the transport writes nothing at but continuations, such as
-        `graph`; at one it fills from the request (`applied`, `audience`, `coverage`,
-        `degraded`, `ignored_args`) the part would be measured with what it adds there."""
+        `graph`; at any other key the measure includes whatever `sent_adds` puts there."""
         if self.sent_adds is None:
             return part
         return self.sent_adds({key: part})[key]

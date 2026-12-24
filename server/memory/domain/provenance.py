@@ -32,6 +32,7 @@ from contextvars import ContextVar
 from typing import Final, Literal, NamedTuple, TypeGuard, get_args
 
 from server.core.errors import ValidationError
+from server.core.ifc import copied_class
 from server.memory.domain.delete_marks import AMEND_TRACE, trace_body
 
 SOURCE_CLASSES: Final[frozenset[str]] = frozenset(
@@ -53,6 +54,15 @@ def fenced_class(stored: str) -> str:
     `SOURCE_CLASSES`, else `imported`, so a row written before rows stored a class, or
     one a read names `unknown`, is fenced as copied text."""
     return stored if stored in SOURCE_CLASSES else "imported"
+
+
+def copied_of(*stored: str) -> str:
+    """The class text built from records of the `stored` classes is served under, the
+    copied class only (`ifc.copied_class`): `imported` when one of them names it or no
+    known class (`fenced_class`), else `external` when one names it, else '' (every one
+    was written in Loom, or there is none)."""
+    copied = {copied_class(fenced_class(s)) for s in stored} - {""}
+    return "imported" if "imported" in copied else "external" if copied else ""
 
 
 # The mark of an OKF import (`loom import`). It starts the `source_trace` of every row

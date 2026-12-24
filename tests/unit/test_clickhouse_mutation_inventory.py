@@ -3,36 +3,24 @@
 from __future__ import annotations
 
 import ast
+import functools
 import re
 from collections import Counter
 from pathlib import Path
+from typing import NamedTuple
+
+import pytest
 
 from server.erasure.store.mutations import LIGHTWEIGHT_PURGE_TABLES
+from tests.unit._table_mentions import module_strings
 from tests.unit.schema_ddl import ddl, tables
-from tests.unit.sql_strings import literals
+from tests.unit.sql_strings import Literal, literals
 
 _MUTATION_RE = re.compile(
     r"ALTER\s+TABLE\s+loom\.(?P<table>[A-Za-z_]+)\s+"
     r"(?P<operation>UPDATE|DELETE|DROP\s+PARTITION)\b",
     re.MULTILINE,
 )
-_LIGHTWEIGHT_DELETE_RE = re.compile(
-    r"DELETE\s+FROM\s+(?:loom\.(?P<table>[A-Za-z_]+)\b|\{(?P<name>\w+)\})"
-)
-_TABLE_NAME_RE = re.compile(r'^(?P<name>\w+) = "loom\.(?P<table>\w+)"$', re.MULTILINE)
-_PROJECTION_RE = re.compile(r"^\s+PROJECTION \w+$", re.MULTILINE)
-
-
-def _lightweight_delete_tables(text: str) -> set[str]:
-    """The table of each `DELETE FROM` in a module's text: named in the statement, or
-    through a constant the module assigns a `loom.<table>` string. A name the module
-    assigns no such string (a parameter, another module's constant) reads as `""`."""
-    named = {match["name"]: match["table"] for match in _TABLE_NAME_RE.finditer(text)}
-    return {
-        match["table"] or named.get(match["name"], "")
-        for match in _LIGHTWEIGHT_DELETE_RE.finditer(text)
-    }
-
 
 # Every statically visible ALTER UPDATE/DELETE/DROP PARTITION in server/*.py must be
 # listed here and explained in docs/architecture/clickhouse.md ("Deletes and
@@ -303,40 +291,340 @@ def test_clickhouse_mutation_inventory_is_classified() -> None:
     assert observed == _EXPECTED_MUTATIONS
 
 
+_LIGHTWEIGHT_DELETE_RE = re.compile(r"\bDELETE\s+FROM\b\s*")
+# A target that names its table: `loom.<table>` written out, or a replacement field
+# holding a constant that is `loom.<table>` (`{TABLE}`, `{module.TABLE}`) or, after a
+# written `loom.`, the table alone (`loom.{NAME}`). A target that goes on into another
+# field (`{BASE}{suffix}`) names none.
+_DELETE_TARGET_RE = re.compile(
+    r"loom\.(?P<table>\w+)(?![\w{])|(?P<prefix>loom\.)?\{(?P<field>\w+(?:\.\w+)?)\}(?![\w{])"
+)
+_PROJECTION_RE = re.compile(r"^\s+PROJECTION \w+$", re.MULTILINE)
+
+
+# The nodes that bind the name they carry in `name`.
+_NAMED_BINDINGS = (
+    ast.FunctionDef,
+    ast.AsyncFunctionDef,
+    ast.ClassDef,
+    ast.ExceptHandler,
+    ast.MatchAs,
+    ast.MatchStar,
+)
+
+
+class _Bindings(NamedTuple):
+    """What a module binds its names to, read once per module: `strings`, its module-level
+    string constants; `imports`, each name an import binds, with every (module, the name
+    imported from it, or "" for the module itself) it is bound to; `others`, how many times
+    anything else binds each name (an assignment, a parameter, a loop variable, a `def`,
+    a `class`, an `except … as`, a `match` capture)."""
+
+    strings: dict[str, str]
+    imports: dict[str, set[tuple[str, str]]]
+    others: Counter[str]
+
+
+def _bindings(tree: ast.Module) -> _Bindings:
+    imports: dict[str, set[tuple[str, str]]] = {}
+    others: Counter[str] = Counter()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                imports.setdefault(alias.asname or alias.name, set()).add(
+                    (node.module or "", alias.name)
+                )
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                # `import a.b as c` binds `c` to `a.b`; `import a.b` binds `a` to `a`.
+                bound = alias.asname or alias.name.partition(".")[0]
+                source = alias.name if alias.asname else bound
+                imports.setdefault(bound, set()).add((source, ""))
+        elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+            others[node.id] += 1
+        elif isinstance(node, ast.arg):
+            others[node.arg] += 1
+        elif isinstance(node, _NAMED_BINDINGS) and node.name:
+            others[node.name] += 1
+        elif isinstance(node, ast.MatchMapping) and node.rest:  # `case {**NAME}`
+            others[node.rest] += 1
+    return _Bindings(module_strings(tree), imports, others)
+
+
+@functools.cache
+def _server_bindings(module: str) -> _Bindings | None:
+    """The bindings of a server module or package; None for no such file."""
+    path = Path(*module.split("."))
+    for file in (path.with_suffix(".py"), path / "__init__.py"):
+        if file.is_file():
+            return _bindings(ast.parse(file.read_text()))
+    return None
+
+
+def _bound_constant(bindings: _Bindings, name: str) -> str | None:
+    """The string a module's `bindings` bind `name` (`NAME` or `module.NAME`) to: a
+    module-level constant it assigns, annotated or not, or one it imports from a server
+    module, followed to the module that assigns it. None for any other name, and for one
+    the module also binds another way (`_Bindings.others`, a second import, a star import),
+    which may name another table where the statement reads it."""
+    head, _, attr = name.partition(".")
+    if "*" in bindings.imports:  # `from x import *` may bind any name
+        return None
+    sources = bindings.imports.get(head, set())
+    others = bindings.others[head]
+    if not attr and head in bindings.strings and others == 1 and not sources:
+        return bindings.strings[head]
+    if len(sources) != 1 or others:
+        return None
+    [(source, imported)] = sources
+    if imported and attr:  # `from server.x import y`, then `y.NAME`
+        source = f"{source}.{imported}"
+    elif imported:  # `from server.x import NAME`
+        attr = imported
+    # else `import server.x as y`, then `y.NAME`
+    if not source.startswith("server.") or not attr:
+        return None
+    found = _server_bindings(source)
+    return _bound_constant(found, attr) if found else None
+
+
+def _delete_table(bindings: _Bindings, literal: Literal, start: int) -> str | None:
+    """The `loom` table the `DELETE FROM` target at `start` of `literal` names; None when
+    the scan cannot tell (a parameter, a loop variable, a statement put together at run
+    time, a `{name}` that is no replacement field of its f-string, which a later `.format`
+    may fill)."""
+    match = _DELETE_TARGET_RE.match(literal.text, start)
+    if match is None:
+        return None
+    if match["table"]:
+        return match["table"]
+    if match.start("field") - 1 not in literal.field_starts:
+        return None
+    value = _bound_constant(bindings, match["field"])
+    named = re.fullmatch(r"loom\.(\w+)", (match["prefix"] or "") + value) if value else None
+    return named[1] if named else None
+
+
+def lightweight_deletes(text: str) -> list[tuple[str, str | None]]:
+    """(enclosing function, table) of each `DELETE FROM` string in a module's code,
+    docstrings and comments left out, with its table as `_delete_table` names it. A
+    statement with a Postgres placeholder is Postgres's and left out."""
+    tree = ast.parse(text)
+    bindings = _bindings(tree)
+    return [
+        (literal.function, _delete_table(bindings, literal, match.end()))
+        for literal in literals(tree)
+        if not _PG_PLACEHOLDER.search(literal.text)
+        for match in _LIGHTWEIGHT_DELETE_RE.finditer(literal.text)
+    ]
+
+
+@functools.cache
+def _server_deletes() -> tuple[tuple[str, str, str | None], ...]:
+    """(path, enclosing function, table) of each `DELETE FROM` under server/."""
+    found: list[tuple[str, str, str | None]] = []
+    for path in sorted(Path("server").rglob("*.py")):
+        text = path.read_text()
+        if "DELETE" in text:  # a match spells DELETE whole, even in a statement over literals
+            found += [(path.as_posix(), *site) for site in lightweight_deletes(text)]
+    return tuple(found)
+
+
+# Every table whose dump declares a projection; `_UNRESOLVED_LIGHTWEIGHT_DELETES` says when
+# one joins.
+_PROJECTED = frozenset(
+    {
+        "code_call_sites_unresolved",
+        "code_edges",
+        "entity_canonical_map",
+        "entity_edge_rows",
+        "entity_triple_rows",
+        "erasure_requests",
+        "memory_usage_totals",
+        "memory_versions",
+        "sql_access",
+        "sso_links",
+    }
+)
+
+
+# Every `DELETE FROM` under server/ whose table the scan cannot name, by module and
+# function, with why. The scan does not see the tables these reach: what a caller passes
+# to a helper among them or to a function that passes it on to one (`delete_counted`),
+# and what a loop among them walks (`decision_purge._AFTER_GRAPH`). None of those tables
+# may be `_PROJECTED`: check that before listing a site, adding a call or a list entry,
+# or adding a table to `_PROJECTED`.
+_UNRESOLVED_LIGHTWEIGHT_DELETES = Counter(
+    {
+        # Postgres statements with no placeholder of their own: a cell's own state tables,
+        # the authority copy's batch delete, and the follower tables of a memory delete.
+        ("server/cli/cell_control.py", "clear_state"): 1,
+        ("server/core/authority_copy.py", "_batch_sql"): 1,
+        ("server/memory/domain/pg_followers.py", "delete_followers_sql"): 1,
+        # A migration statement's prefix tests: they send nothing.
+        ("server/core/schema/migrate.py", "_mutates"): 1,
+        ("server/core/schema/migrate.py", "_sync_settings"): 1,
+        ("server/core/schema/migrate_mutations.py", "matches"): 1,
+        ("server/core/schema/migrate_mutations.py", "is_whole"): 1,
+        # Helpers that delete from the table their caller passes: the erasure's lightweight
+        # delete (its steps pass their own tables; the mutation runner picks it only for
+        # `LIGHTWEIGHT_PURGE_TABLES`, checked below), the tombstone purge of the code
+        # links and the document tables, the code link sweep, the counted delete of the
+        # shared copies and their vectors, the re-embed's old-model rows, and an unsave,
+        # which deletes only from `loom.conversations`.
+        ("server/erasure/store/mutations.py", "run_lightweight_delete"): 1,
+        ("server/core/tombstone_purge.py", "purge_tombstones"): 1,
+        ("server/memory/store/code_links.py", "_drop_unlinkable"): 1,
+        ("server/memory/store/code_links.py", "_drop_unlinkable_pg"): 1,
+        ("server/memory/store/pg_shared.py", "_delete_counted"): 1,
+        ("server/memory/app/reembed.py", "delete_off_model"): 1,
+        ("server/knowledge/store/conversations.py", "unsave_message"): 1,
+        # Loops over tables their module lists: a document purge's revision tables (in a
+        # slice and in a revision purge) and whole-address tables, and the tables of its
+        # retracted links and their partners; both receipt stores; a source's controls,
+        # changes and kept items.
+        ("server/knowledge/store/document_purge.py", "_purge_slice"): 2,
+        ("server/knowledge/store/document_purge.py", "purge_revisions"): 1,
+        ("server/knowledge/store/document_purge.py", "_purge_retracted"): 1,
+        ("server/memory/store/read_receipts.py", "delete_for_source"): 1,
+        ("server/memory/store/read_receipts.py", "delete_for_addresses"): 1,
+        ("server/knowledge/store/source_controls.py", "delete_namespaces"): 1,
+        # The decision purge's lightweight deletes, by its table lists; the tables that
+        # carry a projection take its mutations (`decision_purge.MUTATION_TABLES`).
+        ("server/memory/store/decision_purge.py", "delete_rows"): 1,
+        ("server/memory/store/decision_purge.py", "delete_graph"): 1,
+        ("server/memory/store/decision_purge.py", "delete_links"): 1,
+        ("server/memory/store/decision_purge.py", "delete_after_graph"): 1,
+        ("server/memory/store/decision_purge.py", "delete_derived"): 1,
+        ("server/memory/store/decision_purge.py", "delete_key_derived"): 2,
+    }
+)
+
+
 def test_no_lightweight_delete_names_a_table_that_carries_a_projection() -> None:
     # A lightweight delete keeps the rows in their part behind a mask, and ClickHouse
     # 26.4 builds the projection of a masked part with the masked rows in it: a read
     # ClickHouse answers from the projection then returns deleted rows. Fails when a
     # statement under server/ sends `DELETE FROM` to a table whose dump declares a
-    # projection, named in the statement or through a constant of the same module, or
-    # when `LIGHTWEIGHT_PURGE_TABLES` names one; a table passed in by a caller or named
-    # by another module's constant is not seen. Such a table is deleted from with
-    # `ALTER TABLE … DELETE`, which rewrites the part and its projection without the
-    # rows.
+    # projection, named in the statement or through a constant (`_bound_constant`), when
+    # `LIGHTWEIGHT_PURGE_TABLES` names one, or when the tables that carry one differ from
+    # `_PROJECTED`. Such a table is deleted from with `ALTER TABLE … DELETE`, which
+    # rewrites the part and its projection without the rows.
     projected = {table for table in tables() if _PROJECTION_RE.search(ddl(table))}
-    assert {"entity_edge_rows", "entity_triple_rows"} <= projected
-    lightweight = {
-        (path.as_posix(), table)
-        for path in Path("server").rglob("*.py")
-        for table in _lightweight_delete_tables(path.read_text())
-    }
-    assert lightweight, "the scan found no lightweight delete"
-    assert sorted(hit for hit in lightweight if hit[1] in projected) == []
+    deletes = _server_deletes()
+    assert any(table for _, _, table in deletes), "the scan named no table"
+    assert sorted(site for site in deletes if site[2] in projected) == []
     assert sorted(projected & {t.removeprefix("loom.") for t in LIGHTWEIGHT_PURGE_TABLES}) == []
-
-
-def test_the_scan_reads_a_table_named_through_a_module_constant() -> None:
-    # Most store modules name their table in a constant. Fails when the scan sees only
-    # a table written in the statement: a projection added to such a table would pass.
-    module = (
-        'TABLE = "loom.entity_edge_rows"\n\n\n'
-        "async def drop(ch):\n"
-        '    await ch.execute(f"DELETE FROM {TABLE} WHERE org = {{org:String}}")\n'
-        '    await ch.execute("DELETE FROM loom.skills WHERE org = {org:String}")\n'
+    assert projected == _PROJECTED, (
+        "a projection changed: recheck the tables the sites of "
+        "_UNRESOLVED_LIGHTWEIGHT_DELETES reach, then update _PROJECTED"
     )
-    assert _lightweight_delete_tables(module) == {"entity_edge_rows", "skills"}
-    # A table the module does not name is read as no table.
-    assert _lightweight_delete_tables('f"DELETE FROM {table} WHERE {where}"') == {""}
+
+
+def test_every_lightweight_delete_names_its_table_or_is_listed() -> None:
+    """Fails on a `DELETE FROM` under server/ whose table the scan cannot name and that
+    `_UNRESOLVED_LIGHTWEIGHT_DELETES` does not list, or on a listed one that is gone:
+    the projection check above passes such a statement unseen."""
+    unresolved = Counter(
+        (path, function) for path, function, table in _server_deletes() if not table
+    )
+    assert unresolved == _UNRESOLVED_LIGHTWEIGHT_DELETES
+
+
+def test_the_scan_names_the_table_of_a_module_constant() -> None:
+    # Most store modules name their table in a constant, often an annotated one or one
+    # they import (the next test). Fails when the scan reads such a name as no table,
+    # which would take each such delete out of the projection check and onto the listing
+    # test. The scan reads neither the docstring nor the comment of `drop`.
+    header = (
+        "from typing import Final\n\n"
+        'TABLE = "loom.entity_edge_rows"\n'
+        'TRIPLES: Final = "loom.entity_triple_rows"\n'
+        'BARE: Final = "skills"\n\n\n'
+        "async def drop(ch, conn, table):\n"
+        '    """Sends DELETE FROM loom.memory_versions, as a docstring says."""\n'
+        "    # DELETE FROM loom.memory_versions in a comment\n"
+    )
+    cases: list[tuple[str, str | None]] = [
+        ('f"DELETE FROM {TABLE} WHERE org = {{org:String}}"', "entity_edge_rows"),
+        ('f"DELETE FROM {TRIPLES} WHERE 1"', "entity_triple_rows"),
+        ('f"DELETE FROM loom.{BARE} WHERE 1"', "skills"),
+        ('"DELETE FROM loom.skills WHERE org = {org:String}"', "skills"),
+        ('"DELETE FROM {TABLE} WHERE 1"', None),  # not an f-string: a `.format` fills it
+        # an escaped brace is no field, even beside a field of the same name
+        ('f"DELETE FROM {{TABLE}} WHERE id IN (SELECT id FROM {TABLE})"', None),
+        ('f"DELETE FROM {BARE} WHERE 1"', None),  # no `loom.` before it or in it
+        ('f"DELETE FROM loom.skills_{table} WHERE 1"', None),  # a table that goes on
+        ('f"DELETE FROM loom.{BARE}{table} WHERE 1"', None),  # runs into another field
+        ('f"DELETE FROM {table} WHERE 1"', None),  # a parameter
+        ('"DELETE FROM " + table', None),  # put together at run time
+    ]
+    for statement, table in cases:
+        module = header + f"    await ch.execute({statement})\n"
+        assert lightweight_deletes(module) == [("drop", table)], statement
+    postgres = header + '    await conn.execute(f"DELETE FROM {table} WHERE org = $1")\n'
+    assert lightweight_deletes(postgres) == []
+
+
+def test_the_scan_follows_a_constant_another_module_imports(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The scan follows an import to the server module that assigns the constant, read
+    # from these files: a package that re-exports it from its `__init__.py`, a name
+    # imported under another name, a module imported from its package or by its path. A
+    # module that assigns the name twice gives no table to the module importing it.
+    (tmp_path / "server" / "reexported").mkdir(parents=True)
+    (tmp_path / "server" / "reexported" / "__init__.py").write_text(
+        "from server.reexported_from import TABLE\n"
+    )
+    (tmp_path / "server" / "reexported" / "marks.py").write_text('TABLE = "loom.skills"\n')
+    (tmp_path / "server" / "reexported_from.py").write_text(
+        'TABLE: Final = "loom.entity_edge_rows"\n'
+    )
+    (tmp_path / "server" / "twice.py").write_text('TABLE = "loom.skills"\nTABLE = "loom.memory"\n')
+    cases: list[tuple[str, str, str | None]] = [
+        ("from server.reexported import TABLE", "{TABLE}", "entity_edge_rows"),
+        ("from server.reexported_from import TABLE as ENDS", "{ENDS}", "entity_edge_rows"),
+        ("from server.reexported import marks", "{marks.TABLE}", "skills"),
+        ("import server.reexported.marks as m", "{m.TABLE}", "skills"),
+        ("from server.twice import TABLE", "{TABLE}", None),
+    ]
+    monkeypatch.chdir(tmp_path)
+    _server_bindings.cache_clear()
+    try:
+        for imports, target, table in cases:
+            module = f'{imports}\nQUERY = f"DELETE FROM {target} WHERE 1"\n'
+            assert lightweight_deletes(module) == [("", table)], imports
+    finally:
+        _server_bindings.cache_clear()  # its entries are the files under tmp_path
+
+
+def test_the_scan_reads_a_shadowed_or_unfollowed_name_as_no_table() -> None:
+    # A second binding may name another table where the statement reads it: a second
+    # assignment of the module's constant, one in a function that shadows it (an import,
+    # a parameter, a loop variable, an `except … as`, a `match` capture, a `def`, a
+    # `class`), a second import of the name or a star import. A relative import is not
+    # followed.
+    shadowed = 'TABLE = "loom.skills"\n'
+    for module in (
+        shadowed + 'TABLE = "loom.entity_edge_rows"\ndef f():\n',
+        shadowed + "def f():\n    from server.core.unconfirmed import TABLE\n",
+        shadowed + "def f():\n    import TABLE.sub\n",  # binds `TABLE`
+        shadowed + "def f(TABLE):\n",
+        shadowed + "def f(names):\n    for TABLE in names:\n        pass\n",
+        shadowed + "def f():\n    try:\n        pass\n    except OSError as TABLE:\n        pass\n",
+        shadowed + "def f(row):\n    match row:\n        case {**TABLE}:\n            pass\n",
+        shadowed + "def f(row):\n    match row:\n        case [*TABLE]:\n            pass\n",
+        shadowed + "def f(row):\n    match row:\n        case (TABLE, _):\n            pass\n",
+        shadowed + "def f():\n    def TABLE():\n        pass\n",
+        shadowed + "def f():\n    class TABLE:\n        pass\n",
+        "from server.core.unconfirmed import TABLE\n"
+        "def f():\n    from server.knowledge.domain.link_checks import TABLE\n",
+        shadowed + "from server.core.unconfirmed import *\ndef f():\n",
+        "from .unconfirmed import TABLE\ndef f():\n",
+    ):
+        statement = module + '    return f"DELETE FROM {TABLE}"\n'
+        assert lightweight_deletes(statement) == [("f", None)], module
 
 
 # The modules that erase, remove, retain or redact what a writer stored: a change there
