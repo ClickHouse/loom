@@ -9,8 +9,9 @@ A defect these fail on: a runner hold_waits does not find, a document still held
 a kept repository head purged, a clear one erased whole, a release that asks for an index
 rebuild of its own or leaves the cached answers, a release judged by a saga item
 that may have expired, a purge left reported done, a released row shown held or its
-erasure left uncounted, a row worded otherwise than its outcome (a clear head's by its
-label), a row of an unread namespace shown, a row behind a grant that could not be
+erasure left uncounted, a released kept head counted as erased, a status call that reads
+the record past the pages its list needs, a row worded otherwise than its outcome (a
+clear head's by its label), a row of an unread namespace shown, a row behind a grant that could not be
 read shown or left out unsaid, a row whose head carried a removal the reader does not
 hold named, a namespace the reader's view hides named, or
 Preview again carrying an erasure of another org, a running or an old one, or one whose
@@ -148,6 +149,49 @@ async def test_a_purge_that_leaves_rows_keeps_them_waiting(monkeypatch: pytest.M
 # ---------------------------------------------------------------- The receipt
 
 
+def _recorded(
+    monkeypatch: pytest.MonkeyPatch,
+    recorded: list[tuple[str, str, dict[str, Any]]],
+    *,
+    done: frozenset[tuple[str, str]] = frozenset(),
+) -> list[Any]:
+    """The step's items as the receipt reads them, a page in (namespace, key) order, their
+    count and their values by key, and `done`, the held ones whose release ran. Answers
+    where each page read started."""
+    items = sorted((ns, key, json.dumps(v)) for ns, key, v in recorded)
+    starts: list[Any] = []
+
+    async def items_page(org: str, erasure_id: str, kind: str, after: Any, limit: int) -> Any:
+        assert (erasure_id, kind) == (ERASURE, speaker_added.ITEM)
+        starts.append(after)
+        rest = [(kind, ns, key, v) for ns, key, v in items if after is None or (ns, key) > after]
+        return rest[:limit]
+
+    async def count(org: str, erasure_id: str, kind: str, **kw: Any) -> int:
+        assert (erasure_id, kind) == (ERASURE, speaker_added.ITEM)
+        return len(items)
+
+    async def values(org: str, erasure_id: str, kind: str, ns: str, keys: Any, **kw: Any) -> Any:
+        return {key: v for n, key, v in items if n == ns and key in keys}
+
+    async def done_addresses(org: str, erasure_id: str, scope_types: Any, **kw: Any) -> Any:
+        assert tuple(scope_types) == (speaker_added.WAIT, speaker_added.WAIT_BELOW)
+        out: dict[str, list[str]] = {}
+        for ns, uri in sorted(done):
+            out.setdefault(ns, []).append(uri)
+        return out
+
+    async def stored_rows(org: str, ns: str, erasure_id: str, uris: Any) -> Any:
+        return {u: {"state": hold_waits.DONE} for u in uris if (ns, u) in done}
+
+    monkeypatch.setattr(speaker_items, "items_page", items_page)
+    monkeypatch.setattr(speaker_items, "count", count)
+    monkeypatch.setattr(speaker_items, "values", values)
+    monkeypatch.setattr(waits_store, "done_addresses", done_addresses)
+    monkeypatch.setattr(waits_store, "stored_rows", stored_rows)
+    return starts
+
+
 async def test_the_receipt_shows_a_released_row_with_what_its_release_applied(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -166,34 +210,76 @@ async def test_the_receipt_shows_a_released_row_with_what_its_release_applied(
         ),
     ]
 
-    async def items_page(org: str, erasure_id: str, kind: str, after: Any, limit: int) -> Any:
-        assert (erasure_id, kind) == (ERASURE, speaker_added.ITEM)
-        page = [(kind, ns, key, json.dumps(v)) for ns, key, v in recorded]
-        return page if after is None else []
-
-    async def stored_rows(org: str, ns: str, erasure_id: str, uris: Any) -> Any:
-        # WIKI's hold still holds it.
-        return {u: {"state": hold_waits.DONE} for u in uris if u in (HELD, README)}
-
     async def row_reach(org: str, ns: str, role: Any = None) -> bool:
         return ns != "hr"
 
-    monkeypatch.setattr(speaker_items, "items_page", items_page)
-    monkeypatch.setattr(waits_store, "stored_rows", stored_rows)
+    # WIKI's hold still holds it.
+    _recorded(monkeypatch, recorded, done=frozenset({(NS, HELD), (NS, README)}))
     monkeypatch.setattr(authz, "row_reach", row_reach)
     fields = await speaker_added.status_fields(ORG, ERASURE, {"added_erased_document": 1})
     assert [(r["key"], r["outcome"], r["words"]) for r in fields.rows] == [
         (HELD, "erased", "erased with every version"),
-        (README, "head_kept", "current text kept, versions below it purged"),
-        (WIKI, "held", "on legal hold: left until the hold is released"),
         # Recorded erased while its current text stays: worded by its label.
         (NOTES, "erased", ar.LABEL_WORDS["head_clear"]),
+        (README, "head_kept", "current text kept, versions below it purged"),
+        (WIKI, "held", "on legal hold: left until the hold is released"),
     ]
     assert fields.rows[0]["source"] == "drive"
-    assert fields.rows[1]["follow_up"] == ar.FOLLOW_UP_LINE
+    assert fields.rows[2]["follow_up"] == ar.FOLLOW_UP_LINE
     # The one the step erased, unread or not, and the one a release erased; the clear
-    # head's count is the step's.
+    # head's count is the step's, and a released head kept is no erased document.
     assert fields.erased["document"] == 2 and fields.total == 5
+
+
+async def test_the_receipt_reads_the_record_only_as_far_as_its_list_reaches(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A status call reads one page when the caller is shown the list's every row, and the
+    count of every row recorded, however many pages the record holds; a page the caller is
+    shown none of is read past."""
+    erased = {"kind": "document", "label": "erased_whole", "outcome": "erased"}
+    recorded = [(ns, f"drive://{ns}/{i}", erased) for ns in ("eng", "hr") for i in range(3)]
+
+    async def row_reach(org: str, ns: str, role: Any = None) -> bool:
+        return ns in reads
+
+    monkeypatch.setattr(speaker_added, "BATCH", 2)
+    monkeypatch.setattr(ar, "ADDED_LISTED", 2)
+    monkeypatch.setattr(authz, "row_reach", row_reach)
+    monkeypatch.setattr(label_scope, "_loader", None)
+    starts = _recorded(monkeypatch, recorded)
+    reads = {"eng", "hr"}
+    fields = await speaker_added.status_fields(ORG, ERASURE, {"added_erased_document": 6})
+    assert [r["key"] for r in fields.rows] == ["drive://eng/0", "drive://eng/1"]
+    assert (starts, fields.total) == ([None], 6)
+    starts.clear()
+    reads = {"hr"}
+    fields = await speaker_added.status_fields(ORG, ERASURE, {"added_erased_document": 6})
+    assert [r["key"] for r in fields.rows] == ["drive://hr/0", "drive://hr/1"]
+    assert (len(starts), fields.total, fields.erased["document"]) == (3, 6, 6)
+
+
+async def test_the_released_wait_rows_are_read_by_erasure_scope_type_and_state() -> None:
+    class _Client:
+        def __init__(self) -> None:
+            self.calls: list[tuple[str, Any]] = []
+
+        async def query_all(self, sql: str, params: Any = None, **kw: Any) -> Any:
+            self.calls.append((sql, params))
+            return [
+                {"namespace": NS, "source_uri": HELD},
+                {"namespace": NS, "source_uri": README},
+                {"namespace": "hr", "source_uri": WIKI},
+            ]
+
+    client: Any = _Client()
+    scope_types = (speaker_added.WAIT, speaker_added.WAIT_BELOW)
+    out = await waits_store.done_addresses(ORG, ERASURE, scope_types, ch=client)
+    assert out == {NS: [HELD, README], "hr": [WIKI]}
+    [(sql, params)] = client.calls
+    assert "erasure_id = {eid:UUID}" in sql and "scope_type IN {types:Array(String)}" in sql
+    assert "state = 'done'" in sql
+    assert params == {"org": ORG, "eid": ERASURE, "types": list(scope_types)}
 
 
 async def test_the_receipt_names_no_row_the_readers_label_scope_leaves_out(
@@ -213,10 +299,6 @@ async def test_the_receipt_names_no_row_the_readers_label_scope_leaves_out(
         (NS, memory, erased("memory", removal)),
     ]
 
-    async def items_page(org: str, erasure_id: str, kind: str, after: Any, limit: int) -> Any:
-        page = [(kind, ns, key, json.dumps(v)) for ns, key, v in recorded]
-        return page if after is None else []
-
     async def row_reach(org: str, ns: str, role: Any = None) -> bool:
         return True
 
@@ -224,7 +306,7 @@ async def test_the_receipt_names_no_row_the_readers_label_scope_leaves_out(
         return label_scope.LabelScope(targets=targets, unheld={NS: (removal,)})
 
     counts = {"added_erased_document": 2, "added_erased_memory": 1}
-    monkeypatch.setattr(speaker_items, "items_page", items_page)
+    _recorded(monkeypatch, recorded)
     monkeypatch.setattr(authz, "row_reach", row_reach)
     monkeypatch.setattr(label_scope, "_loader", unheld)
     fields = await speaker_added.status_fields(ORG, ERASURE, counts)
@@ -233,7 +315,7 @@ async def test_the_receipt_names_no_row_the_readers_label_scope_leaves_out(
     # A reader who holds the removal is shown every row.
     monkeypatch.setattr(label_scope, "_loader", None)
     fields = await speaker_added.status_fields(ORG, ERASURE, counts)
-    assert [r["key"] for r in fields.rows] == [plan, WIKI, memory]
+    assert [r["key"] for r in fields.rows] == [plan, memory, WIKI]
 
 
 async def test_the_receipt_says_when_a_grant_could_not_be_read(
@@ -249,14 +331,10 @@ async def test_the_receipt_says_when_a_grant_could_not_be_read(
         ("vault", HELD, {"kind": "document", "label": "erased_whole", "outcome": "erased"}),
     ]
 
-    async def items_page(org: str, erasure_id: str, kind: str, after: Any, limit: int) -> Any:
-        page = [(kind, ns, key, json.dumps(v)) for ns, key, v in recorded]
-        return page if after is None else []
-
     async def row_reach(org: str, ns: str, role: Any = None) -> bool | None:
         return None if ns == "vault" else True
 
-    monkeypatch.setattr(speaker_items, "items_page", items_page)
+    _recorded(monkeypatch, recorded)
     monkeypatch.setattr(authz, "row_reach", row_reach)
     monkeypatch.setattr(label_scope, "_loader", None)
     with degradations.scoped():

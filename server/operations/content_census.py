@@ -398,6 +398,7 @@ NOT_CONTENT: dict[str, str] = {
     "server.erasure.api.models_speaker:ErasureSpeakerPreviewOutput.outside_line": "server_text",
     "server.erasure.api.models_speaker:ErasureSpeakerPreviewOutput.search_forms": "id",
     "server.erasure.api.models_speaker:ErasureSuppressionsRemoveOutput.returns": "server_text",
+    "server.erasure.api.models_speaker:SpeakerAddedRow.gone_line": "server_text",
     "server.erasure.api.models_speaker:SpeakerAddedRow.words": "server_text",
     "server.erasure.api.models_speaker:SpeakerAddedUnrecorded.words": "server_text",
     "server.erasure.api.models_speaker:SpeakerCodeRow.repository": "own_name",

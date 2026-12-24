@@ -20144,6 +20144,7 @@ class SpeakerAddedRow(TypedDict, total=False):
     not_searched: NotRequired[bool]
     lines: NotRequired[list["SpeakerAddedLine"]]
     lines_gone: NotRequired[int]
+    gone_line: NotRequired[str]
     value_withheld: NotRequired[bool]
 
 

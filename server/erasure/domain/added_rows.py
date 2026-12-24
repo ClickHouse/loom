@@ -69,6 +69,10 @@ ROW_ERASED_WORDS: Final = "erased with every version"
 SYNCED_CLAUSE: Final = (
     "and kept out of later syncs while it holds the person's identifiers or names"
 )
+# Beside a listed row whose lines that matched are gone from its current text since it
+# was added: some of them, counted before LINE_GONE (`gone_line`), or every one.
+LINE_GONE: Final = "no longer in its current text"
+NO_LINE_LEFT: Final = "no line that matched is still in its current text"
 NOT_SEARCHED_LINE: Final = (
     "this namespace is not searched by this preview: the person's other items there are not erased"
 )
@@ -100,6 +104,17 @@ def words_of(label: Label, kind: AddedKind, *, synced: bool) -> str:
     if kind != "document":
         return ROW_ERASED_WORDS
     return f"{LABEL_WORDS[label]}, {SYNCED_CLAUSE}" if synced else LABEL_WORDS[label]
+
+
+def gone_line(gone: int, recorded: int) -> str:
+    """What a listed row says of its `recorded` matched lines, `gone` of which its current
+    text no longer holds: nothing, how many (LINE_GONE), or that none is left
+    (NO_LINE_LEFT)."""
+    if not gone:
+        return ""
+    if gone >= recorded:
+        return NO_LINE_LEFT
+    return f"{gone:,} {'line' if gone == 1 else 'lines'} {LINE_GONE}"
 
 
 def outcome_words(outcome: Outcome, label: str) -> str:
@@ -212,9 +227,11 @@ __all__ = [
     "ERASING",
     "FOLLOW_UP_LINE",
     "LABEL_WORDS",
+    "LINE_GONE",
     "MAX_ADDED_PAGES",
     "MAX_LINES",
     "NOT_SEARCHED_LINE",
+    "NO_LINE_LEFT",
     "OUTCOME_WORDS",
     "ROW_ERASED_WORDS",
     "SYNCED_CLAUSE",
@@ -226,6 +243,7 @@ __all__ = [
     "Outcome",
     "ReceiptLabel",
     "Unrecorded",
+    "gone_line",
     "label_for",
     "line_hashes",
     "line_sha256",

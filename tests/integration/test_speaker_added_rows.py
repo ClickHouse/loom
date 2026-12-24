@@ -14,9 +14,9 @@ A page whose matched line is edited after the preview refuses the confirmation 4
 `preview_stale`, naming that row; previewed again, the erasure leaves the row its request
 leaves out, and Preview again from the completed erasure carries that row and its
 leave-out while the erased row is answered missing. One synced document past what an
-answer lists: the rows are added over two pages and listed across two answers, the
-request names none of them, and one confirmation erases every one, the receipt counting
-them all.
+answer lists, and one memory past what a page of keys holds: the rows are added over
+four pages and listed across three answers, the request names none of them, and one
+confirmation erases every one, the receipt counting them all.
 
 A defect these fail on: an added row erased from a stale text or labelled from the
 file's line, a row listed to a caller who does not read its namespace, a namespace
@@ -34,6 +34,7 @@ from __future__ import annotations
 import json
 import uuid
 from collections.abc import Callable
+from secrets import token_hex
 from typing import Any
 
 import httpx
@@ -86,7 +87,8 @@ def _finished(url: str, token: str, org: str, erasure_id: str) -> dict[str, Any]
 
 def _search(url: str, token: str, org: str, ns: str) -> str:
     """The identifier search's answers in `ns` for the person's email, as its script
-    appends them to its file: each grep page until `next_cursor` is null."""
+    appends them to its file: each grep page until `next_cursor` is null, then each
+    memory.list page from `offset + rows_read` until `truncated` is false."""
     grep = {"org": org, "namespace": ns, "pattern": EMAIL, "ignore_case": True, "limit": 1000}
     answers: list[dict[str, Any]] = []
     cursor: str | None = None
@@ -96,8 +98,13 @@ def _search(url: str, token: str, org: str, ns: str) -> str:
         if not cursor:
             break
     every = {"agent": "*", "user_id": "*", "session_id": "*"}
-    memories = {"org": org, "namespace": ns, **every, "contains": EMAIL, "offset": 0}
-    answers.append(_post(url, token, "memory.list", memories))
+    memories = {"org": org, "namespace": ns, **every, "contains": EMAIL}
+    offset = 0
+    while True:
+        answers.append(_post(url, token, "memory.list", {**memories, "offset": offset}))
+        offset += answers[-1]["rows_read"]
+        if not answers[-1]["truncated"]:
+            break
     return "".join(f"{json.dumps(a)}\n" for a in answers)
 
 
@@ -273,35 +280,51 @@ def test_added_rows_past_one_page_are_listed_across_pages_and_erased_by_one_conf
 
     run(seed)
     org_admin = mint_test_token(org=org, namespaces=["*"], roles=["org_admin", "admin"])
+    # Random words beside the email, so no memory reads as a duplicate of another.
+    facts = [
+        {"memory_key": f"budget/{i:04d}", "value": f"{token_hex(6)} {token_hex(6)} {EMAIL}"}
+        for i in range(ADDED_PAGE_KEYS + 1)
+    ]
+    scope = {"org": org, "namespace": o, "agent": "w"}
+    _post(url, org_admin, "memory.bulk_set", {**scope, "entries": facts})
     request = {"org": org, "namespaces": [e], "identifiers": {"emails": [EMAIL]}}
     pages = parse_added_text(_search(url, org_admin, org, o))
-    assert [len(p["documents"]) for p in pages] == [ADDED_PAGE_KEYS, len(uris) - ADDED_PAGE_KEYS]
+    over = len(uris) - ADDED_PAGE_KEYS
+    assert [len(p.get("documents") or p["memories"]) for p in pages] == [
+        ADDED_PAGE_KEYS,
+        over,
+        ADDED_PAGE_KEYS,
+        len(facts) - ADDED_PAGE_KEYS,
+    ]
+    total = len(uris) + len(facts)
     answer = _post(url, org_admin, "erasure.speaker_preview", {**request, "added_rows": pages})
-    assert (answer["added_unrecorded"], answer["added_rows_total"]) == ([], len(uris))
+    assert (answer["added_unrecorded"], answer["added_rows_total"]) == ([], total)
     listed = list(answer["added_rows"])
     assert len(listed) == ADDED_LISTED
     following = answer["added_next"]
-    assert following is not None
-    rest = _post(url, org_admin, following["op"], {"org": org, **following["arguments"]})
-    assert rest.get("added_next") is None
-    # A call that only lists a later page counts the record's rows and answers no hash.
-    assert (rest["added_rows_total"], rest["preview_sha256"]) == (len(uris), "")
-    listed += rest["added_rows"]
-    assert sorted(r["key"] for r in listed) == uris
-    assert {(r["label"], r["synced"], r["not_searched"]) for r in listed} == {
-        ("erased_whole", True, True)
+    while following is not None:
+        rest = _post(url, org_admin, following["op"], {"org": org, **following["arguments"]})
+        # A call that only lists a later page counts the record's rows and answers no hash.
+        assert (rest["added_rows_total"], rest["preview_sha256"]) == (total, "")
+        listed += rest["added_rows"]
+        following = rest.get("added_next")
+    documents = sorted(r["key"] for r in listed if r["kind"] == "document")
+    assert (documents, len(listed)) == (uris, total)
+    assert {(r["kind"], r["label"], r["synced"], r["not_searched"]) for r in listed} == {
+        ("document", "erased_whole", True, True),
+        ("memory", "erased_whole", False, True),
     }
 
     body = speaker_request_from_preview(
         {"request": request, "answer": answer}, requester="ops@acme.test", reference="T-5"
     )
     sent = json.dumps(body)
-    assert not any(u in sent for u in uris)
+    assert not any(r["key"] in sent for r in listed)
     started = _post(url, org_admin, "erasure.request", {"org": org, **body})
     status = _finished(url, org_admin, org, started["erasure_id"])
     assert status["status"] == "completed", status
     assert status["residue_count"] == 0, status
-    assert status["added_erased"] == {"document": len(uris), "memory": 0}
-    assert len(status["added_rows"]) == ADDED_LISTED
+    assert status["added_erased"] == {"document": len(uris), "memory": len(facts)}
+    assert (len(status["added_rows"]), status["added_rows_total"]) == (ADDED_LISTED, total)
     assert {r["outcome"] for r in status["added_rows"]} == {"erased"}
     assert parse_added_text(_search(url, org_admin, org, o)) == []

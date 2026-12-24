@@ -320,13 +320,18 @@ def build_request(args: argparse.Namespace) -> dict[str, Any]:
         ]
     if args.add_rows:
         pages += read_added_file(args.add_rows)
-    added = _added_keys(pages)
+    documents, memories = _added_keys(pages)
     for token in args.skip_document:
-        ns, address = _skip(token)
-        if (ns, address) in added or ("", address) in added:
+        ns, key = _skip(token)
+        added = (ns, key) in documents
+        if added or key in memories:
             left_out = _added(left_out, [token])
-        else:
-            body["selection"].setdefault(ns, {})[address] = []
+        # A document the preview finds itself and the search file also holds is listed as
+        # covered by its selection, which only a selection leave-out reaches: an added
+        # document of a namespace this preview searches is left out of both. A memory id
+        # names no document.
+        if key not in memories and (not added or "*" in named or ns in named):
+            body["selection"].setdefault(ns, {})[key] = []
     body["added_rows"] = pages
     body["added_left_out"] = left_out
     return body
@@ -343,13 +348,17 @@ def _carried_pages(answer: Mapping[str, Any]) -> list[dict[str, Any]]:
     return added_pages(documents, memories)
 
 
-def _added_keys(pages: Sequence[Mapping[str, Any]]) -> set[tuple[str, str]]:
-    """(namespace, key) of each added key; a memory id with no namespace under ''."""
-    out: set[tuple[str, str]] = set()
+def _added_keys(pages: Sequence[Mapping[str, Any]]) -> tuple[set[tuple[str, str]], set[str]]:
+    """(namespace, address) of each added document, and each added memory id: one id
+    names one memory whatever namespace a token gives it, which the answer then lists
+    under the namespace that holds it."""
+    documents: set[tuple[str, str]] = set()
+    memories: set[str] = set()
     for p in pages:
         ns = str(p.get("namespace") or "")
-        out.update((ns, str(k)) for k in [*(p.get("documents") or []), *(p.get("memories") or [])])
-    return out
+        documents.update((ns, str(a)) for a in p.get("documents") or [])
+        memories.update(str(m) for m in p.get("memories") or [])
+    return documents, memories
 
 
 # ============================================================
@@ -682,8 +691,8 @@ def _added_lines(answer: Mapping[str, Any], limit: int) -> list[str]:
         listed.append(f"  {_SEP.join([*fields, token])}")
         kept = r.get("label") == "head_kept"
         listed += [f"    {_added_line(x, kind=kept)}" for x in r.get("lines") or []]
-        if gone := int(r.get("lines_gone") or 0):
-            listed.append(f"    {_plural(gone, 'line', 'lines')} no longer in its current text")
+        if gone := r.get("gone_line"):
+            listed.append(f"    {gone}")
         if r.get("not_searched") and answer.get("not_searched_line"):
             listed.append(f"    {answer['not_searched_line']}")
         if r.get("label") == "head_kept" and answer.get("follow_up_line"):
@@ -1109,9 +1118,15 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
         return 1
     if left_out := body.get("added_left_out"):
         listed = listed_left_out(left_out, answer)
-        # A leave-out typed now that names no added row would leave the row in unseen;
-        # one carried from --from-preview whose row is no longer added goes quietly.
-        if unlisted := [t for t in args.skip_document if t in left_out and t not in listed]:
+        # A leave-out typed now that names neither an added row nor a document the
+        # selection leaves out would leave the row in unseen; one carried from
+        # --from-preview whose row is no longer added goes quietly.
+        reached = set(listed).union(
+            f"{b.get('namespace')}/{d.get('source_uri')}"
+            for b in answer.get("namespaces") or []
+            for d in b.get("documents") or []
+        )
+        if unlisted := [t for t in args.skip_document if t in left_out and t not in reached]:
             for token in unlisted:
                 print(f"loom erasure: {_unlisted(token, answer)}", file=sys.stderr)
             return 2

@@ -27841,6 +27841,7 @@ type SpeakerAddedRow struct {
 	NotSearched   *bool               `json:"not_searched,omitempty"`
 	Lines         *[]SpeakerAddedLine `json:"lines,omitempty"`
 	LinesGone     *int64              `json:"lines_gone,omitempty"`
+	GoneLine      *string             `json:"gone_line,omitempty"`
 	ValueWithheld *bool               `json:"value_withheld,omitempty"`
 }
 

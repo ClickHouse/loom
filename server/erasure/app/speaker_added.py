@@ -810,6 +810,7 @@ async def _listed(org: str, record: PersonRecord, page: Sequence[Row]) -> list[S
                     SpeakerAddedLine(line=m.number, text=m.shown, kind=m.kind) for m in now.shown
                 ],
                 lines_gone=now.gone,
+                gone_line=ar.gone_line(now.gone, len(_recorded(v))),
                 value_withheld=bool(v.get("high")),
             )
         )
@@ -1456,52 +1457,64 @@ class AddedFields:
 
 
 async def status_fields(org: str, erasure_id: str, counts: Mapping[str, int]) -> AddedFields:
-    """The receipt's added rows: each one the step recorded that the caller is shown
-    (`_shown`, by the removals the preview recorded; ADDED_LISTED at most) with its
-    outcome's fixed words (`outcome_words`), a held one with the outcome its hold's
-    release applied once it ran; and the rows erased by kind, a released one counted when
-    its release erased it."""
+    """The receipt's added rows: the first ADDED_LISTED the step recorded that the caller
+    is shown (`_shown`, by the removals the preview recorded), read a page at a time only
+    until they are listed, each with its outcome's fixed words (`outcome_words`), a held
+    one with the outcome its hold's release applied once it ran; every row the step
+    recorded, counted; and the rows erased by kind, a released one counted when its
+    release erased it. A status call reads the record's pages only as far as its list
+    reaches, however many rows the step recorded."""
     erased = {k: int(counts.get(f"added_erased_{k}", 0)) for k in ("document", "memory")}
+    erased["document"] += await _released_erased(org, erasure_id)
     rows: list[dict[str, Any]] = []
-    total = 0
     after: speaker_items.After = None
-    while page := await speaker_items.items_page(org, erasure_id, ITEM, after, BATCH):
+    while len(rows) < ar.ADDED_LISTED and (
+        page := await speaker_items.items_page(org, erasure_id, ITEM, after, BATCH)
+    ):
         after = (page[-1][1], page[-1][2])
-        total += len(page)
         items = [(ns, key, json.loads(v or "{}")) for _k, ns, key, v in page]
-        released = await _released(
-            org, erasure_id, [(ns, key) for ns, key, v in items if v.get("outcome") == "held"]
-        )
-        named = (
-            {(ns, key) for ns, key, _v in await _shown(org, items)}
-            if len(rows) < ar.ADDED_LISTED
-            else set()
-        )
-        for ns, key, v in items:
-            outcome = str(v.get("outcome") or "")
-            if (ns, key) in released:
-                outcome = str(v.get("released") or "")
-                erased["document"] += int(outcome == "erased")
-            if (ns, key) not in named or len(rows) >= ar.ADDED_LISTED:
-                continue
-            label = str(v.get("label") or "")
-            row = {
-                "namespace": ns,
-                "key": key,
-                "kind": v.get("kind"),
-                "label": label,
-                "outcome": outcome,
-                "words": ar.outcome_words(cast(Outcome, outcome), label),
-            }
-            if v.get("repo_file"):
-                row["repo_file"] = True
-                row["follow_up"] = ar.FOLLOW_UP_LINE if outcome == "head_kept" else ""
-            if v.get("source"):
-                row["source"] = str(v["source"])
-            rows.append(row)
+        shown = (await _shown(org, items))[: ar.ADDED_LISTED - len(rows)]
+        held = [(ns, key) for ns, key, v in shown if v.get("outcome") == "held"]
+        released = await _released(org, erasure_id, held)
+        rows += [_receipt_row(ns, key, v, released=(ns, key) in released) for ns, key, v in shown]
         if len(page) < BATCH:
             break
+    total = await speaker_items.count(org, erasure_id, ITEM)
     return AddedFields(rows=rows, total=total, erased=erased)
+
+
+def _receipt_row(ns: str, key: str, v: Mapping[str, Any], *, released: bool) -> dict[str, Any]:
+    """A recorded row as the receipt lists it: its outcome, or the one its hold's release
+    applied, with the outcome's fixed words; a repository's document with its follow-up
+    while its head is kept, and an erased synced one with its source."""
+    outcome = str(v.get("released" if released else "outcome") or "")
+    label = str(v.get("label") or "")
+    row = {
+        "namespace": ns,
+        "key": key,
+        "kind": v.get("kind"),
+        "label": label,
+        "outcome": outcome,
+        "words": ar.outcome_words(cast(Outcome, outcome), label),
+    }
+    if v.get("repo_file"):
+        row["repo_file"] = True
+        row["follow_up"] = ar.FOLLOW_UP_LINE if outcome == "head_kept" else ""
+    if v.get("source"):
+        row["source"] = str(v["source"])
+    return row
+
+
+async def _released_erased(org: str, erasure_id: str) -> int:
+    """The held added documents a hold's release erased: of the step's wait rows whose
+    release ran, those whose recorded row waited to be erased, read by their keys alone."""
+    done = await waits_store.done_addresses(org, erasure_id, (WAIT, WAIT_BELOW))
+    n = 0
+    for ns, uris in sorted(done.items()):
+        for raw in (await speaker_items.values(org, erasure_id, ITEM, ns, uris)).values():
+            v = speaker_items.loads(raw)
+            n += int(v.get("outcome") == "held" and v.get("released") == "erased")
+    return n
 
 
 async def _released(

@@ -216,7 +216,7 @@ function AddedRowItem({
             {row.label === "head_kept" ? ` (${FORM_WORDS[l.kind]})` : ""}: {l.text}
           </p>
         ))}
-        {row.lines_gone > 0 && <p>{plural(row.lines_gone, "line", "lines")} no longer in its current text</p>}
+        {row.gone_line && <p>{row.gone_line}</p>}
         {row.not_searched && answer.not_searched_line && <p className="text-text-muted">{answer.not_searched_line}</p>}
         {row.label === "head_kept" && answer.follow_up_line && (
           <p className="text-text-muted">{answer.follow_up_line}</p>

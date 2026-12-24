@@ -1437,6 +1437,7 @@ describe("rows found by search", () => {
   const FORMS = ["ana@acme.com", "Ana Ruiz"];
   const NOT_SEARCHED = "this namespace is not searched by this preview: the person's other items there are not erased";
   const FOLLOW_UP = "Follow up from this erasure's Preview again within 89 days of its request.";
+  const NO_LINE_LEFT = "no line that matched is still in its current text";
   const UNCHECKED = "erasure: added_rows_unchecked (a grant could not be read)";
   const FILE = `${JSON.stringify({ lines: [{ namespace: "wiki", source_uri: "notes/a.md", line: 3 }] })}\n${JSON.stringify(
     { entries: [{ memory_id: "m-1" }] },
@@ -1455,6 +1456,7 @@ describe("rows found by search", () => {
       not_searched: true,
       lines: [{ line: 3, text: "Ask ana@acme.com about it", kind: "identifier" }],
       lines_gone: 0,
+      gone_line: "",
       value_withheld: false,
       ...over,
     };
@@ -1528,7 +1530,15 @@ describe("rows found by search", () => {
         continuedWith(
           [
             added(),
-            added({ key: "m-1", kind: "memory", label: "head_kept", not_searched: false, lines: [], lines_gone: 2 }),
+            added({
+              key: "m-1",
+              kind: "memory",
+              label: "head_kept",
+              not_searched: false,
+              lines: [],
+              lines_gone: 2,
+              gone_line: NO_LINE_LEFT,
+            }),
           ],
           {
             added_unrecorded: [
@@ -1552,7 +1562,7 @@ describe("rows found by search", () => {
     expect(screen.getByText("line 3: Ask ana@acme.com about it")).toBeInTheDocument();
     expect(screen.getByText(NOT_SEARCHED)).toBeInTheDocument();
     expect(screen.getByText(FOLLOW_UP)).toBeInTheDocument();
-    expect(screen.getByText("2 lines no longer in its current text")).toBeInTheDocument();
+    expect(screen.getByText(NO_LINE_LEFT)).toBeInTheDocument();
     expect(screen.getByText(/not found, or not readable by you/)).toBeInTheDocument();
     await userEvent.click(
       screen.getByRole("checkbox", { name: "Leave wiki/notes/a.md: erased whole, every author's text" }),

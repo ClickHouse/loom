@@ -245,6 +245,9 @@ export interface SpeakerAddedRow {
    *  `kind` is how the line writes the person. */
   lines: { line: number; text: string; kind: FormKind }[];
   lines_gone: number;
+  /** What the row says of its lines that matched and are gone from its current text, the
+   *  same words on every client; "" when none is gone. */
+  gone_line: string;
   /** A high-sensitivity memory, listed without its value. */
   value_withheld: boolean;
 }

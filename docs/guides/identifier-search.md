@@ -131,7 +131,8 @@ file that holds no search answer is refused before anything is sent.
 Leave out a row that is not about the person with `--skip-document NS/ADDRESS` or
 `--skip-document NS/MEMORY_ID` as its line ends, or its checkbox on the dashboard. A
 memory is listed under the namespace that holds it, and a token that names no added row
-is refused with nothing saved. Then erase as for any person erasure:
+is refused with nothing saved. A document the preview lists and the search also found is
+left out of both lists by the one token. Then erase as for any person erasure:
 
 ```bash
 loom erasure speaker erase --preview-file ana.json --reference PRIV-4411 --confirm erase

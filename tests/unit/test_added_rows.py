@@ -164,6 +164,17 @@ def test_an_erased_row_names_what_else_its_kind_loses() -> None:
     assert ar.words_of("head_kept", "document", synced=True) == ar.LABEL_WORDS["head_kept"]
 
 
+def test_a_row_says_how_many_lines_that_matched_are_gone_or_that_none_is_left() -> None:
+    assert (ar.LINE_GONE, ar.NO_LINE_LEFT) == (
+        "no longer in its current text",
+        "no line that matched is still in its current text",
+    )
+    assert ar.gone_line(0, 2) == ""
+    assert ar.gone_line(1, 2) == "1 line no longer in its current text"
+    assert ar.gone_line(1_200, 1_201) == "1,200 lines no longer in its current text"
+    assert ar.gone_line(2, 2) == ar.NO_LINE_LEFT
+
+
 def test_only_the_persons_item_and_a_synced_document_erased_whole_need_an_entry() -> None:
     assert ar.needs_entry("matched_item", synced=False)
     assert ar.needs_entry("erased_whole", synced=True)

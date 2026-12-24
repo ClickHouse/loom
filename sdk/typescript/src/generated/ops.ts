@@ -7433,6 +7433,7 @@ export interface SpeakerAddedRow {
   not_searched?: boolean;
   lines?: SpeakerAddedLine[];
   lines_gone?: number;
+  gone_line?: string;
   value_withheld?: boolean;
 }
 

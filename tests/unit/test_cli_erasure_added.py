@@ -1,20 +1,22 @@
 """`loom erasure speaker preview --add-rows`: the identifier search's file sent as pages,
 20 a call, the first with the preview and the rest to its record; every page of the
 added rows listed and printed with its label's words and the lines that name the person;
-`--skip-document` leaving an added row out by NS/KEY; the search printed after the
-preview; a server a release behind, which previews afresh without the rows, refused;
-and `erase` naming the follow-up of a repository document whose text it kept.
+`--skip-document` leaving an added row out by NS/KEY, and a document the preview lists
+too out of its selection; the search printed after the preview; a server a release
+behind, which previews afresh without the rows, refused; and `erase` naming the
+follow-up of a repository document whose text it kept.
 
 A defect these fail on: a page past the 20 a call takes sent anyway, an added row's
 listing cut at its first page, a hash from a call before the last that added pages, a
 later call's `degraded` note dropped, a saved preview's note of rows a grant left out
-dropped by `--from-preview`, an added row's token sent as a document the preview never
-listed, a leave-out of a row a later preview no longer adds kept in the saved request, a
-leave-out typed for a row the preview lists under another namespace dropped unsaid, a
-fresh preview from an older server taken as one with the rows added, a kept head's line
-printed without how it writes the person, an erased synced row printed without the
-source that holds it upstream, or a kept repository document's follow-up lost with the
-deleted preview file."""
+dropped by `--from-preview`, an added memory's token sent as a document, a document the
+preview lists that the search also found left in its selection, or its token refused
+once the search no longer adds it, a leave-out of a row a later preview no longer adds
+kept in the saved request, a leave-out typed for a row the preview lists under another
+namespace dropped unsaid, a fresh preview from an older server taken as one with the
+rows added, a kept head's line printed without how it writes the person, an erased
+synced row printed without the source that holds it upstream, or a kept repository
+document's follow-up lost with the deleted preview file."""
 
 from __future__ import annotations
 
@@ -49,6 +51,7 @@ def _row(key: str, **kw: Any) -> dict[str, Any]:
         "words": "erased whole, every author's text",
         "lines": [{"line": 2, "text": "owner: ana@acme.com", "kind": "identifier"}],
         "lines_gone": 0,
+        "gone_line": "",
         **kw,
     }
 
@@ -57,32 +60,55 @@ def _args(tmp_path: Path, *argv: str) -> Any:
     return cli.build_parser().parse_args(["erasure", "speaker", "preview", *argv])
 
 
-def test_an_added_rows_token_leaves_the_row_out_and_a_document_token_the_document(
-    tmp_path: Path,
-) -> None:
-    rows = _rows_file(tmp_path)
-    args = _args(
-        tmp_path,
-        "--namespace",
-        "eng",
-        "--email",
-        "ana@acme.com",
-        "--add-rows",
-        str(rows),
-        "--skip-document",
-        "eng/drive://d/1",
-        "--skip-document",
-        f"eng/{MEMORY}",
-        "--skip-document",
-        "eng/zoom://1/rest",
+def test_a_token_leaves_out_the_added_row_and_the_document_it_names(tmp_path: Path) -> None:
+    found = [("eng", "drive://d/0"), ("eng", "drive://d/1"), ("ops", "wiki://ops/a")]
+    rows = tmp_path / "rows.json"
+    rows.write_text(
+        json.dumps({"lines": [{"namespace": ns, "source_uri": uri} for ns, uri in found]})
+        + json.dumps({"entries": [{"memory_id": MEMORY}]})
     )
+    skips = ["eng/drive://d/1", "ops/wiki://ops/a", f"eng/{MEMORY}", "eng/zoom://1/rest"]
+    argv = ["--namespace", "eng", "--email", "ana@acme.com", "--add-rows", str(rows)]
+    args = _args(tmp_path, *argv, *(a for t in skips for a in ("--skip-document", t)))
     body = cli_erasure.build_request(args)
     assert body["added_rows"] == [
         {"namespace": "eng", "documents": ["drive://d/0", "drive://d/1"]},
+        {"namespace": "ops", "documents": ["wiki://ops/a"]},
         {"memories": [MEMORY]},
     ]
-    assert body["added_left_out"] == ["eng/drive://d/1", f"eng/{MEMORY}"]
-    assert body["selection"] == {"eng": {"zoom://1/rest": []}}
+    assert body["added_left_out"] == ["eng/drive://d/1", "ops/wiki://ops/a", f"eng/{MEMORY}"]
+    # An added document of a namespace the preview searches may be one it lists too, as
+    # covered by its selection; the selection names no other namespace, and a memory id
+    # names no document.
+    assert body["selection"] == {"eng": {"drive://d/1": [], "zoom://1/rest": []}}
+
+
+def test_a_listed_document_the_search_also_found_is_left_out_of_both_lists(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from tests.unit.test_cli_curator import _wired
+
+    listed, unmatched = "drive://d/0", "drive://d/1"
+    # The preview lists both documents, the selection leaving each out; the first is also
+    # added, as covered by the selection, and the second's text no longer names the
+    # person on a line, so it is not added again.
+    skipped = [_doc(uri, selected_names=[]) for uri in (listed, unmatched)]
+    answer = {**_answer(_block(documents=skipped)), "preview_id": "p-1"}
+    answer["added_rows"] = [_row(listed, label="covered_by_selection")]
+    answer["added_unrecorded"] = [
+        {"namespace": "eng", "key": unmatched, "reason": "no_match", "words": "w"}
+    ]
+    wire = _wired(monkeypatch, tmp_path, _Wire((200, answer)))
+    save = tmp_path / "ana.json"
+    skips = ["--skip-document", f"eng/{listed}", "--skip-document", f"eng/{unmatched}"]
+    argv = ["erasure", "speaker", "preview", "--namespace", "eng", "--email", "ana@acme.com"]
+    rows = _rows_file(tmp_path)
+    assert cli.main([*argv, "--add-rows", str(rows), *skips, "--save", str(save)]) == 0
+    sent = wire.calls[0][1]
+    assert sent["selection"] == {"eng": {listed: [], unmatched: []}}
+    saved = json.loads(save.read_text())["request"]
+    assert saved["selection"] == {"eng": {listed: [], unmatched: []}}
+    assert saved["added_left_out"] == [f"eng/{listed}"]
 
 
 def test_pages_go_20_a_call_and_every_listed_page_is_read(
@@ -275,6 +301,16 @@ def test_a_kept_heads_line_says_how_it_writes_the_person() -> None:
     lines = cli_erasure._added_lines(answer, 50)
     assert "    line 2 (identifier): owner: ana@acme.com" in lines
     assert "    line 4: Ana Ruiz wrote" in lines
+
+
+def test_a_row_whose_lines_are_gone_prints_the_line_the_server_words() -> None:
+    gone = "no line that matched is still in its current text"
+    answer = {
+        **_answer(_block()),
+        "added_rows": [_row("drive://d/0", lines=[], lines_gone=1, gone_line=gone)],
+        "added_rows_total": 1,
+    }
+    assert cli_erasure._added_lines(answer, 50)[-1] == f"    {gone}"
 
 
 def test_the_request_carries_every_leave_out_and_none_when_there_is_none() -> None:

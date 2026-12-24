@@ -1867,13 +1867,14 @@ whose current text names the person on no line is not added. A file that holds n
 answer, or a value that is neither a `knowledge.grep` nor a `memory.list` answer, is
 refused with the same words in the CLI and the dashboard. Leave a row out with
 `--skip-document NS/ADDRESS` or `NS/MEMORY_ID` as its line ends (a token that names no
-added row is refused, nothing saved), or its checkbox on the tab. An org-wide admin's
-erasure also erases added rows in namespaces the preview did not search that the admin
-administers; the receipt names them, and a confirmation by a caller who may not erase
-one of those namespaces is refused. The list of added rows shows only the rows you read:
-a row in a namespace you do not read, a copy withheld from every read and a row carrying
-a removal you do not hold are left out, as each is answered as not found when sent, and
-the receipt names none in a namespace you do not read or carrying a removal you do not
+added row is refused, nothing saved; one that names a document the preview lists and the
+search also found leaves it out of both lists), or its checkbox on the tab. An org-wide
+admin's erasure also erases added rows in namespaces the preview did not search that the
+admin administers; the receipt names them, and a confirmation by a caller who may not
+erase one of those namespaces is refused. The list of added rows shows only the rows you
+read: a row in a namespace you do not read, a copy withheld from every read and a row
+carrying a removal you do not hold are left out, as each is answered as not found when
+sent, and the receipt names none in a namespace you do not read or carrying a removal you do not
 hold. A key or a row whose grant could not be read is answered or left out the same way,
 and the answer's `degraded` notes say so; the CLI prints them and the dashboard shows
 them beside the rows: send the call again. **Preview again** on the tab lists the

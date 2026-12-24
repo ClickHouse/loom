@@ -337,7 +337,7 @@ async def test_a_listed_line_is_the_current_text_never_the_files(world: World) -
     finally:
         TEXTS[(NS, "drive://eng/sheet")] = f"budget\nowner: {EMAIL}\nreply: thanks"
     [sheet] = out.added_rows
-    assert (sheet.lines, sheet.lines_gone) == ([], 1)
+    assert (sheet.lines, sheet.lines_gone, sheet.gone_line) == ([], 1, ar.NO_LINE_LEFT)
 
 
 async def test_a_line_of_a_passage_the_original_hid_is_recorded_but_never_listed(
@@ -350,7 +350,7 @@ async def test_a_line_of_a_passage_the_original_hid_is_recorded_but_never_listed
     out = await speaker_preview.speaker_preview(_input(added_rows=[page]), caller=None)
     [row] = out.added_rows
     assert [(x.line, x.text) for x in row.lines] == [(3, f"owner: {EMAIL}")]
-    assert row.lines_gone == 0
+    assert (row.lines_gone, row.gone_line) == (0, "")
     recorded = world.item_store[(PREVIEW_ID, speaker_items.PREVIEW_ADDED, NS, "drive://eng/hidden")]
     assert len(json.loads(recorded)["line_sha256"]) == 2
 
@@ -418,9 +418,9 @@ async def test_a_row_carrying_a_removal_the_caller_does_not_hold_is_answered_mis
     # A caller who holds the removal is shown each one gone.
     monkeypatch.setattr(label_scope, "_loader", None)
     out = await speaker_preview.speaker_preview(_input(), caller=None)
-    assert [(r.key, r.lines, r.lines_gone) for r in out.added_rows] == [
-        (REMOVED_MEMORY, [], 1),
-        (REMOVED, [], 1),
+    assert [(r.key, r.lines, r.lines_gone, r.gone_line) for r in out.added_rows] == [
+        (REMOVED_MEMORY, [], 1, ar.NO_LINE_LEFT),
+        (REMOVED, [], 1, ar.NO_LINE_LEFT),
     ]
 
 

@@ -543,6 +543,10 @@ class SpeakerAddedRow(BaseModel):
     # Lines that named the person when it was added and are no longer in its current
     # text.
     lines_gone: int = 0
+    # What the row says of them, the same words on the dashboard, the CLI and `loom call`:
+    # how many are no longer in its current text, or that no line that matched is still
+    # there; '' when none is gone.
+    gone_line: str = ""
     # A high-sensitivity memory: matched by its key alone and listed without its value.
     value_withheld: bool = False
 

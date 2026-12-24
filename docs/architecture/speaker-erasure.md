@@ -1020,11 +1020,14 @@ by its key alone and listed without its value. The answer lists the record's add
 500 at a time (`added_next` reads the next page), each one the current caller reads, with
 the lines that name the person read from its current text now, each with how it writes
 the person (`kind`: `identifier`, `display_name` or `name`, which a repository's kept
-head shows), and the count of recorded lines no longer in it. The lines come from the
-text a read serves the caller, numbered as `knowledge.get` numbers them: a line inside a
-passage the original file hid is matched and erased with the row, but never listed, and
-is not counted as gone. Rows are read 20 documents at a time, each text reduced to the
-lines shown and the line hashes before the next page is read. A row whose namespace the
+head shows), and the count of recorded lines no longer in it, with `gone_line`, the words
+every client shows for them: how many are "no longer in its current text"
+(`added_rows.LINE_GONE`), or, once every one is gone, "no line that matched is still in
+its current text" (`added_rows.NO_LINE_LEFT`). The lines come from the text a read serves
+the caller, numbered as `knowledge.get` numbers them: a line inside a passage the
+original file hid is matched and erased with the row, but never listed, and is not
+counted as gone. Rows are read 20 documents at a time, each text reduced to the lines
+shown and the line hashes before the next page is read. A row whose namespace the
 caller no longer reads, or never did, is left out of the list, its text unread, whoever
 added it. So is a row carrying a removal the caller's label scope does not hold, by the
 removals the record kept, a row deleted since included (`speaker_added._shown`), and a

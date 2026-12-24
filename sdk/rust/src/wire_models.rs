@@ -49311,6 +49311,8 @@ pub struct SpeakerAddedRow {
     pub lines: Vec<SpeakerAddedLine>,
     #[serde(default = "default_speaker_added_row_lines_gone")]
     pub lines_gone: Integer,
+    #[serde(default = "default_speaker_added_row_gone_line")]
+    pub gone_line: String,
     #[serde(default = "default_speaker_added_row_value_withheld")]
     pub value_withheld: bool,
 }
@@ -160914,6 +160916,9 @@ fn default_speaker_added_row_lines() -> Vec<SpeakerAddedLine> {
 }
 fn default_speaker_added_row_lines_gone() -> Integer {
     serde_json::from_str("0").expect("schema default")
+}
+fn default_speaker_added_row_gone_line() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_speaker_added_row_value_withheld() -> bool {
     serde_json::from_str("false").expect("schema default")
