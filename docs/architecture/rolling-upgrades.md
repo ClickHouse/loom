@@ -18959,6 +18959,22 @@ in ClickHouse as before.
      `tests/unit/test_delegated_role.py` and `tests/unit/test_tracker_source_add.py` check
      N's side.
 
+793. **A model without its key is refused, not answered by the fake** (no migration; no
+     stored form, wire field or setting differs). While the main model is real and has its
+     key, N leaves out a `LOOM_LLM_FALLBACK_MODEL` whose provider has no key or that names
+     the fake, and refuses each call of a job's own model without its key. N-1 answers both
+     with the fake's echo and stores it as the model's answer, on each replica and worker
+     until it is replaced. So while both serve, a `memory.ask` or `knowledge.synthesize`
+     whose `LOOM_MEMORY_ASK_SYNTH_MODEL` has no key answers 503 `PROVIDER_REFUSED` on N and
+     an echo on N-1, and an extraction the main model cannot serve fails and waits on N and
+     stores echoed sentences on N-1. The echoes N-1 cached in `loom.llm_response_cache` are
+     keyed by the fake's label (`fake-echo-1[<model>]`), which N never reads for that
+     model, and they expire by the table's TTL. A `code.ask` answer N-1 cached from a
+     fallback's echo is served by N until a file it shows changes. N removes nothing N-1 stored. A
+     rollback needs no step and brings the echoes back.
+     `tests/unit/test_llm_missing_key.py` checks N's side; the mixed-version gate does not
+     check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

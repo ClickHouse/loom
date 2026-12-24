@@ -5574,7 +5574,7 @@
         "llm_fallback_model": {
           "default": "",
           "type": "string",
-          "description": "Model to answer with when a client's provider is still unavailable after its retries (429 / 5xx / transport / timeout) or rejected the request (400 / 413 / 422). Counted in `loom.llm.fallback`. 401 / 403 / 404 are configuration and never fall back. \"\" = fail the op."
+          "description": "Model to answer with when a client's provider is still unavailable after its retries (429 / 5xx / transport / timeout) or rejected the request (400 / 413 / 422). Counted in `loom.llm.fallback`. 401 / 403 / 404 are configuration and never fall back. While the main model is real, a model whose provider has no key, or a fake one, is left out. \"\" = fail the op."
         },
         "llm_hidden_reasoning_reserve_max": {
           "default": 16384,

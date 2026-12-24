@@ -118,6 +118,16 @@ def _ask_search_input(
     return search_input
 
 
+def _optional_tier(model: str) -> Any:
+    """The client of the cheap or mid tier, or None, as with the tier off, when the model's
+    provider has no key: the strong tier answers then."""
+    from server.llm.client import get_llm_client_for_model
+    from server.llm.fake import KeylessLLMClient
+
+    client = get_llm_client_for_model(model)
+    return None if isinstance(client, KeylessLLMClient) else client
+
+
 async def _ask_clients(
     input: MemoryAskInput, settings: Any
 ) -> tuple[Any, Any, Any, Any, bool, float]:
@@ -164,16 +174,12 @@ async def _ask_clients(
 
                 llm = get_llm_client()
             if cheap_model and cheap_model != synth_model:
-                from server.llm.client import get_llm_client_for_model
-
-                llm_cheap = get_llm_client_for_model(cheap_model)
+                llm_cheap = _optional_tier(cheap_model)
             # The mid tier — the request's pin over the setting; "off" is the control arm of an
             # A/B on a server that has one.
             mid_model = str(input.mid_model or "").strip() or _s.memory_ask_mid_model.strip()
             if mid_model and mid_model.lower() != "off" and mid_model != synth_model:
-                from server.llm.client import get_llm_client_for_model
-
-                llm_mid = get_llm_client_for_model(mid_model)
+                llm_mid = _optional_tier(mid_model)
 
     # The traffic class's tier policy. A class the map marks `strong: false` answers on the
     # cheap tier alone (no escalation); the default map leaves every tier eligible for every

@@ -1159,7 +1159,9 @@ keep the fake LLM.
   `status: degraded`). A `compatible` embedding endpoint takes
   `LOOM_EMBEDDING_API_KEY` only if it asks for one.
 - **Fallback.** `LOOM_LLM_FALLBACK_MODEL` names a second model (any provider) that
-  answers when the primary keeps failing after retries.
+  answers when the primary keeps failing after retries. Set its provider's key too: while
+  the main model is real, a fallback model without its key is left out, with a warning in
+  the log and `job_model_key_missing:llm_fallback_model` in `/v1/health`.
 - **Changing defaults.** Run `make bench-quick` before changing the model or embedder
   ([benchmarks](../benchmarks/running.md)). A new embedder is a new vector space: run
   `loom reembed` afterwards ([maintenance](./maintenance.md#re-embed-and-re-extract)).
@@ -1343,9 +1345,9 @@ job naming `LOOM_LLM_MODEL` itself, or a name with no provider prefix, runs on
 `LOOM_LLM_PROVIDER`. An empty value uses `LOOM_LLM_MODEL`.
 
 A job whose model has no key does not move to the main model, except the session brief:
-`/v1/health` lists it as `job_model_key_missing:<setting>`, with what stops and the ways
-out. The conflict resolver does not move because it can retire memories and its confidence
-limits were set on its own model
+its calls are refused, and `/v1/health` lists it as `job_model_key_missing:<setting>`,
+with what stops and the ways out. The conflict resolver does not move because it can
+retire memories and its confidence limits were set on its own model
 ([the rule](../architecture/memory-architecture.md#the-conflict-resolver)).
 
 | Job                                   | Setting                                 | Default           |
