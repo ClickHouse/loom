@@ -674,7 +674,7 @@ export function SpeakerErasure({
           />
           <Field
             label="Accounts in other sources"
-            helper="KIND:ID as the source writes it, one per line, such as the code-host login github:octo."
+            helper="KIND:ID as the source writes it, one per line: a code-host login (github:octo) or a user id (github:id:<number>, linear:<user id>, notion:<user id>)."
             value={accounts}
             onChange={setAccounts}
             disabled={busy !== null}

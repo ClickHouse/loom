@@ -10,12 +10,13 @@ import {
   type ModelStatus,
 } from "../api/models";
 import { ModelsForm } from "./ModelsForm";
+import { JOB_KEY_MISSING, RESOLVER_OFF, useHealthProblems, type HealthProblem } from "../components/ProblemsBanner";
 import { Alert, Loading, Summary } from "../components/ui";
 import { errorLine } from "../lib/errorWords";
 import { forgetShared } from "../lib/sharedReads";
 
-// The health answer says whether the server runs LLM jobs (`llm_jobs_enabled`), which a save or
-// a reset can change: the next page that reads it reads it again.
+// The health answer says whether the server runs LLM jobs (`llm_jobs_enabled`) and which of them
+// their model settings stop, which a save or a reset can change: the next read of it asks again.
 const forgetHealth = () => forgetShared("health");
 
 const PHASES: Record<string, string> = {
@@ -30,6 +31,42 @@ const PHASES: Record<string, string> = {
 const ORDER = Object.keys(PHASES);
 // By these steps every live table holds the new vectors: only a retry can finish.
 const switched = (phase: unknown) => phase === "cleanup" || phase === "activate";
+
+/** Whether the entry names a job that its model settings keep from running. */
+const stopsJob = (p: HealthProblem) => p.code.startsWith(JOB_KEY_MISSING) || p.code === RESOLVER_OFF;
+
+function StoppedJobs({ jobs, status }: { jobs: HealthProblem[]; status: ModelStatus }) {
+  if (jobs.length === 0) return null;
+  // The form below is drawn, and the environment's LLM serves.
+  const saveReplaces =
+    (status.llm_source ?? status.source) === "environment" && !status.pending && status.llm_provider !== "vertex";
+  return (
+    <Alert
+      role="status"
+      state={jobs.some((p) => p.severity === "warn") ? "warning" : "info"}
+      size="medium"
+      text={
+        <>
+          <strong>Jobs that are not running</strong>
+          <ul className="mt-1.5 space-y-3">
+            {jobs.map((p) => (
+              <li key={p.code}>
+                <p>{p.message}</p>
+                <p className="text-text-muted">{p.fix}</p>
+              </li>
+            ))}
+          </ul>
+          {saveReplaces && (
+            <p className="mt-3">
+              Saving an LLM below replaces the environment's per-job models. The durability check then runs on the LLM
+              you save (a local one turns it off) unless you name other models under Advanced models per job.
+            </p>
+          )}
+        </>
+      }
+    />
+  );
+}
 
 function RebuildProgress({ pending }: { pending: NonNullable<ModelStatus["pending"]> }) {
   const { phase, rows_done: rows, table_index: index, table_count: tables } = pending.progress;
@@ -81,6 +118,7 @@ export function ModelsSettings() {
   const [discarding, setDiscarding] = useState(false);
   // Outlives the form, which remounts on the new version.
   const [saved, setSaved] = useState(false);
+  const stoppedJobs = useHealthProblems(`${reload} ${status?.version}`).filter(stopsJob);
   useEffect(() => {
     const controller = new AbortController();
     let loading = false;
@@ -125,6 +163,7 @@ export function ModelsSettings() {
       </p>
       {loadError && <Alert role="alert" state="danger" size="small" text={loadError} />}
       {error && <Alert role="alert" state="danger" size="small" text={error} />}
+      <StoppedJobs jobs={stoppedJobs} status={status} />
       {status.source === "dashboard" && !status.pending && (
         <div className="rounded-lg border border-border p-4">
           {confirmReset ? (

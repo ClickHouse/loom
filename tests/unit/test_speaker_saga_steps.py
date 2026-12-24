@@ -492,6 +492,28 @@ async def test_a_silent_attendee_is_taken_off_the_participants(world: World) -> 
     assert world.recorded("document", NS)[STANDUP]["participants"] == 1
 
 
+async def test_a_nameless_attendee_matched_by_email_is_selected_as_unnamed_and_taken_off(
+    world: World,
+) -> None:
+    """An attendee listed by email alone, with no name and no turn, is listed under
+    `(unnamed)`: a selection of that label takes the entry off the participants, and one
+    that leaves the document out keeps it."""
+    nameless = sw.Participant("", sw.EMAIL, "")
+    attended = sw.meeting(STANDUP, [("Ben Ode", DEMO)], participants=(nameless, BEN))
+    ana = sm.ClearPerson.of([sw.EMAIL], [], [])
+    listed = sm.match_turn_map(ana, attended.turn_map, attended.text, selected=None)
+    assert (listed.labels, listed.participants, listed.turn_ids) == ((sm.UNNAMED,), (0,), ())
+    world.add(attended)
+    kept = _run(world, selection=_selected(STANDUP, labels=()))
+    assert await speaker_saga.step_rewrite(kept) == 0
+    assert world.head(STANDUP).turn_map.participants == (nameless, BEN)
+    run = _run(world, selection=_selected(STANDUP, labels=(sm.UNNAMED,)))
+    assert await speaker_saga.step_rewrite(run) == 1
+    head = world.head(STANDUP)
+    assert head.text == attended.text
+    assert [p.email for p in head.turn_map.participants] == [BEN.email]
+
+
 async def test_a_moved_head_is_read_again_planned_and_rewritten_once_more(
     world: World,
 ) -> None:

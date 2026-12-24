@@ -201,8 +201,9 @@ def test_a_login_of_digits_never_matches_the_user_whose_numeric_id_it_spells(
     nobody = sm.ClearPerson.of([], [], [])
     assert not nobody.with_uids(["github:502"]).has_uid(ben.store_kind, ben.store_id)
     assert nobody.with_uids(["github:id:502"]).has_uid(ben.store_kind, ben.store_id)
-    # No text names an account by its numeric id, so it adds no form to search for.
-    assert keep_out.forms_of(keep_out.Identifiers(upstream_ids=["github:id:502"]), []) == ()
+    # No text names an account by its user id, so none adds a form to search for.
+    user_ids = ["github:id:502", f"linear:{KEPT_OUT}", f"notion:{BO}"]
+    assert keep_out.forms_of(keep_out.Identifiers(upstream_ids=user_ids), []) == ()
 
 
 def test_a_version_writing_the_person_s_form_at_an_erased_address_is_held(

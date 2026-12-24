@@ -1473,19 +1473,20 @@ async def provider_report() -> None:
     """What the two providers resolved to, said once at boot.
 
     One INFO line naming the LLM provider/model an unset
-    LOOM_LLM_PROVIDER was inferred to and from what (silent when explicit).
-    Then the embedder dim probe, which catches a LOOM_EMBEDDING_MODEL vs
+    LOOM_LLM_PROVIDER was inferred to and from what (silent when explicit),
+    and one line per job its model settings keep from running. Then the
+    embedder dim probe, which catches a LOOM_EMBEDDING_MODEL vs
     LOOM_EMBEDDING_DIM mismatch; when the probe fails, the width stays
     LOOM_EMBEDDING_DIM. Last, a warning per knowledge window setting past the
     embedder's limit, which its windows are cut at instead.
     """
     from server.embedding import embedder as _embedder_mod
-    from server.llm.client import log_conflict_resolver_resolution, log_llm_provider_resolution
+    from server.llm.client import log_job_problems, log_llm_provider_resolution
     from server.settings import log_unknown_env_keys
 
     log_unknown_env_keys()
     log_llm_provider_resolution()
-    log_conflict_resolver_resolution()
+    log_job_problems()
     try:
         await _embedder_mod.probe_embedding_dim()
     except Exception as e:  # noqa: BLE001 — an unreachable embedder never fails boot

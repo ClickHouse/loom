@@ -133,7 +133,11 @@ async def test_rollback_checks_later_batches_before_writing_the_first(
     monkeypatch, guarded, copy_pattern
 ):
     monkeypatch.setattr(namespace_rollback, "_INSERT_BATCH", 1)
-    historical = [row("allowed"), row()]
+    # Each under the key of its action, as the version read answers them: the preflight
+    # puts the rows in the plan's order by their identity.
+    historical = [
+        r.model_copy(update={"memory_key": str(i)}) for i, r in enumerate([row("allowed"), row()])
+    ]
 
     async def reinstated(org, namespace, actions, **kw):
         return [(historical[int(a.memory_key)], row("head")) for a in actions]

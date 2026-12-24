@@ -1421,7 +1421,8 @@ namespace of the reader's own (`scope.namespaces`: a mirror or a shadow holds no
 whose rows the reader's label scope leaves none out of (`LabelScope.leaves_out`: the
 record's own label columns are not read), only for a token not bounded to one user, since
 records are keyed with no user, and only while the record is active. Otherwise, and when either read fails, the finding's links
-are dropped and the read still answers. A row a finding owns is kept when its record
+are dropped and the read still answers; when a read fails, `degraded` names
+`knowledge: finding_records_unread`. A row a finding owns is kept when its record
 resolves in the row's namespace, which then counts as the namespace of an item asserting
 the link the reader may read.
 

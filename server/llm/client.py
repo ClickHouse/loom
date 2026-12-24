@@ -89,23 +89,17 @@ def _key_absent(provider: str) -> bool:
     return bool(env) and not provider_key(provider) and not gateway.keyless()
 
 
-def log_conflict_resolver_resolution() -> None:
-    """One boot WARN when the conflict resolver is on but its model's key is missing:
-    writes are marked and wait, unjudged, for the key."""
+def log_job_problems() -> None:
+    """At boot, a line for each job kept from running by its model settings, as
+    `/v1/health` words it (`server.llm.job_models.job_problems`)."""
     import logging
 
+    from server.llm.job_models import job_problems
     from server.settings import settings
 
-    provider = settings.conflict_resolver_provider()
-    if not settings.memory_conflict_resolver_enabled or not provider_key_missing(provider):
-        return
-    logging.getLogger(__name__).warning(
-        "conflict resolver: its model %s runs on %s and %s is not set; writes are marked "
-        "and judged once the key is set",
-        settings.conflict_resolver_model,
-        provider,
-        KEY_ENV_BY_PROVIDER.get(provider, "its key"),
-    )
+    for p in job_problems(settings, lambda provider: not provider_key_missing(provider)):
+        level = logging.WARNING if p.severity == "warn" else logging.INFO
+        logging.getLogger(__name__).log(level, "%s %s", p.message, p.fix)
 
 
 def provider_key_missing(provider: str) -> bool:
