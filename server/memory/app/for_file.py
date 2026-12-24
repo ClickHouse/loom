@@ -82,7 +82,7 @@ from server.memory.domain.request_repo import current_request_client
 from server.memory.domain.trust import row_verification
 from server.memory.domain.use_guidance import guidance_for_row
 from server.memory.store import reads as memory_reads
-from server.memory.store.sql import FILE_LISTING_VISIBLE, PROCEDURE_GUIDANCE_FIELDS
+from server.memory.store.sql import FILE_LISTING_VISIBLE
 from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
 from server.settings import settings
@@ -155,7 +155,6 @@ def _select(scope: str, columns: str = "") -> str:
 SELECT
     memory_key, memory_type,
     if({{full_values:UInt8}}, value, substring(value, 1, {_READ_BYTES})) AS value,
-    {PROCEDURE_GUIDANCE_FIELDS},
     tags, confidence, pinned, CAST(status AS String) AS status_text, agent, updated_at, actor,
     created_at,
     memory_id, user_id, session_id, version, files, conflict_with,
@@ -1670,7 +1669,7 @@ async def guided_file_rows(
     memory_id. `names` also sets on each row its marks of a replaced decision
     (`names_replaced`), which a listing of standing guidance has no legend for."""
     noted = {id(row): _noted(row) for row in rows} if names else {}
-    code_states, source_states, flags, upstream, trust, marked = await asyncio.gather(
+    code_states, source_states, flags, upstream, trust, marked, _ = await asyncio.gather(
         guidance_code_states(org, rows),
         guidance_source_states(org, rows),
         guidance_event_flags(org, [_with_status(row) for row in rows]),
@@ -1679,6 +1678,7 @@ async def guided_file_rows(
         names_replaced.marks(
             org, list(noted.values()), scope=request_scope(), op="memory.for_file", short=True
         ),
+        _set_procedure_fields(org, rows),
     )
     for row, state, source_state, flag, (upstream_state, changed) in zip(
         rows, code_states, source_states, flags, upstream, strict=True
@@ -1720,6 +1720,30 @@ def _noted(row: dict[str, Any]) -> names_replaced.Noted:
         memory_stage.row_stage(row),
         dated=row.get("temporal_anchor") is not None,
     )
+
+
+async def _set_procedure_fields(org: str, rows: list[dict[str, Any]]) -> None:
+    """Set `procedure_fields`, which `procedure_status_for_row` reads, on each procedural
+    row, from the row's own version: a row whose head moved on since its read gets none,
+    so its status is `unknown`, as is every row's when the read fails. The rows' own reads
+    leave the expression out (`memory_reads.procedure_fields`), so rows that hold no
+    procedure read no `value_json`. Under Postgres the merged head already carries them
+    (`current_file_rows`)."""
+    if pg.enabled():
+        return
+    wanted = [
+        ((org, r["namespace"], r["agent"], r["user_id"], r["session_id"], r["memory_key"]), r)
+        for r in rows
+        if r.get("memory_type") == "procedural"
+    ]
+    try:
+        fields = await memory_reads.procedure_fields({key: row["version"] for key, row in wanted})
+    except Exception as e:  # noqa: BLE001 — an unread procedure leaves its status unknown
+        degradations.partial("use_guidance", "procedure_state_unknown", e)
+        log.debug("procedure fields unavailable: %s", type(e).__name__)
+        fields = {}
+    for key, row in wanted:
+        row["procedure_fields"] = fields.get(key, "")
 
 
 def _with_status(row: dict[str, Any]) -> dict[str, Any]:

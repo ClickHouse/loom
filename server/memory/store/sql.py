@@ -23,8 +23,6 @@ def _served_value(text: str) -> str:
 
 
 SERVED_VALUE = _served_value("value")
-# The file projection also names its display column `value`. Read the stored column here.
-_PROCEDURE_BODY = _served_value("memory.value")
 
 
 # Preserve short scalar values for the classifier without transferring arbitrary JSON.
@@ -46,7 +44,7 @@ PROCEDURE_INTEGER_TARGET = "".join(
 
 
 def _procedure_field(path: str, oversized: str) -> str:
-    raw = f"JSONExtractRaw({_PROCEDURE_BODY}, {path})"
+    raw = f"JSONExtractRaw({SERVED_VALUE}, {path})"
     integer = (
         f"trimBoth(translateUTF8(JSONExtractString({raw}), "
         f"unhex('{PROCEDURE_INTEGER_SOURCE_HEX}'), '{PROCEDURE_INTEGER_TARGET}'))"
@@ -75,21 +73,21 @@ _PROCEDURE_TOTAL = _procedure_field(
 _PROCEDURE_TAGS = _procedure_field("'tags'", "'true'")
 
 PROCEDURE_GUIDANCE_FIELDS = f"""
-    if(memory_type = 'procedural' AND JSONType({_PROCEDURE_BODY}) = 'Object',
+    if(memory_type = 'procedural' AND JSONType({SERVED_VALUE}) = 'Object',
         concat(
             '{{"quarantined":',
-                if(JSONType({_PROCEDURE_BODY}, 'quarantined') = 'Object', '{{}}', 'null'),
+                if(JSONType({SERVED_VALUE}, 'quarantined') = 'Object', '{{}}', 'null'),
             ',"template":', {_PROCEDURE_TEMPLATE},
             ',"run_stats":',
-                if(JSONType({_PROCEDURE_BODY}, 'run_stats') = 'Object',
+                if(JSONType({SERVED_VALUE}, 'run_stats') = 'Object',
                    concat('{{"total":', {_PROCEDURE_TOTAL}, '}}'),
                    {_procedure_field("'run_stats'", "'true'")}),
             ',"tags":',
-                if(JSONType({_PROCEDURE_BODY}, 'tags') IN ('Array', 'Object', 'String'),
+                if(JSONType({SERVED_VALUE}, 'tags') IN ('Array', 'Object', 'String'),
                     if(arrayExists(tag -> JSONExtractString(tag) = 'mined',
-                                   JSONExtractArrayRaw({_PROCEDURE_BODY}, 'tags'))
-                       OR JSONHas({_PROCEDURE_BODY}, 'tags', 'mined')
-                       OR position(JSONExtractString({_PROCEDURE_BODY}, 'tags'), 'mined') > 0,
+                                   JSONExtractArrayRaw({SERVED_VALUE}, 'tags'))
+                       OR JSONHas({SERVED_VALUE}, 'tags', 'mined')
+                       OR position(JSONExtractString({SERVED_VALUE}, 'tags'), 'mined') > 0,
                        '["mined"]', '[]'),
                     {_PROCEDURE_TAGS}),
             '}}'
