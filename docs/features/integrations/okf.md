@@ -359,8 +359,8 @@ and the last line adds how many were "refused by a required suite".
 not change it: each run can export to a fresh directory.
 
 The bundle's `evidence/` and `digests/` are written back through `memory.import_evidence`
-(`--no-evidence` skips them) and re-embedded by the importing server on every import,
-changed or not: a scheduled import passes `--no-evidence`.
+(`--no-evidence` skips them). The importing server embeds again every chunk and every
+digest an import sends, changed or not: a scheduled import passes `--no-evidence`.
 A raw chunk is stored with the mark a concept carries in its `source_trace`, as its
 `source_url`: `okf:<path inside the bundle>`, such as `okf:evidence/sess-a/00000.md`.
 The mark takes the place of the `source_url` the chunk's file holds, so the copy does not
@@ -374,6 +374,21 @@ or digest is linked to ([provenance](../provenance.md#copied-text-reaching-a-mod
 the import sends it back. The importing server leaves out a chunk or digest that names a
 class where its own memories would read the text as written in Loom, and counts it as
 skipped.
+A session digest travels with its rows, into a session the target did not write in. The
+importing Loom stores a digest only where it finds the rows the digest repeats: under the
+agent of the call, the user the import names with `--user-id` or else the digest's own,
+and the digest's session. The import sends a digest under `--agent`, or without it under
+the agent its file names (`okf-import` for a file that names no agent), and only when the
+digest names a row and two things hold under that agent, user and session: the import
+places there every row the digest repeats, and the target holds there no row of its own,
+one no import wrote. So a bundle that comes back to the namespace that wrote its rows
+sends no digest of a session that namespace wrote in. An import with `--agent`
+places its rows in the default session with no user: it sends the digest of a named
+session only with `--keep-sessions` or with a `--session-id` that names the session, and
+the digest of a user's rows only with `--user-id`. The evidence line counts the digests
+the import did not send apart from the items the target skipped
+(`0/3 session digests re-embedded by the server, 3 digest(s) not sent`), and a dry run
+says how many it would not send.
 A chunk or digest whose text reads as high (a credential, card number, SSN or stated
 PIN), or a chunk that holds part of one cut at a chunk boundary, is written without a
 vector and is not searchable
@@ -700,11 +715,17 @@ stores nothing under such a name refuses it as a new namespace.
 
 The rows are stored with an `okf:` source trace and `source_class: imported`, unless a
 file declares `derived` or `external`, because the new machine's Loom did not see them
-written. Raw chunks and session digests travel too, under the agent `okf-import` (or
-`--agent`) rather than their facts' writer, so search does not link a chunk to its fact
-and deleting a restored fact leaves its chunks. The importing Loom embeds them again on
-every import: pass `--no-evidence` to later imports to skip that cost. An import after a
-later pull writes the new and changed rows, and nothing for a row that has not changed. A
+written. Raw chunks and session digests travel too. A raw chunk is stored under the agent
+`okf-import` (or `--agent`) rather than its facts' writer, so search does not link a chunk
+to its fact and deleting a restored fact leaves its chunks. A session digest is stored
+under the agent its file names, or under `--agent` when the import names one: the
+importing Loom stores a digest only where it finds the rows the digest repeats, and a
+restore puts each row back under its writer's agent. The importing Loom embeds every
+chunk, and every digest the import sends, again on every import, and stores again each
+digest it accepts, as a new version with the time of the import: pass `--no-evidence` to
+later imports to skip that cost. An import after a later pull writes the new and changed
+rows, and nothing for a row that has not changed. It does not send the digest of a session
+in which this machine has since written a row of its own. A
 restored row is the bundle's copy (an `okf:` trace), so that import also puts its file
 back over an edit made to it on this machine that keeps the trace ([Import](#import)).
 

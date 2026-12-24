@@ -1256,16 +1256,22 @@ def test_a_search_with_hits_is_unchanged() -> None:
         "arguments": payload["memory"]["cut"]["next"]["arguments"],
     }
     # And labels the result (`_meta.ifc`, no model text): the knowledge hit carries no
-    # label, so it is listed unknown, and the two memory hits, the profile entry and the
-    # two conversation hits are counted unlabelled.
+    # label, so it is listed unknown; the two conversation hits, of a namespace that
+    # records no conversations, read personal, and the one the assistant said is
+    # machine-authored; the two memory hits and the profile entry are counted unlabelled.
     unknown = {"source_class": "unknown", "audience_label": "unknown", "machine_authored": False}
+    turn = {**unknown, "audience_label": "personal"}
     plain["_meta"] = {
         "ifc": {
             "source_classes": ["unknown"],
-            "audience_labels": ["unknown"],
-            "machine_authored": False,
-            "items": [{"ref": "", "namespace": "team", **unknown}],
-            "unlabelled": 5,
+            "audience_labels": ["personal", "unknown"],
+            "machine_authored": True,
+            "items": [
+                {"ref": "", "namespace": "team", **unknown},
+                {"ref": "session:4ab6#3", "namespace": "", **turn},
+                {"ref": "session:9c01#1", "namespace": "team", **turn, "machine_authored": True},
+            ],
+            "unlabelled": 3,
         }
     }
     served = _rendered(payload)

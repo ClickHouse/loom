@@ -71,7 +71,7 @@ class ChunkRecord:
 class DigestRecord:
     session_id: str
     summary_text: str
-    agent: str = "-"
+    agent: str = ""
     user_id: str = "-"
     key_facts: list[str] = field(default_factory=list)
     derived_from: list[str] = field(default_factory=list)
@@ -203,14 +203,18 @@ def digest_to_file(d: DigestRecord, concept_paths: dict[str, str] | None = None)
     carries `relates_to: [{path, kind: derived_from}]` for every key in its
     `derived_from` that is in the bundle: the one evidence
     file that is a claim about concepts — it compressed them — and so the one
-    that links. Raw chunks still link to nothing."""
+    that links. Raw chunks still link to nothing.
+
+    `derived_from` keeps the order the digest holds its keys in: an import sends the
+    keys as the file names them, and the importing server compares the row of each key
+    with the key fact at the same position."""
     loom: dict[str, Any] = {
         "kind": "digest",
         "session_id": d.session_id,
-        "agent": d.agent or "-",
+        "agent": d.agent,
         "user_id": d.user_id or "-",
         "key_facts": list(d.key_facts or []),
-        "derived_from": sorted({k for k in d.derived_from if k}),
+        "derived_from": list(d.derived_from),
         "valid_at": d.valid_at or "",
         "created_at": d.created_at or "",
         **_class_field(d.source_class),
@@ -293,7 +297,9 @@ def parse_file(rel_path: str, text: str) -> ChunkRecord | DigestRecord | None:
         return DigestRecord(
             session_id=str(loom.get("session_id") or ""),
             summary_text=body,
-            agent=str(loom.get("agent") or "-"),
+            # '' for a file that names no agent, which an import sends under its own; a
+            # file that names `-` holds the digest of rows written under `-`.
+            agent=str(loom.get("agent") or ""),
             user_id=str(loom.get("user_id") or "-"),
             key_facts=[str(k) for k in (loom.get("key_facts") or [])],
             derived_from=[str(k) for k in (loom.get("derived_from") or []) if str(k)],

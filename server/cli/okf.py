@@ -53,7 +53,7 @@ import json
 import math
 import sys
 from collections import Counter
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -80,7 +80,7 @@ from server.core.datetimes import naive_utc_now as _now
 from server.core.datetimes import to_naive_utc
 from server.core.hashing import sha256_value
 from server.core.http_redirects import drop_location
-from server.core.naming import SENTINEL, fits_rule
+from server.core.naming import SENTINEL, fits_rule, named
 from server.memory.domain import okf_bundle as okf
 from server.memory.domain import okf_evidence as okf_ev
 from server.memory.domain import okf_lint
@@ -1208,6 +1208,70 @@ def _session_batches(chunks: list[okf_ev.ChunkRecord]) -> list[list[okf_ev.Chunk
     return batches
 
 
+def _stored_under(d: okf_ev.DigestRecord, args: argparse.Namespace) -> tuple[str, str, str]:
+    """The (agent, user_id, session_id) the target stores a digest of this import under,
+    as memory.import_evidence builds it: the agent of the call, the user the import names
+    or else the digest's own, and the digest's session. The agent is `--agent`, or else
+    the one the digest's file names, `-` included, and `_NO_AGENT` for a file that names
+    none: the agent an import with no `--agent` writes a concept under. The target
+    refuses the op to a token pinned to a user (`read_scope.honours_read_scope`), so the
+    pin never sets the user."""
+    agent = args.agent or d.agent or _NO_AGENT
+    return agent, named(args.user_id) or d.user_id or SENTINEL, d.session_id
+
+
+def _split_digests(
+    digests: list[okf_ev.DigestRecord],
+    args: argparse.Namespace,
+    live: dict[Row, dict[str, Any]],
+    keep: set[Row],
+) -> tuple[list[okf_ev.DigestRecord], list[okf_ev.DigestRecord]]:
+    """The digests the import sends, then those it does not. A digest travels with its
+    rows, into a session the target did not write in: it is sent when it names a row,
+    the bundle plans every row it names (`keep`) under the identity the target would
+    store it under (`_stored_under`), and the target holds no live row no import wrote
+    there (`live`). The target stores a digest only beside its rows: one that names
+    none, or whose rows this import does not write there, would be embedded and then
+    skipped, or checked against rows the import does not manage. A session the target
+    wrote in has the target's own digest, built from its own writes, and the bundle's
+    is never newer than that one."""
+    own = {row[:3] for row, held in live.items() if _home(held)}
+    sent: list[okf_ev.DigestRecord] = []
+    not_sent: list[okf_ev.DigestRecord] = []
+    for d in digests:
+        identity = _stored_under(d, args)
+        keys = d.derived_from
+        planned = bool(keys) and all((*identity, key) in keep for key in keys)
+        (sent if planned and identity not in own else not_sent).append(d)
+    return sent, not_sent
+
+
+def _digest_calls(
+    digests: list[okf_ev.DigestRecord], args: argparse.Namespace
+) -> list[tuple[str, list[okf_ev.DigestRecord]]]:
+    """The digests in calls of at most `okf_ev.IMPORT_MAX_ITEMS`, each with the agent it
+    is sent under (`_stored_under`), in the order of the agents' names. The target stores
+    a digest under the agent of its call and looks there for the rows the digest repeats,
+    and an import that names no agent writes each row under its writer's."""
+    by_agent: dict[str, list[okf_ev.DigestRecord]] = {}
+    for d in digests:
+        by_agent.setdefault(_stored_under(d, args)[0], []).append(d)
+    return [
+        (name, by_agent[name][i : i + okf_ev.IMPORT_MAX_ITEMS])
+        for name in sorted(by_agent)
+        for i in range(0, len(by_agent[name]), okf_ev.IMPORT_MAX_ITEMS)
+    ]
+
+
+def _files_by_id(items: Iterable[tuple[str, str]]) -> dict[str, list[str]]:
+    """The bundle files of a call's items, by the id the target names an item with: the
+    id names a session, and for a chunk an index, so two files can hold one."""
+    held: dict[str, list[str]] = {}
+    for item, file in items:
+        held.setdefault(item, []).append(file)
+    return held
+
+
 async def _import_evidence(
     client: _Client,
     org: str,
@@ -1215,11 +1279,13 @@ async def _import_evidence(
     chunks: list[okf_ev.ChunkRecord],
     digests: list[okf_ev.DigestRecord],
 ) -> dict[str, int]:
-    """memory.import_evidence in batches; the server re-embeds. Of the `skipped`,
-    `forgotten` counts the chunks and digests the target left out for a text deleted
-    there: a decision of the target, not a failure. Each is printed with its file, as a
-    concept the target refuses for a deleted text is; where the target left out fewer
-    items than the files that hold their id, the line names those files."""
+    """memory.import_evidence in batches; the server re-embeds. Raw chunks go under
+    `--agent` or `_NO_AGENT`, session digests under the agent `_digest_calls` gives each.
+    Of the `skipped`, `forgotten` counts the chunks and digests the target left out for a
+    text deleted there: a decision of the target, not a failure. Each is printed with its
+    file, as a concept the target refuses for a deleted text is; where the target left out
+    fewer items than the files of the call that hold their id, the line names those
+    files."""
     totals = {
         "chunks_written": 0,
         "links_written": 0,
@@ -1251,7 +1317,7 @@ async def _import_evidence(
         return {
             "session_id": d.session_id,
             "summary_text": d.summary_text,
-            "agent": d.agent,
+            "agent": d.agent or SENTINEL,
             "user_id": d.user_id,
             "key_facts": d.key_facts,
             "derived_from": d.derived_from,
@@ -1266,21 +1332,16 @@ async def _import_evidence(
         "agent": args.agent or _NO_AGENT,
         "user_id": args.user_id or SENTINEL,
     }
-    # The bundle files of each item, by the id the target names it with: the id names a
-    # session, and for a chunk an index, so two files can hold one.
-    chunk_files: dict[str, list[str]] = {}
-    digest_files: dict[str, list[str]] = {}
-    for c in chunks:
-        chunk_files.setdefault(f"{c.session_id}:{c.chunk_index}", []).append(c.file)
-    for d in digests:
-        digest_files.setdefault(d.session_id, []).append(d.file)
-    batches: list[dict[str, Any]] = []
+    # Each call with the files of its items (`_files_by_id`).
+    calls: list[tuple[dict[str, Any], dict[str, list[str]]]] = []
     for group in _session_batches(chunks):
-        batches.append({**payload_base, "chunks": [_chunk(c) for c in group]})
-    for i in range(0, len(digests), okf_ev.IMPORT_MAX_ITEMS):
-        digest_group = digests[i : i + okf_ev.IMPORT_MAX_ITEMS]
-        batches.append({**payload_base, "digests": [_digest(d) for d in digest_group]})
-    for body in batches:
+        files = _files_by_id((f"{c.session_id}:{c.chunk_index}", c.file) for c in group)
+        calls.append(({**payload_base, "chunks": [_chunk(c) for c in group]}, files))
+    for agent, digest_group in _digest_calls(digests, args):
+        files = _files_by_id((d.session_id, d.file) for d in digest_group)
+        items = [_digest(d) for d in digest_group]
+        calls.append(({**payload_base, "agent": agent, "digests": items}, files))
+    for body, files in calls:
         try:
             res = await client.post("memory.import_evidence", body)
         except RuntimeError as e:
@@ -1290,27 +1351,28 @@ async def _import_evidence(
         for k in ("chunks_written", "links_written", "digests_written", "skipped"):
             totals[k] += int(res.get(k) or 0)
         totals["edited"] += len(res.get("edited") or [])
-        for named, files in (
-            ("forgotten_chunks", chunk_files),
-            ("forgotten_digests", digest_files),
-        ):
-            for item, times in Counter(res.get(named) or []).items():
-                totals["forgotten"] += times
-                held = files.get(item) or [item]
-                # The answer names an id, not a file: one line a file when every file
-                # that holds the id is left out, else one a left-out item naming them all.
-                names = held if times >= len(held) else [f"one of {', '.join(held)}"] * times
-                for name in names:
-                    print(f"  skipped {name}: refused by a previous deletion")
+        # A call carries chunks or digests, so its answer names ids of one kind.
+        forgotten = [*(res.get("forgotten_chunks") or []), *(res.get("forgotten_digests") or [])]
+        for item, times in Counter(forgotten).items():
+            totals["forgotten"] += times
+            held = files.get(item) or [item]
+            # The answer names an id, not a file: one line a file when every file of the
+            # call that holds the id is left out, else one a left-out item naming them all.
+            names = held if times >= len(held) else [f"one of {', '.join(held)}"] * times
+            for name in names:
+                print(f"  skipped {name}: refused by a previous deletion")
     return totals
 
 
-def _evidence_line(ev: dict[str, int], chunks: int, digests: int) -> str:
+def _evidence_line(ev: dict[str, int], chunks: int, digests: int, not_sent: int) -> str:
     """What an import prints for the evidence of a bundle that holds `chunks` raw chunks
-    and `digests` session digests: those written, then each count that is not zero. An
-    item the target left out for a text deleted there is named apart from the skipped."""
+    and `digests` session digests, `not_sent` of which the import did not send
+    (`_split_digests`): those written, then each count that is not zero. The skipped are
+    the items the target skipped, and one it left out for a text deleted there is named
+    apart from them."""
     counts = (
         (ev["edited"], "chunk(s) edited since export"),
+        (not_sent, "digest(s) not sent"),
         (ev["skipped"] - ev["forgotten"], "skipped"),
         (ev["forgotten"], "refused by a previous deletion"),
         (ev["failed"], "FAILED"),
@@ -1321,6 +1383,22 @@ def _evidence_line(ev: dict[str, int], chunks: int, digests: int) -> str:
         "session digests re-embedded by the server"
         + "".join(f", {count} {what}" for count, what in counts if count)
     )
+
+
+async def _send_evidence(
+    client: _Client,
+    org: str,
+    args: argparse.Namespace,
+    chunks: list[okf_ev.ChunkRecord],
+    sent: list[okf_ev.DigestRecord],
+    not_sent: int,
+) -> int:
+    """Import a bundle's raw chunks and the digests the import sends (`_split_digests`),
+    print the evidence line and return how many items failed. The line counts the
+    bundle's digests, the `not_sent` ones included, and names those apart."""
+    ev = await _import_evidence(client, org, args, chunks, sent)
+    print(_evidence_line(ev, len(chunks), len(sent) + not_sent, not_sent))
+    return ev["failed"]
 
 
 def _lint_before_import(root: Path, args: argparse.Namespace) -> int | None:
@@ -2203,10 +2281,12 @@ def _print_import_summary(
     moved = f", {n['moved_on']} changed in Loom since the export" if n["moved_on"] else ""
     rejected = f", {n['rejected']} rejected at the target" if n["rejected"] else ""
     if args.dry_run:
+        unsent = n["digests_not_sent"]
         head = (
             f"dry run: {n['written']} of {rows} rows "
             f"({n['unchanged']} unchanged{rejected}{moved}), "
             f"{chunks} raw chunks and {digests} session digests would be written to {destination}"
+            + (f", {unsent} digest(s) would not be sent" if unsent else "")
         )
     else:
         stored = n["proposed"]
@@ -2394,16 +2474,18 @@ def _import_bundle(args: argparse.Namespace, root: Path, *, in_folder: bool) -> 
             n.update(await _import_concepts(client, org, args, planned, live, rejected, waiting))
             if not args.no_links:
                 n.update(await _import_links(client, org, args, links, unresolved, live_edges))
+            sent, not_sent = _split_digests(ev_digests, args, live, keep)
+            n["digests_not_sent"] = len(not_sent)
             if (ev_chunks or ev_digests) and not args.dry_run:
-                ev = await _import_evidence(client, org, args, ev_chunks, ev_digests)
-                print(_evidence_line(ev, len(ev_chunks), len(ev_digests)))
-                n["evidence_failed"] = ev["failed"]
+                n["evidence_failed"] = await _send_evidence(
+                    client, org, args, ev_chunks, sent, len(not_sent)
+                )
         _print_import_summary(
             n,
             args,
             len(planned),
             len(ev_chunks),
-            len(ev_digests),
+            len(sent),
             prune_skipped=prune_skipped,
             waiting=waiting,
         )

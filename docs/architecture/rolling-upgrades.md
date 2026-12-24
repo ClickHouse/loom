@@ -18903,8 +18903,10 @@ in ClickHouse as before.
      replica runs migration 401: while N-1 serves, no source is designated, so no N-1
      replica serves a page of a designated source's turn, and no source declares org
      evidence, so no read of N-1 admits by less than N's. N-1 answers the two ops 404 and
-     names the new fields in `ignored_args`; a `group_evidence` sent to it changes
-     nothing. A rollback after a designation leaves the option on the row, which N-1
+     names `group_evidence` in `ignored_args`; a `group_evidence` sent to it changes
+     nothing. It reads a `put_identities` user or group row as before and drops its new
+     keys without naming them: `ignored_args` names top-level keys alone. A rollback
+     after a designation leaves the option on the row, which N-1
      ignores: the source's turns write under its own key again, the org's memberships age
      past their bound and admit nobody, and its directory aliases stay `verified` until an
      admin removes them. Only N-1's re-assign and pause of the assigned source rebuild its
@@ -19073,7 +19075,8 @@ in ClickHouse as before.
      each proposal of `memory.proposals` and its `replaces[]` rows, on a `memory.move` dry
      run and on each `memory.stack` entry; N-1's answers carry none, which a client reads
      as `""`. N names `imported` there for a row that names no class, and still `""` on a
-     capped definition entry, a turn of `memory.evidence` and the stack's profile entry. On
+     capped definition entry and one the refusal check withholds, which serve no names, a
+     turn of `memory.evidence` and the stack's profile entry. On
      a record whose `source_class` is `imported` or `external`, N fences the start of a
      memory's text on `memory.brief`'s evidence anchors and `memory.inspect`'s newest rows
      (`excerpt`), a link's `evidence` and the words for the trace (`source_label`) on
@@ -19200,7 +19203,47 @@ in ClickHouse as before.
      `tests/unit/test_store_check.py` and `tests/unit/test_knowledge_source_recordings.py`
      check N's side; the mixed-version gate does not check this rule.
 
-802. **The copied text of rendered blocks, evidence bundles and instruction plans** (no
+802. **The class a memory read names for the fence, and the text of a decision's edges**
+     (no migration). On the records rule 797 lists, N names only `imported` or `external`,
+     `imported` for a row that names no class, and `""` for text written in Loom, which an
+     MCP lean reply leaves out; N-1 names the stored class there, such as `asserted`. N
+     also names `imported` where N-1 names `""` for the stated source of a proposal whose
+     row names no class (`source.source_class`), and where N-1 names `unknown` for the
+     guidance of a stack entry whose row or document names none
+     (`use_guidance.source_class`): N fences the scope of a definition's dispute that such
+     an entry carries, and `context.pack` fences the stack section that prints it. A
+     record nested in another that names `""` is read by the class of the one that holds
+     it, so N fences a derived item of a copied memory's `memory.evidence` whose source was
+     written in Loom, and a row written in Loom that a copied proposal's keep replaces,
+     which N-1 serves as they are. On `memory.history` N names `expired:anonymize` alone
+     as the `redaction_reason` of a version an anonymized one redacts, where N-1 repeats
+     the anonymized version's reason with its expiry reason. N's `decision.record` writes
+     each edge with the evidence `decision.record` and no explanation, where N-1 writes the
+     decision's scenario and outcome there; both builds read either edge the same way, and
+     an edge N-1 stored keeps its text until the decision is recorded again. A rollback
+     needs no step. `tests/unit/test_untrusted_fence.py` and
+     `tests/unit/test_decision_ops.py` check N's side; the mixed-version gate does not
+     check this rule.
+
+803. **`session.brief_save` fills no summary for a run under an id the server
+     reserves** (no migration; no stored form, wire field or statement changes): N
+     stores the brief of a `session.brief_save` whose `run_id` has the shape of an MCP
+     session's run (`mcp-` and 40 hex digits) and sends no statement for the run, as
+     both builds do for a curator's id
+     ([ids the server reserves](../features/runs.md#ids-the-server-reserves)). N-1
+     fills the summary of that run's row when the row is in the caller's scope. A save
+     is answered by the build of the replica it reaches, so while both serve, the same
+     save fills the summary on one replica and fills none on another, with the same
+     answer from both. A summary N-1 wrote stays on the row, and `run.get` serves it
+     on either build. The coding plugins and the Python SDK name the id `run.begin`
+     answered, or one built from their own prefix, and neither has the shape on either
+     build, so both builds treat their saves alike. Nothing is stored in another form,
+     so a rollback needs no step, and N-1 fills such a run again.
+     `tests/unit/test_run_writers_carry_columns.py` and
+     `tests/unit/test_session_brief_run_fill.py` check N's side, and the mixed-version
+     gate does not check this rule.
+
+804. **The copied text of rendered blocks, evidence bundles and instruction plans** (no
      migration, no stored form). On every transport, N's `memory.for_file` fences, in its
      `rendered`, `documents_rendered` and `printed` lines, the term a check line suggests,
      the words a copied row's check line quotes, and the decision text a mark's note

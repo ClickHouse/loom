@@ -575,6 +575,16 @@ async def test_a_full_source_counts_the_rest_source_full(w: World) -> None:
     assert counts.messages == 6 and _planned(counts) == 4
 
 
+async def test_a_full_org_counts_the_rest_org_full(w: World) -> None:
+    job = w.job()
+    w.turn.room_left, w.turn.org_room_left = 5, 2
+    await _leg(w)
+
+    counts = w.counts(job)
+    assert counts.documents == 2 and counts.skipped == {"org_full": 2}
+    assert counts.messages == 6 and _planned(counts) == 4
+
+
 async def test_a_day_file_past_the_member_bound_is_counted_unread(w: World) -> None:
     job = w.job()
     w.too_large = {D3}

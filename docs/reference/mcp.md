@@ -1093,7 +1093,7 @@ The default listing is 9 tools, 22,677 bytes (22.7 KB) and 5,669 tokens. The bud
 | --- | ---: | ---: | ---: | ---: |
 | Default: `core`, `standard` | 9 | 22,677 | 22.7 | 5,669 |
 | `core`, `compact` | 9 | 14,040 | 14.0 | 3,510 |
-| `core`, `full` | 9 | 105,806 | 105.8 | 26,451 |
+| `core`, `full` | 9 | 105,936 | 105.9 | 26,484 |
 | `core`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 17 | 36,541 | 36.5 | 9,135 |
 | `coding`, `standard` | 24 | 42,625 | 42.6 | 10,656 |
 | `coding`, `compact` | 24 | 29,775 | 29.8 | 7,443 |
@@ -1104,9 +1104,9 @@ The default listing is 9 tools, 22,677 bytes (22.7 KB) and 5,669 tokens. The bud
 | `atomic`, `standard` | 11 | 24,568 | 24.6 | 6,142 |
 | `tasks`, `standard` | 16 | 19,434 | 19.4 | 4,858 |
 | `tracker`, `standard` | 16 | 24,984 | 25.0 | 6,246 |
-| `readonly`, `standard` | 47 | 58,559 | 58.6 | 14,639 |
-| `assistant`, `standard` | 37 | 67,602 | 67.6 | 16,900 |
-| `all`, `standard` | 80 | 123,771 | 123.8 | 30,942 |
+| `readonly`, `standard` | 47 | 58,664 | 58.7 | 14,666 |
+| `assistant`, `standard` | 37 | 67,707 | 67.7 | 16,926 |
+| `all`, `standard` | 80 | 123,810 | 123.8 | 30,952 |
 | `context`, `standard` | 4 | 12,809 | 12.8 | 3,202 |
 | `core+context`, `standard` | 11 | 30,408 | 30.4 | 7,602 |
 | `coding+context`, `standard` | 26 | 51,829 | 51.8 | 12,957 |
@@ -1118,18 +1118,18 @@ Other combinations of the selectors:
 | `atomic`, `compact` | 11 | 19,150 | 19.1 | 4,787 |
 | `tasks`, `compact` | 16 | 14,126 | 14.1 | 3,531 |
 | `tracker`, `compact` | 16 | 14,892 | 14.9 | 3,723 |
-| `readonly`, `compact` | 47 | 45,496 | 45.5 | 11,374 |
-| `assistant`, `compact` | 37 | 54,284 | 54.3 | 13,571 |
-| `all`, `compact` | 80 | 91,217 | 91.2 | 22,804 |
+| `readonly`, `compact` | 47 | 45,575 | 45.6 | 11,393 |
+| `assistant`, `compact` | 37 | 54,334 | 54.3 | 13,583 |
+| `all`, `compact` | 80 | 91,230 | 91.2 | 22,807 |
 | `context`, `compact` | 4 | 10,908 | 10.9 | 2,727 |
 | `core+context`, `compact` | 11 | 21,717 | 21.7 | 5,429 |
 | `coding+context`, `compact` | 26 | 39,636 | 39.6 | 9,909 |
-| `all`, `full` | 80 | 523,728 | 523.7 | 130,932 |
+| `all`, `full` | 80 | 523,776 | 523.8 | 130,944 |
 | `coding+tracker`, `standard` | 34 | 53,683 | 53.7 | 13,420 |
-| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 97 | 146,643 | 146.6 | 36,660 |
-| `readonly`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 64 | 81,431 | 81.4 | 20,357 |
+| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 97 | 146,682 | 146.7 | 36,670 |
+| `readonly`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 64 | 81,536 | 81.5 | 20,384 |
 | `core+context`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 19 | 44,272 | 44.3 | 11,068 |
-| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true`, `LOOM_MCP_CODE_UPLOAD_TOOLS=true` | 99 | 147,678 | 147.7 | 36,919 |
+| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true`, `LOOM_MCP_CODE_UPLOAD_TOOLS=true` | 99 | 147,717 | 147.7 | 36,929 |
 | `coding`, `plugin`, `X-Loom-Tool-Loading: on-demand` | 21 | 26,754 | 26.8 | 6,688 |
 | `coding`, `plugin`, `mode=code`, `X-Loom-Tool-Loading: on-demand` | 14 | 16,072 | 16.1 | 4,018 |
 
@@ -1227,39 +1227,55 @@ its section heading is empty or the quote has an `offset_text`; the quote's
 default `next`. HTTP and the SDKs carry every field on every hit, each passage's author
 with its time and link.
 
-A document hit, a `knowledge.get` answer and each item of a read of several documents
-leaves out its [label](../architecture/security.md#result-labels) where it says no more
-than the default: `audience_label: "members"`, `machine_authored: false` and the item's
-`_meta`, whose label the tool result's `_meta` carries. When a `loom_search` knowledge
-section, or a `knowledge.search` answer, holds two or more hits and each carries the same
-label other than `members`, it is stated once as the section's `audience_label` and left
-off the hits; a hit that names none reads the section's label, or `members` when the
-section names none. A `knowledge.search` answer whose `live` section serves an item keeps
-the label on each hit: stated on the answer, it would read as the live items' label too,
-and they carry none. Under `explain: true`, and on the assistant toolset, each hit and
-fetched document keeps every label field but its `_meta`.
+A search hit of any section, a `knowledge.get` answer and each item of a read of several
+documents leaves out its [label](../architecture/security.md#result-labels) where it says
+no more than the default: `audience_label: "members"`, `machine_authored: false` and a
+document's `_meta`, whose label the tool result's `_meta` carries. When a `loom_search`
+section, or a `knowledge.search` or `memory.search` answer, holds two or more hits and each
+carries the same label other than `members`, it is stated once as the section's
+`audience_label` and left off the hits; a hit that names none reads the section's label,
+or `members` when the section names none. Every list of hits counts: a memory answer's
+`taken_up_results` and `private_results` and a tracker section's `closest` and `nearest`
+beside `results`. A `knowledge.search` answer whose `live` section serves an item, and a
+`live` section that serves rows of live sources' operations, keep the label on each hit:
+stated once, it would read as the label of those items too, and a live hit reads
+`personal` while an operation's row carries none. Under
+`explain: true`, and on the assistant toolset, each hit and fetched document keeps every
+label field but a document's `_meta`.
 
 ### Result `_meta`
 
 A `loom_search` result, and a `loom_fetch` or `loom_op` result of `knowledge.search` or
-`knowledge.get` that holds a document, sets the tool result's `_meta.ifc`, beside
-`content` and `structuredContent`:
+`memory.search` that holds a hit or of `knowledge.get` that holds a document, sets the tool
+result's `_meta.ifc`, beside `content` and `structuredContent`:
 
-| Field              | Meaning                                                                                                                                                                      |
-| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `source_classes`   | Every distinct `source_class` of the items, `unknown` for a row stored before its class was kept.                                                                            |
-| `audience_labels`  | Every distinct `audience_label` of the items.                                                                                                                                |
-| `machine_authored` | True when a program wrote any of them.                                                                                                                                       |
-| `items`            | Each item the reply serves, in reply order, and of a read of several documents each item it found: `ref` (a hit's, or the fetched `source_uri`), `namespace`, and the three. |
-| `unlabelled`       | How many other items the reply serves with no label: memories and private notes, conversation, profile and tracker items, and live hits and rows.                            |
+| Field              | Meaning                                                                                                                                            |
+| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `source_classes`   | Every distinct `source_class` of the items, `unknown` for a row stored before its class was kept and for a hit whose section names none.           |
+| `audience_labels`  | Every distinct `audience_label` of the items.                                                                                                      |
+| `machine_authored` | True when a program wrote any of them.                                                                                                             |
+| `items`            | Each item the reply serves, in reply order, and of a read of several documents each item it found: its `ref`, `namespace`, and the three.          |
+| `unlabelled`       | How many other items the reply serves with no label: rows of live sources' operations, and hits a server that does not label their section served. |
+
+An item's `ref` is a document's, a turn's or a catalogue card's `ref`, a memory's
+`memory_key`, an issue's or a live item's `url` (`<namespace>#<number>` for an issue
+served without one, and `#<number>` with an empty `namespace` when the issue's namespace
+is not known), a profile section's `label`, or the fetched `source_uri`. An item's
+`namespace` is the one its hit names, empty for a hit of the addressed namespace that
+names none; an issue names the namespace that holds it, never the one the search
+addressed.
+
+An item's `machine_authored` is true for a document with a stored author kind of `bot` or
+`agent`, a turn whose `said` is `assistant` and a memory whose `said_by` is `assistant`
+or `mixed`; a profile, tracker, catalogue or live hit stores no author and reads `false`.
 
 Each label is read from the full answer, so it holds what lean rendering left out, and
 `items` lists only what the reply budget kept, whatever `fields` and `format` make of the
-hits sent. An item that carries no label, from an answer a build that does not label
-stored, is listed `unknown`. The reply budget measures `content` and `structuredContent`
-alone, so `_meta` never cuts a reply. A result with no document hit, such as one that
-serves only memory or live items, and a `knowledge.get` that found no document, carries no
-`ifc`.
+hits sent. A document that carries no label, from an answer a build that does not label
+stored, is listed `unknown`; any other hit with no label is counted in `unlabelled`. The
+reply budget measures `content` and `structuredContent` alone, so `_meta` never cuts a
+reply. A replayed answer keeps `idempotentReplay` beside `ifc`. A result with no hit and
+a `knowledge.get` that found no document carry no `ifc`.
 
 Every continuation a result's op declares, a document hit's `next` and a cut's `next`
 and `next_live`, names a tool the connection lists, or `loom_op` with the op inside where
