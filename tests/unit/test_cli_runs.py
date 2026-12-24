@@ -481,8 +481,8 @@ def test_show_names_what_misled_the_run_and_what_it_likely_used(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Fails when a memory that misled the run is not named, when the caller's private notes
-    are left out of the line of their signal or not marked, or when a run without either
-    signal prints an empty line for it."""
+    are left out of the line of their signal, not marked or hidden by a long list of other
+    keys, or when a run without either signal prints an empty line for it."""
 
     def signal(key: str, said: str) -> dict[str, str]:
         return {"memory_key": key, "signal": said, "at": AT}
@@ -496,7 +496,13 @@ def test_show_names_what_misled_the_run_and_what_it_likely_used(
     )
     # A run whose only signal is on a private note.
     noted = _row("r2", private_signals=[signal("my/plan", "likely_used")])
-    _wired(monkeypatch, tmp_path, _Server([marked, noted]))
+    # A run that used more keys than a line lists.
+    many = _row(
+        "r3",
+        memories_used=[f"k{n}" for n in range(22)],
+        private_signals=[signal("my/port", "used")],
+    )
+    _wired(monkeypatch, tmp_path, _Server([marked, noted, many]))
 
     def between(run_id: str) -> list[str]:
         code, out, err = _run(capsys, "show", run_id)
@@ -515,6 +521,11 @@ def test_show_names_what_misled_the_run_and_what_it_likely_used(
     assert between("r2") == [
         "  used            0",
         "  likely used     1: my/plan (private)",
+        "  wrote           0",
+    ]
+    listed = ", ".join(f"k{n}" for n in range(20))
+    assert between("r3") == [
+        f"  used            23: {listed}, my/port (private) and 2 more",
         "  wrote           0",
     ]
 

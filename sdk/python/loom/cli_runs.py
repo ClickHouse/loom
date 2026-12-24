@@ -389,13 +389,17 @@ def _text_lines(label: str, text: object) -> list[str]:
     return [f"  {label}", *(f"    {_line(row)}" for row in str(text).splitlines())]
 
 
-def _keys(keys: object) -> str:
-    """How many keys, then the first `KEYS_SHOWN` of them and how many it leaves out."""
+def _keys(keys: object, private: Sequence[str] = ()) -> str:
+    """How many keys, then the first `KEYS_SHOWN` of them and how many it leaves out. The
+    `private` ones follow, marked, with a limit of their own: long `keys` do not hide them."""
     held = [str(key) for key in keys] if isinstance(keys, list) else []
-    if not held:
+    marked = [f"{key} (private)" for key in private]
+    shown = [*held[:KEYS_SHOWN], *marked[:KEYS_SHOWN]]
+    if not shown:
         return "0"
-    more = f" and {len(held) - KEYS_SHOWN} more" if len(held) > KEYS_SHOWN else ""
-    return f"{len(held)}: {', '.join(held[:KEYS_SHOWN])}{more}"
+    total = len(held) + len(marked)
+    more = f" and {total - len(shown)} more" if total > len(shown) else ""
+    return f"{total}: {', '.join(shown)}{more}"
 
 
 def _names_one(value: object) -> bool:
@@ -606,11 +610,11 @@ def _signal_lines(run: Mapping[str, Any]) -> list[str]:
     there are any. The caller's own private notes, which those lists leave out, end the line
     of their signal, each marked."""
     lines = []
+    private = _rows(run, "private_signals")
     for signal, field in _SIGNAL_FIELDS:
-        notes = [n for n in _rows(run, "private_signals") if n.get("signal") == signal]
-        keys = [*(run.get(field) or []), *(f"{n.get('memory_key')} (private)" for n in notes)]
-        if keys or signal == "used":
-            lines.append(_fact(OUTCOME_WORDS[signal], _keys(keys)))
+        notes = [str(n.get("memory_key")) for n in private if n.get("signal") == signal]
+        if run.get(field) or notes or signal == "used":
+            lines.append(_fact(OUTCOME_WORDS[signal], _keys(run.get(field), notes)))
     return lines
 
 
