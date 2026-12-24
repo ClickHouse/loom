@@ -13,6 +13,7 @@ Both authorities run the same tests (`LOOM_STORAGE_AUTHORITY`). `test_code_repo_
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -149,6 +150,24 @@ async def _pin_loses_its_claim(s: Any) -> None:
     assert s.published == [], "the registry row is not published after the loss"
 
 
+async def _pin_loses_its_claim_as_it_reads_the_row_it_publishes(s: Any) -> None:
+    await _put(s)
+    live_row, reads = reg.live_row, 0
+
+    async def losing(cfg: Any, ch: Any = None) -> dict[str, Any]:
+        nonlocal reads
+        reads += 1
+        row = await live_row(cfg, ch)
+        if reads == 2:  # the read under the account claim, the last before the write
+            _lose(s.held)
+        return row
+
+    s.mp.setattr(reg, "live_row", losing)
+    with pytest.raises(EntryLockLost):
+        await store_pin.pin(s.shared)
+    assert reads == 2 and s.published == [], "nothing is published after the loss"
+
+
 async def _writer_loses_its_claim(s: Any) -> None:
     async with grants.branch_claim(s.org, "shared"):
         _lose(s.held)
@@ -205,6 +224,7 @@ async def _pass_loses_a_branchs_claim(s: Any) -> None:
 
 LOST: dict[str, Driver] = {
     "pin": _pin_loses_its_claim,
+    "pin, at its publication": _pin_loses_its_claim_as_it_reads_the_row_it_publishes,
     "a writer of the branch (backfill, re-embed, describe, heal)": _writer_loses_its_claim,
     "the freeing's claim on a branch": _freeing_loses_a_branchs_claim,
     "the worker pass (poller, refresh, both authorities)": _pass_loses_a_branchs_claim,
@@ -214,6 +234,45 @@ LOST: dict[str, Driver] = {
 @pytest.mark.parametrize("entry", list(LOST))
 async def test_a_claim_lost_in_the_middle_stops_the_operation(entry: str, scene: Any) -> None:
     await LOST[entry](scene)
+
+
+async def test_a_registry_row_is_not_sent_once_a_lease_of_its_operation_is_lost(
+    env: Any,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The lease is lost while the governed write reads the stored row, after the caller's last
+    check: no attempt is sent, to the registry of either authority."""
+    from server.core import governance_journal
+
+    repo, org, _store, _own_cfg, _entries = env
+    lease: Any = SimpleNamespace(name="code_refresh", held=True)
+    governed = governance_journal.governed_write
+
+    async def losing(table: str, rows: Any, write: Any, **kwargs: Any) -> Any:
+        async def lost_first() -> Any:
+            lease.held = False
+            return await write()
+
+        return await governed(table, rows, lost_first, **kwargs)
+
+    monkeypatch.setattr(governance_journal, "governed_write", losing)
+    now = datetime.now(UTC).replace(microsecond=0, tzinfo=None)
+    row = {
+        "org": org,
+        "namespace": "shared",
+        "repo": "team/app",
+        "git_remote": "https://github.com/team/app.git",
+        "git_branch": "shared",
+        "row_kind": "page",
+        "created_by": "member",
+        "created_at": now,
+        "updated_at": now,
+        "pinned": 1,
+        "version": 1,
+    }
+    with entry_lock.fenced(lease), pytest.raises(EntryLockLost):
+        await repo.insert_code_repo_row(row)
+    assert await repo.code_repo_row(org, "shared") is None
 
 
 # -- 2. A pin between the snapshot and the write ----------------------------------------------

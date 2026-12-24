@@ -62,21 +62,20 @@ async def pin(cfg: Any, *, ch: Any | None = None) -> int:
             # A shared branch holds no chunk rows of its own: those it has are what an earlier
             # try cut short copied, and a commit may have deleted a chunk since. They go
             # before the copy, the lexical rows their insert made first, then the chunk rows
-            # in every chunk table Loom names (`store_sweep.store_tables`). A claim or lease
-            # lost from here on stops the pin: nothing is written or published after it.
+            # in every chunk table Loom names (`store_sweep.store_tables`), the ones the copy
+            # writes: a table whose mapping was removed keeps the branch's rows for its return.
+            # A claim or lease lost from here on stops the pin: nothing is written or published
+            # after it.
+            tables = await store_sweep.store_tables(ch)
             with governance_journal.not_journalled("code.repo.pin"):
-                for table in [
-                    *store_sweep.LEXICAL_TABLES,
-                    *await store_sweep.store_tables(ch),
-                ]:
+                for table in [*store_sweep.LEXICAL_TABLES, *tables]:
                     check_held()
                     await content_store.drop_chunk_rows(repo, org, ns, table)
-            for table in content_store.own_tables():
+            for table in tables:
                 copied += await content_store.own_chunk_rows(repo, org, ns, table, store)
-            await content_store.own_tombstones(repo, org, ns)
+            await content_store.own_tombstones(repo, org, ns, store)
             for label in twins:  # widths of one model may share a physical table
                 await fill_twin(ch, org, ns, label)
-            check_held()
             await _publish(cfg, ch, repo, store)
     return copied
 
@@ -93,6 +92,7 @@ async def _publish(cfg: Any, ch: Any, repo: Any, store: str) -> None:
                 f"{quoted_name(ns)} changed while it was pinned; retry", code="BUSY"
             )
         now = datetime.now(UTC).replace(microsecond=0, tzinfo=None)
+        check_held()  # after the last read; the write checks it again before each attempt
         await repo.insert_code_repo_row(
             {
                 **row,

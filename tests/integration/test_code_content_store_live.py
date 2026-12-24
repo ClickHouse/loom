@@ -21,6 +21,9 @@ STORE2 = "crs-1123456789abcdef01234567"
 STORE3 = "crs-2123456789abcdef01234567"
 MODEL = "fake-ngram-1024"
 IDS = [f"00000000-0000-4000-8000-00000000000{i}" for i in range(1, 5)]
+# A `git_head` marker carries ClickHouse's clock, a chunk row the client's: a test that says a
+# row is older or newer than the head writes it with one of these.
+BEFORE_HEAD, AFTER_HEAD = 1, 1 << 61
 
 
 def _row(ns: str, i: int, path: str, start: int, text: str, commit: str = "a" * 40) -> dict:
@@ -47,6 +50,11 @@ def _row(ns: str, i: int, path: str, start: int, text: str, commit: str = "a" * 
         unembedded=False,
         indexed_commit=commit,
     )
+
+
+def retired_after_head(table: str, live: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The tombstones of `live`, written after any head a test has published."""
+    return [{**CodeRepo.tombstone_of(table, r), "version": AFTER_HEAD} for r in live]
 
 
 async def chunk_clone(ch: Any, table: str, *, coded: bool) -> None:
@@ -365,27 +373,26 @@ async def test_a_repair_that_retires_a_shared_chunk_leaves_its_receipt_once_it_f
     not before."""
     from server.code.store.index.repair_evidence import capture_repair
 
-    store, head = "crs-" + "c" * 24, "a" * 40
-    for ns in ("repair-a", "repair-b"):
+    store, head = "crs-" + os.urandom(12).hex(), "a" * 40
+    a, b = f"repair-a-{finished}", f"repair-b-{finished}"
+    for ns in (a, b):
         monkeypatch.setitem(repos._content_stores, (ORG, ns), store)
-    row = _row("repair-a", 0, "a.py", 1, "zero")
-    await write_chunk_rows(repo, ORG, "repair-a", new=[row])
-    await write_chunk_rows(repo, ORG, "repair-b", new=[{**row, "namespace": "repair-b"}])
-    await repo.set_state(ORG, "repair-a", "git_head", head)
-    assert not await repo.rows_after_head(ORG, "repair-a", head, "", MODEL)
+    row = _row(a, 0, "a.py", 1, "zero")
+    await write_chunk_rows(repo, ORG, a, new=[row])
+    await write_chunk_rows(repo, ORG, b, new=[{**row, "namespace": b}])
+    await repo.set_state(ORG, a, "git_head", head)
+    assert not await repo.rows_after_head(ORG, a, head, "", MODEL)
 
-    with capture_repair(ORG, "repair-a") as retired:
-        live = await repo.live_chunks_for_path(ORG, "repair-a", "a.py", MODEL, with_embedding=True)
-        await write_chunk_rows(
-            repo, ORG, "repair-a", gone=[CodeRepo.tombstone_of("code_chunks", r) for r in live]
-        )
+    with capture_repair(ORG, a) as retired:
+        live = await repo.live_chunks_for_path(ORG, a, "a.py", MODEL, with_embedding=True)
+        await write_chunk_rows(repo, ORG, a, gone=retired_after_head("code_chunks", live))
     assert {(r.source, r.model, r.row_id) for r in retired} == {("code_chunks", "", IDS[0])}
-    assert await repo.rows_after_head(ORG, "repair-a", head, "", MODEL)
+    assert await repo.rows_after_head(ORG, a, head, "", MODEL)
 
     if finished:
-        await repo.set_repair_done(ORG, "repair-a", head, retired)
-    assert await repo.rows_after_head(ORG, "repair-a", head, "", MODEL) is not finished
-    assert await _live(repo, "repair-b") == [("a.py", 1, 3, "zero")]
+        await repo.set_repair_done(ORG, a, head, retired)
+    assert await repo.rows_after_head(ORG, a, head, "", MODEL) is not finished
+    assert await _live(repo, b) == [("a.py", 1, 3, "zero")]
 
 
 def _long_function(second: str) -> bytes:
@@ -576,9 +583,7 @@ async def test_a_retired_chunk_stays_a_repair_evidence_after_its_store_row_is_fr
     assert not await repo.rows_after_head(ORG, ns, head, "", MODEL)
     with capture_repair(ORG, ns):  # interrupted before set_repair_done
         live = await repo.live_chunks_for_path(ORG, ns, "a.py", MODEL, with_embedding=True)
-        await write_chunk_rows(
-            repo, ORG, ns, gone=[CodeRepo.tombstone_of("code_chunks", r) for r in live]
-        )
+        await write_chunk_rows(repo, ORG, ns, gone=retired_after_head("code_chunks", live))
     assert await repo.rows_after_head(ORG, ns, head, "", MODEL)
     assert await repo.has_retired_file_chunks(ORG, ns, ("a.py",), MODEL)
 
@@ -1009,9 +1014,8 @@ async def test_a_second_models_campaign_leaves_what_a_branch_published_settled(
 
     monkeypatch.setattr(reembed_model, "document_vectors", vectors)
     monkeypatch.setattr(reembed_model, "clip_for_embedding", clip)
-    await write_chunk_rows(
-        repo, ORG, a, new=[_row(a, 0, "a.py", 1, "zero"), _row(a, 1, "b.py", 1, "one")]
-    )
+    rows = [_row(a, 0, "a.py", 1, "zero"), _row(a, 1, "b.py", 1, "one")]
+    await write_chunk_rows(repo, ORG, a, new=[{**r, "version": BEFORE_HEAD} for r in rows])
     await repo.set_state(ORG, a, "git_head", "b" * 40)
     assert not await repo.rows_after_head(ORG, a, "b" * 40, "", MODEL)
 

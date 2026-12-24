@@ -262,11 +262,13 @@ async def own_chunk_rows(repo: Any, org: str, ns: str, table: str, store: str) -
     """Write the rows of `ns`'s view of `store` in `table` as rows of its own, versions
     included (the member's, so that a head the branch finished stays finished); the rows
     copied. A stub keeps the marker of the store row as ranked (`ranked_version`)."""
-    sql, params = ChunkSource(org, ns, store).bind(
-        f"SELECT * FROM {table} FINAL WHERE org = {{org:String}} AND namespace = {{ns:String}}"
-        " AND embedding_model NOT IN {twins:Array(String)} AND tombstoned_at IS NULL",
-        {"org": org, "ns": ns, "twins": twin_labels()},
+    src = ChunkSource(org, ns, store)
+    sql = (  # `table_sql`, since `bind` knows the mapped tables alone
+        f"SELECT * FROM {src.table_sql(table)} WHERE org = {{org:String}}"
+        " AND namespace = {ns:String}"
+        " AND embedding_model NOT IN {twins:Array(String)} AND tombstoned_at IS NULL"
     )
+    params = {"org": org, "ns": ns, "twins": twin_labels(), **src.params()}
     from server.code.store.index.base import _fenced
 
     row = await repo._ch.query_one(f"SELECT count() AS n FROM ({sql})", params)
@@ -277,7 +279,7 @@ async def own_chunk_rows(repo: Any, org: str, ns: str, table: str, store: str) -
     return n
 
 
-async def own_tombstones(repo: Any, org: str, ns: str) -> int:
+async def own_tombstones(repo: Any, org: str, ns: str, store: str) -> int:
     """Write the retirements `ns`'s member rows hold as chunk tombstones of its own, read as
     the member rows stand, not through the store's content, which the freeing deletes while
     the retirement stays: the retirements of an interrupted repair (`rows_after_head`,
@@ -290,7 +292,7 @@ async def own_tombstones(repo: Any, org: str, ns: str) -> int:
         {"org": org, "ns": ns},
     )
     keep = ("org", "namespace", "path", *MEMBER_COLUMNS, *_RETIRED_COLUMNS)
-    models = await _own_models(repo, org, ns) if members else []
+    models = await _store_models(repo, org, store) if members else []
     rows = [
         build_row(
             "code_chunks",
@@ -305,21 +307,21 @@ async def own_tombstones(repo: Any, org: str, ns: str) -> int:
     return len(rows)
 
 
-async def _own_models(repo: Any, org: str, ns: str) -> list[str]:
-    """The models of `ns`'s own rows, the copy of a pin among them, prefix twins left out: a
-    member row carries no model, and its retirement is one under each model the branch reads;
-    the served one when it has none."""
+async def _store_models(repo: Any, org: str, store: str) -> list[str]:
+    """The served model and those of `store`'s rows, prefix twins left out: a member row carries
+    no model, so its retirement is one under each model the branch may be read by, also one the
+    branch has no live row of any more."""
     from server.embedding.embedder import get_embedder
 
-    found: set[str] = set()
+    found = {get_embedder().model_name}
     for table in own_tables():
         rows = await repo._ch.query_all(
             f"SELECT DISTINCT embedding_model FROM {table} WHERE org = {{org:String}}"
-            " AND namespace = {ns:String} AND embedding_model NOT IN {twins:Array(String)}",
-            {"org": org, "ns": ns, "twins": twin_labels()},
+            " AND namespace = {store:String} AND embedding_model NOT IN {twins:Array(String)}",
+            {"org": org, "store": store, "twins": twin_labels()},
         )
         found |= {str(r["embedding_model"]) for r in rows}
-    return sorted(found) or [get_embedder().model_name]
+    return sorted(found)
 
 
 async def drop_chunk_rows(repo: Any, org: str, ns: str, table: str) -> None:

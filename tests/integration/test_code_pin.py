@@ -16,7 +16,15 @@ from server.code.domain.index import repos
 from server.code.store.index import CodeRepo
 from server.core.errors import ValidationError
 from tests.integration.store_writes import write_chunk_rows
-from tests.integration.test_code_content_store_live import IDS, MODEL, ORG, _row, chunk_clone
+from tests.integration.test_code_content_store_live import (
+    BEFORE_HEAD,
+    IDS,
+    MODEL,
+    ORG,
+    _row,
+    chunk_clone,
+    retired_after_head,
+)
 from tests.unit.code_fixtures import repo_config
 
 TAG = os.urandom(4).hex()
@@ -207,7 +215,8 @@ async def test_a_pinned_branch_keeps_the_versions_of_its_rows(pin_env: Any) -> N
     repo, cfg, written, monkeypatch = pin_env
     ns = cfg.namespace
     monkeypatch.setattr(reg, "live_row", AsyncMock(return_value=_live(ns)))
-    await write_chunk_rows(repo, ORG, ns, new=[_row(ns, 0, "a.py", 1, "zero", commit="a" * 40)])
+    row = {**_row(ns, 0, "a.py", 1, "zero", commit="a" * 40), "version": BEFORE_HEAD}
+    await write_chunk_rows(repo, ORG, ns, new=[row])
     await repo.set_state(ORG, ns, "git_head", "b" * 40)  # later than the chunk, file untouched
     assert not await repo.rows_after_head(ORG, ns, "b" * 40, "", MODEL)
 
@@ -354,9 +363,7 @@ async def test_a_pin_keeps_the_retirements_of_an_interrupted_repair(pin_env: Any
         repo,
         ORG,
         ns,
-        gone=[
-            CodeRepo.tombstone_of("code_chunk_members", m) for m in await _members(repo, ns, IDS[1])
-        ],
+        gone=retired_after_head("code_chunk_members", await _members(repo, ns, IDS[1])),
     )
     await store_sweep.free_store(ORG, STORE)  # nothing names the retired chunk's store row now
 
@@ -374,6 +381,61 @@ async def test_a_pin_keeps_the_retirements_of_an_interrupted_repair(pin_env: Any
         {"o": ORG, "n": ns},
     )
     assert {str(r["chunk_id"]) for r in rows} == {IDS[1]}
+
+
+@pytest.mark.parametrize("left", ["b.py under the old model", "nothing"])
+async def test_a_pin_keeps_a_retirement_under_a_model_with_no_live_row_left(
+    pin_env: Any, left: str
+) -> None:
+    """A repair cut short retired `a.py`, and the branch has no live chunk left under the served
+    model, or none at all: after the pin each model still reads the retirement."""
+    from server.code.store.index.rows import build_row
+
+    repo, cfg, _written, monkeypatch = pin_env
+    ns, head, old = cfg.namespace, "a" * 40, "old-model"
+    monkeypatch.setattr(reg, "live_row", AsyncMock(return_value=_live(ns)))
+    a = {**_row(ns, 0, "a.py", 1, "zero"), "version": BEFORE_HEAD}
+    b = {**_row(ns, 1, "b.py", 1, "one"), "version": BEFORE_HEAD, "embedding_model": old}
+    second = b if left != "nothing" else {**a, "embedding_model": old}
+    await write_chunk_rows(repo, ORG, ns, new=[a, second])
+    await repo.insert_rows(
+        "code_files",
+        [
+            build_row(
+                "code_files",
+                org=ORG,
+                namespace=ns,
+                path="a.py",
+                chunk_count=1,
+                indexed_commit=head,
+                version=BEFORE_HEAD,
+            )
+        ],
+    )
+
+    async def evidence() -> dict[str, tuple[bool, bool]]:
+        return {
+            model: (
+                await repo.rows_after_head(ORG, ns, head, "", model),
+                await repo.has_retired_file_chunks(ORG, ns, ("a.py",), model),
+            )
+            for model in (MODEL, old)
+        }
+
+    nothing_owed, owed = (False, False), (True, True)
+    assert await evidence() == {MODEL: nothing_owed, old: nothing_owed}
+    await write_chunk_rows(
+        repo,
+        ORG,
+        ns,
+        gone=retired_after_head("code_chunk_members", await _members(repo, ns, IDS[0])),
+    )
+    assert await evidence() == {MODEL: owed, old: owed}
+
+    await store_pin.pin(cfg)
+    monkeypatch.setitem(repos._content_stores, (ORG, ns), "")
+
+    assert await evidence() == {MODEL: owed, old: owed}
 
 
 async def _members(repo: Any, ns: str, chunk_id: str) -> list[dict[str, Any]]:
@@ -398,9 +460,7 @@ async def test_a_repair_settled_by_its_member_receipts_stays_settled_after_a_pin
     monkeypatch.setattr(reg, "live_row", AsyncMock(return_value=_live(ns)))
     kept, retired = _row(ns, 0, "a.py", 1, "zero"), _row(ns, 1, "a.py", 5, "one")
     await write_chunk_rows(repo, ORG, ns, new=[kept, retired])
-    tombstones = [
-        CodeRepo.tombstone_of("code_chunk_members", m) for m in await _members(repo, ns, IDS[1])
-    ]
+    tombstones = retired_after_head("code_chunk_members", await _members(repo, ns, IDS[1]))
     await write_chunk_rows(repo, ORG, ns, gone=tombstones)
     await repo.set_repair_done(
         ORG,
@@ -478,6 +538,66 @@ async def test_a_retried_pin_clears_a_copy_left_in_a_table_the_mapping_no_longer
     finally:
         code_tables.reset()
         await repo._ch.execute(f"DROP TABLE IF EXISTS {name}")
+
+
+async def test_a_pin_copies_the_rows_of_a_model_whose_mapping_was_removed(pin_env: Any) -> None:
+    """`small` holds a live chunk in its own `code_` table and its mapping is removed before the
+    pin. With the mapping back, the branch reads the chunk from rows of its own, as it did from
+    the store. A plain MergeTree archive of the chunks under a `code_` name, which no read of a
+    chunk table could serve, stops nothing."""
+    import json
+
+    from server.core.vectors import code_tables
+    from server.settings import settings
+
+    repo, cfg, _written, mp = pin_env
+    ns = cfg.namespace
+    mp.setattr(reg, "live_row", AsyncMock(return_value=_live(ns)))
+    name, archive = f"loom.code_chunks_mixed_{TAG}", f"loom.code_archive_{TAG}"
+    await chunk_clone(repo._ch, name, coded=False)
+    mapped = json.dumps({"small": {"table": name, "dim": 3}})
+
+    def mapping_is(value: str) -> None:
+        mp.setattr(settings, "code_vector_tables", value)
+        code_tables.reset()
+
+    async def small() -> list[str]:
+        rows = await repo.live_chunks_for_paths(ORG, ns, ["a.py"], "small")
+        return [str(r["content_hash"]) for r in rows["a.py"]]
+
+    mapping_is(mapped)
+    try:
+        await write_chunk_rows(
+            repo,
+            ORG,
+            ns,
+            new=[
+                _row(ns, 0, "a.py", 1, "one"),
+                {
+                    **_row(ns, 0, "a.py", 1, "one"),
+                    "embedding_model": "small",
+                    "embedding": [1.0, 0.0, 0.0],
+                    "embedding_dim": 3,
+                },
+            ],
+        )
+        await repo._ch.execute(
+            f"CREATE TABLE {archive} ENGINE = MergeTree ORDER BY chunk_id"
+            f" AS SELECT * FROM loom.code_chunks WHERE org = '{ORG}' AND namespace = '{STORE}'"
+        )
+        shared = await small()
+        assert len(shared) == 1
+
+        mapping_is("")
+        assert await store_pin.pin(cfg) == 2
+        mp.setitem(repos._content_stores, (ORG, ns), "")
+        mapping_is(mapped)
+
+        assert await small() == shared
+    finally:
+        code_tables.reset()
+        await repo._ch.execute(f"DROP TABLE IF EXISTS {name}")
+        await repo._ch.execute(f"DROP TABLE IF EXISTS {archive}")
 
 
 async def test_a_prefix_twin_is_filled_from_the_table_its_model_is_mapped_to(

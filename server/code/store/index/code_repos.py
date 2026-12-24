@@ -14,7 +14,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from server.code.domain.inheritance import UNDECIDED
-from server.code.store.index.base import CodeRepoBase
+from server.code.store.index.base import CodeRepoBase, _fenced
 from server.core import governance_journal, pg, pg_code_repos
 from server.core.cell_ch import WHOLE_SQL
 from server.core.ch import decision_reads, own_write_reads
@@ -145,15 +145,17 @@ class CodeReposMixin(CodeRepoBase):
 
     async def insert_code_repo_row(self, row: dict[str, Any]) -> None:
         """Write a new version row. Under Postgres a row the head cannot store is refused
-        before the governance journal reads or records anything."""
+        before the governance journal reads or records anything. An operation that holds an
+        entry's lease sends no attempt once it is lost (`base.write_fence`)."""
         if pg.enabled():
             pg_code_repos.refuse(row)
 
         async def write() -> None:
-            if pg.enabled():
-                await pg_code_repos.put(row)
-                return
-            await self._ch.insert("loom.code_repos", [row])
+            with _fenced():
+                if pg.enabled():
+                    await pg_code_repos.put(row)
+                else:
+                    await self._ch.insert("loom.code_repos", [row])
 
         await governance_journal.governed_write("loom.code_repos", [row], write)
 

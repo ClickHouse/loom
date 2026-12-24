@@ -166,11 +166,14 @@ async def store_tables(ch: Any) -> list[str]:
     by namespace that retiring a repository purges (`retire.code_tables_keyed_by_namespace`:
     the `code_` tables and the chunk tables the vector mapping names) which have a chunk id and
     a model, a prefix twin's among them. No table is taken by its columns alone: one whose name
-    is no `code_` one and that the mapping does not name is not Loom's."""
+    is no `code_` one and that the mapping does not name is not Loom's, nor is one whose engine
+    keeps no newest row (a plain copy an operator made), since every chunk table is read `FINAL`."""
     keyed = await retire.code_tables_keyed_by_namespace(ch)
     rows = await ch.query_all(
         "SELECT table FROM system.columns WHERE database = currentDatabase()"
         " AND table IN {tables:Array(String)} AND name IN ('chunk_id', 'embedding_model')"
+        " AND table IN (SELECT name FROM system.tables WHERE database = currentDatabase()"
+        " AND engine LIKE '%ReplacingMergeTree')"
         " GROUP BY table HAVING count() = 2",
         {"tables": [t.removeprefix("loom.") for t in keyed]},
     )
