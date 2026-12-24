@@ -6411,6 +6411,124 @@ def test_a_pass_reads_a_media_route_once_and_queues_each_file_under_it(
     assert _detail(world)["status"] == "ok"
 
 
+def test_a_due_transcript_of_a_rolling_source_is_handed_to_transcription_again(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a rolling source's machine transcript outlives its window: the turn 26
+    days after its job wrote it hands the file to transcription again at its same
+    revision, writes and purges nothing itself, and counts the job in `rederive_queued`,
+    never in `rederived_total`; turns before it is due hand nothing over."""
+    queued: list[tuple[str, bool]] = []
+
+    async def queue_item(
+        src: KnowledgeSource, ref: Any, *, turn: Any, rederive: bool = False, **kw: Any
+    ) -> str:
+        queued.append((ref.revision, rederive))
+        turn.rederive_queued += rederive
+        return "queued"
+
+    async def open_items(org: str, namespace: str, source_id: str) -> int:
+        return len(queued)
+
+    async def media_route(fmt: str, media_type: str = "") -> object:
+        return object()
+
+    monkeypatch.setattr(source_sync.extractors, "endpoint_for", lambda fmt, mt="": "http://stt")
+    monkeypatch.setattr(source_sync.extractors, "media_route", media_route)
+    monkeypatch.setattr(source_sync.media_sources, "queue_item", queue_item)
+    monkeypatch.setattr(ingest_jobs, "open_media_items", open_items)
+    r = _Rolling(world, monkeypatch, _source(config={"folder_ids": [FOLDER], "include": ["audio"]}))
+    audio = _file("aud1", "audio/mpeg", REV1, size="2048")
+    world.files = [audio]
+    uri = source_sync.source_uri_of(audio)
+    world.docs[uri] = {
+        "actor": SYNC_WORKER_ACTOR,
+        "tags": ["source:decks"],
+        "metadata": {
+            "ingested_from": "aud1",
+            "source_revision": REV1,
+            "derived_at": T0.isoformat(),
+        },
+    }
+    asyncio.run(source_sync.run_sync())
+    r.at(25)
+    asyncio.run(source_sync.run_sync(full=True))
+    assert queued == []
+
+    r.at(26)
+    asyncio.run(source_sync.run_sync(full=True))
+    assert queued == [(REV1, True)]
+    assert r.revisions == {} and r.purges == []
+    detail = _detail(world)
+    assert detail["rederive_queued"] == 1 and "rederived_total" not in detail
+    assert r.counted["rederived"] == 0
+
+
+def test_a_transcript_whose_job_the_quota_holds_takes_none_of_the_lookups(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when due transcripts whose jobs at their stored revision are still open (held
+    by the daily quota), which `sync_file` would hand over to no new job, spend the turn's
+    lookups and keep a due document from being looked up and derived again."""
+    from server.knowledge.domain import media
+    from server.knowledge.domain.media import MediaJob, MediaSourceRef
+
+    queued: list[str] = []
+
+    async def queue_item(src: KnowledgeSource, ref: Any, **kw: Any) -> str:
+        queued.append(ref.item_id)
+        return "queued"
+
+    async def open_items(org: str, namespace: str, source_id: str) -> int:
+        return 1
+
+    source = _source(config={"folder_ids": [FOLDER], "include": ["docs", "audio"]})
+    audio = _file("aud1", "audio/mpeg", REV1, size="2048")
+    uri = source_sync.source_uri_of(audio)
+    ref = MediaSourceRef(
+        kind="gdrive",
+        source_id=source.source_id,
+        item_id="aud1",
+        file_id="",
+        revision=REV1,
+        size_bytes=2048,
+        address=uri,
+    )
+    job = {"state": "pending", "error_code": "over_quota", "media": MediaJob(source=ref).to_json()}
+
+    async def latest_media_jobs(
+        org: str, namespace: str, source_id: str, *, after: str = "", limit: int
+    ) -> tuple[dict[str, dict[str, Any]], bool]:
+        return {media.job_uri(source_id, uri): dict(job)}, True
+
+    monkeypatch.setattr(source_sync.media_sources, "queue_item", queue_item)
+    monkeypatch.setattr(ingest_jobs, "open_media_items", open_items)
+    monkeypatch.setattr(ingest_jobs, "latest_media_jobs", latest_media_jobs)
+    r = _Rolling(world, monkeypatch, source)
+    world.files = [audio, _file("doc1", DOCS, REV1)]
+    world.docs[uri] = {
+        "actor": SYNC_WORKER_ACTOR,
+        "tags": ["source:decks"],
+        "metadata": {
+            "ingested_from": "aud1",
+            "source_revision": REV1,
+            "derived_at": T0.isoformat(),
+        },
+    }
+    asyncio.run(source_sync.run_sync())
+    assert queued == [] and r.revisions == {DOC1: 1}
+
+    # Both are due, the transcript first (its id sorts first); one lookup a turn.
+    monkeypatch.setattr(source_sync, "ROLLING_LOOKUPS_PER_TURN", 1)
+    world.file_answers["doc1"] = _found_doc1
+    world.requests.clear()
+    r.at(26.5)
+    asyncio.run(source_sync.run_sync())
+    assert _looked_up(world) == ["doc1"] and queued == []
+    assert r.revisions == {DOC1: 2}
+    assert _detail(world)["rolling_swept_at"] == r.now.isoformat()
+
+
 def test_a_source_whose_credential_a_job_cannot_open_gives_its_media_up() -> None:
     turn = source_sync.TurnResult()
     run = source_sync.Pass(source_sync._budget(), left=5)

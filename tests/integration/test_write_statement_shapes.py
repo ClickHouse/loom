@@ -777,8 +777,10 @@ _BODIES: dict[str, Bodies] = {
     "memory_schema.approve": _schema_approve,
     "memory.record.write": _record_write,
     "decision.record": _decision_record,
-    "memory.get": _same_read({"memory_key": _KEYS[0]}),
-    "memory.get.authenticated": _same_read({"memory_key": _KEYS[0]}),
+    # Another agent's key: the get answers from its any-agent lookup, whether that was sent
+    # at once or, refused a slot, after the own row's miss.
+    "memory.get": _same_read({"memory_key": _KEYS[0], "agent": "reader"}),
+    "memory.get.authenticated": _same_read({"memory_key": _KEYS[0], "agent": "reader"}),
     "memory.list": _same_read({}),
     "memory.search": _same_read({"query": _text(100, 4)}),
     "knowledge.get": _knowledge_get,

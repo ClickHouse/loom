@@ -530,6 +530,7 @@
   "memory.bulk_set::contextualize": 1,
   "memory.bulk_set::detect_updates": 1,
   "memory.bulk_set::include_per_item": 1,
+  "memory.changes::audience": 1,
   "memory.changes::include_per_item": 1,
   "memory.changes::reply_chars": 1,
   "memory.changes::reply_item_offset": 1,

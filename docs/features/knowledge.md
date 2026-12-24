@@ -4471,6 +4471,7 @@ A source's `sync` in `list` and `inspect` shows what its last turn did:
 | `links_refused`                    | Links the namespace's [relation registry](../architecture/links.md#relation-registry) refused, by reason: `relation_unknown`, `relation_retired`, `endpoint_type`, `self_link`, `derived_relation` (a [derived rule](#derived-links)'s name, under which no link is stored), `relation_reserved` (a decision relation, which only decision lineage writes). `loom knowledge source list` prints a source's link counts on stderr when any is not zero.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `block_issues`                     | Machine blocks the last turn's derives ignored, the last 20: each item's `address`, the `block` rule and the `reason` (`block_malformed`, `block_missing_required`, `block_invalid_enum`, `block_untrusted`). See [machine blocks](../guides/source-profiles.md#machine-blocks).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `rolling_since`, `rederived_total` | `gdrive`: when the source's rolling window began to apply ("" for a source that is not rolling, and until every Loom process keeps the window), and the copies derived again before their window ended since then ([rolling Drive sources](#rolling-drive-sources)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `rederive_queued`                  | `gdrive`: the audio and video copies handed to transcription again before their window ended, since the source began rolling; each job writes its copy when it runs ([transcribed audio and video](#transcribed-audio-and-video)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `max_derived_age_s`                | `gdrive`, a shared source in its namespace only: the age in seconds of the oldest copy within its window, as the governance pass last read it; a copy derived before the source began rolling is not counted. 0 with none, for a source that is not rolling, and for every other source.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `purged_unrederived`               | `gdrive`, a shared source in its namespace only, 0 for every other: the live copies the governance pass removed at their window less 24 hours, none derived again, since the source began rolling ([rolling Drive sources](#rolling-drive-sources)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `checks_held`                      | Files a [required regression suite](regression-suites.md#a-document) holds, the first 20: each `source_uri` with the suite, its revision, what its results say and the `content_sha256` to record results for. A held file is not fetched again until the suite passes that hash or stops covering the address, or the file changes. A token narrowed to a user or session reads no state and no counts. Empty when none is held.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
@@ -4575,7 +4576,9 @@ A Drive source is rolling: the sync worker derives each copy of a file again bef
 is `rolling_days` days old, its window (28 by default, 2 to 30; a longer window is
 refused with `BAD_CONFIG` naming the 30-day limit). It fetches the file again, converts
 and embeds it with no stored vector reused, writes it as a new version and purges the
-versions below it. `rolling_rederive: false` turns that off (strict mode). A copy that
+versions below it; an audio or video file's transcript is handed to transcription again
+instead ([transcribed audio and video](#transcribed-audio-and-video)).
+`rolling_rederive: false` turns that off (strict mode). A copy that
 is not derived again by its window less 24 hours, in strict mode or because its fetch
 failed, is removed for privacy then by the governance pass, with cause
 `rolling_expired`, and purged before the window ends; so are a retired copy and an older
@@ -5127,6 +5130,58 @@ machine copy while Zoom still holds the recording's audio, video or transcript f
 - **Credentials.** A Drive source through a shared service account or a connected account
   is transcribed; a crawl source's media is given up as
   `transcription_failed:unsupported_source`, since its job cannot open the credential.
+- **Rolling Drive sources.** A transcript is derived again before its window ends like
+  any copy of a [rolling Drive source](#rolling-drive-sources): the turn that finds it due
+  queues a new job at the file's same revision, counted in `sync.rederive_queued`, and the
+  job writes the new copy when it runs. A job that the namespace's daily audio quota
+  (`LOOM_KNOWLEDGE_STT_DAILY_AUDIO_SECONDS`) holds past the copy's window less 24 hours
+  leaves the copy to be removed with cause `rolling_expired`; the job writes it again when
+  it runs. While the job waits, a turn that lists only changed files spends none of its
+  lookups on the copy. In strict mode a transcript is not transcribed again: it is
+  removed at its window less 24 hours, and the file is transcribed again only once it
+  changes.
+- **What transcribing takes.** A dry run of `knowledge.source.add` and a
+  `knowledge.source.check` of a source that transcribes answer `transcription`: the hours
+  of audio and video one window transcribes (`audio_hours_per_window` over `window_days`,
+  a Drive source's rolling window and 30 days for a recording source), the namespace's
+  daily quota in hours and whether it keeps up (`fits`), the hours of the first
+  sync of a Drive source or of a recording source's first backfill over its
+  `backfill_days` (`backfill_hours`), the days that takes at the quota
+  (`backfill_days_at_quota`, null at a quota of 0), and on a priced remote route their
+  cost at `LOOM_KNOWLEDGE_STT_PRICE_PER_MINUTE_USD`. `route` says where the media goes:
+  `local`, `remote`, `unpriced` (a remote route with no price, whose jobs end
+  `stt_unpriced`), `none` (no route takes it, or not every Loom process transcribes a
+  source's media yet) or `unread` (the route's capabilities could not be read). The count
+  runs within what is left of the probe's time bound and starts from what the probe read.
+  A Drive file counts its video length, else its size at 128 kbit/s (`estimated`), and a
+  file the source's retention or an exclusion rule keeps out of its turns counts nothing
+  (a dry run of the add judges by the retention and rules it sets). A recording source
+  counts each meeting without a finished transcript in the newest month of up to 20
+  people of its scope, the first of them as the probe listed it, and scales their hours
+  to every person it reads. A rolling Drive source transcribes each file
+  each time its copy is derived again: `LOOM_KNOWLEDGE_SOURCE_ROLLING_MARGIN_HOURS` before
+  the window ends, and never before half of the window less 24 hours. A 28-day window at
+  the default 48 hours counts each file 28/26 times; a 2-day window, transcribed every 12
+  hours, 4 times. A job the quota holds waits until the copy is its window less 24 hours
+  old, so `fits` is true when the quota transcribes every file within that span; the
+  window then transcribes no more than the quota does in it, which bounds its
+  `audio_hours_per_window` and cost. A
+  recording source keeping the store's own meeting
+  transcripts (`transcripts: all`, with the credential's scope for them) answers
+  `meeting_transcripts: true`: a counted meeting the store has a meeting transcript for is
+  written from that transcript and not transcribed, so its hours are at most the figure.
+  A count stopped at 2,000 files or meetings, by the time bound
+  or a rate limit, by a search the store did not finish, or at a recursive folder's
+  subfolders, which it does not walk, answers `cut: true`: like an estimated one, its
+  hours are a floor. A Drive source whose copies are not derived again (strict mode, or a
+  source that is not rolling) transcribes each file once, as it is new or changed: its
+  `audio_hours_per_window` and `window_days` are null, `fits` is true, and only the first
+  sync is projected. A read that fails otherwise answers no `transcription` and
+  `transcription_unread: true`; the dry run or check answers as it would without it. A
+  connected source answers none.
+  `loom knowledge source add --dry-run` prints it as sentences on standard error after the
+  answer, `loom knowledge source check` after its text, and the dashboard under the
+  check's result, a quota the window passes as a warning.
 
 `knowledge.get` answers a transcript's `discussion`: its precision, participants and
 recording files, and with `include_turns: true` a page of 200 turns and a

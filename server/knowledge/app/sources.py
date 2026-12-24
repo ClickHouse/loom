@@ -134,6 +134,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceSync,
     KnowledgeSourceSyncNowInput,
     KnowledgeSourceSyncNowOutput,
+    KnowledgeSourceTranscription,
     KnowledgeSourceUnshare,
     KnowledgeSourceUpdateInput,
     KnowledgeSourceUpdateOutput,
@@ -233,7 +234,7 @@ from server.knowledge.domain.source_links import (
     is_slack_message_link,
     parse_links,
 )
-from server.knowledge.domain.source_rules import Rule, parse_rule
+from server.knowledge.domain.source_rules import Rule, RuleSet, parse_rule
 from server.knowledge.domain.sources import GroupEvidence, KnowledgeSource
 from server.knowledge.domain.sync_health import success_age_s
 from server.knowledge.domain.transcripts import parse_time
@@ -594,10 +595,13 @@ async def _probe_new(
     backfill_days: int,
     *,
     private: bool = False,
-) -> tuple[KnowledgeSourceProbe, list[dict[str, Any]], dict[str, Any], dict[str, Any]]:
-    """A new source's probe, its items and config as stored, and the sync state it
-    starts with: a slack source's channels stamped and its workspace in its config. A
-    slack source of private channels (`private`) is probed as one."""
+) -> tuple[
+    KnowledgeSourceProbe, list[dict[str, Any]], dict[str, Any], dict[str, Any], source_probes.Probe
+]:
+    """A new source's probe, its items and config as stored, the sync state it starts
+    with (a slack source's channels stamped and its workspace in its config), and what
+    the probe found as it found it. A slack source of private channels (`private`) is
+    probed as one."""
     if kind != "slack":
         # A recording probe reads the config as sent, so a user it refuses is named by the
         # index the request gave it; every add of the kind sends one.
@@ -605,8 +609,8 @@ async def _probe_new(
         # An attestation, if any, is the call's own: it covers every private repository.
         attested = bool(input.kind_options and input.kind_options.private_repositories_attested)
         probed = _probe_options(kind, probed, attested)
-        probe, items = await _probe_items(kind, items, probed, input.credential)
-        return probe, items, config, {}
+        found, checked, items = await _probed(kind, items, probed, input.credential)
+        return _sample_answer(found, checked, kind, items), items, config, {}, found
     from server.knowledge.app import slack_sources
 
     probe, config, found = await slack_sources.probe_for_add(
@@ -616,7 +620,7 @@ async def _probe_new(
     state = slack_sources.initial_state(
         items, found, config, mining=slack_sources.add_mining(input)
     )
-    return probe, items, config, state
+    return probe, items, config, state, found
 
 
 async def _probe_items(
@@ -626,11 +630,23 @@ async def _probe_items(
     credential: Credential,
     suffix: str = "",
 ) -> tuple[KnowledgeSourceProbe, list[dict[str, Any]]]:
-    """Probe the sample of `items` (`source_probes.sample`); the probe and `items` as
-    the store names them, each once (a recursive folder the probe found is a shared
-    drive's root becomes that drive). A refusal about one item ends with `suffix`. A page
-    store source's excluded data sources are checked within the probe's bound, and are
-    none of the items it samples."""
+    """`_probed`, the probe as an op answers it."""
+    found, checked, items = await _probed(kind, items, config, credential, suffix)
+    return _sample_answer(found, checked, kind, items), items
+
+
+async def _probed(
+    kind: str,
+    items: list[dict[str, Any]],
+    config: dict[str, Any],
+    credential: Credential,
+    suffix: str = "",
+) -> tuple[source_probes.Probe, list[dict[str, Any]], list[dict[str, Any]]]:
+    """Probe the sample of `items` (`source_probes.sample`); what it found, the items it
+    checked, and `items` as the store names them, each once (a recursive folder the probe
+    found is a shared drive's root becomes that drive). A refusal about one item ends with
+    `suffix`. A page store source's excluded data sources are checked within the probe's
+    bound, and are none of the items it samples."""
     checked = source_probes.sample(items, kind)
     excluded = domain.item_ids(items, "exclude_data_source")
     with _store_refusals(suffix):
@@ -648,7 +664,7 @@ async def _probe_items(
         raise BadConfigError(message + suffix)
     if found.items:
         items = domain.unique_items(items[: len(items) - len(checked)] + found.items)
-    return _sample_answer(found, checked, kind, items), items
+    return found, checked, items
 
 
 def _sample_answer(
@@ -2820,7 +2836,7 @@ async def _add_shared(
         else None
     )
     private = domain.private_access(kind, options)
-    probe, items, config, initial = await _probe_new(
+    probe, items, config, initial, found = await _probe_new(
         input, kind, items, config, backfill, private=bool(private)
     )
     if attendees:
@@ -2874,6 +2890,13 @@ async def _add_shared(
         **shown,
     )
     if input.dry_run:
+        governance = (
+            controls[0] if controls else controls_domain.defaults(kind, source_id),
+            RuleSet(tuple(rules), kind=kind),
+        )
+        out.transcription, out.transcription_unread = await _transcription(
+            src, input.credential, found, governance
+        )
         return out
     await _land_add(src, controls, rules, card_sent, initial, private=bool(private))
     catalog_admin.start_index(src)
@@ -3414,6 +3437,7 @@ async def _check_by_mode(
             checked_at=checked_at,
         )
     await release_disabled(src, checked_at)
+    transcription, unread = await _transcription(src, credential, found)
     plus = "+" if found.more else ""
     answer = _sample_answer(found, checked, src.kind, src.items)
     if src.kind == "slack":
@@ -3450,7 +3474,28 @@ async def _check_by_mode(
         users_estimated=answer.users_estimated,
         repositories=answer.repositories,
         checks=[*answer.checks, _mode_check(src)] if src.kind == "github" else answer.checks,
+        transcription=transcription,
+        transcription_unread=unread,
     )
+
+
+async def _transcription(
+    src: KnowledgeSource,
+    credential: str,
+    found: source_probes.Probe,
+    governance: tuple[controls_domain.Controls, RuleSet] | None = None,
+) -> tuple[KnowledgeSourceTranscription | None, bool]:
+    """What transcribing the shared source's media would take, projected within what is
+    left of the bound of the probe that `found` it (`media_projection.project`, under the
+    `governance` an add sets, else the stored source's), and whether a source that
+    transcribes could not be projected (a failed read); (None, False) for a source that
+    transcribes nothing."""
+    from server.knowledge.app import media_projection, media_sources  # they reach this module
+
+    if not media_sources.transcribes(src):
+        return None, False
+    projected = await media_projection.project(src, credential, found, governance)
+    return projected, projected is None
 
 
 async def release_disabled(src: KnowledgeSource, checked_at: str) -> None:
