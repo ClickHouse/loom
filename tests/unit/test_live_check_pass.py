@@ -5,8 +5,9 @@ probes run first, so slow re-checks never keep a pass from them; a claim cut at 
 block's end ends one registration; a registration removed before its re-check and an
 engine this build does not serve are left alone; under `enforce` a pass checks nothing
 before the process reads the approved live hosts, unless the implicit listing is off,
-where it writes an approved source the allowlist omits as refused; and the unsafe gauge
-counts refused and stale registrations."""
+where it writes an approved source the allowlist omits as refused; the unsafe gauge
+counts refused and stale registrations; and sources held for their environment tier take
+no place in a pass, nor in the gauge."""
 
 from __future__ import annotations
 
@@ -288,6 +289,44 @@ async def test_the_gauge_counts_refused_and_stale_registrations(
     assert run["gauge"] == 2
 
 
+async def test_sources_held_for_their_tier_leave_the_pass_to_the_others(
+    store: Store, run: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when held sources, which no check renews, take the pass's page ahead of a
+    source that serves, are claimed and counted as checked, keep the pass from going idle,
+    or count as unsafe for a hold an admin chose."""
+    monkeypatch.setattr(settings, "environment_tier", "staging")
+    monkeypatch.setattr(worker, "_DUE_MAX", 2)
+    claims: list[str] = []
+    holding = leases.holding
+
+    @asynccontextmanager
+    async def claimed(name: str, **kw: Any) -> AsyncIterator[bool]:
+        claims.append(name)
+        async with holding(name, **kw) as held:
+            yield held
+
+    monkeypatch.setattr(leases, "holding", claimed)
+    for n in range(3):  # the longest unchecked, and stale past their check's age
+        _due(
+            store,
+            f"held{n}",
+            f"held{n}.example.com",
+            datetime(2026, 1, 1 + n),
+            check_ok_at=datetime(2026, 1, 1),
+            tier="production",
+        )
+    _due(store, "quick", "db.example.com", datetime(2026, 1, 9), check_ok_at=naive_utc_now_ms())
+    assert await worker.run_pass() == {"checked": 1, "refused": 0} | _NO_PROBES
+    assert run["checked"] == ["db.example.com"] and run["gauge"] == 0
+    assert [c for c in claims if c.startswith("live.check/")] == ["live.check/acme/team/quick"]
+    for n in range(3):
+        assert _head(store, f"held{n}")["checked_at"] == datetime(2026, 1, 1 + n)
+    idle: list[bool] = []
+    monkeypatch.setattr(pass_context, "mark_idle", lambda: idle.append(True))
+    assert (await worker.run_pass())["checked"] == 0 and idle == [True]
+
+
 async def test_a_pass_schedules_the_cards_of_a_changed_table_and_builds_none(
     store: Store, run: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -350,7 +389,7 @@ async def test_probes_run_when_rechecks_are_slow(
     assert 0 < len(started) < len(names)
     # The registrations no re-check reached lead the next pass, in order.
     due = await worker.sources.due_for_check(
-        settings.live_registration_recheck_s, refused=[], limit=10
+        settings.live_registration_recheck_s, deployment_tier="", refused=[], limit=10
     )
     left = names[len(started) :]
     assert [r["source_name"] for r in due][: len(left)] == left

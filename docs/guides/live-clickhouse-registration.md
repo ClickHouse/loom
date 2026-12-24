@@ -465,8 +465,10 @@ and does there what the commands above do:
   and the statement that fixes it, and nothing is registered. The password field empties
   as soon as the request is sent.
 - **Edit** is a re-add that sends only the fields you changed, its environment tier
-  among them; a tier that differs from the deployment's asks for an override reason. A
-  source held for its tier reads **Not serving**, whose tip names both tiers.
+  among them; a tier that differs from the deployment's asks for an override reason. The
+  State cell of a source held for its tier names both tiers and how to set it: "Not
+  serving: tier production does not match this staging deployment. Set the tier, or have
+  a namespace admin record an override reason."
   **Rotate credential** replaces the password; a failing checklist keeps the old one.
 - **Check** under a source's checklist runs items 1 to 11 again. The call may run for a
   minute; when it ends without an answer, the tab reads the list again before it says

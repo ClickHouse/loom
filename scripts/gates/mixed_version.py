@@ -66,6 +66,11 @@ Then it writes from each build and reads from the other, and checks:
   `knowledge.source.update` that sets a tier with a 503 `OVERLOADED` `rollout_incomplete`
   and a 30-second retry and stores nothing; once N-1 has stopped, N stores the tier and
   its inspect answers it (skipped where N-1 carries the migration);
+- while N-1 serves without a live source's tier columns, N answers a `live.source.add`
+  that sends a tier with a 503 `OVERLOADED` `rollout_incomplete` and a 30-second retry
+  before its checklist runs, and N-1 takes the add as it takes one without the tier;
+  once N-1 has stopped, N's add reaches the checklist (skipped where N-1 carries the
+  migration);
 - while N-1 serves without the private receipt store, N answers `audit.reads` with a 503
   `OVERLOADED` `rollout_incomplete` and a 30-second retry; once N-1 has stopped, N serves
   it (beside an N-1 with the store, at once);
@@ -9151,9 +9156,12 @@ class Scenario:
         an add that names one with a 503 `OVERLOADED` `rollout_incomplete` and a 30-second
         retry before its checklist runs, while the same add without the tier reaches the
         checklist, which refuses a host that does not resolve: the wait is the tier's.
-        Once N-1 has stopped, the tiered add reaches the checklist too. Nothing is stored.
-        A base build that carries the migration, or has no live sources, is no such
-        replica."""
+        N-1 serves `tier` and `tier_override_reason` as fields it does not know: its add
+        that sends them reaches the checklist as the add without them does (it names
+        them in `ignored_args` on a stored add, which needs a target the gate does not
+        run). Once N-1 has stopped, N's tiered add reaches the checklist too. Nothing is
+        stored. A base build that carries the migration, or has no live sources, is no
+        such replica."""
         migrations = self.builds["N-1"].tree / "schemas" / "migrations"
         if any(migrations.glob("*_live_source_tier.sql")):
             print("  skip  a live source tier: N-1 stores one")
@@ -9171,6 +9179,13 @@ class Scenario:
             "objects": ["logs.events"],
         }
         tiered = {**source, "tier": "production"}
+        sent = {**tiered, "tier_override_reason": "a mixed-version gate check"}
+        old = [self.answer("N-1", "live.source.add", body) for body in (sent, source)]
+        shapes = [(status, detail.get("code"), detail.get("reason")) for status, detail in old]
+        self.check(
+            shapes[0] == shapes[1] and shapes[0][0] not in (200, 503),
+            f"N-1 checks a live source that sends a tier as one that sends none {shapes}",
+        )
         status, detail = self.answer("N", "live.source.add", tiered)
         refused = (status, detail.get("code"), detail.get("retry_after_s"), detail.get("reason"))
         self.check(

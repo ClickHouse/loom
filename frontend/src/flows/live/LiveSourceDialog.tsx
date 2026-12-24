@@ -173,6 +173,9 @@ export function LiveSourceDialog({ id, mode, row, reload, onClose, onSaved }: Li
       if (mounted.current) onSaved(answer.name);
     } catch (e) {
       if (!mounted.current) return;
+      // A tier refusal of an add or an edit: the tier field can answer it. A rotate has no
+      // tier field, so it reads the server's words, which say what comes first.
+      const tiers = mode === "rotate" ? null : tierRefusal(e);
       if (unanswered(e)) {
         // The server may have finished: the list read again says whether it did.
         const now = (await reload())?.find((r) => r.name === name);
@@ -186,12 +189,11 @@ export function LiveSourceDialog({ id, mode, row, reload, onClose, onSaved }: Li
         setError(mode === "rotate" ? OLD_CREDENTIAL_KEPT : NOTHING_REGISTERED);
       } else if (refusalReason(e) === "credential_required") {
         setCredentialError(refusalLine(e));
-      } else if (tierRefusal(e)) {
+      } else if (tiers) {
         // A tier that differs from the deployment's: the alert names both tiers, and the
         // tier field now asks for the override reason.
-        const tiers = tierRefusal(e);
-        setDeploymentTier(tiers?.deploymentTier ?? "");
-        setError(tiers?.text ?? refusalLine(e));
+        setDeploymentTier(tiers.deploymentTier);
+        setError(tiers.text);
       } else {
         setError(refusalLine(e));
       }

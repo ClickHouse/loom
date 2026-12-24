@@ -1095,9 +1095,12 @@ only they list, and the refused state would stand until the next run, so the pas
 nothing and `live.source.check` answers `BACKEND_UNAVAILABLE` with a 30 s wait
 ([approved live hosts](security.md#approved-live-hosts)). A registration held for its
 environment tier is not run: the check reaches the target the hold keeps Loom from, so
-it writes nothing and `live.source.check` refuses it with 422 `tier_mismatch`. Its
-passing check then ages, so a registration held past `live_registration_check_max_age_s`
-lists `stale`, and serves again after the first check that passes once the tiers agree.
+it writes nothing and `live.source.check` refuses it with 422 `tier_mismatch`. The
+worker's re-check and probe reads and both of its gauges leave it out
+(`sources.TIER_SERVES`), so held registrations never take a pass's places from the
+others. Its passing check then ages, so a registration held past
+`live_registration_check_max_age_s` lists `stale`, and serves again after the first check
+that passes once the tiers agree.
 
 `registrations.serving_state` is the one rule for whether a registration serves, read by
 the broker's classify step and by `live.source.list` (`serving`, `check_expires_at`): a

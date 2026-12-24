@@ -22,6 +22,7 @@ from server.live.api.models_sources import (
     LiveSourceApproveInput,
     LiveSourceCheckInput,
     LiveSourceListInput,
+    LiveSourceRemoveInput,
     LiveSourceRow,
 )
 from server.live.app import broker, registration_tiers
@@ -187,7 +188,8 @@ async def test_an_override_is_stored_with_who_gave_it_and_audited_as_a_digest(
     assert out.tier_check.override is not None
     assert out.tier_check.override.reason == "a read-only replica"
     subject = handlers.audit_subject(add, out.model_dump())
-    assert (subject["tier"], subject["tier_check"]) == ("production", "override")
+    assert subject["tier"] == {"before": "", "after": "production"}
+    assert subject["tier_check"] == "override"
     assert "a read-only replica" not in json.dumps(subject, default=str)
     assert subject["tier_override"]["reason"]["chars"] == len("a read-only replica")
 
@@ -243,6 +245,35 @@ async def test_an_untiered_add_waits_for_no_tier_migration(
     [row] = store.rows
     assert (row["tier"], row["tier_override"]) == ("", "")
     assert handlers.audit_subject(_first(), out.model_dump()).keys().isdisjoint({"tier"})
+
+
+async def test_a_readd_that_clears_the_tier_is_audited_on_a_deployment_with_none(
+    store: Store,
+) -> None:
+    """Fails when an add that drops a stored tier and its override leaves no trace in the
+    audit row because the deployment checks no tier, or when an add that changes neither
+    records one."""
+    store.seed(tier="production", tier_override=_override())
+    cleared = _add(tier="")
+    out = await handlers.handle_add(cleared)
+    subject = handlers.audit_subject(cleared, out.model_dump())
+    assert subject["tier"] == {"before": "production", "after": ""}
+    assert subject["tier_check"] == "unchecked" and "tier_override" not in subject
+    again = _add(tier="")
+    out = await handlers.handle_add(again)
+    assert handlers.audit_subject(again, out.model_dump()).keys().isdisjoint({"tier"})
+
+
+async def test_a_removed_source_keeps_no_override_reason(store: Store, staging: None) -> None:
+    """Fails when the row a remove writes keeps the override, whose reason is an admin's
+    own words, on a row no erasure purges."""
+    store.seed(tier="production", tier_override=_override())
+    await handlers.handle_remove(
+        LiveSourceRemoveInput(org="acme", namespace="team", name="events", apply=True)
+    )
+    head = store.newest("acme", "team", "events")
+    assert head is not None and head["deleted"] == 1
+    assert (head["tier"], head["tier_override"], head["credential_enc"]) == ("production", "", "")
 
 
 async def test_an_override_stays_while_the_deployment_sets_no_tier(store: Store) -> None:

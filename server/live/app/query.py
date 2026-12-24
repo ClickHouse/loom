@@ -312,30 +312,18 @@ def _reach_unverified(call_id: str, op: str) -> LiveCallResult:
     )
 
 
-def _registration_refused(
-    call_id: str, op: str, source: LiveCallSource, **extra: Any
+def _unavailable(
+    call_id: str, op: str, source: LiveCallSource, reason: str, text: str, **extra: Any
 ) -> LiveCallResult:
+    """The answer of a call on `source` that serves nothing for `reason`, as the broker's
+    classify step answers its legs; `text` is the outcomes sentence that names it."""
     return LiveCallResult(
         id=call_id,
         op=op,
         source=source,
         status="unavailable",
-        reason="registration_refused",
-        rewrite={"text": outcomes.REGISTRATION_REFUSED.format(name=source.name)},
-        **extra,
-    )
-
-
-def _tier_held(call_id: str, op: str, source: LiveCallSource, **extra: Any) -> LiveCallResult:
-    """The answer of a call on a source held for its environment tier, as the broker's
-    classify step answers its legs."""
-    return LiveCallResult(
-        id=call_id,
-        op=op,
-        source=source,
-        status="unavailable",
-        reason="tier_mismatch",
-        rewrite={"text": outcomes.TIER_MISMATCH.format(name=source.name)},
+        reason=reason,
+        rewrite={"text": text.format(name=source.name)},
         **extra,
     )
 
@@ -395,7 +383,9 @@ async def resolve(
         return not_found(call_id, call.op)
     adapter = engines.adapter(head.engine)
     if adapter is None or adapter.runner is None:
-        return _registration_refused(call_id, call.op, _source(head))
+        return _unavailable(
+            call_id, call.op, _source(head), "registration_refused", outcomes.REGISTRATION_REFUSED
+        )
     spec = await registrations.active_spec(head)
     op = spec.operations.get(operation) if spec is not None else None
     if op is None or await reach.audience_admits(namespace, op.audience) is not True:
@@ -528,9 +518,13 @@ async def _adhoc_source(
         rewrite = {"param": text_field, "schema": None, "value": None, "text": text}
         return _refused(call_id, address, source, "param_invalid", rewrite, **adhoc)
     if registration_tiers.held(reg):
-        return _tier_held(call_id, address, source, **adhoc)
+        return _unavailable(
+            call_id, address, source, "tier_mismatch", outcomes.TIER_MISMATCH, **adhoc
+        )
     if registrations.serving_state(reg, utc_now())[0] != "ready":
-        return _registration_refused(call_id, address, source, **adhoc)
+        return _unavailable(
+            call_id, address, source, "registration_refused", outcomes.REGISTRATION_REFUSED, **adhoc
+        )
     runner = adapter.adhoc_runner if adapter is not None else None
     return _AdhocSource(row, reg, source, runner if source_handlers.ad_hoc_allowed(row) else None)
 

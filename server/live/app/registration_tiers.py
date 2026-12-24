@@ -5,8 +5,9 @@ An add of a source whose tier differs from the deployment's needs a namespace ad
 override reason, which binds to that pair of tiers. A source whose tier and the
 deployment's differ with no override for the pair is held: the broker answers each of
 its legs `unavailable` with reason `tier_mismatch` before any budget, credential or
-upstream request, the check worker contacts nothing, a cards run reads no value from it,
-and an admin's check, a rotate or an approval is refused before it reaches the upstream.
+upstream request, the check worker neither checks nor probes it and leaves it out of its
+gauges (`server.live.store.sources.TIER_SERVES`), a cards run reads no value from it, and
+an admin's check, a rotate or an approval is refused before it reaches the upstream.
 Nothing is rewritten when the deployment's tier changes: every leg checks again.
 """
 
@@ -33,20 +34,21 @@ LIVE_TIER_MIGRATION: Final = 429
 @dataclass(frozen=True, slots=True)
 class Admitted:
     """What an add stores of its tier: the tier ('' takes the deployment's), its
-    override's stored form ('' none), the check the answer shows, and the override this
-    add granted, for its audit row."""
+    override's stored form ('' none), the check the answer shows, and, for its audit row,
+    the override this add granted, the stored tier it replaces and whether it changes the
+    tier or its override."""
 
     tier: str
     tier_override: str
     check: TierCheck
     granted: TierOverride | None
+    before: str
+    changed: bool
 
 
 def check_of(reg: Registration | SourceRow) -> TierCheck:
     """`reg`'s check against this deployment's tier, with its stored override."""
-    return environment_tier.check(
-        settings.environment_tier, reg.tier, environment_tier.override_from_json(reg.tier_override)
-    )
+    return environment_tier.check_stored(settings.environment_tier, reg.tier, reg.tier_override)
 
 
 def held(reg: Registration | SourceRow) -> bool:
@@ -64,7 +66,7 @@ def refuse_held(row: SourceRow) -> None:
     if environment_tier.held(c):
         raise ValidationError(
             f"live source {row.source_name!r} has tier {c.tier!r} and this deployment's tier "
-            f"is {c.deployment_tier!r}, so Loom reaches it for nothing. A namespace admin "
+            f"is {c.deployment_tier!r}, so Loom does not contact it. A namespace admin "
             "adds it again with tier "
             f"{c.deployment_tier!r}, or with an override reason, first.",
             reason="tier_mismatch",
@@ -77,10 +79,7 @@ def view(row: SourceRow, *, admin: bool) -> tuple[str | None, TierCheckView | No
     """A row's `tier` (None when empty) and `tier_check` (None for a row with no tier on a
     deployment with none: nothing is checked), the override's reason for a namespace
     admin only."""
-    c = check_of(row)
-    if c.state == "unchecked" and not row.tier:
-        return None, None
-    return row.tier or None, environment_tier.view(c, admin=admin)
+    return environment_tier.listed(check_of(row), row.tier, admin=admin)
 
 
 async def admit(
@@ -99,10 +98,7 @@ async def admit(
     tier = stored_tier if input.tier is None else input.tier
     stored = environment_tier.override_from_json(stored_json)
     c = environment_tier.check(settings.environment_tier, tier, stored)
-    keep = c.state == "override" or (
-        c.state == "unchecked" and stored is not None and stored.tier == tier
-    )
-    override, granted = (stored if keep else None), None
+    override, granted = environment_tier.kept_override(c, stored), None
     if c.state == "mismatch":
         reason = (input.tier_override_reason or "").strip()
         if not reason:
@@ -110,18 +106,23 @@ async def admit(
         override = granted = environment_tier.grant(c, reason=reason, by=actor, at=at)
         c = environment_tier.check(settings.environment_tier, tier, override)
     stored_form = environment_tier.override_json(override)
-    if (tier, stored_form) != (stored_tier, stored_json):
+    changed = (tier, stored_form) != (stored_tier, stored_json)
+    if changed:
         await machines.require_fleet(get_client(), LIVE_TIER_MIGRATION)
-    return Admitted(tier, stored_form, c, granted)
+    return Admitted(tier, stored_form, c, granted, stored_tier, changed)
 
 
 def audit(a: Admitted) -> dict[str, Any]:
-    """What an add's audit row records of its tier: the stored tier and its check, and the
-    override it granted, its reason as a digest (`environment_tier.override_audit`); {}
-    for a source with no tier on a deployment with none."""
-    if not a.tier and a.check.state == "unchecked":
+    """What an add's audit row records of its tier: the stored tier before and after it
+    and its check, and the override it granted, its reason as a digest
+    (`environment_tier.override_audit`); {} for an add that changes neither the tier nor
+    its override on a deployment with no tier."""
+    if not a.changed and a.check.state == "unchecked":
         return {}
-    out: dict[str, Any] = {"tier": a.tier, "tier_check": a.check.state}
+    out: dict[str, Any] = {
+        "tier": {"before": a.before, "after": a.tier},
+        "tier_check": a.check.state,
+    }
     if a.granted is not None:
         out["tier_override"] = environment_tier.override_audit(a.granted)
     return out

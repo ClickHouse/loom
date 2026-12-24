@@ -686,4 +686,17 @@ describe("rotating a credential", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(OLD_CREDENTIAL_KEPT);
     expect(screen.getByLabelText("Credential")).toHaveValue("");
   });
+
+  // Fails when a rotate refused for the source's tier asks for a tier choice the rotate
+  // form does not offer, rather than saying what comes first.
+  it("reads the server's words when the source is held for its tier", async () => {
+    const words = "A namespace admin adds it again with tier 'staging', or with an override reason, first.";
+    rotate.mockRejectedValue(refusal("tier_mismatch", words, { tier: "production", deployment_tier: "staging" }));
+    dialog({ mode: "rotate", row: liveRow() });
+    type("Credential", "new-secret");
+    submit("Rotate");
+    expect(await screen.findByRole("alert")).toHaveTextContent(words);
+    expect(screen.queryByText(/Choose tier staging/)).toBeNull();
+    expect(screen.queryByLabelText(TIER_LABEL)).toBeNull();
+  });
 });

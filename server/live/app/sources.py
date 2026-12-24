@@ -618,7 +618,8 @@ async def handle_add(input: LiveSourceAddInput) -> LiveSourceRow:
     # the head again and refuses when it moved.
     old = await registrations.row(org, ns, name, fresh=True)
     live = old if old is not None and not old.deleted else None
-    # A tier the deployment's refuses is refused before the checklist contacts anything.
+    # A tier that differs from the deployment's, sent with no reason, is refused before
+    # the checklist contacts anything.
     actor, at = writer_actor("explicit"), utc_now()
     admitted = await registration_tiers.admit(input, live, actor=actor, at=at)
     engine, a, merged, candidate = _add_plan(input, live)
@@ -1012,8 +1013,15 @@ async def handle_remove(input: LiveSourceRemoveInput) -> LiveSourceRemoveOutput:
                 if head is None or head.deleted:
                     return answer(None, 0, left)
                 operations = await sources.count_operations(org, ns, name, head.active_spec)
+                # The removed row keeps neither the credential nor a tier override's
+                # reason, an admin's own words.
                 await registrations.write_next(
-                    head, started, deleted=1, credential_enc="", check_state="refused"
+                    head,
+                    started,
+                    deleted=1,
+                    credential_enc="",
+                    tier_override="",
+                    check_state="refused",
                 )
         except BaseException:
             if serving:

@@ -4778,16 +4778,18 @@ the same way (`server/live/app/registration_tiers.py`):
 - **Holds.** A held live source serves no call. The broker answers each of its legs
   `unavailable` with reason `tier_mismatch` (a `live.query` call, a search's live leg, a
   probe, a catalogue refresh) before any budget draw, credential or upstream request; the
-  `live_registration_check` worker contacts nothing and writes nothing; a cards run reads
-  no value; and `live.source.check`, `live.source.rotate` and `live.source.approve`, whose
-  checks would reach the target, are refused with the same 422. Its catalogue card stays:
-  the card names what exists in the namespace, and each call says why it serves nothing.
+  `live_registration_check` worker neither checks nor probes it, writes nothing for it and
+  leaves it out of its gauges; a cards run reads no value; and `live.source.check`,
+  `live.source.rotate` and `live.source.approve`, whose checks would reach the target, are
+  refused with the same 422. Its catalogue card stays: the card names what exists in the
+  namespace, and each call says why it serves nothing.
 - **One override per deployment.** A row holds one override, bound to one pair of tiers.
   Two deployments of different tiers that share a store read the same row, so at most one
   of them runs it on an override: register one live source per deployment instead.
 - **Who sees the reason, and audit.** `live.source.list` shows `tier` and `tier_check` as
   for a document source, the reason to the namespace's admins only; the add's audit row
-  holds the reason as a SHA-256 and a length. A remove deletes the row, the reason with it.
+  holds the tier before and after, and the reason as a SHA-256 and a length. A remove
+  deletes the row, the reason with it.
 
 ## The SQL surface
 
